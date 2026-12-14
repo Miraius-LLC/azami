@@ -23,8 +23,9 @@ explicit Formation and initial seating plan.
 
 ## Add colleagues to vacant Roles
 
-The Formation must already define the target Roles. Open the intended Herdr
-panes and agents first, then inspect `azami pane list`. Follow its readiness
+Use `azami team show --team 'run:example'` to find vacant Roles, including Roles
+added after the Team started. Open the intended Herdr panes and agents, then
+inspect `azami pane list`. Follow its readiness
 guidance; labels alone are not verified session identities. Pane labels are
 visible inventory, so do not put secrets or private work descriptions in them.
 
@@ -39,6 +40,16 @@ occupied, stale or ambiguous selections reject the entire batch. Repeated
 `--add ROLE@LABEL` is equivalent; conflicting positional/flag lists fail.
 Use the returned Member IDs for Task recipients, never derive them yourself.
 From each new pane, verify with `azami member show` and `azami task list`.
+
+## Create Roles and seat their first Members
+
+```sh
+azami member add --team 'run:example' \
+  --new-role docs@docs-pane --new-role verify@verify-pane
+```
+
+Each pair creates a Role and seats its first Member in a single batch.
+Use a separate invocation to fill existing vacant Roles.
 
 ## Move or remove explicit Members
 

@@ -38,6 +38,7 @@ fn open_fixture(
 fn fixture(run: Run, roles: [Option<usize>; 2]) -> Fixture {
     Fixture {
         view: View {
+            added_role_ids: Vec::new(),
             run,
             roles: vec!["Lead".into(), "Implementer".into()],
             panes: ["Editor", "Tests"]

@@ -60,23 +60,24 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         }
         _ => format!("cli-command-{name}"),
     };
-    if let Some((group, arguments)) = match (parent, name.as_str()) {
-        (Some("task"), "create") => Some(("required_member_target", ["member", "member_option"])),
+    let required_group: Option<(&str, &[&str])> = match (parent, name.as_str()) {
+        (Some("task"), "create") => Some(("required_member_target", &["member", "member_option"])),
         (Some("task"), "close" | "cancel") => {
-            Some(("required_task_target", ["task", "task_option"]))
+            Some(("required_task_target", &["task", "task_option"]))
         }
-        (Some("task"), "wait") => Some(("required_task_target", ["tasks", "task_option"])),
-        (Some("member"), "add") => Some(("required_member_batch", ["entries", "add"])),
-        (Some("member"), "delete") => Some(("required_member_batch", ["entries", "member"])),
-        (Some("member"), "move") => Some(("required_member_batch", ["entries", "moves"])),
+        (Some("task"), "wait") => Some(("required_task_target", &["tasks", "task_option"])),
+        (Some("member"), "add") => Some(("required_member_batch", &["entries", "add", "new_role"])),
+        (Some("member"), "delete") => Some(("required_member_batch", &["entries", "member"])),
+        (Some("member"), "move") => Some(("required_member_batch", &["entries", "moves"])),
         (Some("team"), "close" | "abandon-input") => {
-            Some(("required_team_target", ["team_positional", "run"]))
+            Some(("required_team_target", &["team_positional", "run"]))
         }
         _ => None,
-    } {
+    };
+    if let Some((group, arguments)) = required_group {
         command = command.group(
             clap::ArgGroup::new(group)
-                .args(arguments)
+                .args(arguments.iter().copied())
                 .required(true)
                 .multiple(true),
         );
@@ -142,7 +143,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
     let example_key = match (parent, name.as_str()) {
         (None, "azami") => Some("cli-root-short"),
         (Some("task"), "create") => Some("cli-example-task-create"),
-        (Some("member"), "add") => Some("cli-example-member-add"),
         (Some("team"), "show") => Some("cli-example-status"),
         _ => None,
     };
@@ -154,6 +154,14 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         } else {
             command.after_long_help(example)
         };
+    }
+    if parent == Some("member") && name == "add" {
+        if let Ok(examples) = catalog.render("cli-examples-member-add", &[]) {
+            command = command.before_help(format!("{examples}\n\n"));
+        }
+        if let Ok(details) = catalog.render("cli-example-member-add", &[]) {
+            command = command.after_long_help(details);
+        }
     }
 
     if parent.is_none() {

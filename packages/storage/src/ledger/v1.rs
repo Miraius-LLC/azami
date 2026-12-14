@@ -216,6 +216,12 @@ enum Payload {
         source_run_id: Option<String>,
         initial_seats: usize,
     },
+    #[serde(rename = "run_roles_added")]
+    RunRolesAdded {
+        roles: Vec<String>,
+        intent_digest: [u8; 32],
+        actor_binding: Option<Binding>,
+    },
     #[serde(rename = "seating_plan_applied")]
     SeatingPlanApplied { entries: usize },
     #[serde(rename = "member_seated_with_actor")]
@@ -483,6 +489,15 @@ impl TryFrom<&RunTransition> for Payload {
                 source_run_id: source_run.as_ref().map(|id| id.0.clone()),
                 initial_seats: *seats,
             },
+            RunTransition::RolesAdded {
+                roles,
+                intent_digest,
+                actor_binding,
+            } => Self::RunRolesAdded {
+                roles: roles.iter().map(|id| id.0.clone()).collect(),
+                intent_digest: *intent_digest,
+                actor_binding: actor_binding.as_ref().map(Into::into),
+            },
             RunTransition::SeatingPlanApplied { entries } => {
                 Self::SeatingPlanApplied { entries: *entries }
             }
@@ -715,6 +730,15 @@ impl Payload {
                 communication_tag,
                 source_run: source_run_id.map(RunId),
                 seats: initial_seats,
+            },
+            Payload::RunRolesAdded {
+                roles,
+                intent_digest,
+                actor_binding,
+            } => RolesAdded {
+                roles: roles.into_iter().map(RoleId).collect(),
+                intent_digest,
+                actor_binding: actor_binding.map(Into::into),
             },
             Payload::SeatingPlanApplied { entries } => SeatingPlanApplied { entries },
             Payload::MemberSeatedWithActor {

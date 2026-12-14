@@ -6,6 +6,9 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::{Backend, MigrationFailure};
 
+// Stage B adds run_roles_added v1 without a database migration. Reader
+// registration may activate it before the first Role write. After activation
+// binaries without that codec cannot reopen this ledger.
 // Deferred recovery adds reader-gated Event kinds without a schema migration.
 // Historical deferrals remain readable; unsupported readers block activation
 // and cannot rejoin after activation.

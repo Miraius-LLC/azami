@@ -18,6 +18,7 @@ use azami_client::{Client, ClientError};
 use azami_config::WorkerTiming;
 use azami_plugin::WorkerHost;
 use azami_worker::{
+    diagnostics::{Priority, emit, inherit_sink},
     hook_receipts::{Listener, ReceiptPayload, ReceiptStore},
     managed_connection::{GenerationReady, ManagedConnection, Retirement},
     receipt_host::{ReceiptChild, ReceiptHost, ReceiptHostError, ReceiptSettlement},
@@ -569,7 +570,10 @@ impl DeliveryChild {
     async fn stop(&mut self, wait_budget: Duration) {
         let _ = self.link.send(&ToChild::Stop).await;
         if !matches!(timeout(wait_budget, self.process.wait()).await, Ok(Ok(_))) {
-            eprintln!("Managed Worker is still waiting for its delivery child to stop");
+            emit(
+                Priority::Important,
+                format_args!("Managed Worker is still waiting for its delivery child to stop"),
+            );
         }
         // Keep the host and its receipt listener alive after the wait
         // budget expires. Only a reaped child permits cleanup.
@@ -837,7 +841,10 @@ async fn activate(
         Ok(image) => image,
         Err(Error::TargetChanged) => return Ok(InstallResult::TargetChanged),
         Err(error) => {
-            eprintln!("Managed Worker replacement image could not be verified: {error}");
+            emit(
+                Priority::Important,
+                format_args!("Managed Worker replacement image could not be verified: {error}"),
+            );
             return Ok(InstallResult::ChildUnavailable);
         }
     };
@@ -937,7 +944,7 @@ pub(crate) async fn run_host(
     let receipt_task = {
         let receipts = Arc::clone(&receipts);
         let fault = Arc::clone(&intake_fault);
-        tokio::spawn(async move {
+        tokio::spawn(inherit_sink(async move {
             loop {
                 match receipts
                     .receive(&listener, provider.as_deref(), Duration::from_millis(600))
@@ -951,7 +958,7 @@ pub(crate) async fn run_host(
                     }
                 }
             }
-        })
+        }))
     };
     let (stop_signal, stop) = watch::channel(false);
     let host = supervise_host(
@@ -1044,7 +1051,7 @@ async fn serve_host(
                     Err(Error::Stopping) => break,
                     Err(Error::InstallerDisconnected) => continue,
                     Err(error) => {
-                        eprintln!("Managed Worker activation could not be verified: {error}");
+                        emit(Priority::Important, format_args!("Managed Worker activation could not be verified: {error}"));
                         InstallResult::ChildUnavailable
                     }
                 };
@@ -1060,7 +1067,7 @@ async fn serve_host(
                     match message {
                         Some(FromChild::Retired { transition, outcome }) => {
                             if let Err(error) = finish_retirement(&transition, outcome, child, &mut recovery, activation, None).await {
-                                eprintln!("Managed Worker retirement could not be verified: {error}");
+                                emit(Priority::Important, format_args!("Managed Worker retirement could not be verified: {error}"));
                             }
                         }
                         Some(message @ FromChild::Ready { .. }) if current.committing.is_none() => {
@@ -1204,7 +1211,7 @@ async fn child_bridge(
                         match tokio::time::timeout_at(expires, wait_prepared).await {
                             Ok(Ok(Ok(()))) => true,
                             Ok(Ok(Err(error))) => {
-                                eprintln!("Managed Worker delivery pause was refused: {error}");
+                                emit(Priority::Important, format_args!("Managed Worker delivery pause was refused: {error}"));
                                 false
                             }
                             _ => false,
@@ -1226,7 +1233,7 @@ async fn child_bridge(
                         match timeout(EXIT_BUDGET, retired).await {
                             Ok(Ok(Ok(()))) => RetirementOutcome::Retired,
                             Ok(Ok(Err(error))) => {
-                                eprintln!("Managed Worker delivery retirement was refused: {error}");
+                                emit(Priority::Important, format_args!("Managed Worker delivery retirement was refused: {error}"));
                                 RetirementOutcome::Released
                             }
                             _ => RetirementOutcome::Unknown,

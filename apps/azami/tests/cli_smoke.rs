@@ -70,6 +70,63 @@ fn invalid_stage_one_targets_stop_before_credentials() {
 }
 
 #[test]
+fn member_add_explains_missing_and_conflicting_modes_before_credentials() {
+    let fixture = ServerConfigFixture::new("member-add-modes");
+    for args in [
+        &[][..],
+        &["--add", "review@test", "--new-role", "docs@other"],
+        &["--new-role", "docs@other", "review@test"],
+    ] {
+        for language in ["en", "ja"] {
+            let output = fixture
+                .azami()
+                .args(["--lang", language, "member", "add"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                error.contains("--add") && error.contains("--new-role"),
+                "{error}"
+            );
+            assert!(error.contains("azami member add --help"), "{error}");
+            if !args.is_empty() {
+                let separate = if language == "en" {
+                    "separately"
+                } else {
+                    "別々"
+                };
+                assert!(
+                    error.contains(separate) && !error.contains("docs@other"),
+                    "{error}"
+                );
+            }
+        }
+        let output = fixture
+            .azami()
+            .args(["--json", "member", "add"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(
+            error["code"],
+            if args.is_empty() {
+                "missing_target"
+            } else {
+                "invalid_arguments"
+            }
+        );
+        assert_eq!(
+            error["next_commands"],
+            serde_json::json!(["azami member add --help"])
+        );
+    }
+}
+
+#[test]
 fn bare_object_points_to_its_own_help_and_help_errors_hide_aliases() {
     let fixture = ServerConfigFixture::new("object-help");
     for object in ["team", "member", "task", "pane", "skills"] {
@@ -573,7 +630,8 @@ fn executable_localizes_team_help_from_the_command_tree() {
         for text in [
             "Formation",
             "identity_pending",
-            "helper-4@work-d",
+            "azami member add --add review@review-pane",
+            "azami member add --new-role docs@docs-pane",
             "azami pane list",
         ] {
             assert!(add.contains(text), "{add}");
@@ -3032,7 +3090,7 @@ mod worker_connection {
     #[cfg(unix)]
     #[tokio::test]
     async fn coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
-        member_report_contract(ServerFixture::new("member-commands"), false).await;
+        member_report_contract(ServerFixture::new("member-commands"), Addition::Vacant).await;
     }
 
     #[cfg(unix)]
@@ -3047,7 +3105,7 @@ mod worker_connection {
         );
         member_report_contract(
             ServerFixture::with_database_url("postgres-member-commands", Some(&database_url)),
-            false,
+            Addition::Vacant,
         )
         .await;
     }
@@ -3055,7 +3113,50 @@ mod worker_connection {
     #[cfg(unix)]
     #[tokio::test]
     async fn member_add_rejects_legacy_intent_without_duplicate_members() {
-        member_report_contract(ServerFixture::new("legacy-member-add"), true).await;
+        member_report_contract(ServerFixture::new("legacy-member-add"), Addition::Legacy).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn coordinator_creates_four_roles_while_work_is_active() {
+        member_report_contract(ServerFixture::new("stage-b-member-add"), Addition::New).await;
+    }
+
+    #[cfg(unix)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Addition {
+        Vacant,
+        Legacy,
+        New,
+    }
+
+    #[cfg(unix)]
+    struct FixtureHeartbeat {
+        stop: tokio::sync::oneshot::Sender<()>,
+        task: JoinHandle<()>,
+    }
+
+    #[cfg(unix)]
+    impl FixtureHeartbeat {
+        fn start(worker: &azami_client::ConnectedWorker) -> Self {
+            let worker = worker.clone();
+            let (stop, mut stopping) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(async move {
+                let mut ticks = tokio::time::interval(Duration::from_secs(1));
+                loop {
+                    tokio::select! {
+                        _ = &mut stopping => return,
+                        _ = ticks.tick() => worker.heartbeat().await.expect("fixture Worker heartbeat"),
+                    }
+                }
+            });
+            Self { stop, task }
+        }
+
+        async fn finish(self) {
+            let _ = self.stop.send(());
+            self.task.await.unwrap();
+        }
     }
 
     // Read-only operations and follow-on creation cannot mutate source Run facts.
@@ -3096,7 +3197,7 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    async fn member_report_contract(fixture: ServerFixture, legacy_add: bool) {
+    async fn member_report_contract(fixture: ServerFixture, addition: Addition) {
         use std::{
             collections::VecDeque,
             io::Write as _,
@@ -3124,10 +3225,13 @@ mod worker_connection {
                 fixture.origin
             ),
         );
-        fixture.directory.write(
-            "formation.toml",
-            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n[[roles]]\nid = 'helper-1'\n[[roles]]\nid = 'helper-2'\n[[roles]]\nid = 'helper-3'\n[[roles]]\nid = 'helper-4'\n",
-        );
+        let mut definition = "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".to_owned();
+        if addition != Addition::New {
+            for id in 1..=4 {
+                definition.push_str(&format!("[[roles]]\nid = 'helper-{id}'\n"));
+            }
+        }
+        fixture.directory.write("formation.toml", &definition);
         let server = fixture.start().await;
         let operator = Client::new(
             &fixture.origin,
@@ -3150,6 +3254,7 @@ mod worker_connection {
             .connect_input_worker(report(), true)
             .await
             .unwrap();
+        let heartbeat = FixtureHeartbeat::start(&worker);
         let target = azami_config::CredentialTarget::new(
             &fixture.origin,
             azami_config::CredentialScope::Worker,
@@ -3616,7 +3721,28 @@ mod worker_connection {
             "--command-id",
             "add-four",
         ];
-        let denied_add = invoke_seated("review-pane", &add_args).await.unwrap();
+        let new_args = [
+            "member",
+            "add",
+            "--team",
+            run,
+            "--new-role",
+            "helper-1@work-a",
+            "--new-role",
+            "helper-2@work-b",
+            "--new-role",
+            "helper-3@work-c",
+            "--new-role",
+            "helper-4@work-d",
+            "--command-id",
+            "add-four",
+        ];
+        let add_args = if addition == Addition::New {
+            &new_args[..]
+        } else {
+            &add_args[..]
+        };
+        let denied_add = invoke_seated("review-pane", add_args).await.unwrap();
         assert!(
             !denied_add.status.success() && denied_add.stdout.is_empty(),
             "{denied_add:?}"
@@ -3626,7 +3752,7 @@ mod worker_connection {
         // the current adapter. New seating syntax must reject the legacy intent.
         let legacy: serde_json::Value =
             serde_json::from_str(include_str!("fixtures/member-add-recorded-intent.json")).unwrap();
-        let recorded_revision = if legacy_add {
+        let recorded_revision = if addition == Addition::Legacy {
             let view = coordinator
                 .read_picker_view(azami_client::ReadPickerViewRequest {
                     run_id: Some(run.into()),
@@ -3686,7 +3812,7 @@ mod worker_connection {
         } else {
             None
         };
-        let added = invoke_seated("lead-pane", &add_args).await.unwrap();
+        let added = invoke_seated("lead-pane", add_args).await.unwrap();
         if let Some(revision) = recorded_revision {
             assert_eq!(added.status.code(), Some(5), "{added:?}");
             assert!(added.stdout.is_empty());
@@ -3710,6 +3836,7 @@ mod worker_connection {
                 assert_eq!(seats.len(), 1);
                 assert_eq!(seats[0].member_id, id.as_str().unwrap());
             }
+            heartbeat.finish().await;
             server.abort();
             assert!(server.await.unwrap_err().is_cancelled());
             return;
@@ -3721,6 +3848,25 @@ mod worker_connection {
         assert_eq!(added_json["result"]["added"].as_array().unwrap().len(), 4);
         let after_add: serde_json::Value = serde_json::from_str(&operator_status().await).unwrap();
         assert_eq!(after_add["result"]["seated_roles"], 6);
+        if addition == Addition::New {
+            assert_eq!(
+                after_add["result"]["added_role_ids"],
+                serde_json::json!(["helper-1", "helper-2", "helper-3", "helper-4"])
+            );
+            let other_mode = [
+                "member",
+                "add",
+                "--add",
+                "helper-1@work-a",
+                "--command-id",
+                "add-four",
+            ];
+            let conflict = invoke_seated("lead-pane", &other_mode).await.unwrap();
+            assert_eq!(conflict.status.code(), Some(5));
+            assert!(String::from_utf8_lossy(&conflict.stderr).contains("ledger_command_conflict"));
+            let denied_replay = invoke_seated("review-pane", add_args).await.unwrap();
+            assert!(!denied_replay.status.success() && denied_replay.stdout.is_empty());
+        }
         for field in [
             "open_tasks",
             "pending_deliveries",
@@ -3750,7 +3896,7 @@ mod worker_connection {
             .await
             .unwrap();
         let before_add_replay = source_history().await;
-        let replay_add = invoke_seated("lead-pane", &add_args).await.unwrap();
+        let replay_add = invoke_seated("lead-pane", add_args).await.unwrap();
         assert!(replay_add.status.success(), "{replay_add:?}");
         assert_eq!(replay_add.stdout, added.stdout);
         assert_eq!(
@@ -3758,8 +3904,9 @@ mod worker_connection {
             source_history().await,
             "member-add replay must not append seats or any source Run event"
         );
-        let mut changed_add = add_args;
-        changed_add[3] = "helper-1@other-label";
+        let mut changed_add = add_args.to_vec();
+        let first_selection = if addition == Addition::New { 5 } else { 3 };
+        changed_add[first_selection] = "helper-1@other-label";
         let changed = invoke_seated("lead-pane", &changed_add).await.unwrap();
         assert!(!changed.status.success() && changed.stdout.is_empty());
         assert!(String::from_utf8_lossy(&changed.stderr).contains("ledger_command_conflict"));
@@ -3777,7 +3924,47 @@ mod worker_connection {
         .await
         .unwrap();
         assert!(!occupied.status.success() && occupied.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&occupied.stderr).contains("member_add_role_unavailable"));
+        let occupied: serde_json::Value = serde_json::from_slice(&occupied.stderr).unwrap();
+        assert_eq!(occupied["code"], "member_add_role_unavailable");
+        let team_show = format!("azami team show --team='{run}'");
+        assert_eq!(occupied["next_commands"], serde_json::json!([team_show]));
+        let unknown = invoke_seated(
+            "lead-pane",
+            &["member", "add", "--add", "missing-role@work-a"],
+        )
+        .await
+        .unwrap();
+        assert_eq!(unknown.status.code(), Some(2), "{unknown:?}");
+        let unknown: serde_json::Value = serde_json::from_slice(&unknown.stderr).unwrap();
+        assert_eq!(unknown["code"], "member_add_role_unknown");
+        assert_eq!(unknown["next_commands"], serde_json::json!([team_show]));
+        assert!(!unknown["message"].as_str().unwrap().contains("--new-role"));
+        let operator_unknown = invoke(
+            "lead-pane",
+            &[
+                "member",
+                "add",
+                "--operator",
+                "--team",
+                run,
+                "--add",
+                "missing-role@work-a",
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            operator_unknown.status.code(),
+            Some(2),
+            "{operator_unknown:?}"
+        );
+        let operator_unknown: serde_json::Value =
+            serde_json::from_slice(&operator_unknown.stderr).unwrap();
+        assert_eq!(
+            operator_unknown["next_commands"][0],
+            format!("{team_show} --operator")
+        );
         worker
             .report_observations(
                 5,
@@ -4156,6 +4343,7 @@ mod worker_connection {
             }
             output = &mut reported => panic!("Report exited before the reply was lost: {:?}", output.unwrap()),
         }
+        heartbeat.finish().await;
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
         tokio::select! {
@@ -4181,6 +4369,7 @@ mod worker_connection {
             .connect_input_worker(report(), true)
             .await
             .unwrap();
+        let heartbeat = FixtureHeartbeat::start(&worker);
         worker
             .report_observations(
                 1,
@@ -4703,6 +4892,8 @@ mod worker_connection {
                 run,
                 "--reason",
                 "No result can be recovered",
+                "--command-id",
+                "cancel-input-fixture",
             ],
             None,
         )
@@ -4716,11 +4907,17 @@ mod worker_connection {
             .await
             .unwrap();
         assert!(assigned.status.success(), "{assigned:?}");
-        let observation_offer = timeout(Duration::from_secs(2), offers.receive())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        let observation_offer = timeout(Duration::from_secs(2), async {
+            loop {
+                let offer = offers.receive().await.unwrap().unwrap();
+                // The earlier cancellation notice is independent of this Task's offer.
+                if offer.delivery_id != "delivery:cancel:cancel-input-fixture" {
+                    break offer;
+                }
+            }
+        })
+        .await
+        .unwrap();
         assert_eq!(
             observation_offer.delivery_id,
             "delivery:assign-observation-fixture"
@@ -5039,6 +5236,24 @@ mod worker_connection {
         assert!(started.status.success(), "{started:?}");
         let value: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
         let follow_run = value["result"]["team_id"].as_str().unwrap();
+        if addition == Addition::New {
+            let view = operator
+                .read_picker_view(azami_client::ReadPickerViewRequest {
+                    run_id: Some(follow_run.into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(view.seating.role_ids, ["lead", "review"]);
+            assert!(view.seating.added_role_ids.is_empty());
+            let mut wrong_team = new_args;
+            wrong_team[3] = follow_run;
+            let rejected = invoke_seated("lead-pane", &wrong_team).await.unwrap();
+            assert_eq!(rejected.status.code(), Some(5), "{rejected:?}");
+            assert!(rejected.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&rejected.stderr).contains("ledger_command_conflict"));
+        }
+
         assert_eq!(value["source_team_id"], run);
         assert_eq!(value["actor"]["member_id"], "leader");
         let replay = invoke_seated("lead-pane", &follow_on).await.unwrap();
@@ -5080,6 +5295,47 @@ mod worker_connection {
         .await
         .unwrap();
         assert!(seated.status.success(), "{seated:?}");
+        if addition == Addition::New {
+            let added = invoke_seated(
+                "lead-pane",
+                &[
+                    "member",
+                    "add",
+                    "--team",
+                    follow_run,
+                    "--new-role",
+                    "docs@work-a",
+                ],
+            )
+            .await
+            .unwrap();
+            assert!(added.status.success(), "{added:?}");
+            let added: serde_json::Value = serde_json::from_slice(&added.stdout).unwrap();
+            let added_member = added["result"]["added"][0]["member_id"].as_str().unwrap();
+            let vacated = invoke_seated(
+                "lead-pane",
+                &["member", "delete", "--team", follow_run, added_member],
+            )
+            .await
+            .unwrap();
+            assert!(vacated.status.success(), "{vacated:?}");
+            let team_status = ["team", "show", "--team", follow_run];
+            for (pane, authorized) in [("lead-pane", true), ("review-pane", false)] {
+                let status = invoke_seated(pane, &team_status).await.unwrap();
+                assert!(status.status.success(), "{status:?}");
+                let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+                let context = &status["result"]["contexts"][0];
+                assert_eq!(context["actor"]["team_id"], follow_run);
+                if authorized {
+                    assert_eq!(
+                        context["result"]["vacant_role_ids"],
+                        serde_json::json!(["docs"])
+                    );
+                } else {
+                    assert!(context["result"].get("vacant_role_ids").is_none());
+                }
+            }
+        }
         let ended_follow = invoke_seated("lead-pane", &["team", "close", "--team", follow_run])
             .await
             .unwrap();
@@ -5093,6 +5349,62 @@ mod worker_connection {
         let contexts: serde_json::Value = serde_json::from_slice(&remaining_panes.stdout).unwrap();
         assert_eq!(contexts["result"]["contexts"].as_array().unwrap().len(), 1);
         assert_eq!(contexts["result"]["contexts"][0]["actor"]["team_id"], run);
+
+        if addition == Addition::New {
+            let member = added_json["result"]["added"][0]["member_id"]
+                .as_str()
+                .unwrap();
+            let created = invoke_seated(
+                "lead-pane",
+                &[
+                    "task",
+                    "create",
+                    "--team",
+                    run,
+                    "--member",
+                    member,
+                    "--summary",
+                    "Check the new seat",
+                    "--acceptance",
+                    "Return evidence",
+                    "--command-id",
+                    "worked-after-expansion",
+                ],
+            )
+            .await
+            .unwrap();
+            assert!(created.status.success(), "{created:?}");
+            let task = "task:worked-after-expansion";
+            let listed = invoke_seated("work-a-pane", &["task", "list", "--team", run])
+                .await
+                .unwrap();
+            assert!(
+                listed.status.success() && String::from_utf8_lossy(&listed.stdout).contains(task),
+                "{listed:?}"
+            );
+            let written = invoke(
+                "work-a-pane",
+                &[
+                    "task", "write", "--team", run, "--task", task, "--kind", "result",
+                ],
+                Some("New seat verified"),
+            )
+            .await
+            .unwrap();
+            assert!(written.status.success(), "{written:?}");
+            let read = invoke_seated("lead-pane", &["task", "read", task, "--team", run])
+                .await
+                .unwrap();
+            assert!(
+                read.status.success()
+                    && String::from_utf8_lossy(&read.stdout).contains("New seat verified"),
+                "{read:?}"
+            );
+            let closed = invoke_seated("lead-pane", &["task", "close", task, "--team", run])
+                .await
+                .unwrap();
+            assert!(closed.status.success(), "{closed:?}");
+        }
 
         let ended = invoke("lead-pane", &["team", "close", "--team", run], None)
             .await
@@ -5241,6 +5553,7 @@ mod worker_connection {
 
         herdr.abort();
         assert!(herdr.await.unwrap_err().is_cancelled());
+        heartbeat.finish().await;
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
         let (received, accepted) = tokio::sync::oneshot::channel();
@@ -5297,6 +5610,56 @@ mod worker_connection {
         let (result, ()) = tokio::join!(foreground, recover);
         result.unwrap();
         let resumed = resumed_server.unwrap();
+        if addition == Addition::New {
+            let restarted_status: serde_json::Value =
+                serde_json::from_str(&operator_status().await).unwrap();
+            assert_eq!(restarted_status["result"]["ended"], true);
+            assert_eq!(restarted_status["result"]["seated_roles"], 6);
+            assert_eq!(
+                restarted_status["result"]["added_role_ids"],
+                serde_json::json!(["helper-1", "helper-2", "helper-3", "helper-4"])
+            );
+            let events = source_history().await;
+            let projected = azami_formation::Run::replay(
+                &events
+                    .iter()
+                    .map(|row| row.entry.event.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            for allocation in added_json["result"]["added"].as_array().unwrap() {
+                let role = azami_formation::RoleId(allocation["role_id"].as_str().unwrap().into());
+                let member = projected.occupant(&role).unwrap();
+                let binding = projected.seat_binding(member).unwrap();
+                assert_eq!(allocation["member_id"], member.0);
+                assert_eq!(allocation["node_id"], binding.node_id);
+                assert_eq!(allocation["pane_id"], binding.pane_id);
+            }
+            let task = azami_formation::TaskId("task:worked-after-expansion".into());
+            assert!(projected.task(&task).unwrap().is_closed());
+            let reports = events
+                .iter()
+                .filter_map(|row| match &row.entry.event.transition {
+                    azami_formation::RunTransition::RecordReport {
+                        task: reported,
+                        report,
+                    } if reported == &task => Some((row.sequence, &report.by)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let [(sequence, author)] = reports.as_slice() else {
+                panic!("expected one recorded report after restart");
+            };
+            assert_eq!(added_json["result"]["added"][0]["member_id"], author.0);
+            let bodies = source_ledger
+                .read_report_bodies(&source_run, &[*sequence])
+                .await
+                .unwrap();
+            assert_eq!(
+                bodies.get(sequence).map(String::as_str),
+                Some("New seat verified")
+            );
+        }
         resumed.abort();
         assert!(resumed.await.unwrap_err().is_cancelled());
     }
@@ -6089,7 +6452,7 @@ fn hook_install_preserves_unverified_commands_and_refuses_duplicates() {
         [&claude, &codex].map(|file| fs::read_to_string(file).unwrap())
     );
 
-    let old_homebrew = generated(std::path::Path::new("/opt/homebrew/bin/azami"));
+    let old_homebrew = generated(&root.join("unverified/opt/homebrew/bin/azami"));
     let unmarked = "'/missing/azami' hook-receipt >/dev/null 2>&1 || :";
     let routed = installed_receipt_hook(&installed[1]);
     let wrapper = routed.replacen(

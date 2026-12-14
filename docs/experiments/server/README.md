@@ -27,6 +27,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-14 | Diagnosis | Diagnose reader expiry after slow SQL | On hold | The logs leave transaction attribution and the reported container exit unverified. | [Record](../server/ledger-reader-expiry-incident.md#preregistration) |
 | 2026-12-12 | CPU | Six-second idle SQLite subscription cross-check | On hold | The SQLite cross-check shows the additional statements with empty ledgers, but cannot resolve a CPU delta. | [Record](../server/idle-delivery-recovery-cost.md#trial-sqlite-cross-check) |
 | 2026-12-12 | CPU | Primary Linux idle Delivery recovery cost cohorts | On hold | Deferred before timing because the required load conditions were unavailable. | [Record](../server/idle-delivery-recovery-cost.md#trial-linux-idle-cost) |
 | 2026-12-12 | Latency | Paired lost-reply recovery with SQLite on macOS | On hold | Both invocations recovered the same Report. One pair is insufficient to characterize variance, even though the observed delta is below 100 ms. | [Record](../server/report-recovery-deadline.md#trial-sqlite-lost-reply) |
@@ -42,6 +43,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Revisit conditions
 
+- **Diagnose reader expiry after slow SQL** — If expiry recurs, correlate renewal stage and recorded termination with same-workload write counts and host observations before comparing builds. ([Record](../server/ledger-reader-expiry-incident.md#preregistration))
 - **Six-second idle SQLite subscription cross-check** — Repeat the six-second empty-ledger comparison on Linux with one or ten live subscriptions, idle timed CPUs, and one-minute load below the logical CPU count. Investigate an increase of at least 1 CPU ms/s at ten subscriptions if it exceeds the largest A/A pair difference. Also investigate more than three extra recovery statements per subscription per second or growth beyond the subscription count. ([Record](../server/idle-delivery-recovery-cost.md#trial-sqlite-cross-check))
 - **Primary Linux idle Delivery recovery cost cohorts** — Use one or ten live subscriptions, empty disposable ledgers, and a six-second idle window with the registered low-load gate. Investigate at least +1 CPU ms/s at ten subscriptions above the A/A spread, over +3 statements per subscription per second, or growth beyond the subscription count. ([Record](../server/idle-delivery-recovery-cost.md#trial-linux-idle-cost))
 - **Paired lost-reply recovery with SQLite on macOS** — Repeat the fixed-body, fixed-ID recovery scenario under the primary low-load conditions. Investigate a median increase of at least 100 ms after availability above the A/A spread, and stop timing comparison for any identity, duplication, or CLI outcome mismatch. ([Record](../server/report-recovery-deadline.md#trial-sqlite-lost-reply))

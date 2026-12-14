@@ -213,7 +213,24 @@ impl RunLifecycle {
         intent_digest: Option<[u8; 32]>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        let entries: Vec<_> = std::iter::once(header)
+        let entries = Self::seating_entries(command, header, changes);
+        self.storage
+            .append_seating_command_with_intent(
+                &entries,
+                command.actor,
+                expected_revision,
+                intent_digest,
+                binding_is_current,
+            )
+            .await
+    }
+
+    fn seating_entries(
+        command: &SeatingCommand<'_>,
+        header: RunTransition,
+        changes: impl IntoIterator<Item = RunTransition>,
+    ) -> Vec<NewLedgerEvent> {
+        std::iter::once(header)
             .chain(changes)
             .enumerate()
             .map(|(index, transition)| NewLedgerEvent {
@@ -229,16 +246,7 @@ impl RunLifecycle {
                     transition,
                 },
             })
-            .collect();
-        self.storage
-            .append_seating_command_with_intent(
-                &entries,
-                command.actor,
-                expected_revision,
-                intent_digest,
-                binding_is_current,
-            )
-            .await
+            .collect()
     }
 
     /// Loads a Run only for a caller allowed to perform the requested operation.

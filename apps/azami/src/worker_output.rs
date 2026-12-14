@@ -1,0 +1,323 @@
+//! Bounded output for one operational Worker invocation.
+
+use std::{
+    collections::VecDeque,
+    future::Future,
+    io::{self, Write as _},
+    sync::{Arc, Condvar, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use azami_cli::{Failure, Language, SuccessReport, write_json};
+use azami_worker::diagnostics::Priority;
+
+pub(crate) const EXIT_BUDGET: Duration = Duration::from_millis(500);
+const MAX_RECORDS: usize = 128;
+const MAX_BYTES: usize = 128 * 1024;
+const FINAL_BYTES: usize = 16 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stream {
+    Stderr,
+    Stdout,
+}
+
+struct Record {
+    priority: Priority,
+    bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Queue {
+    records: VecDeque<Record>,
+    bytes: usize,
+    omitted: [u64; 2],
+    final_record: Option<(Stream, Vec<u8>)>,
+    closed: bool,
+    stderr_failed: bool,
+}
+
+impl Queue {
+    fn omit(&mut self, priority: Priority) {
+        let count = &mut self.omitted[usize::from(priority != Priority::Routine)];
+        *count = count.saturating_add(1);
+    }
+
+    fn push(&mut self, record: Record) {
+        let size = record.bytes.len();
+        if self.closed || self.stderr_failed {
+            return;
+        }
+        if size > MAX_BYTES {
+            self.omit(record.priority);
+            return;
+        }
+        let protected = self
+            .records
+            .iter()
+            .find(|item| item.priority == Priority::Cause);
+        if protected.is_some_and(|item| item.bytes.len() + size > MAX_BYTES) {
+            self.omit(record.priority);
+            return;
+        }
+        while self.records.len() >= MAX_RECORDS || self.bytes + size > MAX_BYTES {
+            let victim = if record.priority == Priority::Routine {
+                None
+            } else {
+                let protected = self
+                    .records
+                    .iter()
+                    .position(|item| item.priority == Priority::Cause);
+                self.records
+                    .iter()
+                    .position(|item| item.priority == Priority::Routine)
+                    .or_else(|| {
+                        self.records
+                            .iter()
+                            .enumerate()
+                            .find(|(index, _)| Some(*index) != protected)
+                            .map(|(index, _)| index)
+                    })
+            };
+            let Some(victim) = victim else {
+                self.omit(record.priority);
+                return;
+            };
+            let removed = self.records.remove(victim).expect("queue victim exists");
+            self.bytes -= removed.bytes.len();
+            self.omit(removed.priority);
+        }
+        self.bytes += size;
+        self.records.push_back(record);
+    }
+
+    fn pop(&mut self) -> Option<(Stream, Vec<u8>)> {
+        if let Some(record) = self.records.pop_front() {
+            self.bytes -= record.bytes.len();
+            Some((Stream::Stderr, record.bytes))
+        } else {
+            self.final_record.take()
+        }
+    }
+
+    fn stderr_failed(&mut self) {
+        self.stderr_failed = true;
+        self.records.clear();
+        self.bytes = 0;
+        self.omitted = [0; 2];
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    queue: Mutex<Queue>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+pub(crate) struct WorkerOutput {
+    writer: Option<Writer>,
+    pub(crate) deadline: Option<Instant>,
+    pub(crate) writer_finished: bool,
+}
+
+struct Writer {
+    shared: Arc<Shared>,
+    done: mpsc::Receiver<()>,
+}
+
+impl WorkerOutput {
+    pub(crate) async fn run<T>(
+        &mut self,
+        notices: &crate::worker_notices::WorkerNotices,
+        work: impl Future<Output = T>,
+    ) -> T {
+        let (result, deadline) = notices
+            .run_until_complete(azami_worker::diagnostics::with_sink(self.start(), work))
+            .await;
+        self.deadline = Some(deadline);
+        result
+    }
+
+    pub(crate) fn start(&mut self) -> impl Fn(Priority, String) + Send + Sync + 'static {
+        #[cfg(all(test, unix))]
+        process_tests::hold_stderr_if_requested();
+        self.start_with(|stream, bytes| {
+            #[cfg(all(test, unix))]
+            process_tests::mark("before-write");
+            #[cfg(all(test, target_os = "macos"))]
+            process_tests::delay_managed_writer_if_requested();
+            let result = match stream {
+                Stream::Stderr => io::stderr().lock().write_all(bytes),
+                Stream::Stdout => io::stdout().lock().write_all(bytes),
+            };
+            #[cfg(all(test, unix))]
+            process_tests::mark("after-write");
+            result
+        })
+    }
+
+    fn start_with(
+        &mut self,
+        write: impl FnMut(Stream, &[u8]) -> io::Result<()> + Send + 'static,
+    ) -> impl Fn(Priority, String) + Send + Sync + 'static {
+        let shared = Arc::new(Shared::default());
+        let writer = shared.clone();
+        let (completed, done) = mpsc::channel();
+        if thread::Builder::new()
+            .name("worker-output".into())
+            .spawn(move || {
+                drain(&writer, write);
+                let _ = completed.send(());
+            })
+            .is_ok()
+        {
+            self.writer = Some(Writer {
+                shared: shared.clone(),
+                done,
+            });
+        } else {
+            shared
+                .queue
+                .lock()
+                .expect("diagnostic queue")
+                .stderr_failed();
+        }
+        move |priority, mut line| {
+            line.push('\n');
+            shared.queue.lock().expect("diagnostic queue").push(Record {
+                priority,
+                bytes: line.into_bytes(),
+            });
+            shared.ready.notify_one();
+        }
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        result: Result<(), Failure>,
+        json: bool,
+        language: Language,
+    ) -> u8 {
+        let deadline = self.deadline.expect("operational transport completed");
+        let (code, record) = final_report(result, json, language);
+        self.writer_finished = self.writer.take().is_none_or(|writer| {
+            {
+                let mut queue = writer.shared.queue.lock().expect("diagnostic queue");
+                queue.closed = true;
+                queue.final_record = record;
+            }
+            writer.shared.ready.notify_one();
+            !matches!(
+                writer
+                    .done
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now())),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            )
+        });
+        code
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.shared.queue.lock().expect("diagnostic queue").closed = true;
+        self.shared.ready.notify_one();
+    }
+}
+
+fn drain(shared: &Shared, mut write: impl FnMut(Stream, &[u8]) -> io::Result<()>) {
+    loop {
+        let (omitted, record) = {
+            let queue = shared.queue.lock().expect("diagnostic queue");
+            let mut queue = shared
+                .ready
+                .wait_while(queue, |queue| {
+                    !queue.closed && queue.records.is_empty() && queue.omitted == [0; 2]
+                })
+                .expect("diagnostic queue");
+            if queue.closed
+                && queue.records.is_empty()
+                && queue.omitted == [0; 2]
+                && queue.final_record.is_none()
+            {
+                return;
+            }
+            let record = queue
+                .pop()
+                .filter(|(stream, _)| *stream != Stream::Stderr || !queue.stderr_failed);
+            (std::mem::take(&mut queue.omitted), record)
+        };
+        let [routine, priority] = omitted;
+        let outcome = if routine != 0 || priority != 0 {
+            let total = routine.saturating_add(priority);
+            let marker = format!(
+                "{{\"event\":\"worker_diagnostics_omitted\",\"count\":{total},\"routine_count\":{routine},\"priority_count\":{priority}}}\n"
+            );
+            write(Stream::Stderr, marker.as_bytes())
+        } else {
+            Ok(())
+        };
+        if outcome.is_err()
+            || record.as_ref().is_some_and(|(stream, bytes)| {
+                *stream == Stream::Stderr && write(Stream::Stderr, bytes).is_err()
+            })
+        {
+            shared
+                .queue
+                .lock()
+                .expect("diagnostic queue")
+                .stderr_failed();
+        }
+        if let Some((Stream::Stdout, bytes)) = record {
+            let _ = write(Stream::Stdout, &bytes);
+        }
+    }
+}
+
+fn final_report(
+    result: Result<(), Failure>,
+    json: bool,
+    language: Language,
+) -> (u8, Option<(Stream, Vec<u8>)>) {
+    let mut bytes = Vec::new();
+    let Err(failure) = result else {
+        if json {
+            let _ = write_json(&mut bytes, &SuccessReport { result: () });
+            return (0, Some((Stream::Stdout, bytes)));
+        }
+        return (0, None);
+    };
+    let report = if json {
+        failure.report()
+    } else {
+        failure.terminal_report(language)
+    };
+    if json {
+        let _ = write_json(&mut bytes, &report);
+    } else {
+        let _ = writeln!(bytes, "{report}");
+    }
+    if bytes.len() > FINAL_BYTES {
+        bytes.clear();
+        let message = "Worker failure details omitted";
+        if json {
+            let _ = write_json(
+                &mut bytes,
+                &serde_json::json!({
+                    "code": report.code, "message": message, "exit_code": report.exit_code,
+                    "retry_safe": report.retry_safe, "next_commands": []
+                }),
+            );
+        } else {
+            let _ = writeln!(bytes, "{}: {message}", report.code);
+        }
+    }
+    (report.exit_code, Some((Stream::Stderr, bytes)))
+}
+
+#[cfg(all(test, unix))]
+pub(crate) mod process_tests;
+#[cfg(test)]
+mod tests;

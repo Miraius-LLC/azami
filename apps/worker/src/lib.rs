@@ -3,6 +3,7 @@
 mod catalog;
 mod connection;
 mod delivery;
+pub mod diagnostics;
 mod host;
 pub mod managed_connection;
 mod member_credentials;

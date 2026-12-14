@@ -42,13 +42,16 @@ pub async fn defer_unroutable_offer(
     offer: Delivery,
 ) -> Result<(), ClientError> {
     if !DeliveryFrame::is_valid_id(&offer.delivery_id) {
-        eprintln!(
-            "{}",
-            serde_json::json!({
-                "event": "native_delivery_deferred",
-                "stage": "selection",
-                "reason": "invalid_delivery_id",
-            })
+        crate::diagnostics::emit(
+            crate::diagnostics::Priority::Routine,
+            format_args!(
+                "{}",
+                serde_json::json!({
+                    "event": "native_delivery_deferred",
+                    "stage": "selection",
+                    "reason": "invalid_delivery_id",
+                })
+            ),
         );
     }
     OfferDeferralReason::NoEligibleRoute
@@ -79,7 +82,10 @@ async fn report_offer_deferral(
     match worker.report_delivery_deferral(request).await {
         Ok(event_id) => Ok(Some(event_id)),
         Err(error) if delivery_refused(&error) => {
-            eprintln!("Delivery deferral rejected: {error}");
+            crate::diagnostics::emit(
+                crate::diagnostics::Priority::Routine,
+                format_args!("Delivery deferral rejected: {error}"),
+            );
             Ok(None)
         }
         Err(error) => Err(error),
@@ -633,7 +639,10 @@ pub mod native_input {
     }
 
     fn log_native_deferral(stage: &'static str, reason: NativeRouteRejection) {
-        eprintln!("{}", native_deferral_diagnostic(stage, reason, None));
+        crate::diagnostics::emit(
+            crate::diagnostics::Priority::Routine,
+            format_args!("{}", native_deferral_diagnostic(stage, reason, None)),
+        );
     }
 
     #[derive(Debug, thiserror::Error)]
@@ -947,9 +956,12 @@ pub mod native_input {
             if !observation_unavailable && !reobservation_exhausted && Instant::now() >= deadline {
                 return Ok(());
             }
-            eprintln!(
-                "{}",
-                native_deferral_diagnostic("selection", rejection, reobservation.as_ref())
+            crate::diagnostics::emit(
+                crate::diagnostics::Priority::Routine,
+                format_args!(
+                    "{}",
+                    native_deferral_diagnostic("selection", rejection, reobservation.as_ref())
+                ),
             );
             if observation_unavailable {
                 return OfferDeferralReason::ObservationUnavailable
@@ -968,13 +980,16 @@ pub mod native_input {
             if recovery_check {
                 return report_recovery(worker, offer, RecoveryOutcome::PayloadTooLarge).await;
             }
-            eprintln!(
-                "{}",
-                serde_json::json!({
-                    "event": "native_delivery_deferred",
-                    "stage": "before_input",
-                    "reason": "payload_too_large",
-                })
+            crate::diagnostics::emit(
+                crate::diagnostics::Priority::Routine,
+                format_args!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "native_delivery_deferred",
+                        "stage": "before_input",
+                        "reason": "payload_too_large",
+                    })
+                ),
             );
             if worker.supports_payload_size_deferral() {
                 return OfferDeferralReason::PayloadTooLarge
@@ -3590,7 +3605,10 @@ pub mod hook_receipts {
                     Ok(request) if requests.len() < MAX_PENDING_RECEIPTS => requests.push(request),
                     Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
                     Err(error) => {
-                        eprintln!("Saved hook receipt unreadable: {}", error.kind());
+                        crate::diagnostics::emit(
+                            crate::diagnostics::Priority::Cause,
+                            format_args!("Saved hook receipt unreadable: {}", error.kind()),
+                        );
                         self.quarantine(&path)?;
                     }
                 }

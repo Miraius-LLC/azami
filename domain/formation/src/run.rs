@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{FormationDefinition, MemberId, RoleId, Task, TaskId};
+use crate::{FormationDefinition, MemberId, Role, RoleId, Task, TaskId};
 
 mod cancellation;
 use cancellation::CancellationNotice;
@@ -211,6 +211,11 @@ pub enum RunTransition {
         source_run: Option<RunId>,
         seats: usize,
     },
+    RolesAdded {
+        roles: Vec<RoleId>,
+        intent_digest: [u8; 32],
+        actor_binding: Option<SeatBinding>,
+    },
     SeatingPlanApplied {
         entries: usize,
     },
@@ -326,6 +331,7 @@ impl RunTransition {
             Self::SeatingHandover { by, .. } => by.as_ref(),
             Self::Start(_)
             | Self::StartWithSeating { .. }
+            | Self::RolesAdded { .. }
             | Self::SeatingPlanApplied { .. }
             | Self::End
             | Self::ChangeSeat(_)
@@ -476,6 +482,7 @@ pub enum ReplayError {
 pub struct Run {
     id: RunId,
     start: RunStart,
+    added_roles: Vec<Role>,
     operator_id: Option<String>,
     communication_tag: Option<String>,
     ended: bool,
@@ -500,6 +507,7 @@ impl Run {
         Ok(Self {
             id,
             start,
+            added_roles: Vec::new(),
             operator_id: None,
             communication_tag: None,
             ended: false,
@@ -522,6 +530,16 @@ impl Run {
 
     pub fn start_facts(&self) -> &RunStart {
         &self.start
+    }
+
+    /// Roles in original definition order, then in committed addition order.
+    pub fn effective_roles(&self) -> impl Iterator<Item = &Role> + Clone {
+        self.start.definition.roles.iter().chain(&self.added_roles)
+    }
+
+    /// Roles introduced after the immutable Formation snapshot.
+    pub fn added_roles(&self) -> &[Role] {
+        &self.added_roles
     }
 
     pub fn operator_id(&self) -> Option<&str> {
@@ -598,6 +616,40 @@ impl Run {
             if event.run != run.id {
                 return Err(invalid(index, TransitionError::WrongRun));
             }
+            if let RunTransition::RolesAdded { roles, .. } = &event.transition {
+                let error = || invalid(index, TransitionError::InvalidSeatingBatch);
+                let mut seen = HashSet::new();
+                if run.ended
+                    || roles.is_empty()
+                    || roles.iter().any(|id| {
+                        id.0.trim().is_empty()
+                            || id.0.chars().any(char::is_control)
+                            || !seen.insert(id)
+                            || run.effective_roles().any(|role| role.id == *id)
+                    })
+                {
+                    return Err(error());
+                }
+                let count = roles.len();
+                if !matches!(events.get(index + 1), Some(header) if header.run == run.id
+                    && header.transition == (RunTransition::SeatingPlanApplied { entries: count }))
+                {
+                    return Err(error());
+                }
+                let first = index + 2;
+                let seats = events.get(first..first + count).ok_or_else(error)?;
+                if !roles.iter().zip(seats).all(|(id, seat)| {
+                    matches!(&seat.transition, RunTransition::ChangeSeat(SeatingChange::Add { role, .. }) if role == id)
+                }) {
+                    return Err(error());
+                }
+                run.added_roles
+                    .extend(roles.iter().cloned().map(|id| Role { id }));
+                run.event_count += 1;
+                index = run.replay_seating_batch(events, first, count, false)?;
+                continue;
+            }
+
             if let RunTransition::SeatingPlanApplied { entries } = event.transition {
                 index = run.replay_seating_batch(events, index + 1, entries, false)?;
                 continue;
@@ -669,7 +721,8 @@ impl Run {
                 self.ended = true;
                 Ok(())
             }
-            RunTransition::SeatingPlanApplied { .. }
+            RunTransition::RolesAdded { .. }
+            | RunTransition::SeatingPlanApplied { .. }
             | RunTransition::ChangeSeat(_)
             | RunTransition::SeatingHandover { .. } => Err(TransitionError::InvalidSeatingBatch),
             RunTransition::SeatMember { member, role } => self.seat_member(member, role),
@@ -1167,10 +1220,7 @@ impl Run {
 
     fn seat_member(&mut self, member: &MemberId, role: &RoleId) -> Result<(), TransitionError> {
         if !self
-            .start
-            .definition
-            .roles
-            .iter()
+            .effective_roles()
             .any(|candidate| candidate.id == *role)
         {
             return Err(TransitionError::UnknownRole);

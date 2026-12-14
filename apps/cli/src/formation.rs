@@ -655,6 +655,10 @@ fn render_status(
         formation_id: String,
         ended: bool,
         seated_roles: u64,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        added_role_ids: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        vacant_role_ids: Vec<String>,
         open_tasks: u64,
         canceled_tasks: u64,
         latest_task_cancellation: Option<CancellationOutput<'a>>,
@@ -690,6 +694,8 @@ fn render_status(
         formation_id: result.formation_id,
         ended: result.ended,
         seated_roles: result.seated_roles,
+        added_role_ids: result.added_role_ids,
+        vacant_role_ids: result.vacant_role_ids,
         open_tasks: result.open_assignments,
         canceled_tasks: result.canceled_assignments,
         latest_task_cancellation: result
@@ -736,6 +742,36 @@ fn render_status(
     let message = render_run_message(language, "cli-run-status", &values)
         .unwrap_or_else(|| status.run_id.clone());
     writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+    if !status.added_role_ids.is_empty() {
+        let roles = status
+            .added_role_ids
+            .iter()
+            .map(|id| escape_terminal_text(id, false))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let message = render_run_message(
+            language,
+            "cli-team-added-roles",
+            &[("roles", MessageValue::Text(&roles))],
+        )
+        .unwrap_or_else(|| format!("Added Roles: {roles}"));
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+    }
+    if !status.vacant_role_ids.is_empty() {
+        let roles = status
+            .vacant_role_ids
+            .iter()
+            .map(|id| escape_terminal_text(id, false))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let message = render_run_message(
+            language,
+            "cli-team-vacant-roles",
+            &[("roles", MessageValue::Text(&roles))],
+        )
+        .unwrap_or_else(|| format!("Vacant Roles: {roles}"));
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+    }
     for notice in [
         status.latest_pending_delivery,
         status.latest_delivery_deferral,
@@ -1560,6 +1596,8 @@ fn write_inbox_conditions(
 pub struct MemberAddition {
     role: String,
     label: String,
+    #[serde(skip)]
+    creates_role: bool,
 }
 
 impl FromStr for MemberAddition {
@@ -1572,7 +1610,15 @@ impl FromStr for MemberAddition {
         Ok(Self {
             role: role.into(),
             label: label.into(),
+            creates_role: false,
         })
+    }
+}
+
+impl MemberAddition {
+    pub(crate) fn new_role(mut self) -> Self {
+        self.creates_role = true;
+        self
     }
 }
 
@@ -1623,18 +1669,22 @@ impl MemberAddArgs {
         }
         // Stage 1 deliberately uses a new intent version. Actor identity is
         // verified before this envelope is constructed, never selected by argv.
-        let intent = serde_json::json!([
-            2,
-            "member-add",
-            self.actor.run,
-            if self.operator { "operator" } else { "member" },
-            if self.operator {
-                ""
-            } else {
-                &self.actor.as_member
-            },
-            self.additions
-        ])
+        let intent = if self.additions[0].creates_role {
+            serde_json::json!([3, "member-add", self.actor.run, self.additions])
+        } else {
+            serde_json::json!([
+                2,
+                "member-add",
+                self.actor.run,
+                if self.operator { "operator" } else { "member" },
+                if self.operator {
+                    ""
+                } else {
+                    &self.actor.as_member
+                },
+                self.additions
+            ])
+        }
         .to_string()
         .into_bytes();
         if intent.len() > 64 * 1024 {
@@ -1652,6 +1702,7 @@ impl MemberAddArgs {
         language: Language,
     ) -> Result<(), Failure> {
         let intent = self.intent()?;
+        let creates_role = self.additions[0].creates_role;
         let id = self
             .command_id
             .clone()
@@ -1696,10 +1747,25 @@ impl MemberAddArgs {
             let mut changes = Vec::with_capacity(self.additions.len());
             let mut targets = std::collections::BTreeSet::new();
             for (index, item) in self.additions.iter().enumerate() {
-                if !seating.role_ids.contains(&item.role)
-                    || seating.seats.iter().any(|seat| seat.role_id == item.role)
-                {
-                    return Err(Failure::MemberAddRoleUnavailable);
+                let known = seating.role_ids.contains(&item.role);
+                if creates_role {
+                    if known {
+                        return Err(Failure::MemberAddRoleExists);
+                    }
+                } else {
+                    let inspect = || {
+                        let mut command = self.actor.status_command();
+                        if self.operator {
+                            command.push_str(" --operator");
+                        }
+                        command
+                    };
+                    if !known {
+                        return Err(Failure::MemberAddRoleUnknown { inspect: inspect() });
+                    }
+                    if seating.seats.iter().any(|seat| seat.role_id == item.role) {
+                        return Err(Failure::MemberAddRoleOccupied { inspect: inspect() });
+                    }
                 }
                 let member_id = added_member_id(&id, index, &item.role);
                 let addition = SeatSelection {
@@ -1741,6 +1807,24 @@ impl MemberAddArgs {
                 .map_err(failure)?;
             if result.run_id != self.actor.run {
                 return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
+            }
+            if creates_role {
+                if result.added_seats.len() != added.len()
+                    || result
+                        .added_seats
+                        .iter()
+                        .zip(&added)
+                        .any(|(actual, expected)| {
+                            actual.role_id != expected.role_id
+                                || actual.member_id != expected.member_id
+                        })
+                {
+                    return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
+                }
+                for (expected, actual) in added.iter_mut().zip(result.added_seats) {
+                    expected.node_id = actual.node_id;
+                    expected.pane_id = actual.pane_id;
+                }
             }
         }
         if json {

@@ -733,6 +733,61 @@ impl Storage {
         intent_digest: Option<[u8; 32]>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        if entries
+            .first()
+            .is_some_and(|entry| matches!(entry.event.transition, RunTransition::RolesAdded { .. }))
+        {
+            return Err(LedgerError::InvalidCommand);
+        }
+        self.write_seating_command(
+            entries,
+            actor,
+            expected_revision,
+            intent_digest,
+            binding_is_current,
+            || Ok(()),
+        )
+        .await
+    }
+
+    /// Commits or replays a Role addition and rechecks the caller before releasing the write fence.
+    ///
+    /// # Errors
+    /// Rejects invalid Role additions or a failed final authority check.
+    pub async fn append_role_add_command(
+        &self,
+        entries: &[NewLedgerEvent],
+        actor: &SeatingActor,
+        revision: &[usize],
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        if !entries
+            .first()
+            .is_some_and(|entry| matches!(entry.event.transition, RunTransition::RolesAdded { .. }))
+        {
+            return Err(LedgerError::InvalidCommand);
+        }
+        self.write_seating_command(
+            entries,
+            actor,
+            Some(revision),
+            None,
+            binding_is_current,
+            confirm_actor,
+        )
+        .await
+    }
+
+    async fn write_seating_command(
+        &self,
+        entries: &[NewLedgerEvent],
+        actor: &SeatingActor,
+        expected_revision: Option<&[usize]>,
+        intent_digest: Option<[u8; 32]>,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         if intent_digest.is_some()
             && !entries.first().is_some_and(|entry| {
                 matches!(
@@ -749,8 +804,13 @@ impl Storage {
             expected_revision,
             binding_is_current: Box::new(binding_is_current),
         };
-        self.write_command(entries, CommandWrite::Seating(preconditions))
-            .await
+        append_command(
+            self,
+            entries,
+            CommandWrite::Seating(preconditions),
+            confirm_actor,
+        )
+        .await
     }
 
     /// Looks up a committed seating intent for an already authorized caller.
@@ -790,6 +850,42 @@ impl Storage {
             Run::replay(&events)
                 .map(Some)
                 .map_err(|_| LedgerError::InvalidEvent)
+        }
+        .await;
+        transaction.finish(result).await
+    }
+
+    /// Read an authorized Stage B retry under the ledger write fence.
+    ///
+    /// # Errors
+    /// Rejects changed authority, binding, command intent or invalid history.
+    pub async fn read_role_add_intent(
+        &self,
+        run: &RunId,
+        command: &str,
+        actor: &SeatingActor,
+        binding: Option<&SeatBinding>,
+        digest: [u8; 32],
+        confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Option<Run>, LedgerError> {
+        let mut transaction = self.begin_ledger_write().await?;
+        let result = async {
+            require_current_role_actor(&mut transaction, run, actor, binding).await?;
+            let Some(range) = recorded_range(transaction.connection(), command).await? else {
+                return Ok(None);
+            };
+            let result = role_add_retry(
+                &mut transaction,
+                run,
+                command,
+                actor,
+                binding,
+                digest,
+                range,
+            )
+            .await?;
+            confirm_actor()?;
+            Ok(Some(result.projection))
         }
         .await;
         transaction.finish(result).await
@@ -873,7 +969,7 @@ impl Storage {
                 if run.is_ended() {
                     continue;
                 }
-                for role in &run.start_facts().definition.roles {
+                for role in run.effective_roles() {
                     if let Some(member) = run.occupant(&role.id)
                         && run.seat_binding(member) == Some(binding)
                     {
@@ -1572,6 +1668,7 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskI
         RunTransition::StartWithSeating { .. } => {
             (GatedEventKind::RunStartedWithCommunication.name(), None)
         }
+        RunTransition::RolesAdded { .. } => (GatedEventKind::RunRolesAdded.name(), None),
         RunTransition::SeatingPlanApplied { .. } => {
             (GatedEventKind::SeatingPlanApplied.name(), None)
         }
@@ -2249,7 +2346,8 @@ async fn append_in_transaction(
     let run = &first.event.run;
     let content = write.take_content();
     let actor = write.actor();
-    let formation_order = matches!(write, CommandWrite::Seating(_));
+    let formation_order = matches!(write, CommandWrite::Seating(_))
+        && !matches!(first.event.transition, RunTransition::RolesAdded { .. });
     let intent_digest = write.seating_intent();
     if let CommandWrite::WorkerEvidence {
         credential: Some((origin, digest)),
@@ -2905,6 +3003,80 @@ async fn append_replacement_offer(
     Ok(())
 }
 
+async fn require_current_role_actor(
+    transaction: &mut LedgerWriteTx,
+    run: &RunId,
+    actor: &SeatingActor,
+    binding: Option<&SeatBinding>,
+) -> Result<(), LedgerError> {
+    let events: Vec<_> = read_run_events_through(transaction.connection(), run, i64::MAX)
+        .await?
+        .into_iter()
+        .map(|row| row.entry.event)
+        .collect();
+    let current = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+    if current.is_ended() || !current.can_manage_seating(actor) {
+        return Err(LedgerError::RunActorRequired);
+    }
+    if let SeatingActor::Member { member, .. } = actor
+        && (binding.is_none() || current.seat_binding(member) != binding)
+    {
+        return Err(LedgerError::RunActorRequired);
+    }
+    Ok(())
+}
+
+async fn role_add_retry(
+    transaction: &mut LedgerWriteTx,
+    run: &RunId,
+    command: &str,
+    actor: &SeatingActor,
+    binding: Option<&SeatBinding>,
+    digest: [u8; 32],
+    range: CommandRange,
+) -> Result<LedgerCommandResult, LedgerError> {
+    if range.run_id != run.0 {
+        return Err(LedgerError::CommandConflict);
+    }
+    let history =
+        read_run_events_through(transaction.connection(), run, range.last_sequence).await?;
+    let offset = history.partition_point(|row| row.sequence < range.first_sequence);
+    let recorded = &history[offset..];
+    let first = recorded
+        .first()
+        .filter(|row| row.sequence == range.first_sequence)
+        .ok_or(LedgerError::InvalidEvent)?;
+    let RunTransition::RolesAdded {
+        roles,
+        intent_digest,
+        actor_binding,
+    } = &first.entry.event.transition
+    else {
+        return Err(LedgerError::CommandConflict);
+    };
+    if first.seating_actor.as_ref() != Some(actor)
+        || actor_binding.as_ref() != binding
+        || *intent_digest != digest
+    {
+        return Err(LedgerError::CommandConflict);
+    }
+    if recorded.len() != roles.len() + 2
+        || recorded.last().map(|row| row.sequence) != Some(range.last_sequence)
+        || recorded.iter().any(|row| {
+            row.entry.command_id.as_deref() != Some(command)
+                || row.seating_actor.as_ref() != Some(actor)
+        })
+    {
+        return Err(LedgerError::InvalidEvent);
+    }
+    let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
+    let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+    Ok(LedgerCommandResult {
+        sequences: recorded.iter().map(|row| row.sequence).collect(),
+        projection,
+    })
+}
+
 async fn replay_result(
     transaction: &mut LedgerWriteTx,
     command: &str,
@@ -2916,6 +3088,25 @@ async fn replay_result(
     let actor = write.actor();
     let intent_digest = write.seating_intent();
     let run = &entries[0].event.run;
+    if let RunTransition::RolesAdded {
+        intent_digest,
+        actor_binding,
+        ..
+    } = &entries[0].event.transition
+    {
+        let actor = actor.ok_or(LedgerError::InvalidCommand)?;
+        require_current_role_actor(transaction, run, actor, actor_binding.as_ref()).await?;
+        return role_add_retry(
+            transaction,
+            run,
+            command,
+            actor,
+            actor_binding.as_ref(),
+            *intent_digest,
+            range,
+        )
+        .await;
+    }
     if range.run_id != run.0 {
         return Err(LedgerError::CommandConflict);
     }
@@ -3411,7 +3602,11 @@ mod core_contract {
 
     #[tokio::test]
     async fn sqlite_ledger_core_roundtrip() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ledger.sqlite3");
+        let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", path.display()))
+            .await
+            .unwrap();
         ledger_core_roundtrip(&storage).await;
     }
 
@@ -3642,6 +3837,470 @@ mod core_contract {
             .map(|event| event.sequence)
             .collect();
         assert_eq!(sequences, [started.sequences, written.sequences].concat());
+        role_add_roundtrip(storage, &run, &actor).await;
+    }
+
+    async fn role_add_roundtrip(storage: &Storage, run: &RunId, owner: &SeatingActor) {
+        use event_registry::register_reader_without_role_addition as old_reader;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let confirm_actor = || Ok(());
+
+        let coordinator = SeatingActor::Member {
+            member: MemberId("coordinator".into()),
+            role: RoleId("lead".into()),
+            session_id: "coordinator-session".into(),
+        };
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "coordinator-pane".into(),
+            session_id: "coordinator-session".into(),
+        };
+        let initial = storage.read_run_events(run).await.unwrap();
+        let initial_facts = initial
+            .iter()
+            .map(|row| row.entry.event.clone())
+            .collect::<Vec<_>>();
+        let before = Run::replay(&initial_facts).unwrap();
+        let batch = |id: &str, count: usize| {
+            let roles: Vec<_> = (0..count)
+                .map(|i| RoleId(format!("helper-{id}-{i}")))
+                .collect();
+            let changes: Vec<_> = roles
+                .iter()
+                .enumerate()
+                .map(|(i, role)| SeatingChange::Add {
+                    role: role.clone(),
+                    member: MemberId(format!("member-{id}-{i}")),
+                    binding: SeatBinding {
+                        node_id: "node".into(),
+                        pane_id: format!("pane-{id}-{i}"),
+                        session_id: format!("session-{id}-{i}"),
+                    },
+                })
+                .collect();
+            let events: Vec<_> = [
+                RunTransition::RolesAdded {
+                    roles,
+                    intent_digest: [5; 32],
+                    actor_binding: Some(binding.clone()),
+                },
+                RunTransition::SeatingPlanApplied { entries: count },
+            ]
+            .into_iter()
+            .chain(changes.iter().cloned().map(RunTransition::ChangeSeat))
+            .enumerate()
+            .map(|(i, transition)| NewLedgerEvent {
+                event_id: format!("role-add-{id}-{i}"),
+                occurred_at: 1,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: None,
+                command_id: Some(id.into()),
+                causation_id: None,
+                event: RunEvent {
+                    run: run.clone(),
+                    transition,
+                },
+            })
+            .collect();
+            (events, changes)
+        };
+        let legacy = old_reader(storage).await.unwrap();
+        let expires = old_reader(storage).await.unwrap();
+        let current = storage.register_ledger_reader().await.unwrap();
+        let (entries, changes) = batch("expand", 4);
+        let revision = before.seating_revision(&changes);
+        let attempt = || {
+            storage.append_role_add_command(
+                &entries,
+                &coordinator,
+                &revision,
+                |_| true,
+                confirm_actor,
+            )
+        };
+        assert!(matches!(
+            attempt().await,
+            Err(LedgerError::EventKindUnavailable)
+        ));
+        assert_eq!(storage.read_run_events(run).await.unwrap(), initial);
+        assert_eq!(
+            storage
+                .read_role_add_intent(
+                    run,
+                    "expand",
+                    &coordinator,
+                    Some(&binding),
+                    [5; 32],
+                    confirm_actor
+                )
+                .await,
+            Ok(None)
+        );
+        legacy.retire().await.unwrap();
+        current.renew().await.unwrap();
+        assert_eq!(attempt().await, Err(LedgerError::EventKindUnavailable));
+        event_registry::expire_fixture_reader(&expires).await;
+        // Admission, rather than a first Stage B write, can activate the codec.
+        let restarted = storage.register_ledger_reader().await.unwrap();
+        assert!(matches!(
+            old_reader(storage).await,
+            Err(LedgerError::ReaderIncompatible)
+        ));
+        assert_eq!(storage.read_run_events(run).await.unwrap(), initial);
+        let (old_collision, _) = batch("vacate", 1);
+        assert_eq!(
+            storage
+                .append_role_add_command(
+                    &old_collision,
+                    &coordinator,
+                    &revision,
+                    |_| true,
+                    confirm_actor
+                )
+                .await,
+            Err(LedgerError::CommandConflict)
+        );
+        let mut extra = entries.clone();
+        let mut extra_seat = extra.last().unwrap().clone();
+        extra_seat.event_id.push_str("-extra");
+        extra.push(extra_seat);
+        assert_eq!(
+            storage
+                .append_role_add_command(&extra, &coordinator, &revision, |_| true, confirm_actor)
+                .await,
+            Err(LedgerError::InvalidCommand)
+        );
+        assert_eq!(storage.read_run_events(run).await.unwrap(), initial);
+        assert_eq!(
+            storage
+                .read_role_add_intent(
+                    run,
+                    "expand",
+                    &coordinator,
+                    Some(&binding),
+                    [5; 32],
+                    confirm_actor
+                )
+                .await,
+            Ok(None)
+        );
+        let targets_verified = AtomicUsize::new(0);
+        assert_eq!(
+            storage
+                .append_role_add_command(
+                    &entries,
+                    &coordinator,
+                    &revision,
+                    |_| {
+                        targets_verified.fetch_add(1, Ordering::Relaxed);
+                        true
+                    },
+                    || {
+                        assert_eq!(targets_verified.load(Ordering::Relaxed), changes.len());
+                        Err(LedgerError::RunActorRequired)
+                    },
+                )
+                .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        assert_eq!(storage.read_run_events(run).await.unwrap(), initial);
+        let added = attempt().await.unwrap();
+        assert_eq!(added.sequences.len(), 6);
+        assert_eq!(added.projection.added_roles().len(), 4);
+        assert_eq!(added.projection.start_facts(), before.start_facts());
+        assert_eq!(
+            storage
+                .read_seating_intent(run, "expand", &coordinator, [5; 32])
+                .await,
+            Err(LedgerError::CommandConflict)
+        );
+        assert_eq!(
+            storage
+                .read_role_add_intent(
+                    run,
+                    "expand",
+                    &coordinator,
+                    Some(&binding),
+                    [5; 32],
+                    confirm_actor
+                )
+                .await,
+            Ok(Some(added.projection.clone()))
+        );
+        assert_eq!(
+            storage
+                .read_role_add_intent(
+                    run,
+                    "expand",
+                    &coordinator,
+                    Some(&binding),
+                    [5; 32],
+                    || Err(LedgerError::RunActorRequired),
+                )
+                .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        assert_eq!(
+            storage
+                .append_role_add_command(
+                    &entries,
+                    &coordinator,
+                    &revision,
+                    |_| panic!("retry rechecked target"),
+                    || Err(LedgerError::RunActorRequired),
+                )
+                .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        assert_eq!(
+            storage
+                .append_role_add_command(
+                    &entries,
+                    &coordinator,
+                    &revision,
+                    |_| panic!("retry rechecked target"),
+                    confirm_actor
+                )
+                .await,
+            Ok(added.clone())
+        );
+        let history = storage.read_run_events(run).await.unwrap();
+        let replay: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
+        assert_eq!(Run::replay(&replay).unwrap(), added.projection);
+        assert!(Run::replay(&replay[..replay.len() - 1]).is_err());
+        let mut misordered = replay.clone();
+        let len = misordered.len();
+        misordered.swap(len - 1, len - 2);
+        assert!(Run::replay(&misordered).is_err());
+        let mut corrupt = history.clone();
+        corrupt.last_mut().unwrap().entry.command_id = Some("other".into());
+        assert!(validate_seating_envelopes(&corrupt).is_err());
+        let separate = Run::start(RunId("follow-on".into()), before.start_facts().clone()).unwrap();
+        assert_eq!(
+            separate.effective_roles().count(),
+            before.effective_roles().count()
+        );
+        assert_eq!(
+            storage
+                .read_role_add_intent(run, "expand", owner, None, [5; 32], confirm_actor)
+                .await,
+            Err(LedgerError::CommandConflict)
+        );
+        let other_owner = SeatingActor::Operator {
+            operator_id: "other".into(),
+        };
+        assert_eq!(
+            storage
+                .read_role_add_intent(run, "expand", &other_owner, None, [5; 32], confirm_actor)
+                .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        let ordinary = SeatingActor::Member {
+            member: MemberId("member-expand-0".into()),
+            role: RoleId("helper-expand-0".into()),
+            session_id: "session-expand-0".into(),
+        };
+        assert_eq!(
+            storage
+                .read_role_add_intent(run, "expand", &ordinary, None, [5; 32], confirm_actor)
+                .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        let (next, next_changes) = batch("single", 1);
+        let next_revision = added.projection.seating_revision(&next_changes);
+        assert!(
+            storage
+                .append_role_add_command(
+                    &next,
+                    &coordinator,
+                    &next_revision,
+                    |_| false,
+                    confirm_actor
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(storage.read_run_events(run).await.unwrap(), history);
+        assert_eq!(
+            storage
+                .append_role_add_command(
+                    &next,
+                    &coordinator,
+                    &next_revision,
+                    |_| true,
+                    confirm_actor
+                )
+                .await
+                .unwrap()
+                .sequences
+                .len(),
+            3
+        );
+        let (left, competing) = batch("race-left", 1);
+        let mut right = left.clone();
+        for (index, row) in right.iter_mut().enumerate() {
+            row.event_id = format!("race-right-{index}");
+            row.command_id = Some("race-right".into());
+        }
+        let current_history = storage.read_run_events(run).await.unwrap();
+        let current_events: Vec<_> = current_history
+            .iter()
+            .map(|row| row.entry.event.clone())
+            .collect();
+        let current_run = Run::replay(&current_events).unwrap();
+        let expected = current_run.seating_revision(&competing);
+        let (a, b) = tokio::join!(
+            storage.append_role_add_command(
+                &left,
+                &coordinator,
+                &expected,
+                |_| true,
+                confirm_actor
+            ),
+            storage.append_role_add_command(
+                &right,
+                &coordinator,
+                &expected,
+                |_| true,
+                confirm_actor
+            ),
+        );
+        let (winner, loser) = if a.is_ok() { (a, b) } else { (b, a) };
+        assert!(
+            matches!(
+                loser,
+                Err(LedgerError::InvalidSeatingPlan(_) | LedgerError::SeatingPlanStale { .. })
+            ),
+            "{loser:?}"
+        );
+        let after_race = winner.unwrap().projection;
+
+        let successor_binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "successor-pane".into(),
+            session_id: "successor-session".into(),
+        };
+        let successor = SeatingActor::Member {
+            member: MemberId("new-coordinator".into()),
+            role: RoleId("lead".into()),
+            session_id: successor_binding.session_id.clone(),
+        };
+        let transfer = SeatingChange::Transfer {
+            role: RoleId("lead".into()),
+            outgoing: MemberId("coordinator".into()),
+            successor: MemberId("new-coordinator".into()),
+            binding: successor_binding.clone(),
+            tasks: vec![],
+        };
+        let transfer_revision = after_race.seating_revision(std::slice::from_ref(&transfer));
+        let event = |id: &str, command: &str, transition| NewLedgerEvent {
+            event_id: id.into(),
+            occurred_at: 1,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: None,
+            command_id: Some(command.into()),
+            causation_id: None,
+            event: RunEvent {
+                run: run.clone(),
+                transition,
+            },
+        };
+        let (stale, stale_changes) = batch("stale", 1);
+        let stale_revision = after_race.seating_revision(&stale_changes);
+        storage
+            .append_seating_command(
+                &[
+                    event(
+                        "transfer-header",
+                        "transfer",
+                        RunTransition::SeatingPlanApplied { entries: 1 },
+                    ),
+                    event(
+                        "transfer-seat",
+                        "transfer",
+                        RunTransition::ChangeSeat(transfer),
+                    ),
+                ],
+                owner,
+                Some(&transfer_revision),
+                |_| true,
+            )
+            .await
+            .unwrap();
+        let before_denials = storage.read_run_events(run).await.unwrap();
+        assert_eq!(
+            storage
+                .read_role_add_intent(
+                    run,
+                    "expand",
+                    &coordinator,
+                    Some(&binding),
+                    [5; 32],
+                    confirm_actor
+                )
+                .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        assert_eq!(
+            storage
+                .read_role_add_intent(
+                    run,
+                    "expand",
+                    &successor,
+                    Some(&successor_binding),
+                    [5; 32],
+                    confirm_actor
+                )
+                .await,
+            Err(LedgerError::CommandConflict)
+        );
+        assert_eq!(
+            storage
+                .append_role_add_command(
+                    &stale,
+                    &coordinator,
+                    &stale_revision,
+                    |_| true,
+                    confirm_actor
+                )
+                .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        assert_eq!(storage.read_run_events(run).await.unwrap(), before_denials);
+        storage
+            .append_run_end(&event("end", "end", RunTransition::End), owner, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            storage
+                .read_role_add_intent(
+                    run,
+                    "expand",
+                    &successor,
+                    Some(&successor_binding),
+                    [5; 32],
+                    confirm_actor
+                )
+                .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        assert_eq!(
+            storage
+                .read_role_add_intent(run, "expand", owner, None, [5; 32], confirm_actor)
+                .await,
+            Err(LedgerError::RunActorRequired)
+        );
+
+        current.retire().await.unwrap();
+        restarted.retire().await.unwrap();
+        let _compatible = storage.register_ledger_reader().await.unwrap();
+        assert!(matches!(
+            old_reader(storage).await,
+            Err(LedgerError::ReaderIncompatible)
+        ));
     }
 }
 

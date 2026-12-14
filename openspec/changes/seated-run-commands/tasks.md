@@ -30,6 +30,10 @@ Both stages require review before implementation.
 
 - [ ] 3.1 Review the command authority matrix and proposed ADR 0011 against code and negative authorization tests; validate OpenSpec, focused client/server/storage entry points and the workspace check, reporting actual failures/skips. Do not claim Stage B is complete when A passes.
 
+The earlier Stage A entries track the pre-cutover implementation. Execute remaining
+Stage A acceptance with the current Stage 1 table and `member add`, `member show`,
+`task list` and `task write`. Preserve historical commands and outcomes above.
+
 ## 4. Stage B preparation
 
 - [ ] 4.1 Review the decided additive non-coordinator Role scope in ADR 0011 and verify Stage A is complete before implementing Stage B; retain the general capacity-expansion acceptance goal.
@@ -37,9 +41,28 @@ Both stages require review before implementation.
 ## 5. Stage B: after Stage A
 
 - [ ] 5.1 Define effective Roles and new versioned Role-addition facts without changing original Formation start facts; audit all start.definition.roles consumers, implement replay and an explicit storage compatibility policy, and verify old Ledgers plus new-fact rejection by incompatible readers. Reuse the existing Event registry, reader leases and monotonic activation; add a new mechanism only for a demonstrated gap. On SQLite and disposable PostgreSQL separately, verify a live incompatible reader blocks activation and the complete Role-plus-seat write with no Role, seat, command-result or existing-work changes; retirement and expiry permit activation with compatible readers; valid additions then commit and replay; incompatible readers cannot rejoin after activation, even before the first Event or after all readers retire and restart.
-- [ ] 5.2 Add the capability-gated atomic Role-plus-seat command and regenerate bindings; verify commit-time coordinator authority, duplicate/existing/coordinator Role rejection, changed bindings, concurrent additions and recorded-intent retries on SQLite and PostgreSQL fixtures.
-- [ ] 5.3 Enable explicit --new-role with run seat --add and effective-Role presentation; document immutable original definition/digest versus added Roles and verify old servers reject safely without a multi-command or Operator fallback.
-- [ ] 5.4 Exercise the four-window walkthrough when every original Role is occupied and Tasks are active; verify new Roles and Members commit together, no cross-Run Task migration or Delivery duplication occurs, and restart/replay preserves the result. Run relevant integration checks and update the final TODO acceptance evidence.
+- [ ] 5.2 Add the capability-gated atomic Role-plus-seat command and regenerate bindings. Assert the acceptance header and original actor/intent, followed by the counted seating header and N ordered Add events. Check one- and four-Role batches, replay through the final Add, and rejection of truncated, extra, reordered and inconsistent ranges. On SQLite and disposable PostgreSQL, test lost-response replay after labels change, Stage A → B and B → A ID conflicts and fresh concurrent additions. Test ordinary Member, former coordinator, successor coordinator, another owner, another Team and closed Team retries separately, with no recorded allocation disclosed. Separately change the coordinator or binding after fresh preparation and verify transaction-time rejection without any writes.
+- [x] 5.3 Enable repeatable `member add --new-role ROLE@LABEL` and effective-Role presentation in `team show` and the picker. Test malformed pairs, pre-dispatch rejection of mixing Stage A and Stage B inputs, help in both languages, and safe rejection on old servers. Test lost-response replay after labels change and intent conflicts across modes.
+- [x] 5.4 Exercise the four-window walkthrough when every original Role is occupied and Tasks are active; verify new Roles and Members commit together, no cross-Team Task migration or Delivery duplication occurs, and restart/replay preserves the result. Run relevant integration checks and update the final TODO acceptance evidence.
+
+- [ ] 5.5 Use the shared ordered effective-Role projection for picker, Member discovery, Team list role consumers, seat ordering and older CLI reads against a compatible server. Verify continued visibility limits and that a same-Formation follow-on receives only the Roles in its submitted definition.
+- [ ] 5.6 Document the rollback boundary. On both backends show that an old reader can register before activation, and that compatible startup alone can activate the version and block old-reader admission before any Stage B command. After activation verify compatible restart and old-reader refusal without altering registry state.
+
+### Stage B implementation evidence
+
+The CLI, capability, versioned Role event and counted seating range are
+implemented. `coordinator_creates_four_roles_while_work_is_active` passed with
+a disposable SQLite server, four scripted panes and fake enrollment. It checks
+existing Task and Delivery state during expansion, work and a Result from an
+added seat, replay after pane labels change, and no Role inheritance by a
+follow-on Team. It restarts the fixture server and verifies the recorded
+Role/Member/pane allocations, closed Task and single Result body.
+
+`sqlite_ledger_core_roundtrip` exercises activation, authorization and retry,
+including rejection of malformed ranges and concurrent additions. The same
+ledger contract is included in `postgres_ledger_core_roundtrip` for CI.
+Disposable PostgreSQL, the previous CLI binary against the upgraded server,
+and a live native provider remain unverified in this checkout.
 
 ## Stage A server preparation
 

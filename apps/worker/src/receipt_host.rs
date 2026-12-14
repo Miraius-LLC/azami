@@ -54,7 +54,10 @@ impl ReceiptSettlement {
         match classify_receipt_submission(result) {
             Ok(ReceiptSubmission::Accepted) => Self::Accepted,
             Ok(ReceiptSubmission::Rejected(error)) => {
-                eprintln!("Hook receipt rejected: {error}");
+                crate::diagnostics::emit(
+                    crate::diagnostics::Priority::Routine,
+                    format_args!("Hook receipt rejected: {error}"),
+                );
                 Self::Rejected
             }
             Ok(ReceiptSubmission::Retry) | Err(_) => Self::Retained,

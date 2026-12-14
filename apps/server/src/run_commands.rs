@@ -322,15 +322,42 @@ async fn read_picker_view(
         request.seating_command_id.as_deref(),
         request.seating_intent.as_deref(),
     ) {
-        (Some(run), Some(command), Some(intent)) if !command.trim().is_empty() => lifecycle
-            .read_seating_intent(
-                &RunId(run.clone()),
-                command,
-                &principal,
-                seating_intent_digest(intent)?,
-            )
-            .await
-            .map_err(command_error)?,
+        (Some(run), Some(command), Some(intent)) if !command.trim().is_empty() => {
+            let run = RunId(run.clone());
+            if let Some(roles) = role_add_intent(intent, &run)? {
+                let confirm_actor = || confirm_role_add_actor(&principal, &context);
+                let found = lifecycle
+                    .read_role_add_intent(&run, command, &principal, roles.digest, confirm_actor)
+                    .await
+                    .map(|found| {
+                        found.map(|run| {
+                            let mut seating = picker_seating(&run);
+                            seating.seats.retain(|seat| {
+                                roles.pairs.iter().any(|pair| pair.role == seat.role_id)
+                            });
+                            for seat in &mut seating.seats {
+                                seat.session_id.clear();
+                            }
+                            seating
+                                .role_ids
+                                .retain(|id| roles.pairs.iter().any(|pair| &pair.role == id));
+                            seating.added_role_ids.clone_from(&seating.role_ids);
+                            seating
+                        })
+                    })
+                    .map_err(command_error)?;
+                if found.is_some() {
+                    confirm_actor().map_err(ledger_error)?;
+                }
+                found
+            } else {
+                lifecycle
+                    .read_seating_intent(&run, command, &principal, seating_intent_digest(intent)?)
+                    .await
+                    .map(|found| found.map(|run| picker_seating(&run)))
+                    .map_err(command_error)?
+            }
+        }
         (_, None, None) => None,
         _ => {
             return Err(ConnectError::invalid_argument(
@@ -340,7 +367,7 @@ async fn read_picker_view(
     };
     if let Some(committed) = lookup {
         return Ok(Response::new(ReadPickerViewResponse {
-            seating: Some(picker_seating(&committed)).into(),
+            seating: Some(committed).into(),
             committed_seating_run_id: request.run_id,
             ..Default::default()
         }));
@@ -366,9 +393,9 @@ async fn read_picker_view(
 }
 
 fn picker_seating(run: &Run) -> PickerSeating {
-    let roles = &run.start_facts().definition.roles;
+    let roles = run.effective_roles();
     let seats = roles
-        .iter()
+        .clone()
         .filter_map(|role| {
             let member = run.occupant(&role.id)?;
             let binding = run.seat_binding(member);
@@ -385,7 +412,12 @@ fn picker_seating(run: &Run) -> PickerSeating {
     PickerSeating {
         run_id: run.id().0.clone(),
         seating_plan_revision: picker_revision(run),
-        role_ids: roles.iter().map(|role| role.id.0.clone()).collect(),
+        role_ids: roles.map(|role| role.id.0.clone()).collect(),
+        added_role_ids: run
+            .added_roles()
+            .iter()
+            .map(|role| role.id.0.clone())
+            .collect(),
         seats,
         ..Default::default()
     }
@@ -665,39 +697,135 @@ async fn apply_seating_plan(
 ) -> ServiceResult<ApplySeatingPlanResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
     let run = RunId(request.run_id);
-    let intent_digest = request
+    let role_add = request
         .seating_intent
         .as_deref()
-        .map(seating_intent_digest)
-        .transpose()?;
+        .map(|intent| role_add_intent(intent, &run))
+        .transpose()?
+        .flatten();
     let plan = seating_changes(request.changes)?;
     let revision = expected_seating_revision(&run, &request.seating_plan_revision, &plan.changes)?;
+    let command = RunCommand {
+        run: &run,
+        command_id: &request.command_id,
+        occurred_at: now()?,
+    };
     let mut confirmed = None;
-    lifecycle
-        .seat(
-            &RunCommand {
-                run: &run,
-                command_id: &request.command_id,
-                occurred_at: now()?,
-            },
-            &principal,
-            &revision,
-            &plan.changes,
-            intent_digest,
-            |_| {
-                confirmed
-                    .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
-                    .is_ok()
-            },
-        )
-        .await
-        .map_err(|error| match error {
-            RunCommandError::Ledger(error) => seating_ledger_error(error, confirmed),
-            other => command_error(other),
-        })?;
+    let confirm_actor = || confirm_role_add_actor(&principal, &context);
+    let check = |_: &SeatBinding| {
+        confirmed
+            .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
+            .is_ok()
+    };
+    let outcome = if let Some(intent) = &role_add {
+        if intent.pairs.len() != plan.changes.len()
+            || intent.pairs.iter().zip(&plan.changes).any(|(entry, change)| !matches!(change, SeatingChange::Add { role, .. } if role.0 == entry.role)) {
+            return Err(ConnectError::invalid_argument("Invalid Role addition plan"));
+        }
+        lifecycle.add_roles(&command, &principal, &revision, &plan.changes, intent.digest, check, confirm_actor).await
+    } else {
+        let digest = request.seating_intent.as_deref().map(seating_intent_digest).transpose()?;
+        lifecycle.seat(&command, &principal, &revision, &plan.changes, digest, check).await
+    }.map_err(|error| match error {
+        RunCommandError::Ledger(error) => seating_ledger_error(error, confirmed),
+        other => command_error(other),
+    })?;
+    let added_seats = if let Some(intent) = role_add {
+        let seats = picker_seating(&outcome.projection).seats;
+        let added = intent
+            .pairs
+            .iter()
+            .map(|pair| {
+                let mut seat = seats
+                    .iter()
+                    .find(|seat| seat.role_id == pair.role)
+                    .cloned()
+                    .ok_or_else(|| ConnectError::internal("Missing committed Role allocation"))?;
+                seat.session_id.clear();
+                Ok(seat)
+            })
+            .collect::<Result<Vec<_>, ConnectError>>()?;
+        confirm_actor().map_err(ledger_error)?;
+        added
+    } else {
+        Vec::new()
+    };
     Ok(Response::new(ApplySeatingPlanResponse {
         run_id: run.0,
+        added_seats,
         ..Default::default()
+    }))
+}
+
+fn confirm_role_add_actor(
+    principal: &RunPrincipal,
+    context: &RequestContext,
+) -> Result<(), LedgerError> {
+    match principal {
+        RunPrincipal::Operator { .. } => Ok(()),
+        RunPrincipal::Member {
+            run,
+            member,
+            binding,
+            ..
+        } => {
+            let seat = crate::worker_access::MemberBinding {
+                run_id: run.0.clone(),
+                member_id: member.0.clone(),
+                node_id: binding.node_id.clone(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+            };
+            crate::workers_for_member(context.extensions())
+                .is_ok_and(|workers| workers.recheck_member_credential(context.headers(), &seat))
+                .then_some(())
+                .ok_or(LedgerError::RunActorRequired)
+        }
+        _ => Err(LedgerError::RunActorRequired),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RolePane {
+    role: String,
+    label: String,
+}
+
+struct RoleAddIntent {
+    digest: [u8; 32],
+    pairs: Vec<RolePane>,
+}
+
+fn role_add_intent(intent: &[u8], run: &RunId) -> Result<Option<RoleAddIntent>, ConnectError> {
+    if !intent.starts_with(b"[3,") {
+        return Ok(None);
+    }
+    let invalid = || ConnectError::invalid_argument("Invalid Role addition intent");
+    if intent.len() > 64 * 1024 {
+        return Err(invalid());
+    }
+    let (version, mode, team, pairs): (u8, &str, &str, Vec<RolePane>) =
+        serde_json::from_slice(intent).map_err(|_| invalid())?;
+    let mut roles = std::collections::HashSet::new();
+    let mut labels = std::collections::HashSet::new();
+    if version != 3
+        || mode != "member-add"
+        || team != run.0
+        || pairs.is_empty()
+        || pairs.iter().any(|pair| {
+            pair.role.trim().is_empty()
+                || pair.role.chars().any(char::is_control)
+                || pair.label.trim().is_empty()
+                || !roles.insert(&pair.role)
+                || !labels.insert(&pair.label)
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(Some(RoleAddIntent {
+        digest: Sha256::digest(intent).into(),
+        pairs,
     }))
 }
 

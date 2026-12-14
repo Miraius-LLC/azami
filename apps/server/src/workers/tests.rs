@@ -1487,10 +1487,35 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let renewed_token = renewed.headers()[MEMBER_CREDENTIAL_HEADER]
         .to_str()
         .unwrap();
+    let mut caller_headers = HeaderMap::new();
+    caller_headers.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {renewed_token}").parse().unwrap(),
+    );
+    let caller = transport
+        .authenticate_member(&caller_headers, false)
+        .await
+        .unwrap();
+    let RunPrincipal::Member {
+        binding: caller_binding,
+        ..
+    } = caller
+    else {
+        panic!("the current credential should identify a Member");
+    };
+    let caller_seat = MemberBinding {
+        node_id: caller_binding.node_id,
+        run_id: run.0.clone(),
+        member_id: member.0.clone(),
+        pane_id: caller_binding.pane_id,
+        session_id: caller_binding.session_id,
+    };
+    assert!(transport.recheck_member_credential(&caller_headers, &caller_seat));
     let worker_proof = prepare(verified_binding("session")).await;
     let operator_proof = prepare(verified_binding("session")).await;
     let member_proof = prepare(verified_binding("session")).await;
     observe(&refreshed.0.connection_generation, 4, "replacement").await;
+    assert!(!transport.recheck_member_credential(&caller_headers, &caller_seat));
     assert_eq!(
         http.get(format!("{origin}/principal"))
             .bearer_auth(renewed_token)

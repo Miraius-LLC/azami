@@ -23,6 +23,8 @@ pub struct RunStatus {
     pub formation_id: String,
     pub ended: bool,
     pub seated_roles: usize,
+    pub added_role_ids: Vec<String>,
+    pub vacant_role_ids: Vec<String>,
     pub open_tasks: usize,
     pub canceled_tasks: usize,
     pub latest_task_cancellation: Option<TaskCancellation>,
@@ -235,11 +237,20 @@ impl RunLifecycle {
             run: id.clone(),
             formation_id: definition.id.0.clone(),
             ended: run.is_ended(),
-            seated_roles: definition
-                .roles
-                .iter()
+            seated_roles: run.effective_roles()
                 .filter(|role| run.occupant(&role.id).is_some())
                 .count(),
+            added_role_ids: run.added_roles().iter().filter(|role| can_see_delivery_state
+                || (!run.is_ended() && matches!(principal, RunPrincipal::Member { role: own, .. } if own == &role.id)))
+                .map(|role| role.id.0.clone()).collect(),
+            vacant_role_ids: if !run.is_ended() && can_see_deliveries {
+                run.effective_roles()
+                    .filter(|role| run.occupant(&role.id).is_none())
+                    .map(|role| role.id.0.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            },
             open_tasks: events
                 .iter()
                 .filter(|event| match &event.entry.event.transition {

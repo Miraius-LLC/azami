@@ -4,7 +4,6 @@ use std::{
     collections::{VecDeque, hash_map::RandomState},
     future::{Future, pending, poll_fn},
     hash::BuildHasher,
-    io::Write as _,
     pin::Pin,
     sync::{Arc, Mutex},
     task::Poll,
@@ -15,6 +14,7 @@ use std::{
 use crate::hook_receipts::{MAX_PENDING_RECEIPTS, ReceiptStore};
 use crate::{
     delivery::{DeliveryInputGate, defer_capacity_offer, defer_unroutable_offer, delivery_refused},
+    diagnostics::{Priority, emit},
     host::ObservationReports,
     managed_connection::{self, ManagedConnection},
 };
@@ -316,6 +316,11 @@ fn log_connection_event(event: ConnectionEvent) {
         event: ConnectionEvent,
     }
 
+    let priority = match event {
+        ConnectionEvent::Lost { .. } => Priority::Cause,
+        ConnectionEvent::Recovered { .. } => Priority::Important,
+        ConnectionEvent::Attempt { .. } => Priority::Routine,
+    };
     let record = Record {
         level: "info",
         timestamp_unix_ms: SystemTime::now()
@@ -325,7 +330,7 @@ fn log_connection_event(event: ConnectionEvent) {
         event,
     };
     if let Ok(line) = serde_json::to_string(&record) {
-        let _ = writeln!(std::io::stderr().lock(), "{line}");
+        emit(priority, format_args!("{line}"));
     }
 }
 
@@ -634,7 +639,10 @@ async fn serve_connection(
         match interrupted {
             DeliveryStep::Completed(Ok(())) => {}
             DeliveryStep::Completed(Err(error)) if delivery_refused(&error) => {
-                eprintln!("Delivery rejected: {error}");
+                emit(
+                    Priority::Routine,
+                    format_args!("Delivery rejected: {error}"),
+                );
             }
             DeliveryStep::Completed(Err(error)) => break Err(error),
             DeliveryStep::Interrupted {
@@ -707,7 +715,7 @@ struct UnconfirmedHookReceipt {
 }
 
 fn log_shutdown_diagnostic(diagnostic: UnconfirmedHookReceipt) {
-    eprintln!("{diagnostic}");
+    emit(Priority::Cause, format_args!("{diagnostic}"));
 }
 
 #[cfg(not(unix))]
@@ -860,9 +868,12 @@ impl HookReceiptQueue {
                         .receipt
                         .as_option()
                         .map_or("unknown", |receipt| &receipt.delivery_id);
-                    eprintln!(
-                        "Hook receipt not accepted for Delivery {delivery_id}: {}",
-                        error.kind()
+                    emit(
+                        Priority::Cause,
+                        format_args!(
+                            "Hook receipt not accepted for Delivery {delivery_id}: {}",
+                            error.kind()
+                        ),
                     );
                     continue;
                 }
@@ -893,9 +904,12 @@ impl HookReceiptQueue {
 
 #[cfg(unix)]
 fn receipt_store_error(error: std::io::Error) -> ClientError {
-    eprintln!(
-        "Worker could not access its hook receipt queue: {}",
-        error.kind()
+    emit(
+        Priority::Cause,
+        format_args!(
+            "Worker could not access its hook receipt queue: {}",
+            error.kind()
+        ),
     );
     ClientError::InvalidConfiguration
 }
@@ -984,7 +998,10 @@ async fn forward_receipts(
                 continue;
             }
             ReceiptSubmission::Rejected(error) => {
-                eprintln!("Hook receipt rejected: {error}");
+                emit(
+                    Priority::Routine,
+                    format_args!("Hook receipt rejected: {error}"),
+                );
                 true
             }
             ReceiptSubmission::Accepted => false,

@@ -19,6 +19,8 @@ use azami_plugin::{
 #[derive(Default)]
 pub struct HerdrWorkerProvider {
     socket: Option<Arc<PathBuf>>,
+    #[cfg(target_os = "macos")]
+    diagnostic: Option<fn(&str)>,
 }
 
 impl HerdrWorkerProvider {
@@ -26,7 +28,15 @@ impl HerdrWorkerProvider {
     pub fn new(socket: PathBuf) -> Self {
         Self {
             socket: Some(Arc::new(socket)),
+            #[cfg(target_os = "macos")]
+            diagnostic: None,
         }
+    }
+    /// Route foreground identity diagnostics to the Worker's output queue.
+    #[cfg(target_os = "macos")]
+    pub fn with_diagnostic_sink(mut self, sink: fn(&str)) -> Self {
+        self.diagnostic = Some(sink);
+        self
     }
 }
 
@@ -48,7 +58,11 @@ impl WorkerProvider for HerdrWorkerProvider {
                 .map(Arc::new)
             })
             .ok_or(HostUnavailable)?;
-        Ok(Box::new(HerdrWorkerHost { socket }))
+        Ok(Box::new(HerdrWorkerHost {
+            socket,
+            #[cfg(target_os = "macos")]
+            diagnostic: self.diagnostic.unwrap_or(default_diagnostic),
+        }))
     }
 }
 
@@ -73,6 +87,8 @@ fn herdr_socket_path(
 
 struct HerdrWorkerHost {
     socket: Arc<PathBuf>,
+    #[cfg(target_os = "macos")]
+    diagnostic: fn(&str),
 }
 
 impl WorkerHost for HerdrWorkerHost {
@@ -142,6 +158,7 @@ impl WorkerHost for HerdrWorkerHost {
             target,
             Path::new("/private/tmp/cc-socks"),
             claude_process_config,
+            self.diagnostic,
         ))
     }
 
@@ -349,11 +366,18 @@ fn verify_claude_registry(
 }
 
 #[cfg(target_os = "macos")]
+fn default_diagnostic(line: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
+#[cfg(target_os = "macos")]
 async fn macos_claude_socket(
     herdr: &Path,
     target: &azami_plugin::TargetId,
     root: &Path,
     process_config: impl FnOnce(u32) -> Option<PathBuf> + Send + 'static,
+    diagnostic: fn(&str),
 ) -> Result<NativeSocket, NativeRouteRejection> {
     let uid =
         macos_worker_effective_uid().ok_or(NativeRouteRejection::WorkerIdentityUnavailable)?;
@@ -383,13 +407,13 @@ async fn macos_claude_socket(
         return Err(NativeRouteRejection::ForegroundChanged);
     }
     if observed.auxiliary.is_some() {
-        eprintln!(
-            "{}",
-            serde_json::json!({
+        diagnostic(
+            &serde_json::json!({
                 "event": "native_foreground_auxiliary",
                 "classification": "accepted",
                 "reason": "verified_apple_sleep_prevention_child",
             })
+            .to_string(),
         );
     }
     Ok(NativeSocket {
@@ -883,7 +907,7 @@ mod tests {
         let config = directory.path().to_path_buf();
         let selected = tokio::time::timeout(Duration::from_secs(4), async {
             tokio::select! {
-                value = macos_claude_socket(&herdr_path, &target, &root, move |_| Some(config)) => value,
+                value = macos_claude_socket(&herdr_path, &target, &root, move |_| Some(config), default_diagnostic) => value,
                 () = serve => unreachable!(),
             }
         })

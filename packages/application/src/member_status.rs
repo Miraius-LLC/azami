@@ -65,9 +65,8 @@ pub(crate) fn member_overview(
             members: Vec::new(),
         };
     }
-    let members = definition
-        .roles
-        .iter()
+    let members = run
+        .effective_roles()
         .filter_map(|role| {
             let member = run.occupant(&role.id)?;
             if own_member.is_some_and(|own| own != member) {

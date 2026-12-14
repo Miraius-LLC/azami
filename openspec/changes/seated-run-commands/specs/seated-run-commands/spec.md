@@ -1,37 +1,30 @@
 ## Purpose
 
-Enable intentional use of seated authority for Run operations and let a coordinator add colleagues without interrupting current Tasks.
+Enable intentional use of seated authority for Team operations and let a coordinator add colleagues without interrupting current Tasks.
 
 ## ADDED Requirements
 
 ### Requirement: Select authority before credential lookup
 
-Dual-authority commands SHALL require explicit Member-mode intent and SHALL preserve Operator defaults. `run seat --add` SHALL use the same authority selection as normal `run seat`: explicit `--as-member` selects Member mode; otherwise Operator credentials are required. Omitted selectors SHALL follow verified member-current resolution; failures SHALL NOT switch actors, distribute Operator tokens, or retry with another credential.
+Dual-authority commands SHALL follow Stage 1: verified Member authority by
+default, explicit `--operator` for Operator authority, and no fallback. Writes
+SHALL resolve one eligible seat. `--team` selects a Team, not an acting Member.
 
 #### Scenario: Unique current seat
-- **WHEN** an intentionally Member-mode command omits selectors and exactly one active seat is verified
-- **THEN** missing selectors are filled from that seat and normal credential and authority validation follows
+- **WHEN** exactly one eligible seat is verified for a Member write
+- **THEN** dispatch uses that seat and preserves its binding through execution
 
-#### Scenario: Ambiguous omitted selection
-- **WHEN** a Member-mode command omits either selector and there are zero or multiple verified active seats matching the supplied selectors
-- **THEN** dispatch stops with typed guidance and does not choose between multiple matching seats
-
-#### Scenario: Mismatched or unverified explicit selection
-- **WHEN** supplied selectors do not match the caller's verified current binding or verification fails
-- **THEN** dispatch stops without overwriting the selection or switching actors
-
-#### Scenario: Coordinator explicitly selects one of two Runs
-- **WHEN** the same caller has coordinator seats in two active Runs and supplies both Run and Member selectors for one of those seats
-- **THEN** normal binding and authority validation permits an otherwise valid coordinator command in the selected Run
-- **AND** the other seat does not cause an ambiguity rejection and the other Run remains unchanged
+#### Scenario: Missing or ambiguous seat
+- **WHEN** zero or multiple eligible seats remain after Team selection
+- **THEN** the write is rejected with typed guidance without selecting another actor
 
 #### Scenario: Operator authentication fails
-- **WHEN** an Operator-mode Run command lacks usable Operator credentials
-- **THEN** it preserves the failure and gives static member-current guidance without executing as a Member
+- **WHEN** an explicitly selected Operator lacks usable credentials
+- **THEN** the command fails without executing as a Member
 
 ### Requirement: Allow minimal pane discovery by active Members
 
-An active Member SHALL be able to read minimal pane inventory for the deployment through its Run-scoped authority. Output SHALL expose only Node/pane IDs, labels, freshness, eligibility and bounded guidance; it SHALL NOT expose other Runs' seating, Task bodies, raw session identifiers or credentials. This permission SHALL NOT grant seating mutation authority.
+An active Member SHALL be able to read minimal pane inventory for the deployment through its Team-scoped authority. Output SHALL expose only Node/pane IDs, labels, freshness, eligibility and bounded guidance; it SHALL NOT expose other Teams' seating, Task bodies, raw session identifiers or credentials. This permission SHALL NOT grant seating mutation authority.
 
 #### Scenario: Ordinary Member lists new panes
 - **WHEN** a verified ordinary Member intentionally lists panes
@@ -41,73 +34,60 @@ An active Member SHALL be able to read minimal pane inventory for the deployment
 - **WHEN** the read capability is absent or the Member no longer has a current seat
 - **THEN** the read fails with the owning typed compatibility or authority failure without an Operator fallback
 
-### Requirement: Expose coordinator Run authority
+### Requirement: Expose coordinator Team authority
 
-The current coordinator SHALL be able to seat Members, end its Run subject to existing lifecycle rules, and start a same-Formation follow-on using the source Run. Ordinary Members SHALL remain unable to perform these mutations. Operator permissions SHALL remain unchanged. The original verified actor SHALL be recorded for each write and revalidated at commit.
+The current coordinator SHALL be able to seat Members, end its Team subject to existing lifecycle rules, and start a same-Formation follow-on using the source Team. Ordinary Members SHALL remain unable to perform these mutations. Operator permissions SHALL remain unchanged. The original verified actor SHALL be recorded for each write and revalidated at commit.
 
 #### Scenario: Coordinator starts a follow-on
-- **WHEN** the current coordinator starts a definition with the same Formation ID and an active authorized source Run
-- **THEN** the new Run inherits the owner and records the coordinator actor and source Run
-- **AND** output distinguishes source and new Run without migrating Tasks or silently switching context
+- **WHEN** the current coordinator starts a definition with the same Formation ID and an active authorized source Team
+- **THEN** the new Team inherits the owner and records the coordinator actor and source Team
+- **AND** output distinguishes source and new Team without migrating Tasks or silently switching context
 
 #### Scenario: Coordinator loses authority during preparation
 - **WHEN** the caller's coordinator seat changes before commit
 - **THEN** the write is rejected and no mutation is recorded under an Operator identity
 
 #### Scenario: Ordinary Member attempts a write
-- **WHEN** an ordinary Member attempts start, seat, end or add-only seating
-- **THEN** authority is denied without changing Run or seating state
+- **WHEN** an ordinary Member attempts team create, team close or a membership mutation
+- **THEN** authority is denied without changing Team or seating state
 
 ### Requirement: Add Members to vacant Roles in one command
 
-`run seat --add` SHALL support one atomic addition of multiple ready panes to existing vacant Roles, authorized by the current coordinator or explicit owning Operator. It SHALL return Run, command and added identities. It SHALL NOT vacate occupied seats, end or replace the Run, close/cancel Tasks, or change existing Task and Delivery ownership.
+`member add` SHALL support one atomic addition of multiple ready panes to existing vacant Roles, authorized by the current coordinator or explicit owning Operator. It SHALL return Team, command and added identities. It SHALL NOT vacate occupied seats, end or replace the Team, close/cancel Tasks, or change existing Task and Delivery ownership.
 
 #### Scenario: Add four ready panes
 - **WHEN** the coordinator selects four unique ready panes and four existing vacant Roles
-- **THEN** all four Members are added to the same Run in one command
+- **THEN** all four Members are added to the same Team in one command
 - **AND** existing Tasks, reports, bindings and Delivery states remain unchanged
 
 #### Scenario: Added Member completes the normal work loop
-- **WHEN** the coordinator assigns a new Task to an added Member and that Member runs inbox and report from its own verified pane
-- **THEN** inbox returns the new Task and its report is accepted under that Member in the same Run without an Operator token
+- **WHEN** the coordinator assigns a new Task to an added Member and that Member runs `task list` and `task write` from its own verified pane
+- **THEN** `task list` returns the new Task and its report is accepted under that Member in the same Team without an Operator token
 - **AND** pre-existing Tasks remain open with their original identities, assignees and Delivery ownership and can continue receiving reports
 
 #### Scenario: Added Member authority is used from another binding
-- **WHEN** a caller on another Node or in another pane attempts inbox or report using the added Member's selectors
+- **WHEN** a caller on another Node or in another pane attempts `task list` or `task write` using the added Member's selectors
 - **THEN** binding verification denies access without returning that Member's inbox or recording a report
 - **AND** no Operator credential fallback occurs
 
-#### Scenario: Added Member attempts normal work after Run end
-- **WHEN** the added Member attempts inbox or report after its Run has ended
-- **THEN** active-seat authorization rejects the command without returning inbox contents or recording a report
+#### Scenario: Added Member attempts normal work after Team end
+- **WHEN** the added Member attempts `task list` or `task write` after its Team has ended
+- **THEN** active-seat authorization rejects the command without returning Task contents or recording a report
 - **AND** existing exceptional late-Receipt handling is not broadened to these commands
 
 #### Scenario: Role is absent or occupied
 - **WHEN** Stage A receives an unknown or occupied Role
-- **THEN** the whole command is rejected with guidance identifying the authorized selection problem and no hidden follow-on Run
+- **THEN** the whole command is rejected with guidance identifying the authorized selection problem and no hidden follow-on Team
 
-### Requirement: Separate automatic additions from explicit seating plans
+### Requirement: Separate membership verbs
 
-`run seat --add ROLE@LABEL ...` SHALL generate Member IDs deterministically and
-add only to existing vacant Roles. It SHALL reject combination with `--seat`,
-`--vacate` or `--reseat` before I/O. Normal `--seat ROLE=MEMBER@LABEL` SHALL
-retain its explicit-ID plan semantics and SHALL NOT infer automatic IDs.
-The public `member add` command SHALL be removed when this design is implemented;
-`member current` SHALL remain available.
+Stage A `member add` SHALL fill existing vacant Roles with automatic Member IDs.
+`member delete` and `member move` SHALL retain their separate Stage 1 contracts.
 
-#### Scenario: Reject a mixed plan before dispatch
-- **WHEN** `--add` is combined with `--seat`, `--vacate` or `--reseat`
-- **THEN** parsing fails without credential lookup or a seating mutation
-- **AND** no flag ordering can turn additions into replacements
-
-#### Scenario: Keep syntax and occupied-seat rejection distinct
-- **WHEN** an auto-ID `ROLE@LABEL` is passed to `--seat`, or an occupied Role is selected with `--add`
-- **THEN** the command rejects the respective invalid syntax or occupied Role without replacement
-
-#### Scenario: Explain all three intents in one help page
-- **WHEN** a caller reads `run seat --help` in English or Japanese
-- **THEN** it distinguishes add-only automatic IDs, explicit replacement and removal, with valid examples
-- **AND** it shows four additions, vacant-Role prerequisites, `pane list --as-member`, evidence-based identity preparation and explicit Run selection
+#### Scenario: Inspect addition help
+- **WHEN** a caller reads `member add --help`
+- **THEN** help explains ready-pane selection, explicit Team selection and atomic addition
+- **AND** after Stage B ships, it distinguishes existing `ROLE@LABEL` inputs from `--new-role ROLE@LABEL`
 
 ### Requirement: Preserve retry and concurrency semantics
 
@@ -117,10 +97,9 @@ Membership additions SHALL retain one command identity and canonical selection i
 - **WHEN** an authorized caller retries a committed addition with its original command ID and selection intent
 - **THEN** the recorded result is returned without creating extra Members or depending on the labels' current meaning
 
-#### Scenario: Replay an addition recorded under the old command spelling
-- **WHEN** an authorized caller supplies the original command ID, actor scope and ordered additions through `run seat --add` for an operation recorded by `member add`
-- **THEN** the unchanged canonical add-only intent and ID derivation return the original Member/Node/pane identities before label resolution
-- **AND** no new seating Events or duplicate Members are created, while changed intent still conflicts
+#### Scenario: Retry with a different mode
+- **WHEN** a caller reuses a command ID with a changed plan or switches between vacant-Role seating and Role creation
+- **THEN** the intent conflicts without creating Roles or Members
 
 #### Scenario: Concurrent selection changes
 - **WHEN** a target binding changes or another command occupies a selected Role before commit
@@ -128,7 +107,7 @@ Membership additions SHALL retain one command identity and canonical selection i
 
 ### Requirement: Share actionable pane readiness guidance
 
-Pane listing and `run seat --add` SHALL reuse expose-formation-cli readiness states and evidence-based remedies. Pending identity, stale observations and ambiguous labels SHALL prevent affected mutations. Terminal guidance SHALL be localized; JSON SHALL expose stable codes and English next actions without secrets.
+Pane listing and `member add` SHALL reuse expose-formation-cli readiness states and evidence-based remedies. Pending identity, stale observations and ambiguous labels SHALL prevent affected mutations. Terminal guidance SHALL be localized; JSON SHALL expose stable codes and English next actions without secrets.
 
 #### Scenario: Agent has not established identity
 - **WHEN** an observed target lacks a verified agent identity
@@ -140,16 +119,79 @@ Pane listing and `run seat --add` SHALL reuse expose-formation-cli readiness sta
 
 ### Requirement: Extend effective Roles in Stage B after Stage A
 
-In Stage B, after Stage A, `run seat --add` SHALL accept explicit new non-coordinator Roles and their initial seats in one atomic command. It SHALL preserve original Formation start facts and existing work, record additive versioned Role facts, and replay effective Roles deterministically. Without Stage B support, this operation SHALL fail without creating Roles or seats.
+Stage B `member add --new-role ROLE@LABEL` SHALL create the explicitly named
+non-coordinator Role and its initial seat. Repeated pairs SHALL commit as one
+batch. The batch SHALL preserve Formation start facts, existing Tasks and
+Deliveries. Unsupported or invalid requests SHALL leave the Team unchanged.
 
 #### Scenario: No vacant Roles remain
-- **WHEN** Stage B is enabled and the coordinator explicitly requests four new non-coordinator Roles with ready seats
-- **THEN** all Roles and seats are added in the existing Run without migrating or stopping current Tasks
+- **WHEN** the current coordinator or explicit owning Operator requests four new Roles with ready seats
+- **THEN** all four Roles and seats are added to the same Team, and versioned facts replay the same effective Roles
+
+#### Scenario: Reject mixed or invalid plans
+- **WHEN** new-Role flags are mixed with positional or `--add` entries
+- **THEN** parsing fails before dispatch, explains why the modes require separate commands, and points to `azami member add --help`
+
+#### Scenario: Inspect vacant Roles after a rejected addition
+- **WHEN** an existing-Role addition names an unknown or occupied Role
+- **THEN** the CLI distinguishes the reasons and points to `team show` for the same Team and authority mode
+- **AND** the active Team's coordinator or owning Operator can see vacant effective Roles, including previously added Roles
+
+#### Scenario: Reject an invalid Role or seat
+- **WHEN** a batch has a duplicate or existing Role, duplicate pane, invalid binding or lost authority
+- **THEN** the complete batch fails without changing Roles or seats
 
 #### Scenario: Historical replay and incompatible reader
 - **WHEN** a reader opens a Ledger containing Role additions
 - **THEN** a supported reader reconstructs the same effective Roles, seats and unchanged Tasks
 - **AND** an incompatible reader refuses under the declared storage compatibility policy rather than ignoring the additions
+
+### Requirement: Match Stage B retries under current authority
+
+A Stage B range SHALL start with the versioned Role-addition acceptance event,
+then reuse the counted seating header and one Add seat event per new Role.
+A retry SHALL require current write authority for the active Team and a matching
+original actor, Team, command kind/version and intent before returning results.
+
+#### Scenario: Validate the complete seating envelope
+- **WHEN** a Stage B retry matches the accepted intent and original actor
+- **THEN** the complete range matches the Role order, seating count, event types, Team, command and actor
+- **AND** replay reaches the final seat event and returns the recorded allocations from the Add events
+
+#### Scenario: Invalid recorded range
+- **WHEN** a Stage B range is missing entries, has extra entries, or has inconsistent counts, Role order or metadata
+- **THEN** the retry fails as invalid ledger data without returning an allocation or writing new events
+
+#### Scenario: Retry after labels change
+- **WHEN** the same authorized actor repeats a committed Stage B intent after labels change
+- **THEN** it returns the allocation recorded in the original range without new changes
+
+#### Scenario: Reuse a command ID across modes
+- **WHEN** Stage A retries a Stage B command ID or Stage B retries a Stage A command ID
+- **THEN** the request conflicts without returning an allocation or committing new changes
+
+#### Scenario: Current authority or original actor does not match
+- **WHEN** an ordinary Member, former or successor coordinator, another owner, a caller in another Team, or a caller for a closed Team attempts a Stage B retry
+- **THEN** the request is denied or conflicts without returning an allocation or writing events
+
+#### Scenario: Fresh write loses authority or its binding
+- **WHEN** current authority or seat binding changes after preparing a fresh write
+- **THEN** transaction-time validation rejects the complete batch
+
+#### Scenario: Worker observation changes without a ledger change
+- **WHEN** the coordinator's credential no longer matches the live Worker observation after request authentication
+- **THEN** a pending fresh write is rejected at the commit check, and neither retry entry point returns the recorded allocation
+
+### Requirement: Share effective Roles across Team reads
+
+Team projections SHALL share one ordered effective-Role lookup. It SHALL
+include added Roles for authorized picker, Member discovery, Team list role
+consumers, seat ordering and compatible older CLI reads. The original
+Formation snapshot and visibility contracts SHALL remain unchanged.
+
+#### Scenario: Start a same-Formation follow-on
+- **WHEN** a follow-on is created with a definition that omits the original Team's added Roles
+- **THEN** none of those Roles is inherited into the follow-on
 
 ### Requirement: Gate Role additions with existing Ledger reader leases
 
@@ -164,6 +206,11 @@ Stage B SHALL reuse ADR 0005's reader leases and monotonic Event version activat
 - **WHEN** incompatible readers retire or their leases expire and the registry performs activation with only compatible live readers
 - **THEN** the new version becomes active and a valid Role-plus-seat command can commit atomically
 - **AND** compatible readers reconstruct the same Roles, seats and continuing Tasks after restart
+
+#### Scenario: Registration activates before the first Stage B write
+- **WHEN** a compatible reader registers and durably activates the Role event version
+- **THEN** an incompatible binary cannot reopen the same Ledger even if no Role event has been written
+- **AND** before activation, reader admission remains available under the existing compatibility policy
 
 #### Scenario: Old reader returns after activation
 - **WHEN** an incompatible reader attempts admission after the new version is activated, including after all previous readers retire or before the first Role Event is written

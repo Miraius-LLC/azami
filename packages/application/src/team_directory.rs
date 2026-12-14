@@ -64,7 +64,7 @@ fn directory(
                 binding.session_id.clone(),
             ]);
             for team in teams.iter().filter(|team| !team.is_ended()) {
-                for role in &team.start_facts().definition.roles {
+                for role in team.effective_roles() {
                     if let Some(member) = team.occupant(&role.id)
                         && team.seat_binding(member) == Some(binding)
                     {

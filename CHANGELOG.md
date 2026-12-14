@@ -4,25 +4,22 @@
 
 ## Unreleased
 
-- **Inspect Member work in Run status**: Add scoped Task ownership, report/cancellation metadata and pane observations with receipt age, while preserving baseline JSON and old-server status reads. Activity is evidence, not a stalled-work verdict.
-
-- **Use coordinator seats for Run operations**: Add explicit Member-mode pane inventory and Run start/seat/end/status, with no Operator fallback. `member add` replaces the former `member add` entry and fills multiple existing vacant Roles atomically with automatic IDs and unchanged recorded-intent replay; localized help explains readiness and a four-Member example. New Role creation remains planned.
-- **Infer one matching Member seat**: Allow omitted Member selectors only for one verified matching seat, pin discovery's origin/pane/session through execution and recovery, and retain selected identities in failures without implying write authorization. Pin continuing work with `--team` when active Runs may change.
-
-- **Worker service PATH**: Preserve absolute installer PATH entries on macOS/Linux, retain saved PATH on repeated install, and show Codex route capability and repair guidance using the actual service environment. Older minimal-PATH registrations remain readable.
-
-- **Publish opt-in release candidates**: Permit numbered RCs with matching committed versions, explicitly exclude latest/Homebrew/image channels, and resume only verified missing release assets without overwriting public bytes.
-- **Discover Member seats**: Add explicit `member show` with verified active seats, localized guidance, and per-seat status commands without Operator credentials.
-
-- Add macOS Worker login service commands with verified Herdr selection, owned LaunchAgent lifecycle, retained private logs, and separate selected/running build evidence.
-- **Prepare Member seat discovery**: Add a capability-gated, binding-scoped Worker read for active seats, with current observation checks and no credential issuance.
-
-- **Clarify Worker pairing**: Label the Node and copyable pairing input, show a secret-free join command, and hide terminal join input while preserving piped input and terminal restoration.
-
-- **Identify development builds**: Use `0.0.3-dev`, show the build commit and build-input state in `azami --version`, and retain timestamped server/Worker startup identity on stderr. Git-free builds report unknown metadata; stable version output is unchanged.
-- **Reject development publication**: Validate stable tags and committed Cargo versions before the release workflow can create a Release, rejecting development and unsupported tags and mismatched or missing workspace lock entries.
-- **Wait for Task reports**: Add bounded `task wait` with optional progress wake-up and resumable per-Task observation, without completing work. Ships with the Task CLI cutover.
-- **Preserve old agent skills**: Updates and uninstall retain whole directories in timestamped backups, report their locations, and leave interrupted staging untouched. Edited or foreign skills and unsupported linked roots remain protected.
+- **Breaking: object-first CLI (Stage 1)**: Use `team create/show/list/close`, `member show/list/add/delete/move` and `task create/list/write/read/wait/close/cancel`, with `--team`, `--member`, `--task`, `--machine` and `--operator` as the only selectors and an omitted selector meaning yourself, except for irreversible targets. The former Run, report, inbox and current-Member commands and the Run and acting-Member flags are removed without aliases; hidden `ls` and plural aliases remain. Follow the [upgrade procedure](docs/operations/upgrade-v0-0-3.md).
+- **Help grouped by object**: Short `-h` and detailed `--help` in English and Japanese, `azami help OBJECT`, `-v, --version`, a closing section for agents, and human setup behind `azami help setup`. A check fails when removed commands remain in docs, help or skills.
+- **List active Teams**: `team list` shows the same Operator's active Teams across machines and filters by machine ID.
+- **Inspect Member work in Team status**: Show each Member's Task, latest report, cancellation and pane observation with receipt age. Activity is evidence, not a stalled-work verdict; older JSON and servers remain readable.
+- **Use coordinator seats for Team operations**: Coordinators create, show and close Teams and fill several vacant Roles atomically with `member add`, without Operator credentials. New Role creation remains planned.
+- **Infer and discover Member seats**: `member show` lists verified active seats; omitted selectors resolve only to one verified seat, pinned through execution and recovery.
+- **Notify Members of cancelled Tasks**: Cancelling a Task delivers a durable notice to the assigned Member through the native route.
+- **Recover deferred Deliveries**: When evidence proves a deferred Delivery was never submitted, azami schedules a successor for the same Task and shows the recovery state in status.
+- **Explain ledger reader shutdown**: The server log says why the server stopped when its ledger reader lease expired, and whether it recovered. Readiness reasons in `server check-ready` remain planned.
+- **Converge local installations**: Repeating `worker install` and `hooks install` brings them to the current build without losing saved settings; unverified hooks and missing Worker executables are rejected.
+- **Worker login services**: Manage a macOS LaunchAgent or Linux user service with verified Herdr selection, retained private logs, preserved installer PATH and Codex route repair guidance.
+- **Wait for Task reports**: Add bounded `task wait` with optional progress wake-up and resumable per-Task observation.
+- **Preserve old agent skills**: Updates and uninstall keep whole directories in timestamped backups and protect edited or foreign skills.
+- **Clarify Worker pairing**: Label the Node and pairing input, show a secret-free join command, and hide terminal join input.
+- **Identify development builds**: Use `0.0.3-dev` and show the build commit and source state in `azami --version` and at server and Worker startup.
+- **Release safeguards**: Reject development tags and mismatched versions before publishing, allow opt-in numbered release candidates outside latest and Homebrew channels, resume only missing assets, and update the Homebrew tap with a GitHub App token.
 
 ## 2026-12
 

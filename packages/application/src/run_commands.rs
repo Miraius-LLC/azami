@@ -562,6 +562,99 @@ impl RunLifecycle {
             .await?)
     }
 
+    /// Adds new Roles and their initial seats as one command.
+    ///
+    /// # Errors
+    /// Rejects unauthorized, incompatible, stale or invalid additions.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "actor and target checks guard distinct boundaries"
+    )]
+    pub async fn add_roles(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        revision: &[usize],
+        changes: &[SeatingChange],
+        intent_digest: [u8; 32],
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        let roles = changes
+            .iter()
+            .map(|change| match change {
+                SeatingChange::Add { role, .. } => Ok(role.clone()),
+                _ => Err(LedgerError::InvalidCommand),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let (actor, binding) = self.role_add_actor(command.run, principal).await?;
+        let header = RunTransition::RolesAdded {
+            roles,
+            intent_digest,
+            actor_binding: binding.cloned(),
+        };
+        let events = std::iter::once(RunTransition::SeatingPlanApplied {
+            entries: changes.len(),
+        })
+        .chain(changes.iter().cloned().map(RunTransition::ChangeSeat));
+        let entries = Self::seating_entries(
+            &SeatingCommand {
+                run: command.run,
+                command_id: command.command_id,
+                occurred_at: command.occurred_at,
+                actor: &actor,
+            },
+            header,
+            events,
+        );
+        Ok(self
+            .storage
+            .append_role_add_command(
+                &entries,
+                &actor,
+                revision,
+                binding_is_current,
+                confirm_actor,
+            )
+            .await?)
+    }
+
+    /// Looks up an addition using current authority and the recorded actor.
+    ///
+    /// # Errors
+    /// Rejects unauthorized callers, conflicting intent or invalid history.
+    pub async fn read_role_add_intent(
+        &self,
+        run: &RunId,
+        command: &str,
+        principal: &RunPrincipal,
+        digest: [u8; 32],
+        confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Option<Run>, RunCommandError> {
+        let (actor, binding) = self.role_add_actor(run, principal).await?;
+        Ok(self
+            .storage
+            .read_role_add_intent(run, command, &actor, binding, digest, confirm_actor)
+            .await?)
+    }
+
+    async fn role_add_actor<'a>(
+        &self,
+        run: &RunId,
+        principal: &'a RunPrincipal,
+    ) -> Result<(SeatingActor, Option<&'a SeatBinding>), RunCommandError> {
+        let current = self
+            .load_authorized_run(principal, run, RunIntent::Seat)
+            .await?
+            .ok_or(RunCommandError::MissingRun)?;
+        let actor = principal.authorize(&current, RunIntent::Seat)?;
+        let binding = match principal {
+            RunPrincipal::Member { binding, .. } => Some(binding),
+            _ => None,
+        };
+        Ok((actor, binding))
+    }
+
     /// Looks up a seating result before resolving the current selection.
     /// # Errors
     /// Returns a typed authorization or ledger error, including an intent conflict.
