@@ -221,3 +221,15 @@ the original evidence for retry.
 #### Scenario: Definitive terminal rejection
 - **WHEN** a matching submission returns a typed terminal rejection under the existing Worker classification
 - **THEN** the host preserves the rejected evidence and reports rejection without claiming server acceptance
+
+### Requirement: Confirm hook installation
+
+Successful `azami hooks install` SHALL identify the Claude Code and Codex
+settings files and distinguish updated files from already configured files.
+JSON SHALL include each `settings_file` and whether it `changed` in
+`result.settings`. Existing warning details remain available.
+
+#### Scenario: Repeat installation
+
+- **WHEN** hook installation is repeated with both settings already configured
+- **THEN** the result identifies both settings files as unchanged
