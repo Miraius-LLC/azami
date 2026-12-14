@@ -269,6 +269,16 @@ clock. The records omit server addresses and credentials.
 
 ## Deploy a container
 
+The Compose reference and long-running `docker run` example below use
+`unless-stopped` so the server returns after Docker restarts, including a
+host reboot when Docker Engine starts at boot without login. This replaces
+the examples' previous no-restart behavior. A manually stopped container
+stays stopped; resume it deliberately after maintenance. One-off migration
+and DNS-check containers do not use this policy. Docker Desktop starting
+at login is not login-free boot; arrange Engine startup and database/mount
+availability on the server host. Always check readiness after startup.
+See [Docker restart policies](https://docs.docker.com/engine/containers/start-containers-automatically/).
+
 Use a Linux amd64 Docker host that can reach an external PostgreSQL 19
 database. Prepare the [database and schema permissions](#start-with-postgresql)
 before starting the container. The image binds to all container
@@ -431,6 +441,8 @@ checkout. Run the following from the repository root.
   docker buildx build --platform linux/amd64 --load \
     --file apps/azami/Dockerfile \
     --label "org.opencontainers.image.revision=$revision" \
+    --build-arg "AZAMI_BUILD_COMMIT=$revision" \
+    --build-arg AZAMI_BUILD_SOURCE_STATE=clean \
     --tag "$image_tag" .
   docker image inspect --format \
     '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}} {{index .Config.Labels "org.opencontainers.image.revision"}}' \
@@ -463,6 +475,9 @@ sha256sum --check azami-server.tar.sha256 &&
 
 Verify the loaded image ID and commit against the deployment record,
 and verify that the output includes `linux/amd64` and `10001:10001`.
+For a development build, also confirm that the executable reports the same
+commit with `docker run --rm --pull=never --entrypoint azami IMAGE_ID --version`.
+A stable version prints only its version number.
 Set `image_id` to the verified image ID, including the `sha256:` prefix.
 Set `config_path` and `tls_dir` to the absolute paths prepared above.
 Set `api_host` to the host IP reachable by authorized clients and
@@ -497,7 +512,7 @@ server and follow its log. This path uses the local image without
 accessing a registry.
 
 ```sh
-run_local_image -d --name "$container_name" --stop-timeout 12 \
+run_local_image -d --restart unless-stopped --name "$container_name" --stop-timeout 12 \
   --publish "$api_host:$published_port:$api_port" "$image_id"
 docker logs --follow "$container_name"
 ```

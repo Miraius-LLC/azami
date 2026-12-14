@@ -248,22 +248,7 @@ pub(crate) fn save_identity(record: &str) {
     let Some(paths) = MANAGED.get() else {
         return;
     };
-    let save = || -> Result<(), Error> {
-        if record.len() >= 4096 {
-            return Err(Error::ConfigurationInvalid);
-        }
-        let path = paths.state.join("running-build.json");
-        if let Some(previous) = read_private(&path, paths.uid)? {
-            let previous_record: Startup =
-                serde_json::from_slice(&previous).map_err(|_| Error::DefinitionConflict)?;
-            if previous_record.event != "build_identity" || previous_record.role != "worker" {
-                return Err(Error::DefinitionConflict);
-            }
-        }
-        // Written once before delivery. No queue or log-retention dependency.
-        atomic_write(&path, record.as_bytes())
-    };
-    if let Err(error) = save() {
+    if let Err(error) = super::write_identity(paths, record) {
         eprintln!("Worker startup identity was not saved: {error}");
     }
 }

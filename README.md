@@ -104,7 +104,11 @@ forms without aliases. For an installed v0.0.2 release, follow the
    Then [start a Formation Run](docs/getting-started.md#start-a-formation-run)
    with an agent in a Herdr pane.
    Claude Code panes in bypass permissions mode require approval for each Delivery by default. See [Claude Code Delivery options](docs/architecture/agent-and-shell-integration.md#claude-code-native-delivery-approval).
-3. To expand your setup, [add a Worker on another machine](docs/operations/server.md#connect-a-worker-on-another-machine)
+3. Set up [Worker automatic startup](docs/getting-started.md#start-the-worker-automatically),
+   [server automatic startup](docs/getting-started.md#start-the-server-automatically),
+   and [agent skills](docs/getting-started.md#install-agent-skills).
+   Follow the [reboot checklist](docs/getting-started.md#check-after-a-reboot).
+4. To expand your setup, [add a Worker on another machine](docs/operations/server.md#connect-a-worker-on-another-machine)
    or [use PostgreSQL 19](docs/operations/server.md#start-with-postgresql).
 
 See the [documentation index](docs/README.md) for more guides and design

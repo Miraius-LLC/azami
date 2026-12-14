@@ -36,3 +36,5 @@ Respond in the user's requested language, including Japanese. Keep command names
 For each subsequent Task, recheck its scope and identities. After conversation compaction or lost guidance, ask for explicit reinvocation (`/azami-member` in Claude Code or `$azami-member` in Codex), or reread `azami skills show member`. Do not assume earlier skill context persists.
 
 When one of two Runs ends, selector-free writes target the remaining Run; pin continuing work with `--run`.
+
+After reboot or disconnection, ask the user to check `azami worker status`, logs, server and Herdr. Never install or restart services without authorization.

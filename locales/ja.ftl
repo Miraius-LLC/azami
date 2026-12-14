@@ -257,7 +257,7 @@ cli-error-member-has-open-tasks = 席を空ける前に、Member の未完了の
 cli-error-handover-set-changed = 引き継ぐ Task が変わりました。配席案を更新して確認してください。
 cli-error-coordinator-role-required = 配席案では Coordinator Role に担当者を置いてください。
 
-cli-error-service-manager-unavailable = ログイン用のサービス管理機能を利用できません。macOS にログインした本人のセッションで実行してください。
+cli-error-service-manager-unavailable = ログイン用のサービス管理機能を利用できません。サービス管理機能が利用できる、ログインした本人のセッションで実行してください。
 
 cli-error-service-configuration-invalid = サービスの設定が正しくありません。実行ファイル、設定、実行時ファイルの絶対パスを確認してください。
 
@@ -273,7 +273,7 @@ cli-error-service-foreground-worker = 手動で起動した Worker が動いて�
 
 cli-error-service-provider-unavailable = 選んだ Herdr socket が利用できないか、Herdr として応答しませんでした。その場所で Herdr を起動してから登録してください。
 
-cli-command-worker-install = この Mac へのログイン時に登録済みの Worker を起動します。
+cli-command-worker-install = ユーザーセッションへのログイン時に登録済みの Worker を起動します。
 
 cli-command-worker-status = 登録したサービス、プロセス、ログを確認します。
 
@@ -366,6 +366,10 @@ cli-member-current-many = 有効な席が複数あります。次の操作では
 cli-error-service-recovery-required = ファイルを { $path } に残しました。安全な削除または復元を完了できませんでした。残したファイルと元の場所を確認してからやり直してください。
 
 cli-service-retained = 退避して残したファイル
+
+cli-service-linger = ログイン前の起動を希望する場合（アカウント全体の linger を変更するため、自分で実行）
+
+cli-service-linux-login = ユーザーのサービス管理機能とともに起動します。既存の linger 設定によりログイン前にも起動できます。異常終了後は自動再起動しません。
 cli-error-task-wait-timeout = 制限時間までに条件に合う報告を確認できませんでした。
 cli-error-task-wait-interrupted = Task の報告待機を中断しました。
 cli-task-wait-progress = 進捗（完了ではありません）
@@ -408,3 +412,12 @@ cli-command-add = 準備済みの窓を既存の空いている Role に一括�
 cli-option-operator = Operator の資格を明示して使います。失敗後に資格を切り替えません。
 cli-member-added = Member を { $count } 人追加しました。
 cli-error-member-add-role-unavailable = 既存の空いている Role だけに追加できます。選択した Run を確認し、空いている Role を選んでください。席の置き換えや別の Run の開始はしません。
+
+cli-example-member-add =
+    Formation に空いている Role が必要です。司令塔の席から、準備できた窓の label を確認します:
+      azami pane list --as-member
+    --as-member を付けない pane list は Operator 用です。identity_pending なら、その窓で 1 回やり取りしてから一覧を見直してください。
+    次の 4 組を、空いている Role と準備できた窓の label に置き換えて実行します:
+      azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
+    複数の Run に席がある場合は、両方のコマンドに --run '[RUN ID]' を付けてください。
+cli-option-additions = 空いている既存の Role と準備できた窓の一意な label を ROLE@LABEL で指定します。複数組を並べるとまとめて追加できます。

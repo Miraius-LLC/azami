@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Coordinate an Azami Run
 
-Use this guide explicitly for an active Run where you are the seated coordinator. Confirm your Run, Member and Role with `azami member current`. Select multiple seats explicitly; if none are found, ask the Operator or coordinator to seat this agent before continuing. Verify the coordinator Role from the Run definition; never infer authority from its name. Recipients use azami-member. Never search for Operator tokens or use Operator credentials as a fallback.
+Use this guide explicitly as an active Run’s seated coordinator. Confirm your Run, Member and Role with `azami member current`. Select multiple seats explicitly; if none are found, ask the Operator or coordinator to seat this agent before continuing. Verify the coordinator Role from the Run definition; never infer authority from its name. Recipients use azami-member. Never search for Operator tokens or use Operator credentials as a fallback.
 
 If Azami is unavailable, ask the user.
 
@@ -15,7 +15,7 @@ If Azami is unavailable, ask the user.
 
 Read `azami run status` with Run and Member selectors and inspect inbox before assigning more work. Specify reviewable Task scope and acceptance. Separate implementation and review when required; give parallel writers disjoint scopes.
 
-Write courteously; name the work, location and acceptance. When useful, acknowledge one specific strength of the previous work supported by its report or reviewed evidence; never invent praise.
+Write courteously; name the work, location and acceptance. When evidence supports it, acknowledge one specific strength of the previous work; never invent praise.
 
 Example: “Could you review the parser? Please report defects with file references, or confirm none; no edits are needed.”
 
@@ -45,8 +45,10 @@ Compare the actual Result against acceptance, including changed files, executed 
 azami task close '[TASK ID]' --run '[RUN ID]' --as-member '[YOUR MEMBER ID]'
 ```
 
-Use the requested language; preserve commands and IDs. Starting Runs and adding Members are coordinator duties where the installed version supports seated authority. Check installed help and the user's authorization first; do not assume proposed commands exist. If unsupported, report the limitation without seeking Operator credentials. This guide grants no additional permission for external communications, parallel agents, or environment changes.
+Use the requested language; preserve commands and IDs. Start Runs or add Members only with supported seated authority and user authorization. If unsupported, report the limitation without seeking Operator credentials. This guide grants no additional permission for external communications, parallel agents, or environment changes.
 
 Recheck scope and identities for each Task. After conversation compaction or lost guidance, ask for explicit reinvocation (`/azami-coordinator` in Claude Code or `$azami-coordinator` in Codex), or reread `azami skills show coordinator`. Do not assume earlier skill context persists.
 
 When one of two Runs ends, selector-free writes target the remaining Run; pin continuing work with `--run`.
+
+After reboot or disconnection, ask the user to check `azami worker status`, logs, server and Herdr. Never install or restart services without authorization.

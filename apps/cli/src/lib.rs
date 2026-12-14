@@ -191,8 +191,8 @@ pub enum ServerCommand {
 pub enum WorkerCommand {
     /// Run the enrolled Node Worker.
     Start,
-    /// Start the enrolled Worker at login on this Mac.
-    #[cfg(target_os = "macos")]
+    /// Start the enrolled Worker at login in this user session.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Install {
         /// Preserve this executable entry for future restarts.
         #[arg(long)]
@@ -202,13 +202,13 @@ pub enum WorkerCommand {
         working_directory: Option<PathBuf>,
     },
     /// Inspect the owned login service, its process, and logs.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Status,
     /// Gracefully stop and restart the owned login service.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Restart,
     /// Remove the owned login service, retaining enrollment and logs.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Uninstall,
     /// Join a server using a one-time pairing input read from standard input.
     Join { server: String },
@@ -455,7 +455,7 @@ mod tests {
         for action in ["install", "status", "restart", "uninstall"] {
             assert_eq!(
                 Cli::try_parse_from(["azami", "worker", action]).is_ok(),
-                cfg!(target_os = "macos")
+                cfg!(any(target_os = "macos", target_os = "linux"))
             );
         }
         assert!(
@@ -555,6 +555,50 @@ mod tests {
             assert!(Cli::try_parse_from(argv.clone()).is_ok(), "{args:?}");
             for option in ["--pane", "--session", "--binding-revision"] {
                 assert!(Cli::try_parse_from(argv.clone().chain([option, "raw"])).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn member_add_help_explains_four_seats_in_both_languages() {
+        for language in [Language::English, Language::Japanese] {
+            let error = help::command(language)
+                .try_get_matches_from(["azami", "member", "add", "--help"])
+                .unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::DisplayHelp);
+            let text = error.to_string();
+            for required in [
+                "Formation",
+                "identity_pending",
+                "Operator",
+                "azami pane list --as-member",
+                "--run",
+                "helper-4@work-d",
+            ] {
+                assert!(text.contains(required), "{text}");
+            }
+            assert!(text.contains(if language == Language::Japanese {
+                "1 回やり取り"
+            } else {
+                "one interaction"
+            }));
+            let commands: Vec<_> = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("azami "))
+                .collect();
+            assert_eq!(commands.len(), 2);
+            for command in commands {
+                assert!(
+                    Cli::try_parse_from(command.split_whitespace()).is_ok(),
+                    "{command}"
+                );
+                assert!(
+                    Cli::try_parse_from(
+                        command.split_whitespace().chain(["--run", "run:selected"])
+                    )
+                    .is_ok()
+                );
             }
         }
     }
@@ -950,6 +994,11 @@ mod noun_command_tests {
             )
             .unwrap()
         };
+        // The context has no Git metadata; without these the build is "unknown".
+        let (before_build, _) = dockerfile.split_once("RUN cargo build").unwrap();
+        for input in ["AZAMI_BUILD_COMMIT", "AZAMI_BUILD_SOURCE_STATE"] {
+            assert!(before_build.contains(&format!("ARG {input}\n")), "{input}");
+        }
         let entry = instruction("ENTRYPOINT ");
         assert_eq!(entry, ["azami", "server"]);
         let default = instruction("CMD ");

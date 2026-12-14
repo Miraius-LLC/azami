@@ -1,4 +1,4 @@
-      - name: Validate stable publication before creating a release
+      - name: Validate publication before creating a release
         if: github.event_name == 'push'
         env:
           RELEASE_TAG: ${{ github.ref_name }}

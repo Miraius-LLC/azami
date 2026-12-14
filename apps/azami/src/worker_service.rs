@@ -1,4 +1,4 @@
-//! The macOS Worker's owned, session-scoped LaunchAgent.
+//! Owned Worker login services with shared installation and identity contracts.
 //!
 //! No manager output is forwarded: it can contain inherited environment values.
 use std::{
@@ -21,7 +21,19 @@ use azami_config::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(target_os = "macos")]
 pub(super) mod logging;
+mod systemd;
+#[cfg(target_os = "macos")]
+pub(super) use logging::{save_identity, start_from_environment as managed_start};
+#[cfg(target_os = "linux")]
+pub(super) use systemd::{managed_start, save_identity};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Platform {
+    Mac,
+    Linux,
+}
 
 const LABEL: &str = "org.azami.worker";
 const STOP_BUDGET: Duration = Duration::from_secs(30);
@@ -49,6 +61,7 @@ struct Manifest {
 
 #[derive(Clone)]
 struct Paths {
+    platform: Platform,
     uid: u32,
     label: String,
     home: PathBuf,
@@ -58,7 +71,15 @@ struct Paths {
 
 impl Paths {
     fn new(home: PathBuf, uid: u32, label: String) -> Self {
+        if cfg!(target_os = "linux") {
+            let mut paths = Self::linux(home, uid);
+            if let Some(config) = std::env::var_os("XDG_CONFIG_HOME") {
+                paths.plist = PathBuf::from(config).join("systemd/user/azami-worker.service");
+            }
+            return paths;
+        }
         Self {
+            platform: Platform::Mac,
             state: home.join("Library/Application Support/azami").join(&label),
             plist: home
                 .join("Library/LaunchAgents")
@@ -66,6 +87,16 @@ impl Paths {
             home,
             uid,
             label,
+        }
+    }
+    fn linux(home: PathBuf, uid: u32) -> Self {
+        Self {
+            platform: Platform::Linux,
+            uid,
+            label: "azami-worker.service".into(),
+            state: home.join(".local/state/azami/worker"),
+            plist: home.join(".config/systemd/user/azami-worker.service"),
+            home,
         }
     }
     fn target(&self) -> String {
@@ -93,6 +124,9 @@ struct Job {
 trait Manager {
     fn inspect(&self, paths: &Paths) -> Result<Option<Job>, Error>;
     fn action(&self, args: &[String]) -> Result<(), Error>;
+    fn linger(&self, _paths: &Paths) -> Result<Option<bool>, Error> {
+        Ok(None)
+    }
     fn enabled(&self, _paths: &Paths) -> Result<Option<bool>, Error> {
         Ok(None)
     }
@@ -379,6 +413,9 @@ fn xml(text: &str) -> String {
 }
 
 fn plist(paths: &Paths, plan: &Plan) -> Result<Vec<u8>, Error> {
+    if paths.platform == Platform::Linux {
+        return systemd::unit(paths, plan);
+    }
     let args = arguments(paths, plan)?
         .iter()
         .map(|arg| format!("<string>{}</string>", xml(arg)))
@@ -414,7 +451,17 @@ fn validate_paths(paths: &Paths) -> Result<(), Error> {
     ] {
         for ancestor in path.ancestors().take_while(|path| *path != paths.home) {
             if !ancestor.starts_with(&paths.home) {
-                return Err(Error::ConfigurationInvalid);
+                if paths.platform != Platform::Linux || !ancestor.is_absolute() {
+                    return Err(Error::ConfigurationInvalid);
+                }
+                if let Ok(metadata) = fs::symlink_metadata(ancestor) {
+                    let owner = metadata.uid();
+                    if owner != paths.uid && owner != 0 {
+                        return Err(Error::DefinitionConflict);
+                    }
+                    safe_path(ancestor, owner, true, false)?;
+                }
+                continue;
             }
             safe_path(ancestor, paths.uid, true, ancestor == paths.state)?;
         }
@@ -436,6 +483,9 @@ fn owned(paths: &Paths, manager: &impl Manager) -> Result<(Option<Manifest>, Opt
             serde_json::from_slice::<Manifest>(&bytes).map_err(|_| Error::DefinitionConflict)
         })
         .transpose()?;
+    if paths.platform == Platform::Linux {
+        systemd::check_link_ownership(paths, manifest.is_some())?;
+    }
     let saved = read_private(&paths.plist, paths.uid)?;
     let job = manager.inspect(paths)?;
     match manifest.as_ref() {
@@ -469,6 +519,10 @@ fn receipt_running(plan: &Plan) -> Result<bool, Error> {
 }
 
 fn prepare_logs(paths: &Paths) -> Result<(), Error> {
+    if paths.platform == Platform::Linux {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
     logging::prepare_startup(paths)?;
     for stream in ["stdout", "stderr"] {
         for suffix in ["", ".1"] {
@@ -546,6 +600,9 @@ async fn stop(paths: &Paths, manager: &impl Manager, budget: Duration) -> Result
 }
 
 async fn start(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
+    if paths.platform == Platform::Linux {
+        return systemd::start(paths, manager).await;
+    }
     let (manifest, job) = owned(paths, manager)?;
     let manifest = manifest.ok_or(Error::ConfigurationInvalid)?;
     if job.is_some() {
@@ -581,6 +638,9 @@ async fn wait_started(paths: &Paths, manager: &impl Manager) -> Result<(), Error
 }
 
 async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
+    if paths.platform == Platform::Linux {
+        return systemd::restart(paths, manager).await;
+    }
     let (saved, job) = owned(paths, manager)?;
     let saved = saved.ok_or(Error::ConfigurationInvalid)?;
     if !paths.plist.exists() {
@@ -606,6 +666,9 @@ async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
 }
 
 async fn uninstall(paths: &Paths, manager: &impl Manager) -> Result<Vec<PathBuf>, Error> {
+    if paths.platform == Platform::Linux {
+        return systemd::uninstall(paths, manager).await;
+    }
     if owned(paths, manager)?.0.is_none() {
         return Ok(Vec::new());
     }
@@ -804,8 +867,8 @@ struct Status {
     selected_build: Option<String>,
     running_build: Option<Build>,
     startup_mode: &'static str,
-    boot_start: bool,
-    login_required: bool,
+    boot_start: Option<bool>,
+    login_required: Option<bool>,
     state: String,
     pid: Option<u32>,
     provider_availability: &'static str,
@@ -813,6 +876,8 @@ struct Status {
     plan: Option<Plan>,
     log_commands: Vec<String>,
     retained_files: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    linger_command: Option<String>,
     next_commands: Vec<String>,
 }
 
@@ -823,16 +888,26 @@ async fn status(paths: &Paths, manager: &impl Manager) -> Result<Status, Error> 
         Some(_) => "unavailable",
         None => "unknown",
     };
+    let linger = if paths.platform == Platform::Linux {
+        manager.linger(paths)?
+    } else {
+        None
+    };
+    let enabled = if manifest.is_some() && paths.plist.exists() {
+        manager.enabled(paths)?
+    } else {
+        Some(false)
+    };
     Ok(Status {
         component: "worker",
-        manager: "launchd",
+        manager: if paths.platform == Platform::Linux {
+            "systemd"
+        } else {
+            "launchd"
+        },
         installed: manifest.is_some() && paths.plist.exists(),
         loaded: job.is_some(),
-        enabled: if manifest.is_some() && paths.plist.exists() {
-            manager.enabled(paths)?
-        } else {
-            Some(false)
-        },
+        enabled,
         readiness: "unknown",
         executable_entry: manifest
             .as_ref()
@@ -845,8 +920,16 @@ async fn status(paths: &Paths, manager: &impl Manager) -> Result<Status, Error> 
             .and_then(|job| job.pid)
             .and_then(|pid| running_build(paths, pid)),
         startup_mode: "login",
-        boot_start: false,
-        login_required: true,
+        boot_start: if paths.platform == Platform::Linux {
+            linger.map(|linger| linger && manifest.is_some() && enabled == Some(true))
+        } else {
+            Some(false)
+        },
+        login_required: if paths.platform == Platform::Linux {
+            linger.map(|linger| !linger)
+        } else {
+            Some(true)
+        },
         state: job
             .as_ref()
             .map_or("not_loaded", |job| job.state.as_str())
@@ -855,16 +938,22 @@ async fn status(paths: &Paths, manager: &impl Manager) -> Result<Status, Error> 
         provider_availability,
         server_connection: "unknown",
         plan: manifest.as_ref().map(|manifest| manifest.plan.clone()),
-        log_commands: ["stderr", "startup"]
-            .into_iter()
-            .map(|stream| {
-                Ok(format!(
-                    "tail -n 100 {}",
-                    quote_shell_word(&string(&paths.log(stream))?)
-                ))
-            })
-            .collect::<Result<_, Error>>()?,
+        log_commands: if paths.platform == Platform::Linux {
+            vec![systemd::journal_command(paths)]
+        } else {
+            ["stderr", "startup"]
+                .into_iter()
+                .map(|stream| {
+                    Ok(format!(
+                        "tail -n 100 {}",
+                        quote_shell_word(&string(&paths.log(stream))?)
+                    ))
+                })
+                .collect::<Result<_, Error>>()?
+        },
         retained_files: Vec::new(),
+        linger_command: (paths.platform == Platform::Linux)
+            .then(|| format!("loginctl enable-linger {}", paths.uid)),
         next_commands: if manifest.is_some() {
             vec!["azami worker status".into(), "azami worker restart".into()]
         } else {
@@ -986,6 +1075,22 @@ fn running_build(paths: &Paths, pid: u32) -> Option<Build> {
     startup_build(&text, pid, start)
 }
 
+fn write_identity(paths: &Paths, record: &str) -> Result<(), Error> {
+    if record.len() >= 4096 {
+        return Err(Error::ConfigurationInvalid);
+    }
+    let path = paths.state.join("running-build.json");
+    if let Some(previous) = read_private(&path, paths.uid)? {
+        let previous_record: Startup =
+            serde_json::from_slice(&previous).map_err(|_| Error::DefinitionConflict)?;
+        if previous_record.event != "build_identity" || previous_record.role != "worker" {
+            return Err(Error::DefinitionConflict);
+        }
+    }
+    // Written once before delivery. No queue or log-retention dependency.
+    atomic_write(&path, record.as_bytes())
+}
+
 pub(super) async fn run(
     config: Option<&Path>,
     action: &WorkerCommand,
@@ -1001,7 +1106,7 @@ pub(super) async fn run(
         return Err(Failure::Service(Error::ConfigurationInvalid));
     }
     let paths = Paths::new(home, uid, LABEL.into());
-    let manager = Launchctl;
+    let manager = systemd::NativeManager(paths.platform);
     let message = |key| azami_cli::service_message(language, key);
     let result = async {
         if matches!(action, WorkerCommand::Status) { return status(&paths, &manager).await.map_err(Failure::Service); }
@@ -1030,7 +1135,9 @@ pub(super) async fn run(
                     else { eprintln!("{} ({})", message("verified"), plan.provider_source); }
                     prepare_files(&paths, &plan).map_err(Failure::Service)?;
                 }
-                start(&paths, &manager).await.map_err(Failure::Service)?;
+                if !(paths.platform == Platform::Linux && saved.is_some() && job.is_some()) {
+                    start(&paths, &manager).await.map_err(Failure::Service)?;
+                }
             }
             WorkerCommand::Restart => restart(&paths, &manager).await.map_err(Failure::Service)?,
             WorkerCommand::Uninstall => retained_files = uninstall(&paths, &manager).await.map_err(Failure::Service)?,
@@ -1049,6 +1156,9 @@ fn render_status(result: &Status, json: bool, language: Language) -> std::io::Re
     }
     let message = |key| azami_cli::service_message(language, key);
     let mut output = std::io::stdout().lock();
+    if let Some(command) = &result.linger_command {
+        writeln!(output, "{}: {command}", message("linger"))?;
+    }
     for path in &result.retained_files {
         writeln!(output, "{}: {}", message("retained"), path.display())?;
     }
@@ -1099,7 +1209,13 @@ fn render_status(result: &Status, json: bool, language: Language) -> std::io::Re
     writeln!(
         output,
         "{}",
-        message(if result.installed { "login" } else { "absent" })
+        message(if !result.installed {
+            "absent"
+        } else if result.manager == "systemd" {
+            "linux-login"
+        } else {
+            "login"
+        })
     )?;
     if result.provider_availability == "unavailable" {
         writeln!(output, "{}", message("provider-wait"))?;
@@ -1121,5 +1237,5 @@ fn render_status(result: &Status, json: bool, language: Language) -> std::io::Re
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests;

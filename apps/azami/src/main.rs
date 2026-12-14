@@ -30,7 +30,7 @@ use azami_server::{
 };
 use secrecy::{ExposeSecret as _, SecretString};
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker_service;
 
 fn main() -> ExitCode {
@@ -43,7 +43,7 @@ fn main() -> ExitCode {
     if matches!(invocation.command, Ok(None)) {
         return ExitCode::SUCCESS;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let _managed_logs = if matches!(
         &invocation.command,
         Ok(Some(Command::Worker {
@@ -51,7 +51,7 @@ fn main() -> ExitCode {
             ..
         }))
     ) {
-        match worker_service::logging::start_from_environment() {
+        match worker_service::managed_start() {
             Ok(guard) => guard,
             Err(error) => {
                 let failure = Failure::Service(error);
@@ -149,7 +149,7 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
                 | Command::HookReceipt
         ))
     );
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let service_result = matches!(
         &invocation.command,
         Ok(Some(Command::Worker {
@@ -173,7 +173,7 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
         }
         Err(failure) => Err(failure),
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let writes_result = writes_result || service_result;
     let result = result.and_then(|()| {
         if invocation.json && !writes_result {
@@ -949,7 +949,7 @@ async fn run_worker(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let action @ (WorkerCommand::Install { .. }
     | WorkerCommand::Status
     | WorkerCommand::Restart
@@ -1014,7 +1014,7 @@ async fn run_worker(
             .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
     };
     match action {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         WorkerCommand::Install { .. }
         | WorkerCommand::Status
         | WorkerCommand::Restart

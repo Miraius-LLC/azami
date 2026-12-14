@@ -205,7 +205,10 @@ mod unix {
         assert!(!run("v0.0.3-dev", &dev));
         assert!(!run("v0.0.3", &dev));
         let rc = snapshot(root, "0.0.3-rc.1", "0.0.3-rc.1");
-        assert!(!run("v0.0.3-rc.1", &rc));
+        assert!(run("v0.0.3-rc.1", &rc));
+        assert!(!run("v0.0.3-rc.2", &rc));
+        let stale_rc = snapshot(root, "0.0.3-rc.1", "0.0.3-dev");
+        assert!(!run("v0.0.3-rc.1", &stale_rc));
         let stable = snapshot(root, "0.0.3", "0.0.3");
         assert!(run("v0.0.3", &stable));
         assert!(!run("v0.0.4", &stable));

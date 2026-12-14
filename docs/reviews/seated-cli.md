@@ -81,3 +81,24 @@ budget or removing the warning; the Member skill also remains within budget.
 Final follow-up verification: `mise run check` passed with 736 tests passed,
 36 skipped, all 42 OpenSpec items valid, and documentation tests passing.
 `git diff --check` also passed.
+
+## Setup integration and Member-add help
+
+Merged setup-guide commit `b132548`, retaining its setup documentation, Linux
+Worker service and RC publication work. Skill conflicts retain both reboot /
+disconnection guidance and the continuing-Run selector warning. The coordinator
+skill retains its evidence-based acknowledgement sentence. Canonical bodies
+contain 548 coordinator words and 544 Member words, within the unchanged budget.
+
+Localized `member add --help` now explains predefined vacant Roles, the explicit
+`pane list --as-member` inventory command, initial interaction for
+`identity_pending`, four ROLE@LABEL pairs, and Run selection for multiple seats.
+The rendered-help test validates both languages and parses both example commands,
+including their explicit Run variants, without dispatch.
+
+`mise run check` passed after the merge: 749 tests passed, 36 skipped, all 42
+OpenSpec items valid, and documentation tests passing. `git diff --check` passed.
+PostgreSQL and actual Linux/macOS service installation, login and reboot checks
+were not executed. No live service or user configuration was changed. TODO
+removes completed selector omission while retaining extended Stage A acceptance
+and Stage B; CHANGELOG describes only implemented CLI behavior.

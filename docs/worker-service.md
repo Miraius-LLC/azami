@@ -2,8 +2,8 @@
 
 The unreleased macOS Worker commands manage one LaunchAgent for your user.
 Enroll the Worker and start Herdr first, following
-[getting started](getting-started.md#enroll-and-start-a-worker). Linux Worker
-and server service installation are later stages and are not available yet.
+[getting started](getting-started.md#enroll-and-start-a-worker). For Linux, see [the systemd Worker guide](worker-service-linux.md). Server
+service installation remains a later stage.
 
 ## Install and inspect
 

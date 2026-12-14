@@ -5,7 +5,7 @@
 | I want to | Start here |
 | --- | --- |
 | Build Azami and start a local server | [Getting started](getting-started.md) |
-| Start a Worker automatically at macOS login | [Worker service](worker-service.md) |
+| Start a Worker automatically at login | [macOS](worker-service.md) · [Linux](worker-service-linux.md) |
 | Enroll a Worker and start a Formation Run | [Worker enrollment](getting-started.md#enroll-and-start-a-worker) · [First Run](getting-started.md#start-a-formation-run) |
 | Upgrade the command set from v0.0.2 | [Coordinated v0.0.3 upgrade](operations/upgrade-v0-0-3.md) |
 | Deploy and operate a server | [Server deployment](operations/server.md) |

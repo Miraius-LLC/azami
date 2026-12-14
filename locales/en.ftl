@@ -257,7 +257,7 @@ cli-error-member-has-open-tasks = Resolve the Member's open Tasks before vacatin
 cli-error-handover-set-changed = The Tasks to hand over changed. Refresh and confirm the seating plan.
 cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the seating plan.
 
-cli-error-service-manager-unavailable = The login service manager is unavailable. Run this command in your logged-in macOS user session.
+cli-error-service-manager-unavailable = The login service manager is unavailable. Run this command in your logged-in user session with its service manager available.
 
 cli-error-service-configuration-invalid = The service configuration is invalid. Check absolute executable, configuration, and runtime paths.
 
@@ -273,7 +273,7 @@ cli-error-service-foreground-worker = A foreground Worker is running. Stop it yo
 
 cli-error-service-provider-unavailable = The selected Herdr socket is unavailable or did not answer as Herdr. Start Herdr at that path before installing.
 
-cli-command-worker-install = Start the enrolled Worker at login on this Mac.
+cli-command-worker-install = Start the enrolled Worker at login in this user session.
 
 cli-command-worker-status = Inspect the owned login service, process, and logs.
 
@@ -366,6 +366,10 @@ cli-member-current-many = Multiple active seats were found. Select Run and Membe
 cli-error-service-recovery-required = A file was preserved at { $path }. Safe removal or restoration could not be completed. Inspect the retained file and the original location before retrying.
 
 cli-service-retained = Retained file
+
+cli-service-linger = Optional startup without login (changes account-wide linger; run yourself)
+
+cli-service-linux-login = Starts with the user manager; existing linger can allow startup without login. Does not respawn after a crash.
 cli-error-task-wait-timeout = No matching report was observed before the deadline.
 cli-error-task-wait-interrupted = Task report waiting was interrupted.
 cli-task-wait-progress = progress (not completion)
@@ -408,3 +412,12 @@ cli-command-add = Add ready panes to existing vacant Roles in one batch.
 cli-option-operator = Explicitly use Operator credentials; never switch actors after failure.
 cli-member-added = Added { $count } Members.
 cli-error-member-add-role-unavailable = Only existing vacant Roles can be filled. Inspect the selected Run and choose vacant Roles; this command never replaces seats or starts another Run.
+
+cli-example-member-add =
+    Your Formation must already define vacant Roles. From your coordinator seat, find ready pane labels:
+      azami pane list --as-member
+    Without --as-member, pane list uses Operator credentials. For identity_pending, complete one interaction in that pane, then list again.
+    Replace these four ROLE@LABEL pairs with your vacant Roles and ready pane labels:
+      azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
+    With seats in multiple Runs, add --run '[RUN ID]' to both commands.
+cli-option-additions = Existing vacant Roles and unique ready pane labels, as ROLE@LABEL; repeat to add several Members atomically.

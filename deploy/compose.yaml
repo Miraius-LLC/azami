@@ -1,5 +1,6 @@
 services:
   server:
+    restart: unless-stopped
     image: "${AZAMI_IMAGE_REPOSITORY:?Set AZAMI_IMAGE_REPOSITORY}:${AZAMI_IMAGE_TAG:?Set AZAMI_IMAGE_TAG}@sha256:${AZAMI_IMAGE_SHA256:?Set AZAMI_IMAGE_SHA256}"
     platform: linux/amd64
     environment:

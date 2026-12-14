@@ -11,9 +11,9 @@ pub fn log(role: &str) {
         .map(|time| time.as_millis().to_string())
         .unwrap_or_else(|_| "null".into());
     let record = record(role, std::process::id(), &started_at);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if role == "worker" {
-        super::worker_service::logging::save_identity(&record);
+        super::worker_service::save_identity(&record);
     }
     // Every string is a fixed role or validated build metadata, never configuration.
     let _ = writeln!(io::stderr().lock(), "{record}");

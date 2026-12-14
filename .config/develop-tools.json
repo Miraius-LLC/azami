@@ -17,7 +17,8 @@
   },
   "platforms": ["linux", "macos"],
   "platformCheck": {
-    "cargoWorkspace": "."
+    "cargoWorkspace": ".",
+    "setup": "bash .config/release/check-revision.sh"
   },
   "release": {
     "tagPrefix": "v",

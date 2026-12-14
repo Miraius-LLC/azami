@@ -39,9 +39,11 @@ struct LockedPackage {
 }
 
 pub fn check(tag: &str, object: &str, strict: bool) -> Result<(), String> {
-    let Some((expected, _)) = release_version(tag) else {
+    let Some(expected) = publication_version(tag) else {
         return if strict {
-            Err(invalid_tag(tag))
+            Err(format!(
+                "Expected a stable or numbered RC tag (v0.0.3-rc.1), got {tag:?}."
+            ))
         } else {
             Ok(())
         };
@@ -136,6 +138,19 @@ fn invalid_tag(tag: &str) -> String {
     format!("Expected a stable release tag such as v0.0.1, got {tag:?}.")
 }
 
+// Publication accepts numbered candidates; stable comparators deliberately do not.
+fn publication_version(tag: &str) -> Option<&str> {
+    if let Some((version, _)) = release_version(tag) {
+        return Some(version);
+    }
+    let (base, number) = tag.split_once("-rc.")?;
+    release_version(base)?;
+    let number_value: u64 = number.parse().ok()?;
+    (number_value > 0 && number_value.to_string() == number)
+        .then(|| tag.strip_prefix('v'))
+        .flatten()
+}
+
 fn release_version(tag: &str) -> Option<(&str, [u64; 3])> {
     let version = tag.strip_prefix('v')?;
     let mut parts = version.split('.');
@@ -166,4 +181,28 @@ fn git(args: &[&str]) -> Result<String, String> {
         return Err(String::from_utf8_lossy(&output.stderr).trim().into());
     }
     String::from_utf8(output.stdout).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod candidate_tests {
+    use super::*;
+    #[test]
+    fn candidate_publication_does_not_widen_stable_selection() {
+        assert_eq!(publication_version("v0.0.3-rc.1"), Some("0.0.3-rc.1"));
+        assert_eq!(publication_version("v0.0.3"), Some("0.0.3"));
+        for tag in [
+            "v0.0.3-rc",
+            "v0.0.3-rc.0",
+            "v0.0.3-rc.01",
+            "v0.0.3-dev",
+            "v0.0.3-beta.1",
+            "v0.0.3+build",
+            "v0.0.3-rc.1+build",
+            "v00.0.3-rc.1",
+        ] {
+            assert!(publication_version(tag).is_none(), "{tag}");
+        }
+        assert!(release_version("v0.0.3-rc.1").is_none());
+        assert!(is_newer("v0.0.3-rc.1", "v0.0.2").is_err());
+    }
 }
