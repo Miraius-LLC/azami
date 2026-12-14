@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Wait for Task reports**: Add bounded `task wait` with optional progress wake-up and resumable per-Task observation, without completing work. Ships with the Task CLI cutover.
+
 ## 2026-12
 
 These December 6–7 development entries describe the

@@ -10,6 +10,7 @@ mod hook_settings;
 mod output;
 mod presentation;
 mod seating_target;
+pub mod task_wait;
 
 use std::{
     ffi::{OsStr, OsString},
@@ -57,6 +58,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Observe Task reports without changing work state.
+    #[command(subcommand)]
+    Task(task_wait::TaskCommand),
     /// Give a Member work, read its reports, or close an Assignment.
     #[command(subcommand_negates_reqs = true)]
     Assign(AssignmentCommand),
@@ -306,6 +310,43 @@ fn validate_command(command: Command) -> Result<Command, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_wait_requires_explicit_actor_and_rejects_invalid_timeout() {
+        assert!(
+            Cli::try_parse_from([
+                "azami",
+                "task",
+                "wait",
+                "task:a",
+                "--run",
+                "run:x",
+                "--as-member",
+                "lead",
+                "--progress"
+            ])
+            .is_ok()
+        );
+        for args in [
+            vec!["azami", "task", "wait"],
+            vec!["azami", "task", "wait", "task:a"],
+            vec![
+                "azami",
+                "task",
+                "wait",
+                "task:a",
+                "--run",
+                "run:x",
+                "--as-member",
+                "lead",
+                "--timeout",
+                "0",
+            ],
+            vec!["azami", "assign", "wait", "task:a"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+    }
 
     #[test]
     fn formation_assignment_commands_keep_raw_binding_out_of_arguments() {

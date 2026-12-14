@@ -253,3 +253,8 @@ cli-error-seating-plan-conflict = 配席の変更が互いに競合していま�
 cli-error-member-has-open-assignments = 席を空ける前に、Member の未完了の Assignment に対処してください。
 cli-error-handover-set-changed = 引き継ぐ Assignment が変わりました。配席案を更新して確認してください。
 cli-error-coordinator-role-required = 配席案では Coordinator Role に担当者を置いてください。
+
+cli-error-task-wait-timeout = 制限時間までに条件に合う報告を確認できませんでした。
+cli-error-task-wait-interrupted = Task の報告待機を中断しました。
+cli-task-wait-progress = 進捗（完了ではありません）
+cli-task-wait-result = 結果
