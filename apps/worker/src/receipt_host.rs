@@ -10,7 +10,7 @@ use crate::{
     connection::{PendingHookReceipt, ReceiptSubmission, classify_receipt_submission},
     hook_receipts::{
         Listener, MAX_PENDING_RECEIPTS, ReceiptStore, acknowledge_intake, log_intake_failure,
-        validate_intake,
+        receipt_delivery_id, validate_intake,
     },
     native_input::HookReceiptValidationError,
 };
@@ -190,12 +190,14 @@ impl ReceiptHost {
             .await
             .map_err(ReceiptHostError::Listener)?;
         let request = validate_intake(provider, request, budget).await?;
+        let delivery_id = receipt_delivery_id(&request).map(str::to_owned);
         self.save(request).inspect_err(|error| {
-            let reason = match error {
-                ReceiptHostError::Full => "queue_full",
-                _ => "store_unavailable",
+            let (reason, kind) = match error {
+                ReceiptHostError::Full => ("queue_full", None),
+                ReceiptHostError::Store(error) => ("store_unavailable", Some(error.kind())),
+                _ => ("store_unavailable", None),
             };
-            log_intake_failure("persist", reason);
+            log_intake_failure("persist", reason, delivery_id.as_deref(), kind);
         })?;
         acknowledge_intake(&mut peer).await;
         Ok(())

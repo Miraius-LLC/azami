@@ -19,8 +19,16 @@ SHALL NOT create a Receipt or authorize another input attempt.
 
 Worker diagnostics SHALL distinguish failures reading a local hook report,
 verifying its session, retaining it, and acknowledging saved evidence.
+Session and persistence failures SHALL include the parsed Delivery ID when
+available. I/O diagnostics SHALL include the available error kind.
 Diagnostics SHALL exclude prompt text, session identity, and correlation
 credentials.
+
+#### Scenario: A full foreground queue pauses intake
+
+- **WHEN** the foreground Worker pauses intake while its queue is full
+- **THEN** it emits one waiting event for that pause
+- **AND** a wakeup while the queue is still full produces no additional intake event
 
 #### Scenario: A saved Receipt cannot be acknowledged to the hook
 

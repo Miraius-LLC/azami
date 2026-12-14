@@ -150,7 +150,10 @@ the unknown input outcome without creating a Receipt.
 
 For a hook that ran, look for `hook_receipt_intake_failed` in the Worker
 diagnostics. The stage distinguishes reading the report, verifying the
-session, saving the Receipt, and acknowledging it to the hook. An
+session, saving the Receipt, and acknowledging it to the hook. Session and
+storage failures include the Delivery ID when available. I/O failures
+include the error kind. A foreground Worker logs
+`hook_receipt_intake_waiting` once each time a full queue pauses intake. An
 acknowledgement failure after saving leaves the evidence available for
 forwarding. If no hook ran, there is no attempt to log. Check the hook
 installation for the provider used by that pane.

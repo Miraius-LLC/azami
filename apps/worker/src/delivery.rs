@@ -3052,12 +3052,30 @@ pub mod hook_receipts {
     const PROVIDER_SOCKET: &str = "provider-socket";
     const PROVIDER_SOCKET_PENDING: &str = "provider-socket.pending";
 
-    pub(crate) fn log_intake_failure(stage: &'static str, reason: &'static str) {
-        let record = serde_json::json!({
+    pub(crate) fn receipt_delivery_id(request: &RecordDeliveryReceiptRequest) -> Option<&str> {
+        request
+            .receipt
+            .as_option()
+            .map(|receipt| receipt.delivery_id.as_str())
+    }
+
+    pub(crate) fn log_intake_failure(
+        stage: &'static str,
+        reason: &'static str,
+        delivery_id: Option<&str>,
+        error_kind: Option<io::ErrorKind>,
+    ) {
+        let mut record = serde_json::json!({
             "event": "hook_receipt_intake_failed",
             "stage": stage,
             "reason": reason,
         });
+        if let Some(id) = delivery_id {
+            record["delivery_id"] = serde_json::json!(id);
+        }
+        if let Some(kind) = error_kind {
+            record["error_kind"] = serde_json::json!(kind.to_string());
+        }
         crate::diagnostics::emit(
             crate::diagnostics::Priority::Cause,
             format_args!("{record}"),
@@ -3077,6 +3095,7 @@ pub mod hook_receipts {
             HookReceiptValidationError as Error, validate_hook_receipt_with_budget,
         };
 
+        let delivery_id = receipt_delivery_id(&request).map(str::to_owned);
         validate_hook_receipt_with_budget(provider, request, budget)
             .await
             .inspect_err(|error| {
@@ -3085,15 +3104,17 @@ pub mod hook_receipts {
                     Error::ObservationUnavailable => "observation_unavailable",
                     Error::SessionMismatch => "session_mismatch",
                 };
-                log_intake_failure("verify_session", reason);
+                log_intake_failure("verify_session", reason, delivery_id.as_deref(), None);
             })
     }
 
     pub(crate) async fn acknowledge_intake(peer: &mut (impl tokio::io::AsyncWrite + Unpin)) {
         match timeout(Duration::from_millis(25), peer.write_all(DURABLE_ACK)).await {
             Ok(Ok(())) => {}
-            Ok(Err(_)) => log_intake_failure("acknowledge", "write_failed"),
-            Err(_) => log_intake_failure("acknowledge", "write_timed_out"),
+            Ok(Err(error)) => {
+                log_intake_failure("acknowledge", "write_failed", None, Some(error.kind()))
+            }
+            Err(_) => log_intake_failure("acknowledge", "write_timed_out", None, None),
         }
     }
 
@@ -3837,17 +3858,17 @@ pub mod hook_receipts {
             read_budget: Duration,
         ) -> io::Result<(RecordDeliveryReceiptRequest, UnixStream)> {
             loop {
-                let (mut stream, _) = self.socket.accept().await.inspect_err(|_| {
-                    log_intake_failure("read_report", "accept_failed");
+                let (mut stream, _) = self.socket.accept().await.inspect_err(|error| {
+                    log_intake_failure("read_report", "accept_failed", None, Some(error.kind()));
                 })?;
                 if !is_same_user(&stream, self.uid) {
-                    log_intake_failure("read_report", "peer_rejected");
+                    log_intake_failure("read_report", "peer_rejected", None, None);
                     continue;
                 }
                 match timeout(read_budget, read_report(&mut stream)).await {
                     Ok(Some(request)) => return Ok((request, stream)),
-                    Ok(None) => log_intake_failure("read_report", "unreadable_report"),
-                    Err(_) => log_intake_failure("read_report", "read_timed_out"),
+                    Ok(None) => log_intake_failure("read_report", "unreadable_report", None, None),
+                    Err(_) => log_intake_failure("read_report", "read_timed_out", None, None),
                 }
             }
         }
@@ -4020,18 +4041,28 @@ pub mod hook_receipts {
             .await;
             let records = records.lock().unwrap();
             assert_eq!(records.len(), 3);
-            for (line, (stage, reason)) in records.iter().zip([
-                ("read_report", "unreadable_report"),
-                ("verify_session", "observation_unavailable"),
-                ("acknowledge", "write_failed"),
+            for (line, expected) in records.iter().zip([
+                serde_json::json!({
+                    "event": "hook_receipt_intake_failed",
+                    "stage": "read_report",
+                    "reason": "unreadable_report",
+                }),
+                serde_json::json!({
+                    "event": "hook_receipt_intake_failed",
+                    "stage": "verify_session",
+                    "reason": "observation_unavailable",
+                    "delivery_id": "delivery:42",
+                }),
+                serde_json::json!({
+                    "event": "hook_receipt_intake_failed",
+                    "stage": "acknowledge",
+                    "reason": "write_failed",
+                    "error_kind": io::ErrorKind::BrokenPipe.to_string(),
+                }),
             ]) {
                 assert_eq!(
                     serde_json::from_str::<serde_json::Value>(line).unwrap(),
-                    serde_json::json!({
-                        "event": "hook_receipt_intake_failed",
-                        "stage": stage,
-                        "reason": reason,
-                    })
+                    expected
                 );
             }
         }

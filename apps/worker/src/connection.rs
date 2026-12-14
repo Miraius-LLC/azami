@@ -12,7 +12,7 @@ use std::{
 
 #[cfg(unix)]
 use crate::hook_receipts::{
-    MAX_PENDING_RECEIPTS, ReceiptStore, acknowledge_intake, log_intake_failure,
+    MAX_PENDING_RECEIPTS, ReceiptStore, acknowledge_intake, log_intake_failure, receipt_delivery_id,
 };
 use crate::{
     delivery::{DeliveryInputGate, defer_capacity_offer, defer_unroutable_offer, delivery_refused},
@@ -838,14 +838,19 @@ impl HookReceiptQueue {
         mut receive: impl AsyncFnMut() -> Result<ReceiptIntake, ClientError>,
         retry_delay: Duration,
     ) -> Result<(), ClientError> {
+        let queue_is_full =
+            || self.pending.lock().expect("hook Receipt queue").len() >= MAX_PENDING_RECEIPTS;
         loop {
-            let full =
-                self.pending.lock().expect("hook Receipt queue").len() >= MAX_PENDING_RECEIPTS;
-            if full {
-                #[cfg(unix)]
-                log_intake_failure("persist", "queue_full");
-                self.settled.notified().await;
-                continue;
+            if queue_is_full() {
+                emit(
+                    Priority::Routine,
+                    format_args!(
+                        r#"{{"event":"hook_receipt_intake_waiting","reason":"queue_full"}}"#
+                    ),
+                );
+                while queue_is_full() {
+                    self.settled.notified().await;
+                }
             }
             let request = match receive().await {
                 Err(error) if error.retry_safe() => {
@@ -867,8 +872,13 @@ impl HookReceiptQueue {
                     .expect("hook Receipt store")
                     .as_ref()
                     .map_or(Ok(()), |store| store.save(&request));
-                if saved.is_err() {
-                    log_intake_failure("persist", "store_unavailable");
+                if let Err(error) = saved {
+                    log_intake_failure(
+                        "persist",
+                        "store_unavailable",
+                        receipt_delivery_id(&request),
+                        Some(error.kind()),
+                    );
                     continue;
                 }
             }

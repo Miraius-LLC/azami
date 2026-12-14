@@ -1709,6 +1709,16 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
             TransitionError::DeliveryInputLeaseActive { .. }
         ))
     ));
+    assert_eq!(
+        f.storage
+            .append_bound_member_command(&close, &f.lead_binding)
+            .await,
+        Err(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryInputUnresolved {
+                delivery: delivery.clone()
+            }
+        ))
+    );
     assert!(matches!(
         f.storage.append_run_event(&legacy_close).await,
         Err(LedgerError::DeliveryTransition(
