@@ -143,10 +143,19 @@ Deliveries. Unsupported or invalid requests SHALL leave the Team unchanged.
 
 ### Requirement: Match Stage B retries under current authority
 
-A Stage B range SHALL start with the versioned Role-addition acceptance event
-and end with the seating event containing the recorded allocation. A retry
-SHALL require current write authority for the active Team and a matching
+A Stage B range SHALL start with the versioned Role-addition acceptance event,
+then reuse the counted seating header and one Add seat event per new Role.
+A retry SHALL require current write authority for the active Team and a matching
 original actor, Team, command kind/version and intent before returning results.
+
+#### Scenario: Validate the complete seating envelope
+- **WHEN** a Stage B retry matches the accepted intent and original actor
+- **THEN** the complete range matches the Role order, seating count, event types, Team, command and actor
+- **AND** replay reaches the final seat event and returns the recorded allocations from the Add events
+
+#### Scenario: Invalid recorded range
+- **WHEN** a Stage B range is missing entries, has extra entries, or has inconsistent counts, Role order or metadata
+- **THEN** the retry fails as invalid ledger data without returning an allocation or writing new events
 
 #### Scenario: Retry after labels change
 - **WHEN** the same authorized actor repeats a committed Stage B intent after labels change

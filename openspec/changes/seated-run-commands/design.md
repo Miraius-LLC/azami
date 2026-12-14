@@ -47,24 +47,34 @@ with the original digest.
 
 ### Recorded command and retry authority
 
-Write exactly two contiguous events under one command range and transaction:
+Reuse the existing seating envelope and seat events. For N Role/label pairs
+with N > 0, commit the following contiguous range in one transaction:
 
 1. `run_roles_added` v1 is the Stage B acceptance header at `first_sequence`.
    Its versioned payload carries the ordered Role IDs and the canonical Stage B
    intent digest over the operation/version, Team and ordered Role/label pairs.
    Its actor metadata records the original authenticated member, Role and
    pane/session binding, or the explicit owning Operator identity. Persist the
-   command ID on both events. Keep the existing Stage A header and intent bytes.
-2. `SeatingPlanApplied` at `last_sequence` carries the resolved Role/Member
-   allocations and seat bindings, including Node and pane. Replay the Role event
-   first so the seat plan sees the new Roles. Return only this batch's recorded
-   allocations, derived from the committed range, never from a newer projection.
+   command ID throughout the range. Keep the existing Stage A header and intent bytes.
+2. `SeatingPlanApplied { entries: N }` immediately follows. It is the existing
+   batch header and carries the count of following seat events.
+3. The next N events are `ChangeSeat(Add)` entries, one per new Role, in the
+   accepted pair order. Each contains the resolved Role, Member and binding
+   (including Node and pane). `last_sequence` points to the final seat event.
+   Stage B permits only additions, so there are no handover events. Replay
+   applies the Role event first, then the counted seating batch. Return only
+   the allocations recorded by those Add entries.
 
 After authorizing the caller on the current Team, look up the command ID before
 resolving labels or checking Role availability. Compare Team, header kind and
 version, original actor and intent digest, in that order. The Stage B matcher
-recognizes its own header and exact two-event shape with consistent command,
-Team and actor. Retain the Stage A matcher for `SeatingPlanApplied` headers.
+recognizes its versioned acceptance header followed by the existing counted
+seating envelope. Validate the full persisted range before returning a match:
+N must agree with the Role count, seating header count and actual length N + 2.
+All events must share the command, Team and recorded actor. Each seat entry must
+be an Add matching its ordered Role ID, with one seat per Role. Reject truncated,
+extra, misordered or mismatched entries as invalid ledger data. Retain the Stage A
+matcher for ranges starting with `SeatingPlanApplied`.
 A well-formed range from the other mode conflicts in either direction, even
 if the requested Role/label pairs are identical. Missing or malformed persisted
 range data is a ledger error. On a match, replay through `last_sequence` and read
