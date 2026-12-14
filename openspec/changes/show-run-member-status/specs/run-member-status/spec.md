@@ -11,16 +11,16 @@ Task progress from agent activity.
 ### Requirement: Extend the existing status snapshot
 
 Run status SHALL preserve existing output fields and add a Member overview.
-Each visible seated Member SHALL have one row containing seat identity, all
+Each visible seated Member SHALL have one logical entry containing seat identity, all
 currently owned open Task IDs, latest authored report metadata, latest
 canceled Task metadata and window observation. Ordering SHALL be deterministic.
 
 #### Scenario: Eight seated Members
 
 - **WHEN** a coordinator reads a Run with eight seated Members
-- **THEN** the text output has eight Member rows, including Members without open Tasks
+- **THEN** the text output has eight Member entries, including Members without open Tasks
 - **AND** each row identifies its Role, Node and pane and matches the JSON overview
-- **AND** Task overflow is listed by row below the table rather than silently dropped
+- **AND** at 80 and 120 display columns, long Roles and multiple Tasks wrap into Member blocks without truncating or aliasing IDs
 
 #### Scenario: Result without closure
 
@@ -63,6 +63,7 @@ substituted to obtain a broader view.
 - **THEN** the overview has scope `self` and only their row
 - **AND** no other Member's Task, report or activity is serialized
 - **AND** existing aggregate fields retain their existing meanings
+- **AND** text explicitly labels the following details as self-only and distinguishes them from the existing summary without changing its visibility
 
 #### Scenario: Ended Run
 

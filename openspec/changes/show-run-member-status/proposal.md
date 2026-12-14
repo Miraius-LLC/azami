@@ -9,7 +9,7 @@ cannot replace a Member overview.
 
 ## What Changes
 
-- Extend `azami run status` with one row per visible seated Member: seat,
+- Extend `azami run status` with one logical entry per visible seated Member: seat,
   open Tasks, latest authored report, latest canceled Task and pane observation.
 - Keep canceled work separate from open work; show evidence and inspection
   commands without diagnosing stalled work from activity or silence.

@@ -14,9 +14,11 @@ Design only: none of these implementation tasks has run.
 
 ## 3. CLI and inspection guidance
 
-- [ ] 3.1 Render additive JSON and localized Member rows with explicit scope, complete Task IDs and bounded report/cancellation metadata; verify the eight-Member English/Japanese fixtures, Task overflow and no observation/stale/unknown distinctions in output tests.
+- [ ] 3.1 Render additive JSON and localized Member rows with explicit scope, complete Task IDs and bounded report/cancellation metadata; verify the eight-Member English/Japanese fixtures at 80 and 120 display columns with full-length IDs, long Roles and multiple Tasks per Member, shared guidance, self-only scope labels and no observation/stale/unknown distinctions in output tests.
 - [ ] 3.2 Generate only supported authorized follow-up commands; parser tests cover quoting, explicit origin, Member report reads and Operator pane inventory without inventing Operator report syntax. Update status documentation and align with group-help-by-purpose if available.
 - [ ] 3.3 Add the two-canceled-Tasks scenario: prior Progress for one Member and an unreported window question for another. Verify both window locators and canceled IDs remain visible, neither Task is open, no stalled/waiting verdict appears, and unavailable evidence cannot falsely establish activity.
+
+- [ ] 3.4 Compare new JSON against checked-in pre-change status-response/output fixtures: remove only result.member_overview and assert structural equality of the entire old envelope and every existing field (names, types, values, nulls and arrays). Cover Operator/coordinator/ordinary Member, cancellation, Delivery evidence, ended Run and old-server fallback; do not regenerate the baseline fixtures from the new renderer. Verify complete IDs and concrete next_commands are identical at 80 and 120 columns.
 
 ## 4. Integration verification
 

@@ -44,7 +44,7 @@ replace `task wait --progress --after` for awaiting reported events.
 
 ### Derive bounded summaries from the same ledger snapshot
 
-Build one row per currently seated Member, including Members with no open
+Build one logical row per currently seated Member, including Members with no open
 Tasks, in Formation Role order (Member ID breaks ties). Do not manufacture rows
 for empty Roles or former Members. Use the existing `ledger_sequence` as the
 ledger snapshot boundary. Each row contains:
@@ -66,9 +66,14 @@ Handover moves open work to the current owner but does not rewrite report
 authorship. Per-Task latest report may name a previous owner; the row's
 `latest_report` must not falsely attribute it to the successor. A former
 Member's history remains available through existing authorized report reads.
-Do not silently truncate Task arrays; terminal layout may abbreviate with a
-count but must print the omitted Task IDs in a keyed continuation below the
-one-row-per-Member table. JSON always contains all visible open IDs. No titles,
+Do not silently truncate Task arrays. At 80 and 120 columns, use a labeled
+Member block when the fields cannot fit on one physical row; put each open
+Task on its own line. Preserve complete IDs and long Role names, moving a
+value to its own line before soft-wrapping an over-width value. Never replace
+IDs with shortened aliases or ellipses. Measure terminal display cells; use
+80 columns when width is unavailable. JSON always contains all visible open
+IDs. Common warnings and report-command templates appear once after the
+entries; JSON retains concrete per-row next_commands. No titles,
 report bodies or transcripts are fetched for this read.
 
 ### Respect existing authority
@@ -83,7 +88,9 @@ report bodies or transcripts are fetched for this read.
 
 Apply scope before registry access or serialization. Preserve existing counts
 and receipt visibility; a one-row view does not imply the Run has one Member.
-Set `scope` to `run`, `self` or `none`. Do not broaden the Member pane inventory
+Set `scope` to `run`, `self` or `none`. The text overview must explicitly say
+“Below: your own details only (summary scope is unchanged)” for `self`, localized as
+“以下は自分の分だけ（集計の公開範囲は従来どおり）”. Do not broaden the Member pane inventory
 API or expose other Runs. Never fall back to Operator credentials. Reuse the
 normal status authorization snapshot; do not add a second credential path.
 
@@ -173,7 +180,7 @@ based, not a comparison of identical development version strings.
   evidence-only footer; no claim of recent provider sampling.
 - A last-report summary can hide earlier questions → report IDs/Task IDs and
   inspection commands, plus the explicit bounded-history limitation above.
-- Many simultaneous Tasks widen the table → keyed overflow, complete JSON,
+- Many simultaneous Tasks lengthen the screen → wrapped blocks, complete JSON,
   no new pagination protocol for this small status feature.
 - Terminal and application scopes could diverge → test server responses before
   rendering, including handover and the ended-coordinator exception.
