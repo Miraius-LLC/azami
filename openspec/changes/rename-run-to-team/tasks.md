@@ -14,15 +14,17 @@
 - [ ] 2.4 Implement directory/pane reads without --team, with immutable --machine filters and verified context-set authorization; test owner filtering, coordinator Node matching, paging context changes and no new names or credentials.
 - [ ] 2.5 Preserve Operator-only abandon-input evidence checks; verify explicit Team/Delivery requirements and existing --reason/replay semantics.
 
+- [ ] 2.6 Implement atomic member add/delete/move batches and explicit mixed plans through the existing seating operation; verify swaps, partial-failure rollback, no implicit eviction, unfinished Tasks, retired IDs, legacy command hashes/replay and consistent positional/repeated flags. Parse help examples including mixed-plan removals.
+
 ## 3. Stage 1 guidance and integration
 
 - [ ] 3.1 Update root/leaf help, completion, Worker delivery, skill sources and recovery commands from the same table; parse all English/Japanese examples, verify --version/help setup and the initial self-default line, and assert Stage 2 features are absent.
-- [ ] 3.2 Update docs and upgrade/rollback instructions for task write/read, member show/inbox and removed actor flags; exercise one delivered Task report through the exact rendered command without rewriting historical bodies.
+- [ ] 3.2 Update docs and upgrade/rollback instructions for task write/read, member show and task list and removed actor flags; exercise one delivered Task report through the exact rendered command without rewriting historical bodies.
 - [ ] 3.3 Run mise run check and OpenSpec strict; verify regenerated protocol output where new read bindings change, historical compatibility and disposable PostgreSQL when available. Report every failure and unexecuted check.
 
 ## Stage 2 follow-up (not Stage 1 implementation tasks)
 
 - Prepare separate reviewed naming/machine rename/title migrations and compatibility gates using the retained design constraints.
 - Move all questions/replies/cross-Team communication to message write/read; coordinator remains lookup-only.
-- Require explicit team rename targets and use positional team start input only for the new Team name.
+- Require explicit team rename targets and use positional team create input only for the new Team name.
 - Add Stage 2 help only alongside its working implementation and tests.

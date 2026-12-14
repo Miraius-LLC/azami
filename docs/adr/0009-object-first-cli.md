@@ -36,7 +36,7 @@ object-local actions provide the model; its separate preparation guidance keeps 
   Team directory, not the caller's memberships; the owning specification
   defines its explicit metadata permission separately from Team detail access.
 - Agent operations belong to their objects: `task write` writes Task progress or a Result; `task read` reads reports,
-  and `member inbox` reads a Member's incoming work. Do not retain bare root
+  and `task list` reads a Member's incoming work. Do not retain bare root
   report/inbox operations or exceptions for frequently used operations.
 
 The [CLI conventions](../conventions/cli.md) own interface rules such as
@@ -50,8 +50,32 @@ owns the domain terminology change and its data and protocol implications.
 
 The [Team rename](../../openspec/changes/rename-run-to-team/proposal.md)
 owns its cutover, frozen data boundaries and targeted Member read. It also
-reserves `member coordinator [--team TEAM]` and `member list [--team TEAM]`; their access
-policy must be decided before implementation, independently of directory access.
+defines member show (including the coordinator target) and member list access
+independently of directory visibility.
+
+## Shared operational verbs
+
+| Verb | Meaning across objects |
+| --- | --- |
+| create | Make a new object |
+| list | Enumerate entries in the authorized scope |
+| show | Inspect a selected object; own-seat discovery can return scoped entries |
+| add | Insert into a containing object |
+| delete | Remove from a container, retaining history |
+| move | Move the same identity to another location or Role |
+| rename | Change a label without changing identity |
+| close | Complete normally |
+| cancel | Abandon without asserting normal completion |
+| write | Record or send content |
+| read | Read recorded content |
+| wait | Wait for explicit evidence |
+
+Objects implement only meaningful verbs. Do not invent start/status/end synonyms
+for create/show/close in agent workflows. Coordinator is a Member selector value,
+not a verb. Batch membership changes preserve one atomic plan and command replay;
+explicit mixed plans must disclose every removal and never infer replacement.
+Administrative setup and recovery retain their specialized operations under help
+setup; they are not competing agent workflow vocabulary.
 
 ## Alternatives
 

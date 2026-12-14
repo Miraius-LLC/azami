@@ -11,15 +11,16 @@ than maintain a competing copy. `T`, `M`, `K`, `N` mean --team, --member, --task
 
 | Command | Team | Member | Task | Machine | Positional form | O / omission and operation inputs |
 | --- | --- | --- | --- | --- | --- | --- |
-| team start | Optional source T | — | — | — | None in Stage 1; new name reserved for Stage 2 | O; --formation and explicit --seat plan; Member source defaults to own Team |
-| team status | T | — | — | — | Team | O; own Team default; ambiguous reads return authorized per-seat results |
-| team seat | T | — | — | — | Team | O; exactly one Team; explicit --add/--seat/--vacate/--reseat plan, existing conflicts |
-| team end | Required explicit T | — | — | — | Team | O; never infer target; existing closure checks |
+| team create | Optional source T | — | — | — | None in Stage 1; new name reserved for Stage 2 | O; --formation and explicit --seat plan; Member source defaults to own Team |
+| team show | T | — | — | — | Team | O; own Team default; ambiguous reads return authorized per-seat results |
+| member add | T | — | — | — | ROLE@LABEL entries, repeatable | O; --add ROLE@LABEL repeatable; automatic IDs, vacant Roles only; or explicit batch --plan FILE |
+| member delete | T | Required M, repeatable | — | — | Members | O; remove explicit seats, never history; or --plan FILE |
+| member move | T | Required M in MEMBER=ROLE entries | — | — | MEMBER=ROLE entries, repeatable | O; --move MEMBER=ROLE repeatable; same Member/session; or --plan FILE |
+| team close | Required explicit T | — | — | — | Team | O; never infer target; existing closure checks |
 | team abandon-input | Required explicit T | — | — | — | Team | O only; required --delivery evidence reference, --reason, --command-id |
 | team list | — | — | — | Optional N | None | O; all active same-owner Teams across Nodes; never a Team selector disguised as a filter |
-| member show | Optional T | M, default self | — | — | Member | O; no selectors returns verified own seats as a list, including zero/multiple |
-| member inbox | T | self only | — | — | Member, self only | Own incoming work; ambiguous reads grouped by own seat |
-| member coordinator | T | coordinator only | — | — | Team | O; lookup only, own-Team coordinator in Stage 1; no stdin sending |
+| member show | Optional T | M, default self; coordinator is symbolic target | — | — | Member | O; no selectors returns verified own seats as a list, including zero/multiple |
+| task list | T | M, default self | — | — | Member | Own assigned work and incoming Task notices; other targets only under existing read permission; scoped multi-seat reads |
 | member list | T | — | — | — | Team | O; authorized same-Team rows only, never a cross-Team roster |
 | task create | T | Required explicit M | — | — | Recipient Member | Exactly one acting seat; --summary, --acceptance, --touching, body stdin; no --title yet |
 | task write | T | — | K | — | Task | --kind progress/result; stdin; omitted K only for one currently held open Task |
@@ -43,15 +44,15 @@ objects above plus the existing setup objects constitute the Stage 1 tree.
 
 | Deferred feature | Preserved decision, not Stage 1 help |
 | --- | --- |
-| Team names | start --name, positional new name, Formation-id seed and suffix allocation; name-or-ID T |
+| Team names | create --name, positional new name, Formation-id seed and suffix allocation; name-or-ID T |
 | team rename | Explicit target mandatory, --name and --command-id; current coordinator/owning Operator only |
 | Machine names | worker join --name/short-hostname default, worker rename, name-or-ID N |
 | Task titles | task create --title, authorized list/status display; Herdr window labels remain future integration |
 | Messages | Independent message write and message read; questions, replies and cross-Team coordinator contact belong here |
-| Cross-Team discovery/contact | Same-Operator boundary; coordinator lookup never sends; no implicit stdin write and no --send mode on member coordinator |
+| Cross-Team discovery/contact | Same-Operator boundary; coordinator lookup never sends; no implicit stdin write and no sending mode on member show |
 
 Stage 2 message destinations follow the common selectors: `message write
-coordinator` is shorthand for `message write --member coordinator`;
+coordinator` is shorthand for `message write --member show coordinator`;
 `message write --team ai-lab` selects the destination Team, and --member selects
 the recipient under the eventual message policy. These are planned examples,
 not Stage 1 executable commands. Detailed recipient defaults/authorization belong
@@ -59,7 +60,7 @@ to the Stage 2 message design; no new addressing flag is introduced.
 
 A Stage 2 command is absent from Stage 1 help/completion/next_commands, not a
 visible stub. Each Stage 2 feature needs reviewed artifacts before implementation.
-`team start NAME` is specifically reserved for the new Team name; Stage 1 rejects
+`team create NAME` is specifically reserved for the new Team name; Stage 1 rejects
 that positional input rather than treating it as the source Team. --team alone
 selects the source; --operator start has no source and rejects --team.
 
@@ -76,7 +77,69 @@ creation retries still return the original result after Team end.
 This design supersedes earlier iterations in this change. In particular there is
 no member self, task report, task reports, root report/inbox, --as-member or
 --as-team compatibility alias. Rename member current to member show, report to
-task write, inbox to member inbox and task reports to task read.
+task write, inbox to task list and task reports to task read.
+
+## Shared verbs and atomic membership plans
+
+The operational vocabulary has twelve meanings: create makes a new object; list
+lists entries; show inspects one selected object (own seats may be a scoped list);
+add inserts into a containing object; delete removes from that container without
+erasing history; move relocates the same identity; rename changes only its label;
+close completes normally; cancel abandons without claiming completion; write
+records content; read reads content; wait waits for the stated evidence. Not every
+object implements every verb. Setup-only install/restart and Operator recovery
+abandon-input remain local administrative operations, not alternative agent verbs.
+
+Remove team seat and member coordinator as verbs. coordinator is a symbolic
+Member target, so `member show coordinator` equals `member show --member coordinator`.
+Likewise member show member-3 selects that Member, never the acting identity.
+Task list replaces inbox but preserves incoming Task notice/cancellation visibility,
+paging and unread-work guidance; do not reduce it to an open-Task-only view that
+hides cancellation. Its own-work default means held/assigned work, not authored work.
+Stage 2 messages are separate content and are not fabricated Tasks.
+
+Batch membership syntax:
+
+- `member add ROLE@LABEL ROLE@LABEL` or repeated `--add ROLE@LABEL` creates Member
+  IDs and fills vacant Roles in one transaction, preserving former seat --add
+  intent and its recorded command-ID behavior. Equal positional/flag entry lists
+  are accepted, conflicting lists rejected; repeated entries are not silently deduped.
+- `member delete MEMBER MEMBER` or repeated --member removes those current seats
+  atomically. Targets are mandatory; never default deletion to self. Open Task
+  holders cannot be removed, retired Member IDs cannot be reused, and all existing
+  admission/fencing rules apply. History remains readable.
+- `member move MEMBER=ROLE MEMBER=ROLE` or repeated --move moves the same Members
+  and their sessions to different Roles as one plan. A swap is validated against
+  the final plan, not rejected because its destination is initially occupied.
+  No new Member ID, Task handover or conversation recovery is implied.
+
+For the existing combined seating replacement capability, support one explicit
+`--plan FILE` operation input on these three verbs. The versioned plan contains
+ordered add entries (either automatic IDs or explicit ROLE=MEMBER@LABEL), delete
+Member entries and move MEMBER=ROLE entries. It is mutually exclusive with inline
+membership entries. The selected verb must have at least one matching entry;
+all additional sections are explicit, never inferred. Thus member add --plan can
+atomically replace a seat only when the plan explicitly deletes the previous
+Member and adds a new ID; an add alone never evicts an occupant. This is one
+confirmed seating plan, not sequential execution of three commands. --plan is
+operation content like --formation, not a new identity selector. Show the resolved
+full plan, including removals, in the result and describe mixed-plan effects in help.
+
+Apply the entire plan against one verified Team/binding/revision with existing
+server admission checks. Validate duplicates, Role/pane uniqueness, explicit
+removals, unfinished Tasks, retired IDs and final occupancy before any commit.
+Any error leaves every seat unchanged. Serialize with the existing seating write
+boundary; do not implement a CLI loop of per-person requests. Preserve canonical
+legacy seating intents: map the new syntax into existing ordered plan fields;
+new display verbs cannot change replay hashes. Old member-add and seating command
+IDs replay their original identities/results, including after transport failure.
+Recorded intent is checked before allocating IDs or resolving current labels again.
+
+Examples: `azami member add builder@pane-a reviewer@pane-b --team TEAM`;
+`azami member delete member-2 member-3 --team TEAM`;
+`azami member move member-2=reviewer member-3=builder --team TEAM`.
+Every write uses one --command-id for the complete batch. Repeating the flag or
+entry is part of one invocation, never multiple independently committed operations.
 
 ## Selector and authority rules
 
@@ -119,7 +182,7 @@ and task close always require explicit Tasks, including for coordinators. No lat
 Task heuristic. task create always requires an explicit recipient; explicit self
 is allowed subject to normal creation permission, but omission is never self.
 
-team end, task cancel and team abandon-input require explicit targets even with
+team close, task cancel and team abandon-input require explicit targets even with
 one candidate. Stage 2 team rename will do the same. Explicit positional targets
 count. Task cancel's Team may be derived under normal own-context rules, but its
 Task is mandatory; never use --member or --task to choose an acting identity.
@@ -150,9 +213,9 @@ resolution; never silently redirect an existing identity.
 ## Read visibility and directory
 
 Reuse show-run-member-status's row projection and redaction for member show and
-team status. Same-Team coordinators/owning Operators see authorized Members;
+team show. Same-Team coordinators/owning Operators see authorized Members;
 ordinary Members see themselves. A request for another Member must not reveal its
-existence to an unauthorized caller. member coordinator reads own-Team coordinator
+existence to an unauthorized caller. member show coordinator reads own-Team coordinator
 metadata only in Stage 1; member list follows existing same-Team visibility, not
 cross-Team roster access. Neither command sends, consumes a message body or creates
 work; nonempty redirected stdin is rejected with guidance that messaging is not
@@ -187,7 +250,7 @@ not a competing Advanced command hierarchy. Retain ordinary --help discoverabili
 
 Task Results/progress use task write --kind result/progress. task wait defaults to
 Results; --progress includes progress, and task read reads bodies. Missing-work
-navigation is member inbox → member show → team status. Do not describe general
+navigation is task list → member show → team show. Do not describe general
 peer questions as task writes: independent message write/read is Stage 2. Worker
 Task delivery may still instruct reporting bounded Task progress through task write.
 

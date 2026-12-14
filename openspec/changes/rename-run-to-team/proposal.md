@@ -8,8 +8,11 @@ is needed so parser, help and contact designs do not promise conflicting syntax.
 ## What Changes
 
 - **BREAKING, Stage 1**: run becomes team; member current becomes member show;
-  report becomes task write; inbox becomes member inbox; task reports becomes
+  report becomes task write; inbox becomes task list; task reports becomes
   task read. Remove old aliases and --as-member.
+- Adopt shared create/list/show/add/delete/move/rename/close/cancel/write/read/wait
+  meanings. Replace team seat with atomic member add/delete/move, and coordinator
+  lookup with member show coordinator. Preserve combined seating through explicit plans.
 - Use five common selectors, verified own-seat defaults and consistent primary
   positional targets. Require explicit destructive targets, task create recipients,
   and task close/wait Tasks. member show lists multiple own seats without guessing.
@@ -17,7 +20,7 @@ is needed so parser, help and contact designs do not promise conflicting syntax.
   Align root help and help setup, expose --version, and hide unshipped commands.
 - Preserve frozen storage/wire contracts and IDs behind Team terminology.
 - Defer names, rename, titles, message write/read and cross-Team contact to Stage 2.
-  member coordinator is lookup only. Retain future design constraints separately.
+  member show coordinator is lookup only. Retain future design constraints separately.
 
 ## Capabilities
 

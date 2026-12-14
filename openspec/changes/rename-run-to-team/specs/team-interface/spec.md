@@ -6,7 +6,7 @@ preserving verified authority, readable history and honest help.
 ## ADDED Requirements
 
 ### Requirement: Stage 1 syntax and help
-The CLI SHALL implement the Stage 1 command table in design.md as its sole syntax contract: team, member show/inbox, task write/read and the other listed verbs. Obsolete run, member current/self, root report/inbox, task report/reports and --as-member/--as-team SHALL NOT remain aliases. Unimplemented Stage 2 commands SHALL NOT appear in help or completion.
+The CLI SHALL implement the Stage 1 command table in design.md as its sole syntax contract, with shared operational verb meanings and member add/delete/move, member show and task list/write/read. Obsolete run, member current/self, root report/inbox, task report/reports and --as-member/--as-team SHALL NOT remain aliases. Unimplemented Stage 2 commands SHALL NOT appear in help or completion.
 
 #### Scenario: Help follows the shipped tree
 - **WHEN** root help is displayed
@@ -29,7 +29,7 @@ Authority SHALL derive from verified seats unless supported --operator is explic
 - **THEN** execution stops without writing through a replacement seat
 
 ### Requirement: Explicit operation targets
-team end and team abandon-input SHALL require explicit Team targets; task cancel, task close and task wait SHALL require explicit Tasks. task create SHALL require an explicit recipient Member. Stage 2 team rename SHALL require an explicit Team. A unique default SHALL NOT satisfy these requirements.
+team close and team abandon-input SHALL require explicit Team targets; task cancel, task close and task wait SHALL require explicit Tasks. task create SHALL require an explicit recipient Member. Stage 2 team rename SHALL require an explicit Team. A unique default SHALL NOT satisfy these requirements.
 
 #### Scenario: One Task is not implicit cancellation
 - **WHEN** task cancel omits its Task and only one eligible Task exists
@@ -51,7 +51,7 @@ task write/read SHALL infer an omitted Task only from exactly one open non-cance
 - **THEN** it remains eligible for inference subject to normal authorization
 
 ### Requirement: Selectors and positional equality
-The common selectors SHALL be --team, --member, --task, --machine and --operator as admitted by the table. The primary positional target SHALL equal its named form; conflicting forms SHALL fail before action. Stage 1 team start SHALL reject a positional source Team; --team alone selects its source, and future positional content is a new name.
+The common selectors SHALL be --team, --member, --task, --machine and --operator as admitted by the table. The primary positional target SHALL equal its named form; conflicting forms SHALL fail before action. Stage 1 team create SHALL reject a positional source Team; --team alone selects its source, and future positional content is a new name.
 
 #### Scenario: Equal or conflicting Task inputs
 - **WHEN** positional and --task inputs are provided together
@@ -63,14 +63,14 @@ The common selectors SHALL be --team, --member, --task, --machine and --operator
 - **AND** --delivery remains a local recovery input, not a global sixth selector
 
 ### Requirement: Authorized listings and lookup-only coordinator
-team list SHALL include all active same-owner Teams across Nodes visible to an Operator or current coordinator. pane list SHALL retain its existing visibility. Both SHALL reject --team and apply optional --machine only as an authorized Node filter. member coordinator SHALL be lookup-only in Stage 1; cross-Team contact and message operations are deferred.
+team list SHALL include all active same-owner Teams across Nodes visible to an Operator or current coordinator. pane list SHALL retain its existing visibility. Both SHALL reject --team and apply optional --machine only as an authorized Node filter. member show coordinator SHALL be lookup-only in Stage 1; cross-Team contact and message operations are deferred.
 
 #### Scenario: Machine filter
 - **WHEN** team list filters by an immutable Node ID
 - **THEN** it matches the coordinator's Node, not any ordinary Member, without exposing foreign-owner Teams
 
 #### Scenario: Coordinator stdin cannot send
-- **WHEN** nonempty redirected stdin is supplied to member coordinator
+- **WHEN** nonempty redirected stdin is supplied to member show coordinator
 - **THEN** it rejects the body without sending or creating work
 
 ### Requirement: Stable data and truthful compatibility
@@ -84,3 +84,29 @@ Stage 1 SHALL preserve immutable IDs, historical payloads, snapshots, wire tags 
 - **WHEN** a server lacks new directory support
 - **THEN** the client reports unsupported
 - **AND** Stage 1 never invents a stored Team or machine name to fill unavailable fields
+
+### Requirement: Atomic Member batch operations
+member add/delete/move SHALL apply one complete seating plan atomically. Repeated entries SHALL not become independent writes. Add SHALL never evict implicitly; delete SHALL retain history and existing removal guards; move SHALL retain Member/session identity. Explicit mixed --plan input SHALL preserve combined replacement without relaxing existing final-plan validation.
+
+#### Scenario: Swap two Members
+- **WHEN** member move contains two valid entries swapping occupied Roles
+- **THEN** both moves commit together with unchanged Member IDs, or neither commits
+
+#### Scenario: Failed batch addition
+- **WHEN** one entry conflicts with an occupied Role without an explicit valid removal
+- **THEN** the entire plan fails without adding any other Member
+
+#### Scenario: Legacy command retry
+- **WHEN** new membership syntax retries a recorded legacy add/seating command with the same normalized intent
+- **THEN** the original result is returned without reallocating IDs or repeating seat changes
+
+#### Scenario: Explicit mixed replacement
+- **WHEN** a plan explicitly removes an eligible Member and adds a new Member to that Role
+- **THEN** both changes commit atomically under existing guards, without reusing the removed Member ID
+
+### Requirement: Common verbs and coordinator target
+The operational CLI SHALL use the shared twelve verb meanings. team create/show/close SHALL replace start/status/end, task list SHALL replace inbox, and member show coordinator SHALL replace a coordinator verb. team seat SHALL be removed. Task list SHALL retain incoming Task and cancellation visibility under existing authorization.
+
+#### Scenario: Coordinator lookup is a show
+- **WHEN** member show coordinator is invoked
+- **THEN** it resolves the symbolic target under the same rules as --member coordinator and never sends content
