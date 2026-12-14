@@ -42,6 +42,9 @@ pub struct WorkerConnections {
     nodes: Mutex<HashMap<String, Node>>,
     input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
     recovery_checks: Mutex<HashMap<String, RecoveryCheck>>,
+    #[cfg(test)]
+    pub(super) recovery_commit_pause:
+        Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     recovery_schedule: Mutex<HashMap<DeliveryId, i64>>,
     recovery_unavailable: Mutex<HashSet<DeliveryId>>,
     pub(super) lease_timeout: Duration,
@@ -113,6 +116,8 @@ impl WorkerConnections {
         Self {
             nodes: Mutex::default(),
             recovery_checks: Mutex::default(),
+            #[cfg(test)]
+            recovery_commit_pause: Mutex::default(),
             recovery_schedule: Mutex::default(),
             recovery_unavailable: Mutex::default(),
             input_admissions: Mutex::default(),
@@ -910,6 +915,15 @@ impl DeliveryRecovery {
                     .candidates
                     .pop_front()
                     .expect("remaining recovery candidate");
+                if candidate.requires_recovery_capability
+                    && !self
+                        .connections
+                        .capabilities(&self.node, &self.generation)?
+                        .iter()
+                        .any(|cap| cap == azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY)
+                {
+                    continue;
+                }
                 let destination = &candidate.destination;
                 let Some(revision) = self
                     .connections

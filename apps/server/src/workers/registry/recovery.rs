@@ -12,6 +12,24 @@ pub(super) struct RecoveryCheck {
     pub revision: BindingRevision,
     pub deadline: Instant,
     pub result: Option<Option<Delivery>>,
+    pub processing: bool,
+}
+
+// An interrupted transaction may have committed without returning its result.
+// Retire that generation so durable fenced reoffer owns the uncertain reservation.
+struct RecoveryCompletion<'a> {
+    connections: &'a WorkerConnections,
+    node: &'a str,
+    generation: &'a str,
+    finished: bool,
+}
+
+impl Drop for RecoveryCompletion<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.connections.disconnect(self.node, self.generation);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -82,17 +100,32 @@ impl WorkerConnections {
         credential: (&str, &[u8; 32]),
     ) -> Result<(), ConnectError> {
         let (generation, id, delivery) = identity;
-        let Some(check) = self.recovery_check(node, generation, id) else {
-            return Ok(());
+        let check = {
+            let mut checks = self.recovery_checks.lock().unwrap();
+            let Some(check) = checks
+                .get_mut(node)
+                .filter(|check| check.generation == generation && check.id == id)
+            else {
+                return Ok(());
+            };
+            if check.candidate.delivery.0 != delivery {
+                return Err(super::super::delivery_receipt_error(
+                    azami_application::DeliveryReceiptError::InvalidCommand,
+                ));
+            }
+            if check.result.is_some() || check.processing {
+                return Ok(());
+            }
+            // Claim under the same lock used by expiry, before any database wait.
+            check.processing = true;
+            check.clone()
         };
-        if check.candidate.delivery.0 != delivery {
-            return Err(super::super::delivery_receipt_error(
-                azami_application::DeliveryReceiptError::InvalidCommand,
-            ));
-        }
-        if check.result.is_some() {
-            return Ok(());
-        }
+        let mut completion = RecoveryCompletion {
+            connections: self,
+            node,
+            generation,
+            finished: false,
+        };
         let confirm = || {
             (self
                 .recovery_binding(&check.candidate.destination, generation)
@@ -122,6 +155,14 @@ impl WorkerConnections {
             }
             Err(error) => return Err(recovery_error(error)),
         };
+        #[cfg(test)]
+        {
+            let pause = self.recovery_commit_pause.lock().unwrap().take();
+            if let Some((committed, resume)) = pause {
+                committed.notify_one();
+                resume.notified().await;
+            }
+        }
         let offer = successor.map(|delivery| {
             let mut offer = recovery_offer(&check.candidate);
             offer.delivery_id = delivery.0;
@@ -134,7 +175,9 @@ impl WorkerConnections {
             && (offer.is_some() || current.result.is_none())
         {
             current.result = Some(offer);
+            current.processing = false;
         }
+        completion.finished = true;
         Ok(())
     }
 }
@@ -173,7 +216,7 @@ impl DeliveryRecovery {
                             });
                             return Ok(Some(offer));
                         }
-                    } else if now < check.deadline {
+                    } else if check.processing || now < check.deadline {
                         return Ok(None);
                     } else {
                         // Losing a read-only response does not prove anything
@@ -235,6 +278,7 @@ impl DeliveryRecovery {
                     revision,
                     deadline: now + self.admission_wait,
                     result: None,
+                    processing: false,
                 },
             );
             return Ok(Some(offer));

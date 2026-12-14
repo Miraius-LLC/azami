@@ -3113,23 +3113,29 @@ async fn member_discovery_rejects_observation_changes_during_storage_read() {
 
 #[tokio::test]
 async fn deferred_capacity_burst_recovers_once_on_the_same_connection() {
-    deferred_capacity_burst("sqlite://:memory:", false, 7).await;
+    deferred_capacity_burst("sqlite://:memory:", false, 7, false).await;
 }
 
 #[tokio::test]
 async fn deferred_successor_without_outcome_does_not_block_the_same_connection() {
-    deferred_capacity_burst("sqlite://:memory:", true, 7).await;
+    deferred_capacity_burst("sqlite://:memory:", true, 7, false).await;
 }
 
 #[tokio::test]
 async fn deferred_candidates_after_a_completed_page_are_not_stranded() {
-    deferred_capacity_burst("sqlite://:memory:", false, 39).await;
+    deferred_capacity_burst("sqlite://:memory:", false, 39, false).await;
+}
+
+#[tokio::test]
+async fn deferred_ready_commit_survives_check_expiry_on_the_same_connection() {
+    deferred_capacity_burst("sqlite://:memory:", false, 7, true).await;
 }
 
 async fn deferred_capacity_burst(
     database_url: &str,
     leave_first_unresolved: bool,
     task_count: usize,
+    expire_during_commit: bool,
 ) {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
@@ -3221,47 +3227,52 @@ id = 'lead'
         .unwrap();
 
     let generation = "same-generation";
-    before.connections.connect(
-        node,
-        generation,
-        WorkerResources::default(),
-        [
-            WORKER_OBSERVATIONS_CAPABILITY,
-            WORKER_DELIVERY_REOFFER_CAPABILITY,
-            WORKER_DELIVERY_OFFERS_CAPABILITY,
-            WORKER_DELIVERY_INPUT_CAPABILITY,
-            azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect(),
-    );
-    let _subscription = before.connections.subscribe(node, generation).unwrap();
-    before
-        .connections
-        .report_observations(
+    let connect = |generation: &str, capable: bool| {
+        before.connections.connect(
             node,
-            ReportObservationsRequest {
-                connection_generation: generation.into(),
-                sequence: 1,
-                report: Some(report_observations_request::Report::Snapshot(Box::new(
-                    azami_protocol::azami::v1::ObservationSnapshot {
-                        panes: vec![ObservedPane {
-                            pane_id: "pane".into(),
-                            session: ObservedSession {
-                                session_id: "session".into(),
+            generation,
+            WorkerResources::default(),
+            [
+                WORKER_OBSERVATIONS_CAPABILITY,
+                WORKER_DELIVERY_REOFFER_CAPABILITY,
+                WORKER_DELIVERY_OFFERS_CAPABILITY,
+                WORKER_DELIVERY_INPUT_CAPABILITY,
+                azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
+            ]
+            .into_iter()
+            .filter(|cap| capable || *cap != azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY)
+            .map(str::to_owned)
+            .collect(),
+        );
+        let subscription = before.connections.subscribe(node, generation).unwrap();
+        before
+            .connections
+            .report_observations(
+                node,
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        azami_protocol::azami::v1::ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "pane".into(),
+                                session: ObservedSession {
+                                    session_id: "session".into(),
+                                    ..Default::default()
+                                }
+                                .into(),
                                 ..Default::default()
-                            }
-                            .into(),
+                            }],
                             ..Default::default()
-                        }],
-                        ..Default::default()
-                    },
-                ))),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        subscription
+    };
+    let _subscription = connect(generation, true);
     for i in 0..task_count {
         let command = format!("burst-{i}");
         let delivery = DeliveryId(format!("delivery:{command}"));
@@ -3433,9 +3444,41 @@ id = 'lead'
                 )
                 .await
         };
-        let (first, competing) = tokio::join!(complete(), complete());
-        first.unwrap();
-        competing.unwrap();
+        if expire_during_commit && i == 0 {
+            let committed = Arc::new(tokio::sync::Notify::new());
+            let resume = Arc::new(tokio::sync::Notify::new());
+            *before.connections.recovery_commit_pause.lock().unwrap() =
+                Some((Arc::clone(&committed), Arc::clone(&resume)));
+            let expire = async {
+                committed.notified().await;
+                // Durable reservation, before the RPC publishes its result.
+                assert!(
+                    before
+                        .lifecycle
+                        .load_run(&run)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .delivery_successor(&DeliveryId(check.delivery_id.clone()))
+                        .is_some()
+                );
+                *before.connections.recovery_clock.lock().unwrap() =
+                    Some(clock + Duration::from_secs(62));
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(50), stream.next())
+                        .await
+                        .is_err()
+                );
+                resume.notify_one();
+            };
+            let (first, ()) = tokio::join!(complete(), expire);
+            first.unwrap();
+            complete().await.unwrap();
+        } else {
+            let (first, competing) = tokio::join!(complete(), complete());
+            first.unwrap();
+            competing.unwrap();
+        }
         let offer = tokio::time::timeout(Duration::from_secs(15), stream.next())
             .await
             .unwrap()
@@ -3619,17 +3662,90 @@ id = 'lead'
         assert_eq!(candidates.len(), 1);
         let candidate = &candidates[0];
         assert!(handed_off.contains(&candidate.delivery.0));
-        let task = storage
-            .reserve_delivery_reoffer(
-                candidate,
-                "replacement-generation",
-                (origin, &credential),
-                || Ok(()),
+        assert!(candidate.requires_recovery_capability);
+        before
+            .lifecycle
+            .create_task_with_fenced_delivery(
+                &RunCommand {
+                    run: &run,
+                    command_id: "legacy-compatible",
+                    occurred_at: 6,
+                },
+                &RunPrincipal::Member {
+                    run: run.clone(),
+                    member: member.clone(),
+                    role: role.clone(),
+                    binding: binding.clone(),
+                },
+                Task {
+                    id: TaskId("task:legacy-compatible".into()),
+                    member: member.clone(),
+                    summary: "Original offer".into(),
+                    touching: vec![],
+                    acceptance: vec!["delivered".into()],
+                },
+                |_, _| Ok((generation.into(), true)),
             )
             .await
+            .unwrap();
+        let _old_subscription = connect("old-worker", false);
+        let mut old_stream = before.connections.recover_deliveries(
+            Arc::clone(&storage),
+            Arc::clone(&before.lifecycle),
+            node.into(),
+            "old-worker".into(),
+            (origin.into(), credential),
+            Duration::from_millis(100),
+        );
+        let original = tokio::time::timeout(Duration::from_secs(15), old_stream.next())
+            .await
+            .unwrap()
             .unwrap()
             .unwrap();
-        assert_eq!(task.id.0, format!("task:{}", task_count - 2));
+        assert_eq!(
+            original.delivery_id, "delivery:legacy-compatible",
+            "old Workers skip successors but retain original reoffers"
+        );
+        assert_eq!(
+            before
+                .lifecycle
+                .load_run(&run)
+                .await
+                .unwrap()
+                .unwrap()
+                .fenced_delivery_generation(&candidate.delivery),
+            Some(generation)
+        );
+        before
+            .lifecycle
+            .record_delivery_receipt(
+                node,
+                &DeliveryCommand {
+                    delivery: &DeliveryId(original.delivery_id),
+                    command_id: "legacy-receipt",
+                    occurred_at: 7,
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
+        let _new_subscription = connect("replacement-generation", true);
+        let mut new_stream = before.connections.recover_deliveries(
+            Arc::clone(&storage),
+            Arc::clone(&before.lifecycle),
+            node.into(),
+            "replacement-generation".into(),
+            (origin.into(), credential),
+            Duration::from_millis(100),
+        );
+        let successor = tokio::time::timeout(Duration::from_secs(15), new_stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(successor.delivery_id, candidate.delivery.0);
+        assert_eq!(successor.assignment_id, format!("task:{}", task_count - 2));
         let projection = before.lifecycle.load_run(&run).await.unwrap().unwrap();
         assert_eq!(
             projection.fenced_delivery_generation(&candidate.delivery),
@@ -3658,7 +3774,7 @@ id = 'lead'
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_deferred_capacity_burst_recovers_once() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    deferred_capacity_burst(&url, false, 7).await;
+    deferred_capacity_burst(&url, false, 7, false).await;
 }
 
 #[tokio::test]

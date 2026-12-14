@@ -1234,6 +1234,8 @@ impl Storage {
 /// A fenced Delivery whose unchanged destination may accept a replacement offer.
 #[derive(Debug)]
 pub struct DeliveryReoffer {
+    /// Successor offers require recovery negotiation even on reconnect.
+    pub requires_recovery_capability: bool,
     pub run: RunId,
     pub delivery: DeliveryId,
     pub destination: SeatBinding,
@@ -1347,6 +1349,7 @@ impl Storage {
                             }
                             delivery.0.strip_prefix("delivery:")?;
                             Some(DeliveryReoffer {
+                                requires_recovery_capability: projection.delivery_root(delivery) != Some(delivery),
                                 run: run.clone(),
                                 delivery: delivery.clone(),
                                 destination: destination.clone(),

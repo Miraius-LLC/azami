@@ -68,3 +68,31 @@ those does not substitute for these unexecuted recovery-specific combinations.
 OpenSpec tasks with incomplete acceptance coverage remain unchecked.
 
 No performance or latency claim is made. No push, including dry-run, was run.
+
+## Review follow-up: completion expiry and mixed Worker capabilities
+
+The completion path now claims a check under the scheduler's mutex before any
+storage wait. Expiry cannot discard it until the committed result is published.
+If completion is canceled or fails, its generation is disconnected so the
+existing durable fenced reoffer path owns any uncertain reservation; elapsed
+time still establishes no input evidence.
+
+Reoffer candidates carry their successor classification from the replayed
+lineage. The subscription checks the recovery capability before reserving a
+successor on a replacement generation. Original reoffers retain their existing
+capability requirements.
+
+Focused SQLite tests passed (4 passed, 1 PostgreSQL test ignored). A deterministic
+barrier pauses completion after reservation commit and before publication, moves
+the scheduler beyond the check deadline, then verifies that the same connection
+receives the successor once. The mixed-capability test reconnects an old Worker:
+it receives an original offer, skips the successor without moving its fence,
+and a subsequent capable Worker receives that same successor. Neither test
+uses a running user service or real native input.
+
+After these two fixes, `mise run check` was executed once and exited 0:
+771 Nextest tests passed, 37 skipped; documentation tests, Clippy, formatting,
+OpenSpec and generated binding checks passed. PostgreSQL execution remains
+unperformed because no disposable PostgreSQL service is available. The focused
+and workspace tests do not claim coverage of the other previously listed
+unexecuted recovery combinations.
