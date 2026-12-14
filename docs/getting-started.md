@@ -220,9 +220,159 @@ the intended session. Confirm the server logs a Worker connection for
 the Node ID that pairing printed. For another machine, use the
 [direct HTTPS enrollment steps](operations/server.md#connect-a-worker-on-another-machine).
 
-For the unreleased macOS login service, see
-[Start a Worker at macOS login](worker-service.md). It preserves enrollment
-and waits for Herdr without keeping a terminal open.
+## Start the Worker automatically
+
+After confirming foreground operation, choose your platform below. Finish
+current work and press Ctrl+C in the foreground Worker terminal first;
+do not run a foreground Worker alongside the service. Keep the same user,
+HOME, XDG directories and enrollment. Keep the selected executable at a
+stable absolute path across logins.
+
+### macOS
+
+In the terminal where you selected `herdr_socket` above, install and inspect:
+
+```sh
+test -S "$herdr_socket" &&
+  AZAMI_WORKER_PROVIDER_SOCKET="$herdr_socket" azami worker install
+azami worker status
+```
+
+This starts one LaunchAgent now and at GUI login, not before login. The
+socket is saved once; later logins, status and restart need no socket export.
+Herdr is not started by Azami. If it starts later at the saved socket, the
+Worker reconnects. A different socket requires uninstall and install again.
+
+### Linux
+
+In your logged-in session with a systemd user manager, use the same saved
+socket from the foreground invocation:
+
+```sh
+test -S "$herdr_socket" &&
+  AZAMI_WORKER_PROVIDER_SOCKET="$herdr_socket" azami worker install
+azami worker status
+```
+
+This installs and starts `azami-worker.service` in your user manager and
+saves the socket; subsequent starts need no socket export. Without linger,
+the user manager normally starts at login. With linger enabled it can start
+at boot without login. Azami does not change linger; see
+[the linger decision](worker-service-linux.md#linger-is-your-decision).
+Herdr, agent windows and encrypted user storage may still need login.
+Real Linux service acceptance is pending; the current checks use mock managers.
+
+### Verify, stop and update either Worker service
+
+Require an installed, running Worker with the intended saved socket and
+running build. `azami worker status` distinguishes the selected executable
+from the running version and prints log commands. Server connection remains
+`unknown` in status: inspect those logs and `azami --json pane list` from the
+configured Operator terminal to confirm observations. Neither platform
+respawns a crashed Worker automatically; inspect the cause before explicitly
+running `azami worker restart`.
+
+Keep the service running to continue this first setup. The update and removal
+blocks below are for later maintenance, not steps to run now.
+
+For a compatible update at the same executable entry:
+
+```sh
+azami worker status
+# Install the compatible replacement at the same executable entry.
+azami worker restart
+azami worker status
+```
+
+For an incompatible version change, use the
+[coordinated upgrade](operations/upgrade-v0-0-3.md) instead. To stop the
+managed Worker and disable its automatic startup on either platform:
+
+```sh
+azami worker uninstall
+azami worker status
+```
+
+Require no installed/loaded service and no PID before starting another
+Worker. A timeout or conflict needs resolution first. Enrollment and logs
+remain; reinstall with the recorded socket when you want automatic startup
+again. See the [macOS guide](worker-service.md) and
+[Linux guide](worker-service-linux.md) for logs, recovery and platform limits.
+
+## Start the server automatically
+
+The local SQLite server above runs only while its foreground process is
+running. Registering that server with launchd or systemd through
+`azami server install` is **not implemented**. For that setup, restart it
+manually with its original configuration before starting clients.
+
+For a persistent container deployment, follow the
+[server container setup](operations/server.md#deploy-a-container)
+for the database, TLS and configuration, or
+[build a local image](operations/server.md#build-and-run-from-source).
+Do not start a second server against the same Ledger. The repository's
+Compose service uses `restart: unless-stopped`; the long-running
+`docker run` example uses `--restart unless-stopped`. These resume the
+container after Docker restarts while respecting a deliberate manual stop.
+This changes the previous examples, which did not request automatic restart,
+so an unattended server can return after a host reboot.
+
+Login-free startup requires Docker Engine itself to start at boot, with
+its database and mounted files available. A Docker Desktop installation
+that starts only after login does not provide this guarantee. Restart policy
+is not readiness: check `azami server check-ready` inside the container.
+See [Docker's restart policy rules](https://docs.docker.com/engine/containers/start-containers-automatically/).
+
+## Install agent skills
+
+In your ordinary user terminal, install the bundled coordinator and Member
+guides, then inspect them offline:
+
+```sh
+azami skills install
+azami skills status
+azami skills show coordinator
+azami skills show member
+```
+
+Installation detects installed providers and puts both roles under
+`~/.claude/skills/azami-coordinator` and `~/.claude/skills/azami-member`
+for Claude Code, or `~/.agents/skills/azami-coordinator` and
+`~/.agents/skills/azami-member` for Codex. If detection finds neither,
+select the provider with `azami skills install --agent claude` or
+`azami skills install --agent codex`. Custom provider homes or conflicting
+local skills are refused; read the printed guidance rather than overwriting
+them. Skills do not install hooks, enroll a Worker or grant Operator authority.
+
+After seating the agents in the next section, explicitly invoke the matching
+role in a fresh agent conversation:
+
+| Role | Claude Code | Codex |
+| --- | --- | --- |
+| Seated coordinator assigning and reviewing work | `/azami-coordinator` | `$azami-coordinator` |
+| Member carrying out a delivered Task | `/azami-member` | `$azami-member` |
+
+Check that both roles appear in the intended provider's skill menu; status
+alone does not prove discovery in that workspace. Confirm the seat with
+`azami member current`. Reinvoke after compaction or lost context, or read
+`azami skills show` again. Do not use either role as an unseated bootstrap agent.
+
+After updating Azami, run `azami skills install` again, followed by
+`azami skills status`, to update unchanged owned skills. Edited or foreign
+files are preserved: keep your edits, or move the entire edited skill directory
+to a backup location before installing the bundled replacement. Updates retain
+previous directories under `~/.azami-skill-backups`.
+Keep the skills installed for the next section. Later, to remove unchanged
+owned skills from detected/previously installed providers:
+
+```sh
+azami skills uninstall
+azami skills status
+```
+
+Removal retains backups and does not erase guidance already loaded in a
+conversation; start a fresh conversation. See
+[skill installation and recovery](architecture/agent-and-shell-integration.md#bundled-role-skills).
 
 ## Start a Formation Run
 
@@ -357,8 +507,26 @@ For script, JSON and Formation changes, follow the
 When all Tasks are closed or canceled, return to the Operator terminal
 and use the Run ID returned by run start to end the Run with
 `azami run end --run RUN_ID`. Stop the Worker and then the server with
-Ctrl+C in their terminals. Unset `AZAMI_TOKEN` in the Operator shell when
+Ctrl+C in their terminals if using foreground mode. For a managed Worker,
+use `azami worker uninstall` to stop it and disable automatic startup. Unset `AZAMI_TOKEN` in the Operator shell when
 you finish. The SQLite Ledger stays in `azami-preview/`.
 
 For a persistent database deployment, see
 [Start with PostgreSQL](operations/server.md#start-with-postgresql).
+
+## Check after a reboot
+
+1. On the server host, confirm Docker Engine/container startup and server
+   readiness, or manually start the foreground SQLite server and run
+   `azami server check-ready --config azami-preview/server.toml` from its
+   original working directory.
+2. Log in on the Worker machine where required. Start Herdr at the saved
+   socket and open the intended agent sessions; Azami does not restore them.
+3. Run `azami worker status`, confirm the running build and saved socket,
+   and inspect its log command if the process is stopped or disconnected.
+   If you chose foreground mode, start that Worker instead of a service.
+4. In the configured Operator terminal, run `azami --json pane list` and
+   `azami run status --run RUN_ID` with the existing ID. A new agent session
+   may need a first turn and explicit seating; do not recreate the Run or work.
+5. Run `azami skills status`, select the role in each agent conversation,
+   then use `azami member current` and inbox to verify the seat and resume.

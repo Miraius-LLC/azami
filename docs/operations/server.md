@@ -269,6 +269,16 @@ clock. The records omit server addresses and credentials.
 
 ## Deploy a container
 
+The Compose reference and long-running `docker run` example below use
+`unless-stopped` so the server returns after Docker restarts, including a
+host reboot when Docker Engine starts at boot without login. This replaces
+the examples' previous no-restart behavior. A manually stopped container
+stays stopped; resume it deliberately after maintenance. One-off migration
+and DNS-check containers do not use this policy. Docker Desktop starting
+at login is not login-free boot; arrange Engine startup and database/mount
+availability on the server host. Always check readiness after startup.
+See [Docker restart policies](https://docs.docker.com/engine/containers/start-containers-automatically/).
+
 Use a Linux amd64 Docker host that can reach an external PostgreSQL 19
 database. Prepare the [database and schema permissions](#start-with-postgresql)
 before starting the container. The image binds to all container
@@ -502,7 +512,7 @@ server and follow its log. This path uses the local image without
 accessing a registry.
 
 ```sh
-run_local_image -d --name "$container_name" --stop-timeout 12 \
+run_local_image -d --restart unless-stopped --name "$container_name" --stop-timeout 12 \
   --publish "$api_host:$published_port:$api_port" "$image_id"
 docker logs --follow "$container_name"
 ```

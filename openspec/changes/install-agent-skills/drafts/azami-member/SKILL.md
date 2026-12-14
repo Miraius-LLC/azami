@@ -34,3 +34,5 @@ On failure, read the error and next_commands. Inspect recorded state before retr
 Respond in the user's requested language, including Japanese. Keep command names, IDs and recorded evidence unchanged. This skill adds no permission to send messages or modify files beyond the assigned Task.
 
 For each subsequent Task, recheck its scope and identities. After conversation compaction or lost guidance, ask for explicit reinvocation (`/azami-member` in Claude Code or `$azami-member` in Codex), or reread `azami skills show member`. Do not assume earlier skill context persists.
+
+After reboot or disconnection, ask the user to check `azami worker status`, logs, server and Herdr. Never install or restart services without authorization.
