@@ -73,12 +73,30 @@ fn skills_install_skips_disabled_legacy_role_from_linked_codex_config() {
 
 #[test]
 fn skills_install_skips_disabled_legacy_role_when_codex_home_is_in_workspace() {
+    assert_install_skips_disabled_legacy_role_in_workspace(|workspace| workspace.join(".codex"));
+}
+
+#[cfg(unix)]
+#[test]
+fn skills_install_skips_disabled_legacy_role_when_workspace_links_to_codex_home() {
+    assert_install_skips_disabled_legacy_role_in_workspace(|workspace| {
+        let codex_home = workspace.with_file_name("codex");
+        std::fs::create_dir(&codex_home).unwrap();
+        std::os::unix::fs::symlink("../codex", workspace.join(".codex")).unwrap();
+        codex_home
+    });
+}
+
+fn assert_install_skips_disabled_legacy_role_in_workspace(
+    configure_codex_home: impl FnOnce(&std::path::Path) -> std::path::PathBuf,
+) {
     use std::fs;
 
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     let workspace = temp.path().join("workspace");
-    let codex_home = workspace.join(".codex");
+    fs::create_dir(&workspace).unwrap();
+    let codex_home = configure_codex_home(&workspace);
     let legacy = codex_home.join("skills/azami-member");
     fs::create_dir_all(home.join(".claude")).unwrap();
     fs::create_dir_all(&legacy).unwrap();

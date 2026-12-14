@@ -54,7 +54,7 @@ fn targets(
     })
 }
 
-fn skill_document_path(path: &Path) -> PathBuf {
+fn normalized_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         if component == Component::ParentDir {
@@ -63,7 +63,7 @@ fn skill_document_path(path: &Path) -> PathBuf {
             normalized.push(component);
         }
     }
-    // Resolve aliases through the existing part of a planned destination.
+    // Resolve aliases through the existing part of the path.
     for ancestor in normalized.ancestors() {
         if let Ok(canonical) = fs::canonicalize(ancestor) {
             return canonical.join(normalized.strip_prefix(ancestor).expect("path ancestor"));
@@ -219,7 +219,7 @@ impl Context {
             return Ok(preferences);
         };
         let documents = BUNDLES
-            .map(|bundle| skill_document_path(&self.path(Agent::Codex, &bundle).join("SKILL.md")));
+            .map(|bundle| normalized_path(&self.path(Agent::Codex, &bundle).join("SKILL.md")));
         for rule in config.skills.config {
             let index = match (rule.path, rule.name.as_deref().map(str::trim)) {
                 (Some(path), None) => {
@@ -227,7 +227,7 @@ impl Context {
                         Ok(relative) => self.home.join(relative),
                         Err(_) => self.codex_home.join(path),
                     };
-                    let path = skill_document_path(&path);
+                    let path = normalized_path(&path);
                     documents.iter().position(|document| *document == path)
                 }
                 (None, Some(name)) if !name.is_empty() => {
@@ -280,25 +280,33 @@ impl Context {
         selected: &[Agent],
         skipped: CodexDisabled,
     ) -> Result<(), SkillsError> {
+        let legacy_root = self.codex_home.join("skills");
         for (bundle, disabled) in BUNDLES.iter().zip(skipped) {
-            let legacy = self.codex_home.join("skills").join(bundle.name);
-            if disabled.is_none() {
-                if exists(&legacy)? {
-                    return Err(SkillsError::Duplicate(legacy));
+            // The same root can be reached through CODEX_HOME and a workspace link.
+            let skipped_root = disabled.map(|_| normalized_path(&legacy_root));
+            let check_root = |root: &Path| {
+                if skipped_root
+                    .as_ref()
+                    .is_some_and(|skipped| normalized_path(root) == *skipped)
+                {
+                    return Ok(());
                 }
-            } else if !selected.contains(&Agent::Claude) {
+                let path = root.join(bundle.name);
+                if exists(&path)? {
+                    return Err(SkillsError::Duplicate(path));
+                }
+                Ok(())
+            };
+            check_root(&legacy_root)?;
+            if disabled.is_some() && !selected.contains(&Agent::Claude) {
                 continue;
             }
             // Inspect the current directory and ancestors up to the repository root.
             // Do not inspect unrelated repositories or follow linked skill entries.
             for dir in self.cwd.ancestors() {
-                for root in [".agents/skills", ".claude/skills", ".codex/skills"] {
-                    let path = dir.join(root).join(bundle.name);
-                    if disabled.is_some() && path == legacy {
-                        continue;
-                    }
-                    if dir != self.home && exists(&path)? {
-                        return Err(SkillsError::Duplicate(path));
+                if dir != self.home {
+                    for root in [".agents/skills", ".claude/skills", ".codex/skills"] {
+                        check_root(&dir.join(root))?;
                     }
                 }
                 if exists(&dir.join(".git"))? {
