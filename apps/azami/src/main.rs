@@ -2589,7 +2589,9 @@ mod task_wait_deadline_tests {
         .unwrap();
         let mut polling = TaskWaitPolling::new(8);
         let started = tokio::time::Instant::now();
-        let arrival = started + Duration::from_secs(1);
+        let arrival = started + Duration::from_secs(8);
+        let mut history_positions = Vec::new();
+        let mut idle_delays = Vec::new();
         loop {
             let request = state.request();
             // A bounded RPC cost advances virtual time even during fast draining.
@@ -2598,7 +2600,12 @@ mod task_wait_deadline_tests {
             assert!(now - started < Duration::from_secs(30));
             let mut page = ListAssignmentReportsResponse::default();
             if request.assignment_id == "task:0" {
-                let offset = request.page_token.parse::<u64>().unwrap_or(0);
+                let offset = if request.page_token.is_empty() {
+                    0
+                } else {
+                    request.page_token.parse::<u64>().unwrap()
+                };
+                history_positions.push(offset);
                 let length = if now >= arrival { 151 } else { 150 };
                 let end = (offset + 50).min(length);
                 page.reports = (offset..end)
@@ -2634,11 +2641,21 @@ mod task_wait_deadline_tests {
                 );
                 break;
             }
-            tokio::time::sleep(
-                polling.delay(state.has_unread_pages() || state.cursor() != previous),
-            )
-            .await;
+            let delay = polling.delay(state.has_unread_pages() || state.cursor() != previous);
+            if !delay.is_zero() {
+                idle_delays.push(delay);
+            }
+            tokio::time::sleep(delay).await;
         }
+        assert!(history_positions.len() > 4);
+        assert_eq!(&history_positions[..3], &[0, 50, 100]);
+        assert!(history_positions[3..].iter().all(|&offset| offset == 150));
+        assert!(idle_delays.starts_with(&[250, 500, 625].map(Duration::from_millis)));
+        assert!(
+            idle_delays[2..]
+                .iter()
+                .all(|&delay| delay == Duration::from_millis(625))
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -16,6 +16,7 @@
 - **Converge local installations**: Repeating `worker install` and `hooks install` brings them to the current build without losing saved settings; unverified hooks and missing Worker executables are rejected.
 - **Worker login services**: Manage a macOS LaunchAgent or Linux user service with verified Herdr selection, retained private logs, preserved installer PATH and Codex route repair guidance.
 - **Wait for Task reports**: Add bounded `task wait` with optional progress wake-up and resumable per-Task observation.
+- **Keep Task wait polling past read history**: Continue from the latest fully read page and retain idle backoff when no new reports arrive.
 - **Preserve old agent skills**: Updates and uninstall keep whole directories in timestamped backups and protect edited or foreign skills.
 - **Clarify Worker pairing**: Label the Node and pairing input, show a secret-free join command, and hide terminal join input.
 - **Identify development builds**: Use `0.0.3-dev` and show the build commit and source state in `azami --version` and at server and Worker startup.
