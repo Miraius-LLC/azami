@@ -98,42 +98,58 @@ fn bare_object_points_to_its_own_help_and_help_errors_hide_aliases() {
     }
 }
 
-#[test]
-fn task_create_rejects_piped_input_without_echoing_it() {
-    use std::{io::Write as _, process::Stdio};
+#[cfg(unix)]
+#[tokio::test]
+async fn task_create_only_checks_stdin_bytes_already_available() {
+    use std::{fs::File, io::Write as _, process::Stdio, time::Duration};
     let fixture = ServerConfigFixture::new("task-create-input");
-    let mut child = fixture
-        .azami()
-        .args([
-            "--json",
-            "task",
-            "create",
-            "member-2",
-            "--summary",
-            "Review",
-            "--acceptance",
-            "Report findings",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"private fixture body")
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(output.stdout.is_empty());
-    let error = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        error.contains("task_create_stdin_not_supported") && error.contains("--summary"),
-        "{error}"
-    );
-    assert!(!error.contains("private fixture body"), "{error}");
+    for body in [None, Some("private fixture body")] {
+        let (reader, writer) = rustix::pipe::pipe().unwrap();
+        let mut writer = File::from(writer);
+        if let Some(body) = body {
+            writer.write_all(body.as_bytes()).unwrap();
+        }
+        let mut command = tokio::process::Command::from(fixture.azami());
+        command
+            .env("HOME", &fixture.0)
+            .args([
+                "--json",
+                "task",
+                "create",
+                "member-2",
+                "--summary",
+                "Review",
+                "--acceptance",
+                "Report findings",
+            ])
+            .stdin(Stdio::from(reader))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        // Keep the writer open in both cases. Neither a readiness check nor
+        // rejection needs EOF, and the nonempty case does not race the child.
+        let output = tokio::time::timeout(Duration::from_secs(5), command.output())
+            .await
+            .expect("task create must not wait for an open stdin pipe")
+            .unwrap();
+        drop(writer);
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8(output.stderr).unwrap();
+        if body.is_some() {
+            assert_eq!(output.status.code(), Some(2), "{error}");
+            assert!(
+                error.contains("task_create_stdin_not_supported") && error.contains("--summary"),
+                "{error}"
+            );
+            assert!(!error.contains("private fixture body"), "{error}");
+        } else {
+            assert_eq!(output.status.code(), Some(15), "{error}");
+            assert!(
+                error.contains("client_member_credential_rejected"),
+                "{error}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -4892,14 +4908,32 @@ mod worker_connection {
         assert_eq!(failure["retry_safe"], false);
         let message = failure["message"].as_str().unwrap();
         assert!(message.contains("source Team ended"), "{message}");
-        assert!(
-            message.contains("azami team show --operator --team TEAM_ID"),
-            "{message}"
-        );
-        assert_eq!(
-            failure["next_commands"][0],
-            "azami team show --operator --help"
-        );
+        let inspect = format!("azami team show --operator --team '{run}'");
+        assert!(message.contains(&inspect), "{message}");
+        assert_eq!(failure["next_commands"][0], inspect);
+        let omitted = invoke_seated(
+            "lead-pane",
+            &[
+                "team",
+                "create",
+                "--formation",
+                "formation.toml",
+                "--seat",
+                "lead=leader@lead",
+                "--command-id",
+                "seated-follow-on",
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(omitted.status.code(), Some(2), "{omitted:?}");
+        assert!(omitted.stdout.is_empty());
+        let no_seat: serde_json::Value = serde_json::from_slice(&omitted.stderr).unwrap();
+        assert_eq!(no_seat["code"], "member_selection_no_match");
+        assert_eq!(no_seat["next_commands"][0], "azami member show");
+        let message = no_seat["message"].as_str().unwrap();
+        assert!(message.contains("original Team ID"), "{message}");
+        assert!(!message.contains("--operator"), "{message}");
         assert_only_existing_notice_progress(&before_replay, &source_history().await);
         assert_eq!(
             source_ledger

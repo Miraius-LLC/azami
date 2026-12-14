@@ -28,7 +28,9 @@ pub enum Failure {
     TaskCreateInput,
 
     #[error("No active Member seat matches the specified Team.")]
-    ExplicitTeamSeatUnavailable,
+    ExplicitTeamSeatUnavailable {
+        inspect: String,
+    },
     MemberSelection(#[from] crate::member_selection::SelectionError),
     SelectedMember {
         run: String,
@@ -324,12 +326,9 @@ impl Failure {
             ),
             Self::TaskSelection(error) => (error.code(), false, "azami task list", 2),
             Self::MemberSelection(error) => (error.code(), false, "azami member show", 2),
-            Self::ExplicitTeamSeatUnavailable => (
-                "member_selection_no_match",
-                false,
-                "azami team show --operator --help",
-                2,
-            ),
+            Self::ExplicitTeamSeatUnavailable { inspect } => {
+                ("member_selection_no_match", false, inspect.as_str(), 2)
+            }
             Self::TaskWaitContext { .. }
             | Self::SelectedActor { .. }
             | Self::SelectedMember { .. } => unreachable!(),
@@ -704,9 +703,6 @@ impl Failure {
         }
         match self {
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
-            Self::ExplicitTeamSeatUnavailable => {
-                "cli-error-explicit-team-seat-unavailable".to_owned()
-            }
             Self::InvalidTaskCommandId => "cli-error-invalid-task-command-id".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::LedgerUnavailable { cause, .. } => {
@@ -740,6 +736,10 @@ impl Failure {
 
     fn contextual_message(&self) -> Option<(&'static str, Vec<(&'static str, MessageValue<'_>)>)> {
         match self {
+            Self::ExplicitTeamSeatUnavailable { inspect } => Some((
+                "cli-error-explicit-team-seat-unavailable",
+                vec![("command", MessageValue::Text(inspect))],
+            )),
             Self::MissingTarget { flag, .. } => Some((
                 "cli-error-missing-target",
                 vec![("flag", MessageValue::Text(flag))],

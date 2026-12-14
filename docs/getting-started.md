@@ -454,7 +454,7 @@ azami --json task create --team "$team_id" \
   --command-id calculate-example-1
 ```
 
-Include request details in `--summary`. Task creation rejects nonempty standard input.
+Include request details in `--summary`. On Unix, Task creation refuses input already available on stdin without waiting for more.
 Keep the returned `result.task_id` exactly as printed. Do not create a
 second Task to retrieve a lost result; follow uncertain-outcome recovery.
 The Task is delivered to `work-pane` (Member `assignee`). In that pane, run

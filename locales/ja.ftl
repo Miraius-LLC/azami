@@ -174,9 +174,6 @@ cli-example-task-create =
         --acceptance "指摘事項を報告する" --command-id assign-review-1
 cli-example-status = 例: azami team show --team team-id
 
-    使用例:
-      azami team show --team team-id
-
 picker-new-run = { $formation }を開始
 picker-active-run = { $formation } · { $time }
 picker-unassigned = 未割り当て
@@ -243,9 +240,9 @@ cli-run-started = Team { $run } を開始しました（コマンド { $command 
 cli-run-seated = Team { $run } の配席を更新しました（コマンド { $command }）。
 cli-error-formation-file = Formation の TOML ファイルを読み込めませんでした。
 cli-error-invalid-seating-selection = 配席には現在のペインの一意なラベルを、席を外すには配席済みの Role を指定してください。
-cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された status コマンドで Team を確認してください。
+cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された team show コマンドで Team を確認してください。
 cli-run-ended = Team { $run } を終了しました（コマンド ID: { $command }）。
-cli-error-run-end-outcome-unknown = サーバーが Team を終了した可能性があります。新たな書き込みの前に、案内された status コマンドで Team を確認してください。
+cli-error-run-end-outcome-unknown = サーバーが Team を終了した可能性があります。新たな書き込みの前に、案内された team show コマンドで Team を確認してください。
 cli-error-run-not-found = Team が見つかりません。Team ID とサーバーの接続先を確認してください。
 cli-error-run-actor-required = この Team の操作を許可された資格情報を使用してください。
 cli-error-run-ended = この Team はすでに終了しています。
@@ -383,7 +380,7 @@ cli-error-task-wait-timeout = 制限時間までに条件に合う報告を確�
 cli-error-task-wait-interrupted = Task の報告待機を中断しました。
 cli-task-wait-progress = 進捗（完了ではありません）
 cli-task-wait-result = 結果
-cli-command-skills = agent 用 skills を管理します（Advanced）。
+cli-command-skills = agent 用 skills を管理します。
 cli-command-skills-install = 両方の役割の skill を導入・更新します。
 cli-command-skills-status = skill の所有状態と版を確認します。
 cli-command-skills-uninstall = 変更されていない所有 skill を削除します。
@@ -414,7 +411,7 @@ cli-skills-retained = 保持したファイル（スキルとして読み込ま�
 
 cli-skills-cross-device = スキルの配置先は HOME の退避先とは別のファイルシステムです: { $path }。この配置への導入は非対応です。ファイルは保持しています。azami skills show で読んでください。
 
-cli-error-member-selection-no-match = 一致する有効な席がありません。azami member show で確認し、目的の席の --team を指定してください。
+cli-error-member-selection-no-match = 一致する有効な席がありません。azami member show で自分の席を確認してください。打ち直すときは記録で元の Team ID を確かめ、同じ Team を指定してください。
 cli-error-member-selection-ambiguous = 一致する席が複数あります。azami member show で確認し、目的の Team を --team で指定してください。
 
 cli-member-added = Member を { $count } 人追加しました。
@@ -499,7 +496,7 @@ cli-command-member-delete = 明示した席をまとめて外し、すべての�
 
 cli-command-member-move = ROLE=MEMBER で同じ Member とセッションをまとめて移します。未完了の Task があれば移せません。Task の引継ぎや会話の復旧ではありません。
 
-cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先は必ず指定します。
+cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先は必ず指定します。依頼の詳細は --summary に書き、標準入力は空にします。
 
 cli-command-task-write = 標準入力から --kind progress|result を記録します。--task の省略は自分が持つ未完了の仕事が1つだけの場合です。
 
@@ -519,6 +516,7 @@ cli-example-member-add = 窓の label は azami pane list で確認します（�
 
 cli-root-short =
     人が入れる・整えるとき: azami help setup
+    詳しいヘルプ: azami --help
     版: -v, --version
 
     エージェントの方へ
@@ -574,7 +572,7 @@ cli-agent-footer =
       席が分からないとき: azami member show
       対応するskillを読み込み済みなら、読み直す必要はありません。
 
-cli-error-explicit-team-seat-unavailable = 一致する現在の席がありません。元の Team が終了している場合は管理者に azami team show --operator --team TEAM_ID で記録の確認を頼んでください。TEAM_ID には元の Team ID を指定します。
+cli-error-explicit-team-seat-unavailable = 一致する現在の席がありません。元の Team が終了している場合は、管理者に { $command } で記録の確認を頼んでください。打ち直すときは元の Team を指定してください。
 
 cli-error-missing-target = { $flag } に空でない対象を指定してください。
 
@@ -591,3 +589,10 @@ cli-error-reserved-member-id = Member ID の self と coordinator は大文字�
 cli-option-operator = Operator の権限を明示して実行します。
 cli-option-machine = 不変の機械 ID で絞り込みます。
 cli-repair-missing-subcommand = このコマンドのヘルプから動詞を選んでください。
+
+cli-root-shape = azami <物> <動詞>
+cli-details-team = 対象と権限: --team は Team ID を選びます。Member 操作は自分の席が既定で、close は対象の明示が必要です。--operator は対応する操作だけで使います。list は閲覧できる Team を機械 ID で絞れます。
+cli-details-member = 対象と権限: --member は相手を選び、実行する席は選びません。show の既定は自分の席です。--team で Team を絞り、add、delete、move の対象は明示してください。
+cli-details-task = 対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。write と read の --task 省略は自分の未完了 Task が1つの場合だけです。create の宛先、wait、close、cancel の Task は明示してください。
+cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓を一覧表示します。--machine で機械 ID を選べます。管理者として見るには --operator を使います。
+cli-details-skills = 対象と権限: show は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。

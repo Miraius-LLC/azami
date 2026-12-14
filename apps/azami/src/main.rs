@@ -212,8 +212,15 @@ async fn resolve_member_selection(
             Failure::SelectedActor {
                 mode: "member",
                 error: Box::new(
-                    if error == azami_cli::member_selection::SelectionError::NoMatch {
-                        Failure::ExplicitTeamSeatUnavailable
+                    if error == azami_cli::member_selection::SelectionError::NoMatch
+                        && !actor.run.is_empty()
+                    {
+                        Failure::ExplicitTeamSeatUnavailable {
+                            inspect: format!(
+                                "azami team show --operator --team {}",
+                                azami_cli::quote_shell_word(&actor.run)
+                            ),
+                        }
                     } else {
                         Failure::MemberSelection(error)
                     },
@@ -224,21 +231,31 @@ async fn resolve_member_selection(
     Ok(())
 }
 
+#[cfg(unix)]
 fn reject_task_create_input() -> Result<(), Failure> {
-    use std::io::{IsTerminal as _, Read as _};
+    use rustix::fs::{FileType, SeekFrom, fstat, seek};
+    use std::io::IsTerminal as _;
+
     let stdin = io::stdin();
-    if !stdin.is_terminal() {
-        let mut byte = [0];
-        if stdin
-            .lock()
-            .read(&mut byte)
-            .map_err(|_| Failure::TaskCreateInput)?
-            != 0
-        {
-            return Err(Failure::TaskCreateInput);
-        }
+    if stdin.is_terminal() {
+        return Ok(());
     }
-    Ok(())
+
+    // Inspect the currently buffered byte count without reading or changing
+    // flags on the caller's file description. An open empty pipe is valid.
+    let pending = if let Ok(stat) = fstat(&stdin)
+        && FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+    {
+        let size = u64::try_from(stat.st_size).unwrap_or_default();
+        seek(&stdin, SeekFrom::Current(0)).is_ok_and(|offset| offset < size)
+    } else {
+        rustix::io::ioctl_fionread(&stdin).is_ok_and(|bytes| bytes != 0)
+    };
+    if pending {
+        Err(Failure::TaskCreateInput)
+    } else {
+        Ok(())
+    }
 }
 
 async fn run(
@@ -247,6 +264,7 @@ async fn run(
     language: Language,
     language_option: Option<OsString>,
 ) -> Result<(), Failure> {
+    #[cfg(unix)]
     if matches!(command, Command::Task(TaskCommand::Create(_))) {
         reject_task_create_input()?;
     }

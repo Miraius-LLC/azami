@@ -174,9 +174,6 @@ cli-example-task-create =
         --acceptance "Report findings" --command-id assign-review-1
 cli-example-status = Example: azami team show --team team-id
 
-    Example:
-      azami team show --team team-id
-
 picker-new-run = Start { $formation }
 picker-active-run = { $formation } · { $time }
 picker-unassigned = Unassigned
@@ -383,7 +380,7 @@ cli-error-task-wait-timeout = No matching report was observed before the deadlin
 cli-error-task-wait-interrupted = Task report waiting was interrupted.
 cli-task-wait-progress = progress (not completion)
 cli-task-wait-result = result
-cli-command-skills = Manage bundled agent skills (Advanced).
+cli-command-skills = Manage bundled agent skills.
 cli-command-skills-install = Install or update both role skills.
 cli-command-skills-status = Inspect skill ownership and revisions.
 cli-command-skills-uninstall = Remove unchanged owned skills.
@@ -414,7 +411,7 @@ cli-skills-retained = Retained files (not loaded as skills; inspect before manua
 
 cli-skills-cross-device = Skills at { $path } are on a different filesystem from HOME backups. Cross-filesystem installation is unsupported; files were preserved. Use azami skills show.
 
-cli-error-member-selection-no-match = No active seat matches. Use azami member show, then supply --team from the intended seat.
+cli-error-member-selection-no-match = No active seat matches. Use azami member show to check your seats. If retrying, confirm the original Team ID in the record and keep that Team on retry.
 cli-error-member-selection-ambiguous = Several seats match. Use azami member show and choose the intended Team explicitly with --team.
 
 cli-member-added = Added { $count } Members.
@@ -499,7 +496,7 @@ cli-command-member-delete = Remove explicit seats atomically and retain all reco
 
 cli-command-member-move = Move Members and their sessions atomically using ROLE=MEMBER. Unfinished Tasks block moving; this does not transfer Tasks or recover conversations.
 
-cli-command-task-create = Give a Member a bounded Task. State the recipient explicitly.
+cli-command-task-create = Give a Member a bounded Task. State the recipient explicitly. Put request details in --summary and leave standard input empty.
 
 cli-command-task-write = Write --kind progress|result from standard input. Omit --task only for one currently held open Task.
 
@@ -519,6 +516,7 @@ cli-example-member-add = Use azami pane list for window labels (no --operator fr
 
 cli-root-short =
     Human setup and maintenance: azami help setup
+    Detailed help: azami --help
     Version: -v, --version
 
     For agents
@@ -574,7 +572,7 @@ cli-agent-footer =
       Seat unknown: azami member show
       Already loaded the relevant skill? You do not need to read it again.
 
-cli-error-explicit-team-seat-unavailable = No active seat matches. If the source Team ended, ask its administrator to inspect the record with azami team show --operator --team TEAM_ID. Use the original Team ID.
+cli-error-explicit-team-seat-unavailable = No active seat matches. If the source Team ended, ask its administrator to inspect the record with { $command }. Keep the original Team on retry.
 
 cli-error-missing-target = Provide a nonempty target using { $flag }.
 
@@ -591,3 +589,10 @@ cli-error-reserved-member-id = Member IDs self and coordinator are reserved in a
 cli-option-operator = Use explicit Operator authority.
 cli-option-machine = Filter by immutable machine ID.
 cli-repair-missing-subcommand = Choose a verb listed in this command’s help.
+
+cli-root-shape = azami <object> <verb>
+cli-details-team = Targets and authority: --team selects an ID. Member commands default to your verified seat; close requires an explicit Team. Use --operator only for commands that support it. List spans authorized Teams and can filter by machine.
+cli-details-member = Targets and authority: --member selects the person, not the acting seat. Show defaults to your verified seats. --team narrows to one Team. Add, delete and move require explicit entries.
+cli-details-task = Targets and authority: --team selects your verified seat's Team. List shows your assigned work. Write and read can omit --task only for one currently held open Task. Create requires a recipient; wait, close and cancel require explicit Tasks.
+cli-details-pane = Targets and authority: list uses authorized panes across your verified seats. --machine filters by machine ID. Use --operator to inspect as the Operator.
+cli-details-skills = Targets and authority: show accepts a role and works offline. Installation, status and removal apply to local skill files; see azami help setup.

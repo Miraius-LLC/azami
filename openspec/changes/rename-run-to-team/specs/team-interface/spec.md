@@ -163,8 +163,8 @@ The CLI SHALL reject self and coordinator as new Member IDs regardless of case, 
 
 #### Scenario: Task creation has redirected input
 
-- **WHEN** task create receives nonempty standard input
-- **THEN** it rejects the invocation before writing and asks for the details in --summary
+- **WHEN** input is already available on Unix stdin when task create starts
+- **THEN** it rejects the invocation before writing and asks for the details in --summary, without waiting for input
 
 #### Scenario: Another Member's work
 - **WHEN** task list targets another Member

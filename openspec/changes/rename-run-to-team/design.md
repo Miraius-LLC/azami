@@ -22,7 +22,7 @@ than maintain a competing copy. `T`, `M`, `K`, `N` mean --team, --member, --task
 | member show | Optional T | M, default self; coordinator is symbolic target | — | — | Member | O; no selectors returns verified own seats as a list, including zero/multiple |
 | task list | T | — | — | — | None | Own requests, allowed paths, acceptance and cancellation notices; scoped multi-seat reads |
 | member list | T | — | — | — | Team | O; authorized same-Team rows only, never a cross-Team roster |
-| task create | T | Required explicit M | — | — | Recipient Member | Exactly one acting seat; --summary carries request details; --acceptance and --touching; nonempty stdin is rejected |
+| task create | T | Required explicit M | — | — | Recipient Member | Exactly one acting seat; --summary carries request details; --acceptance and --touching; already available stdin is rejected on Unix without waiting |
 | task write | T | — | K | — | Task | Required --kind progress/result (no default); stdin; omitted K only for one currently held open Task |
 | task read | T | — | K | — | Task | Report bodies; omitted K only for one currently held open Task; paging |
 | task wait | T | — | Required explicit K, repeatable | — | Tasks | Always state monitored Tasks; --timeout, --progress, --after |

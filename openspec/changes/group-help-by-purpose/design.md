@@ -52,6 +52,7 @@ pane    Windows    list
 skills  Guidance   show
 
 Human setup and maintenance: azami help setup
+Detailed help: azami --help
 Version: -v, --version
 
 For agents
@@ -73,6 +74,7 @@ pane    窓       list
 skills  案内     show
 
 人が入れる・整えるとき: azami help setup
+詳しいヘルプ: azami --help
 版: -v, --version
 
 エージェントの方へ

@@ -160,12 +160,18 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         if let Ok(text) = catalog.render("cli-root-long", &[]) {
             command = command.after_long_help(text);
         }
-        if let Ok(text) = catalog.render("cli-self-default", &[]) {
-            command = command.before_help(text);
+        if let (Ok(defaults), Ok(shape)) = (
+            catalog.render("cli-self-default", &[]),
+            catalog.render("cli-root-shape", &[]),
+        ) {
+            command = command.before_help(format!("{defaults}\n{shape}"));
         }
     } else if parent == Some("azami")
         && let Ok(text) = catalog.render("cli-agent-footer", &[])
     {
+        if let Ok(details) = catalog.render(&format!("cli-details-{name}"), &[]) {
+            command = command.after_long_help(format!("{details}\n\n{text}"));
+        }
         command = command.after_help(text);
     }
     if let Ok(help) = catalog.render("cli-option-help", &[]) {
@@ -174,11 +180,17 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
                 .short('h')
                 .long("help")
                 .action(clap::ArgAction::Help)
+                .display_order(usize::MAX)
                 .help(help),
         );
     }
     command = command.next_line_help(true);
     command.mut_args(|arg| {
+        let arg = if arg.get_id() == "json" {
+            arg.display_order(usize::MAX - 1)
+        } else {
+            arg
+        };
         let id = arg.get_id().as_str();
         let target = arg
             .get_value_names()
@@ -240,7 +252,26 @@ mod tests {
             let long = root.render_long_help().to_string();
             assert!(!short.contains("docs/configuration.md"), "{short}");
             assert!(long.contains("docs/configuration.md"), "{long}");
-            assert!(!short.contains("azami --help"), "{short}");
+            assert_eq!(short.matches("azami --help").count(), 1, "{short}");
+            assert!(!long.contains("azami --help"), "{long}");
+            for (object, verb) in [("team", "show"), ("task", "list")] {
+                let text = root
+                    .clone()
+                    .try_get_matches_from(["azami", object, verb, "--help"])
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    text.find("--json").unwrap() < text.find("-h, --help").unwrap(),
+                    "{text}"
+                );
+                if object == "team" {
+                    assert_eq!(
+                        text.matches("azami team show --team team-id").count(),
+                        1,
+                        "{text}"
+                    );
+                }
+            }
             for &(object, verbs) in OBJECTS {
                 assert!(
                     short.lines().any(|line| {
@@ -250,7 +281,19 @@ mod tests {
                     }),
                     "{object}: {short}"
                 );
+                let compact = root
+                    .find_subcommand_mut(object)
+                    .unwrap()
+                    .render_help()
+                    .to_string();
                 let help = topic(language, Some(object));
+                let marker = if language == Language::English {
+                    "Targets and authority"
+                } else {
+                    "対象と権限"
+                };
+                assert!(!compact.contains(marker), "{compact}");
+                assert!(help.contains(marker), "{help}");
                 let positions: Vec<_> = verbs
                     .iter()
                     .map(|verb| {
