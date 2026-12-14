@@ -627,7 +627,7 @@ cli-team-added-roles = 追加した Role: { $roles }
 cli-team-vacant-roles = 空いている Role: { $roles }
 picker-role-added = （追加した Role）
 
-cli-error-worker-input-empty = 入力が空です。コマンドのヘルプに従い、ペアリング入力またはOperatorトークンを標準入力に渡してください。
+cli-error-worker-input-empty = 入力が空です。コマンドのヘルプに従い、ペアリング入力または Operator トークンを標準入力に渡してください。
 cli-worker-enrolled = Worker Node { $node } を { $origin } に登録しました。
 cli-worker-revoked = { $origin } の Worker Node { $node } の登録を取り消しました。
 cli-hook-settings-updated = { $path } に受領フックを設定しました。

@@ -1956,11 +1956,15 @@ fn empty_worker_input_is_actionable_without_connecting() {
         ("join", "azami worker join --help"),
         ("revoke", "azami worker revoke --help"),
     ] {
-        for (input, json) in [("", false), ("\r\n", true)] {
+        for (input, json, language) in [
+            ("", false, "ja"),
+            ("\r\n", true, "ja"),
+            (" \t \n", false, "en"),
+        ] {
             let mut command = fixture.azami();
             command
                 .env("HOME", fixture.0.join("home"))
-                .args(["--lang", "ja"]);
+                .args(["--lang", language]);
             if json {
                 command.arg("--json");
             }
@@ -1996,7 +2000,12 @@ fn empty_worker_input_is_actionable_without_connecting() {
                         .contains("input is empty")
                 );
             } else {
-                assert!(diagnostic.contains("入力が空です"), "{diagnostic}");
+                let message = if language == "en" {
+                    "The input is empty."
+                } else {
+                    "入力が空です"
+                };
+                assert!(diagnostic.contains(message), "{diagnostic}");
                 assert!(diagnostic.contains(help), "{diagnostic}");
             }
         }
@@ -6443,8 +6452,9 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
     )
     .unwrap();
     let runtime = tempfile::tempdir_in("/tmp").unwrap();
-    let install = |json| {
+    let install = |json, language| {
         let mut command = fixture.azami();
+        command.args(["--lang", language]);
         if json {
             command.arg("--json");
         }
@@ -6457,12 +6467,19 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
             .output()
             .unwrap()
     };
-    let first = install(false);
+    let first = install(false, "ja");
     assert!(first.status.success(), "{:?}", first.stderr);
     let summary = String::from_utf8(first.stdout).unwrap();
-    for path in paths {
-        assert!(summary.contains(fixture.0.join(path).to_str().unwrap()));
+    for (line, path) in summary.lines().zip(paths) {
+        assert_eq!(
+            line,
+            format!(
+                "{} に受領フックを設定しました。",
+                fixture.0.join(path).display()
+            )
+        );
     }
+    assert_eq!(summary.lines().count(), 2);
     let configured = paths.map(|path| std::fs::read_to_string(fixture.0.join(path)).unwrap());
     let token = "a".repeat(64);
     for (file, provider_fields) in configured.iter().zip(["", r#","turn_id":"fixture-turn""#]) {
@@ -6500,7 +6517,21 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
         );
         assert!(!fixture.0.join("old-azami-called").exists());
     }
-    let repeated = install(true);
+    let unchanged = install(false, "en");
+    assert!(unchanged.status.success(), "{unchanged:?}");
+    let text = String::from_utf8(unchanged.stdout).unwrap();
+    for (line, path) in text.lines().zip(paths) {
+        assert_eq!(
+            line,
+            format!(
+                "The receipt hook is already configured in {}.",
+                fixture.0.join(path).display()
+            )
+        );
+    }
+    assert_eq!(text.lines().count(), 2);
+
+    let repeated = install(true, "en");
     assert!(repeated.status.success(), "{repeated:?}");
     let result: serde_json::Value = serde_json::from_slice(&repeated.stdout).unwrap();
     for (settings, path) in result["result"]["settings"]
@@ -6579,6 +6610,14 @@ fn hook_install_preserves_unverified_commands_and_refuses_duplicates() {
     fs::write(&claude, settings(&[&previous])).unwrap();
     let first = install();
     assert!(first.status.success(), "{first:?}");
+    let output: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(
+        output,
+        serde_json::json!({"result": {"warnings": [], "settings": [
+            {"settings_file": claude, "changed": true},
+            {"settings_file": codex, "changed": true},
+        ]}})
+    );
     let installed = [&claude, &codex].map(|file| fs::read_to_string(file).unwrap());
     assert_eq!(installed_receipt_hook(&installed[0]), generated(&entry));
     let repeated = install();

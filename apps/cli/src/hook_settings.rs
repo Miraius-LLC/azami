@@ -454,7 +454,7 @@ impl HookSettingsResult {
             } else {
                 "cli-hook-settings-current"
             };
-            let path = format!("{path:?}");
+            let path = crate::formation::escape_terminal_text(&path.to_string_lossy(), false);
             let message =
                 crate::diagnostics::render(language, key, &[("path", MessageValue::Text(&path))]);
             writeln!(output, "{message}")?;

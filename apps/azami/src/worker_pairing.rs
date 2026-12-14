@@ -182,7 +182,7 @@ mod tests {
             ("".to_owned(), None),
             ("\n".to_owned(), None),
             ("\r\n".to_owned(), None),
-            ("  \n".to_owned(), Some("  ".to_owned())),
+            ("  \n".to_owned(), None),
             (" first \nsecond\n".to_owned(), Some(" first ".to_owned())),
             ("x".repeat(4096), Some("x".repeat(4096))),
             (format!("{}\n", "x".repeat(4096)), Some("x".repeat(4096))),

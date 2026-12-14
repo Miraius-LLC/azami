@@ -128,7 +128,7 @@ record with `result.node_id`, `result.server_url`, and `result.status`
 
 #### Scenario: Reject an empty credential before enrollment or administration
 
-- **WHEN** supported stdin for pairing, join, or revoke supplies EOF or an empty first line
+- **WHEN** supported stdin for pairing, join, or revoke supplies EOF or a first line containing only whitespace
 - **THEN** the CLI reports `worker_input_empty` with a command-specific next action and makes no request
 - **AND** JSON diagnostics contain no prompt or submitted value
 - **AND** pairing secrets remain restricted to intentional terminal pairing output

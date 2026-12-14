@@ -1892,7 +1892,7 @@ fn read_credential(
 
 fn validate_credential(input: &str, next_command: &'static str) -> Result<SecretString, Failure> {
     let input = input.trim_end_matches(['\r', '\n']);
-    if input.is_empty() {
+    if input.trim().is_empty() {
         return Err(Failure::EmptyWorkerInput { next_command });
     }
     if input.len() > 4_096 {
