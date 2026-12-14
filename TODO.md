@@ -17,6 +17,61 @@ daily work and confirm the shipping workflow in practice. The coordinated
 Task/CLI cutover and explicit Member discovery are implemented; remaining
 work and acceptance checks are listed below.
 
+### CLI landing (stages 1 and 2)
+
+Land the agent-facing CLI before starting other features. Each change follows
+research, several independent need reviews, design, several design reviews,
+then implementation. Prefer letting azami act, existing output or help, or a
+natural behavior of an existing command over adding commands; the goal is that
+agents do not hesitate between commands. The designs live on unmerged branches
+under `openspec/changes/`: `rename-run-to-team` (the single command table),
+`group-help-by-purpose`, `show-run-member-status`, `recover-deferred-deliveries`,
+`deliver-task-cancellation` and `contact-team-coordinators`.
+
+- [ ] Stage 1: switch to the final command shape, then use it daily.
+  - Object + verb with no exceptions; `run` becomes `team`. Twelve common verbs
+    keep one meaning on every object: create, list, show, add, delete, move,
+    rename, close, cancel, write, read, wait.
+  - `team create/show/close/list`; `member add/delete/move/show/list`
+    (`member show` defaults to self and lists several seats; `member show
+    coordinator`; `self` and `coordinator` are reserved Member IDs);
+    `task create/list/write/read/wait/close/cancel` (`task list` replaces
+    inbox, `task write --kind progress|result` replaces report, `task read`
+    replaces reports); `pane list`; `skills show`.
+  - Remove `report`, `inbox`, `member current`, `member add`, `team seat`,
+    `--as-member` and `--run` without compatibility aliases. Old-syntax retries
+    replay only with the old CLI. `--plan FILE` is not part of stage 1.
+  - Selectors are only `--team`, `--member`, `--task`, `--machine` (ID only
+    until machine names) and `--operator`. An omitted selector means self,
+    except that `team close`, `task cancel`, `team rename`, `team abandon-input`,
+    `task close`, `task wait` and the `task create` recipient need explicit
+    targets. The main target may also be positional.
+  - Hidden aliases: `ls` for `list` and plural nouns; never shown in help,
+    completion or generated docs. `azami help OBJECT` equals `OBJECT --help`.
+  - Help groups commands by object, states the omission rule in one line,
+    shows `azami --version`, and keeps human setup behind `azami help setup`.
+  - Close when help, docs, README, both bundled skills, delivered Task text,
+    error next commands and CONTEXT.md use only the new forms; a check fails if
+    removed forms remain in docs or skills; and a fresh-agent help trial uses
+    scenarios written by someone other than the help's designer.
+- [ ] Stage 2: add one at a time after stage 1 is in daily use.
+  - Team names: `team create NAME`, defaulting to the Formation ID with a
+    `-2` style suffix; unique among active Teams, reusable after a Team ends;
+    `team rename`. Internal IDs never change.
+  - Machine names: `worker join --name` (default: the short host name) and
+    `worker rename`; `--machine` then accepts names.
+  - `task create --title` for a short coordinator-given title.
+  - `message write` and `message read` for questions, replies and contacting
+    another Team's coordinator; looking up a coordinator never sends.
+  - Cross-machine coordinator cooperation: `team list` and coordinator lookup
+    show only the same Operator's Teams across machines, including the
+    coordinator's machine.
+- [ ] Finish the features already designed for this cycle: per-Member rows in
+  team status (implemented and reviewed), deferred Delivery recovery
+  (reviewed), and cancellation notices to Members (implemented; fix the
+  full-status test race; the real-agent attention check is unexecuted). Keep
+  real-agent and disposable PostgreSQL acceptance open until run.
+
 - [ ] Complete [publish-release-candidates](openspec/changes/publish-release-candidates/proposal.md).
   Close when numbered RCs are explicit opt-in prereleases, stable Homebrew and
   default/latest channels remain unchanged, partial publication is recoverable,
