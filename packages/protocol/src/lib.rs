@@ -79,6 +79,15 @@ pub const MEMBER_CREDENTIAL_HEADER: &str = "azami-member-credential";
 /// Sensitive single-use proof binding a credential preparation to its exchange.
 pub const MEMBER_PREPARATION_HEADER: &str = "azami-member-preparation";
 
+/// Negotiated support for v1 shared Formation entry.
+pub const FORMATION_ENTRY_CAPABILITY: &str = "formation.shared-entry-v1";
+
+/// Sensitive, issuer-local proof for one prepared Formation invocation.
+pub const FORMATION_PREPARATION_HEADER: &str = "azami-formation-preparation";
+
+/// Sensitive, issuer-local credential for the prepared Task wait reader.
+pub const FORMATION_REPORT_READER_HEADER: &str = "azami-formation-report-reader";
+
 /// Binding-scoped discovery of active Member seats.
 pub const MEMBER_IDENTITY_CAPABILITY: &str = "worker.member_identity";
 

@@ -54,7 +54,7 @@ impl Route {
             };
         }
         Some(match self {
-            Self::MemberShow | Self::TeamShow => Authority::OwnContexts,
+            Self::TaskList | Self::MemberShow | Self::TeamShow => Authority::OwnContexts,
             Self::TaskWait => Authority::ReportReader,
             _ => Authority::SingleSeat,
         })
@@ -88,11 +88,15 @@ pub enum Intent<'a> {
     },
     TaskRead {
         task: Option<&'a str>,
+        after: i64,
+        page_size: u32,
     },
     TaskWait {
         tasks: &'a [String],
     },
-    TaskList,
+    TaskList {
+        after: u64,
+    },
     MemberShow,
     TeamShow,
 }
@@ -106,7 +110,7 @@ impl<'a> Intent<'a> {
             Self::TaskWrite { .. } => Route::TaskWrite,
             Self::TaskRead { .. } => Route::TaskRead,
             Self::TaskWait { .. } => Route::TaskWait,
-            Self::TaskList => Route::TaskList,
+            Self::TaskList { .. } => Route::TaskList,
             Self::MemberShow => Route::MemberShow,
             Self::TeamShow => Route::TeamShow,
         }
@@ -117,7 +121,7 @@ impl<'a> Intent<'a> {
     pub fn targets(self) -> Targets<'a> {
         match self {
             Self::TaskCreate { recipient, .. } => Targets::Recipient(recipient),
-            Self::TaskWrite { task, .. } | Self::TaskRead { task } => {
+            Self::TaskWrite { task, .. } | Self::TaskRead { task, .. } => {
                 Targets::Task(task.filter(|task| !task.is_empty()))
             }
             Self::TaskWait { tasks } => Targets::Wait(tasks),
@@ -147,13 +151,30 @@ impl<'a> Intent<'a> {
                 hash_list(&mut digest, acceptance);
             }
             Self::TaskWrite { kind, body, .. } => {
-                digest.update((kind as i32).to_be_bytes());
-                hash_field(&mut digest, body);
+                return report_payload_digest(kind, Sha256::digest(body).into());
             }
+            Self::TaskRead {
+                after, page_size, ..
+            } => {
+                digest.update(after.to_be_bytes());
+                digest.update(page_size.to_be_bytes());
+            }
+            Self::TaskList { after } => digest.update(after.to_be_bytes()),
             _ => {}
         }
         digest.finalize().into()
     }
+}
+
+/// Rebuild a Report's v1 payload fingerprint from the recorded body hash.
+#[must_use]
+pub fn report_payload_digest(kind: ReportKind, body_sha256: [u8; 32]) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(b"azami:formation-entry:payload:v1\0");
+    digest.update([Route::TaskWrite as u8]);
+    digest.update((kind as i32).to_be_bytes());
+    hash_field(&mut digest, &body_sha256);
+    digest.finalize().into()
 }
 
 fn hash_list(digest: &mut Sha256, values: &[String]) {
