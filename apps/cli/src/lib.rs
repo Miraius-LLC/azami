@@ -372,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn task_wait_requires_explicit_actor_and_rejects_invalid_timeout() {
+    fn task_wait_allows_selector_omission_and_rejects_invalid_timeout() {
         assert!(
             Cli::try_parse_from([
                 "azami",
@@ -389,7 +389,6 @@ mod tests {
         );
         for args in [
             vec!["azami", "task", "wait"],
-            vec!["azami", "task", "wait", "task:a"],
             vec![
                 "azami",
                 "task",

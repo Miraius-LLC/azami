@@ -1501,7 +1501,13 @@ fn client_entries_preserve_local_config_failure_diagnostics() {
         );
         let (status, configured_pane) = run(&member, &[("HERDR_PANE_ID", "fixture-pane")]);
         assert_eq!(status, Some(78), "{configured_pane}");
-        assert_eq!(configured_pane, worker);
+        let mut member: serde_json::Value = serde_json::from_str(&configured_pane).unwrap();
+        assert_eq!(member["actor"]["mode"], "member");
+        member.as_object_mut().unwrap().remove("actor");
+        assert_eq!(
+            member,
+            serde_json::from_str::<serde_json::Value>(&worker).unwrap()
+        );
     }
 }
 
@@ -3218,6 +3224,24 @@ mod worker_connection {
             assert!(text.contains(hint), "{text}");
         }
 
+        for args in [
+            vec!["inbox"],
+            vec!["inbox", "--run", run],
+            vec!["inbox", "--as-member", "reviewer"],
+        ] {
+            let output = invoke("review-pane", &args, None).await.unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(value["actor"]["run_id"], run);
+            assert_eq!(value["actor"]["member_id"], "reviewer");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("Review the change"));
+        }
+        let mismatch = invoke("review-pane", &["inbox", "--as-member", "leader"], None)
+            .await
+            .unwrap();
+        assert!(!mismatch.status.success());
+        assert!(mismatch.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&mismatch.stderr).contains("member_selection_no_match"));
         let inbox_args = ["inbox", "--run", run, "--as-member", "reviewer"];
         let inbox = invoke_with_format("review-pane", &["--lang", "en"], &inbox_args, None)
             .await

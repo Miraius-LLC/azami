@@ -13,6 +13,9 @@ use crate::output::product_message;
 #[error("{}", self.report().message)]
 pub enum Failure {
     MemberSelection(#[from] crate::member_selection::SelectionError),
+    SelectedMember {
+        error: Box<Failure>,
+    },
     Service(ServiceFailure),
     TaskWaitTimeout {
         command: String,
@@ -149,6 +152,8 @@ pub enum Failure {
 #[derive(Debug, Serialize)]
 pub struct FailureReport<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub observed_progress: Option<&'a [crate::task_wait::TaskProgress]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<&'a str>,
@@ -194,6 +199,11 @@ impl Failure {
 
     /// Localize terminal prose without changing the machine-readable classification.
     pub fn terminal_report(&self, language: Language) -> FailureReport<'_> {
+        if let Self::SelectedMember { error } = self {
+            let mut report = error.terminal_report(language);
+            report.actor = Some(serde_json::json!({"mode": "member"}));
+            return report;
+        }
         if let Self::TaskWaitContext {
             error,
             observed_progress,
@@ -207,7 +217,7 @@ impl Failure {
         }
         let (code, retry_safe, next_command, exit_code) = match self {
             Self::MemberSelection(error) => (error.code(), false, "azami member current", 2),
-            Self::TaskWaitContext { .. } => unreachable!(),
+            Self::TaskWaitContext { .. } | Self::SelectedMember { .. } => unreachable!(),
             Self::TaskWaitTimeout { command } => ("task_wait_timeout", true, command.as_str(), 7),
             Self::TaskWaitInterrupted => {
                 ("task_wait_interrupted", true, "azami task wait --help", 130)
@@ -493,6 +503,7 @@ impl Failure {
             _ => code,
         };
         FailureReport {
+            actor: None,
             observed_progress: None,
             next_cursor: None,
             code,
@@ -753,6 +764,9 @@ impl fmt::Display for FailureReport<'_> {
             "{}: {}\nretry_safe: {}",
             self.code, self.message, self.retry_safe
         )?;
+        if self.actor.is_some() {
+            write!(formatter, "\nActor: Member")?;
+        }
         for command in &self.next_commands {
             write!(formatter, "\nnext: {command}")?;
         }

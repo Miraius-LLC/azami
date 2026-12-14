@@ -604,13 +604,13 @@ async fn write_status(
 }
 
 /// Select the logical Member context that the Worker must verify.
-#[derive(Args, Clone)]
+#[derive(Args, Clone, Debug, Serialize)]
 pub struct MemberArgs {
     /// Select the Run by its ID.
-    #[arg(long)]
+    #[arg(long, default_value = "", hide_default_value = true)]
     pub run: String,
     /// Select a Member context verified by the local Worker.
-    #[arg(long)]
+    #[arg(long, default_value = "", hide_default_value = true)]
     pub as_member: String,
 }
 
@@ -868,10 +868,10 @@ pub struct CancelArgs {
     #[arg(value_name = "TASK")]
     task: String,
     /// Select the Run by its ID.
-    #[arg(long)]
+    #[arg(long, default_value = "", hide_default_value = true)]
     run: String,
     /// Act through the verified coordinator seat.
-    #[arg(long)]
+    #[arg(long, num_args = 0..=1, default_missing_value = "")]
     as_member: Option<String>,
     /// Record why the Task is canceled.
     #[arg(long = "reason", id = "cancel_reason", value_parser = nonblank_reason)]
@@ -882,6 +882,14 @@ pub struct CancelArgs {
 }
 
 impl CancelArgs {
+    pub fn set_member_actor(&mut self, actor: &MemberArgs) {
+        self.run = actor.run.clone();
+        self.as_member = Some(actor.as_member.clone());
+    }
+    pub fn has_run(&self) -> bool {
+        !self.run.is_empty()
+    }
+
     /// Return the verified Member actor requested for this operation, if any.
     pub fn member_actor(&self) -> Option<MemberArgs> {
         self.as_member.as_ref().map(|member| MemberArgs {
@@ -1392,10 +1400,10 @@ pub enum RunSubcommand {
     /// Inspect the current state of a Run.
     Status {
         /// Select the Run by its ID.
-        #[arg(long)]
-        run: String,
+        #[arg(long, required_unless_present = "as_member")]
+        run: Option<String>,
         /// Select a Member context verified by the local Worker.
-        #[arg(long)]
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
         as_member: Option<String>,
     },
     /// Start a Run with its initial seating.
@@ -1490,7 +1498,14 @@ impl RunSubcommand {
                 run,
                 as_member: None,
             } => {
-                return write_run_status(client, run, output, json, language).await;
+                return write_run_status(
+                    client,
+                    run.ok_or(Failure::InvalidArguments)?,
+                    output,
+                    json,
+                    language,
+                )
+                .await;
             }
             Self::Status {
                 as_member: Some(_), ..

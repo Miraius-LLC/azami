@@ -63,7 +63,7 @@ fn zero_one_many_and_language_independent_json() {
     }
 }
 #[test]
-fn explicit_identity_has_no_selectors_and_does_not_relax_other_commands() {
+fn explicit_identity_has_no_selectors_while_member_commands_allow_omission() {
     assert!(crate::Cli::try_parse_from(["azami", "member", "current"]).is_ok());
     for extra in [
         vec!["--run", "run:x"],
@@ -74,7 +74,7 @@ fn explicit_identity_has_no_selectors_and_does_not_relax_other_commands() {
         args.extend(extra);
         assert!(crate::Cli::try_parse_from(args).is_err());
     }
-    assert!(crate::Cli::try_parse_from(["azami", "task", "reports", "task:x"]).is_err());
+    assert!(crate::Cli::try_parse_from(["azami", "task", "reports", "task:x"]).is_ok());
 }
 #[cfg(unix)]
 #[test]

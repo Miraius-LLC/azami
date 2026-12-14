@@ -199,8 +199,111 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
     }
 }
 
+async fn resolve_member_selection(actor: &mut MemberArgs) -> Result<(), Failure> {
+    if actor.run.is_empty() || actor.as_member.is_empty() {
+        let seats = configured_member_seats().await?;
+        *actor = azami_cli::member_selection::resolve(actor, &seats)?;
+    }
+    Ok(())
+}
+
 async fn run(
+    mut command: Command,
+    json: bool,
+    language: Language,
+    language_option: Option<OsString>,
+) -> Result<(), Failure> {
+    let actor = match &mut command {
+        Command::Task(TaskCommand::Create(args)) => Some(&mut args.actor),
+        Command::Task(TaskCommand::Close(args)) => Some(&mut args.actor),
+        Command::Task(TaskCommand::Reports(args)) => Some(&mut args.actor),
+        Command::Task(TaskCommand::Wait(args)) => Some(&mut args.actor),
+        Command::Report(args) => Some(&mut args.actor),
+        Command::Inbox(args) => Some(&mut args.actor),
+        _ => None,
+    };
+    let mut selected = if let Some(actor) = actor {
+        resolve_member_selection(actor).await?;
+        Some(actor.clone())
+    } else {
+        None
+    };
+    match &mut command {
+        Command::Run {
+            action: azami_cli::RunSubcommand::Status { run, as_member },
+        } => {
+            if let Some(member) = as_member {
+                let mut actor = MemberArgs {
+                    run: run.clone().unwrap_or_default(),
+                    as_member: member.clone(),
+                };
+                resolve_member_selection(&mut actor).await?;
+                *run = Some(actor.run.clone());
+                *member = actor.as_member.clone();
+                selected = Some(actor);
+            } else if run.is_none() {
+                return Err(Failure::InvalidArguments);
+            }
+        }
+        Command::Task(TaskCommand::Cancel(args)) => {
+            if let Some(mut actor) = args.member_actor() {
+                resolve_member_selection(&mut actor).await?;
+                args.set_member_actor(&actor);
+                selected = Some(actor);
+            } else if !args.has_run() {
+                return Err(Failure::InvalidArguments);
+            }
+        }
+        _ => {}
+    }
+    let mut output = Vec::new();
+    let result = run_command(command, &mut output, json, language, language_option).await;
+    if let Some(actor) = selected {
+        result.map_err(|error| Failure::SelectedMember {
+            error: Box::new(error),
+        })?;
+        if json {
+            let _: serde_json::Value = serde_json::from_slice(&output)
+                .map_err(|_| Failure::OutputFailed(io::Error::other("invalid command output")))?;
+            let end = output
+                .iter()
+                .rposition(|byte| *byte == b'}')
+                .ok_or_else(|| Failure::OutputFailed(io::Error::other("invalid command output")))?;
+            let mut stdout = io::stdout().lock();
+            stdout
+                .write_all(&output[..end])
+                .map_err(Failure::OutputFailed)?;
+            stdout
+                .write_all(b",\"actor\":")
+                .map_err(Failure::OutputFailed)?;
+            serde_json::to_writer(&mut stdout, &serde_json::json!({"mode":"member", "run_id":actor.run, "member_id":actor.as_member}))
+                .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
+            writeln!(stdout, "}}").map_err(Failure::OutputFailed)
+        } else {
+            writeln!(
+                io::stdout().lock(),
+                "Member: {} | Run: {}",
+                actor.as_member.escape_debug(),
+                actor.run.escape_debug()
+            )
+            .map_err(Failure::OutputFailed)?;
+            io::stdout()
+                .lock()
+                .write_all(&output)
+                .map_err(Failure::OutputFailed)
+        }
+    } else {
+        result?;
+        io::stdout()
+            .lock()
+            .write_all(&output)
+            .map_err(Failure::OutputFailed)
+    }
+}
+
+async fn run_command(
     command: Command,
+    output: &mut Vec<u8>,
     json: bool,
     language: Language,
     language_option: Option<OsString>,
@@ -208,9 +311,9 @@ async fn run(
     match command {
         Command::Member(azami_cli::member_current::MemberCommand::Current) => {
             let seats = configured_member_seats().await?;
-            azami_cli::member_current::write_current(seats, io::stdout().lock(), json, language)
+            azami_cli::member_current::write_current(seats, &mut *output, json, language)
         }
-        Command::Task(TaskCommand::Wait(args)) => run_task_wait(args, json, language).await,
+        Command::Task(TaskCommand::Wait(args)) => run_task_wait(args, json, language, output).await,
         Command::Skills { action } => azami_cli::skills::execute(action, json, language),
         Command::Server { config, action } => {
             let (listen, bind_address) = match &action {
@@ -271,7 +374,7 @@ async fn run(
         }
         Command::Config {
             action: ConfigCommand::Explain,
-        } => explain_config(json, language_option, io::stdout().lock()),
+        } => explain_config(json, language_option, &mut *output),
         Command::Run {
             action:
                 azami_cli::RunSubcommand::Status {
@@ -279,9 +382,12 @@ async fn run(
                     as_member: Some(as_member),
                 },
         } => {
-            let actor = MemberArgs { run, as_member };
+            let actor = MemberArgs {
+                run: run.ok_or(Failure::InvalidArguments)?,
+                as_member,
+            };
             let client = configured_member_client(&actor).await?;
-            write_member_status(&client, actor, io::stdout().lock(), json, language).await
+            write_member_status(&client, actor, &mut *output, json, language).await
         }
         Command::Run {
             action:
@@ -291,24 +397,28 @@ async fn run(
                 },
         } => {
             let client = configured_operator_client()?;
-            write_run_status(&client, run, io::stdout().lock(), json, language).await
+            write_run_status(
+                &client,
+                run.ok_or(Failure::InvalidArguments)?,
+                &mut *output,
+                json,
+                language,
+            )
+            .await
         }
         Command::Pane {
             action: azami_cli::PaneCommand::List,
         } => {
             let client = configured_operator_client()?;
-            azami_cli::list_panes(&client, io::stdout().lock(), json, language).await
+            azami_cli::list_panes(&client, &mut *output, json, language).await
         }
         Command::Run { action } => {
             let client = configured_operator_client()?;
-            action
-                .execute(&client, io::stdout().lock(), json, language)
-                .await
+            action.execute(&client, &mut *output, json, language).await
         }
         Command::Task(TaskCommand::Create(args)) => {
             let client = configured_member_client(&args.actor).await?;
-            args.execute(&client, io::stdout().lock(), json, language)
-                .await
+            args.execute(&client, &mut *output, json, language).await
         }
         #[cfg(unix)]
         Command::Report(args) => {
@@ -343,7 +453,7 @@ async fn run(
                     .await
                 },
                 io::stdin().lock(),
-                io::stdout().lock(),
+                &mut *output,
                 json,
                 language,
             )
@@ -355,8 +465,7 @@ async fn run(
         )),
         Command::Task(TaskCommand::Close(args)) => {
             let client = configured_member_client(&args.actor).await?;
-            args.execute(&client, io::stdout().lock(), json, language)
-                .await
+            args.execute(&client, &mut *output, json, language).await
         }
         Command::Task(TaskCommand::Cancel(args)) => {
             let client = if let Some(actor) = args.member_actor() {
@@ -364,18 +473,15 @@ async fn run(
             } else {
                 configured_operator_client()?
             };
-            args.execute(&client, io::stdout().lock(), json, language)
-                .await
+            args.execute(&client, &mut *output, json, language).await
         }
         Command::Task(TaskCommand::Reports(args)) => {
             let client = configured_member_client(&args.actor).await?;
-            args.execute(&client, io::stdout().lock(), json, language)
-                .await
+            args.execute(&client, &mut *output, json, language).await
         }
         Command::Inbox(args) => {
             let client = configured_member_client(&args.actor).await?;
-            args.execute(&client, io::stdout().lock(), json, language)
-                .await
+            args.execute(&client, &mut *output, json, language).await
         }
         Command::Worker { config, action } => {
             run_worker(config.as_deref(), action, json, language).await
@@ -1561,6 +1667,7 @@ async fn run_task_wait(
     args: azami_cli::task_wait::TaskWaitArgs,
     json: bool,
     language: azami_cli::Language,
+    output: &mut Vec<u8>,
 ) -> Result<(), Failure> {
     let duration = std::time::Duration::from_secs(args.timeout);
     let deadline = tokio::time::Instant::now()
@@ -1631,7 +1738,7 @@ async fn run_task_wait(
         .map_err(|error| state.failure(error))?;
         let previous = state.cursor();
         if let Some(matched) = state.consume(page, io::stderr().lock(), json, language)? {
-            return state.write_match(&matched, io::stdout().lock(), json, language);
+            return state.write_match(&matched, output, json, language);
         }
         let delay = polling.delay(state.has_unread_pages() || state.cursor() != previous);
         task_wait_step(
