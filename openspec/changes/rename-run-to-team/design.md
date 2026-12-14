@@ -40,7 +40,8 @@ Stored event names, JSON payloads, snapshots, database tables/columns, token
 claims, RPC/message names, field numbers, capability identifiers, and canonical
 command fingerprints remain unchanged. Use explicit boundary DTOs/adapters;
 never let a Rust rename alter serialized history implicitly. The new directory uses an additive RPC/capability, not a change to those existing
-contracts. No data migration or Formation schema bump is needed. Formation roles and task_defaults stay as
+contracts. The vocabulary-only rename needs no data migration or Formation schema bump.
+The naming extension below adds storage migrations and reader compatibility gates. Formation roles and task_defaults stay as
 written; stored Formation snapshots and their hashes remain readable.
 
 Treat identifiers as opaque: retain existing `run:` IDs byte-for-byte, including
@@ -63,6 +64,7 @@ recorded creation must return the same identity, even after the Team ends.
 | no coordinator lookup | member coordinator [--team TEAM] (access policy pending) |
 | no Team-scoped Member list | member list [--team TEAM] (access policy pending) |
 | no global active directory | team list |
+| no editable Team name | team start --name NAME; team rename TEAM --name NAME |
 | no targeted Member read | member show --member MEMBER_ID |
 | structured run_id / source_run_id | team_id / source_team_id |
 | public Run/run noun in messages, JSON keys and enum/code names | Team/team noun |
@@ -151,7 +153,8 @@ and replay controls, not options that have no meaning for that verb.
 
 | Command | Team | Member target | Task target | Primary positional target | Authority / other inputs |
 | --- | --- | --- | --- | --- | --- |
-| team start | T (source Team in Member mode) | — | — | Team (source) | Member/O; --formation, --seat plan; new Team returned; O rejects source |
+| team start | T (source Team in Member mode) | — | — | Team (source) | Member/O; --formation, --seat plan, optional --name; new Team returned; O rejects source |
+| team rename | T | — | — | Team | Member coordinator/O owner; --name required, --command-id |
 | team status | T | — | — | Team | Member/O; authorized overview |
 | team seat | T | — | — | Team | Member/O; --add, --seat, --vacate, --reseat plans and existing conflicts |
 | team end | T | — | — | Team | Member/O; existing closure checks |
@@ -216,6 +219,112 @@ or a false not-found. Ended-Team and late-receipt restrictions remain those of
 the shared status policy. Fetching all authorized rows costs more than a targeted
 RPC, but avoids a new transport and duplicated authorization for this first read.
 
+### Team names: authoritative contract
+
+This change owns Team name allocation, grammar, resolution, reuse and rename.
+`contact-team-coordinators` must consume this contract; its earlier permanent,
+non-reusable names and no-rename alternative are superseded. Contact permissions
+and message delivery remain that proposal's responsibility. Its newer same-owner
+directory policy differs from the directory table here: reconcile that separately
+with the owner, without treating naming as approval of either access expansion.
+
+Names use 1–63 ASCII bytes: `[a-z0-9]+(?:-[a-z0-9]+)*`. No spaces, uppercase,
+Unicode, underscores, leading/trailing/repeated hyphens or colons. Exact case-
+sensitive matching; reject explicit invalid names without normalization, with
+valid examples. This compact shell-safe grammar cannot shadow opaque `run:` IDs.
+`--name` is content, not a fifth identity selector. Names are unique among active
+Teams across the configured server, independent of Formation or owner.
+
+`team start --name NAME` requests that exact name. An active collision is a typed
+conflict, not automatic suffixing; it discloses no owner or Team details. Without
+--name, use Formation id as the seed, trying seed, seed-2, seed-3, and the lowest
+free suffix thereafter. Existing names from every seed participate in the same
+namespace. For suffix length, truncate the seed to fit 63 bytes and trim trailing
+hyphens before appending the suffix. If the Formation id is not a valid seed,
+stop with `--name` guidance instead of silently inventing a different base name.
+No Formation file changes are required. Concurrent starts atomically allocate
+different names and report the actual team_name and immutable team_id in text/JSON.
+
+`azami team rename TEAM --name NEW --command-id ID` uses the ordinary Team
+selector/shorthand rules; omission of TEAM uses the unique own-Team default.
+Only that active Team's current coordinator or its owning Operator may rename
+it. Another Team's coordinator, ordinary Members and non-owning Operators cannot.
+Check authority before exposing name conflicts. Rename is one atomic ledger write,
+recording actor, immutable Team ID, old/new names and command ID. Renaming to the
+same name is a successful idempotent no-op receipt. Ended Teams cannot be renamed.
+Names released by rename or end become immediately available; no permanent alias
+reserves an old name. Tasks, reports, seats, history and ongoing deliveries retain
+exactly their existing IDs and bindings.
+
+Resolution and race rules:
+
+1. --team and its positional shorthand accept a current active name or immutable
+   ID. Names address active Teams only; use IDs for ended/historical Teams.
+2. Resolve through the authenticated server under the operation's visibility
+   policy, then pin the resulting immutable Team ID before lookup/write/contact.
+   A concurrent rename does not redirect or cancel an already resolved operation;
+   normal seat, ownership and lifecycle checks still apply to the pinned Team.
+3. If an old name is unbound, fail without auto-following an alias. When the caller
+   may discover the former Team, and exactly one authorized historical match is
+   known, show its current name and ID as a suggestion, requiring an explicit new
+   invocation. Otherwise use generic not-found/list guidance. Do not leak hidden
+   Teams or guess among historical reuses.
+4. If the old name has been reassigned, a fresh invocation resolves its current
+   owner. A bare name cannot encode the user's former intention. Show resolved
+   name and ID; advise using the ID for ongoing work and cross-Team reply links.
+   Never claim that name reuse can safely retarget an old workflow automatically.
+5. Retries use the original command ID and pinned Team ID. The server checks the
+   recorded command receipt before resolving a mutable name again. Record both
+   the original selector intent and resolved ID in the new naming receipt so a
+   lost-response retry cannot rename or create a different Team. Same actor/ID
+   and same normalized intent returns the original receipt even after end/reuse;
+   changed requested content is a conflict. Compare positional/named synonyms
+   under the recorded resolution, not today's namespace. Resolved defaults and
+   suffixes are stored results, never recomputed during replay.
+
+Add a capability-gated name resolver and rename RPC (`formation.team-names`),
+and optional start-name input/result without changing existing wire tags.
+Older servers reject name-dependent operations as unsupported; they must not
+create an unnamed Team when the caller requested naming. ID-based existing
+operations continue where otherwise supported. Name-aware servers allocate a
+name even for old-client starts with omitted name; an invalid seed yields a safe
+failure and upgrade/explicit-name guidance, never silent normalization.
+
+Add versioned name allocation/rename events and a transactional active-name index
+in storage; indexes must be reconstructible from ledger facts and Team end.
+Use the same transaction/write fence for uniqueness, lifecycle, event and command
+receipt. New-event writes require reader agreement, and migrations declare their
+compatibility in packages/storage/src/compatibility.rs. Existing payloads and
+fingerprints remain frozen; the new name-bearing start intent has an explicitly
+versioned fingerprint. Historical recorded starts without names replay exactly
+as recorded, not with a synthesized name. Mixed old readers cannot accept unknown
+name events: gate writes before mutation and document upgrade/rollback limitations.
+Rollback below the new reader generation is blocked once such facts are recorded;
+this supersedes the earlier vocabulary-only rollback assurance for naming writes.
+
+Existing unnamed Teams remain reachable by ID and show null team_name. An
+active legacy Team can acquire its first name through rename; do not backfill
+history or allocate names merely by reading. Their Formation snapshots remain
+unchanged. Directory/status/help display team_name beside team_id and label the
+Formation separately. Names disclose no extra authorization; visibility remains
+operation-specific.
+
+Illustration for three Teams, not a claim about live state: the first two use
+the supplied Formation id azami-mini-2; the third uses a hypothetical docs-review
+Formation because its actual id was not supplied.
+
+| Start | Formation id | Assigned name | Immutable ID (illustrative) |
+| --- | --- | --- | --- |
+| First, no --name | azami-mini-2 | azami-mini-2 | run:example-a |
+| Second, no --name | azami-mini-2 | azami-mini-2-2 | run:example-b |
+| Third, no --name | docs-review | docs-review | run:example-c |
+
+`azami team rename azami-mini-2-2 --name review --command-id rename-example`
+changes only the second name; run:example-b and its work remain unchanged. After
+the first Team ends, another start may receive azami-mini-2. A queued reply to
+run:example-a must never switch to that successor. No live lookup is needed to
+illustrate these rules, and no private machine/repository details are published.
+
 ### Active-Team directory
 
 `azami team list` means every active Team on the configured server, across
@@ -234,8 +343,7 @@ An ended Team disappears from this directory but remains in its ledger.
 
 This deliberately grants Operators and coordinators knowledge that other Teams
 exist; it does not grant access to their Members, Tasks, reports, pane identities,
-paths or configuration. Rows contain only team_id and the Formation's display
-name (null if absent). Treat the display name as shared directory metadata and
+paths or configuration. Rows contain team_id, nullable team_name and the Formation's display name (null if absent). Treat these names as shared directory metadata and
 document that boundary. Do not return owner identities, source files, definition
 bodies, counts of Tasks or reports, or recovery commands implying detail access.
 An ordinary Member denial must be independent of the number or names of Teams.
@@ -347,8 +455,8 @@ by the help change and must not be advertised as available before it ships.
    IDs are frozen; new Member inspection requires the shared overview capability.
    Test old-server/new-client and new-server/old-client explicitly. Old clients
    still speak their wire contract but their output/guidance uses their generation.
-6. Rollback replaces CLI, Worker and skills together. Stored data needs no
-   downgrade; generation-specific scripts and JSON consumers must roll back too.
+6. Rollback replaces CLI, Worker and skills together. Vocabulary-only stored data needs no downgrade; new naming events require the
+   reader-generation rollback gate above. Scripts and JSON consumers must roll back too.
 
 No implementation, service operation, or live data conversion occurs in this
 planning change. Public current-use documentation changes with the executable.

@@ -28,7 +28,15 @@
 - [ ] 3.6 After 1.1 resolves authorization, implement member coordinator [--team TEAM] and member list [--team TEAM]; verify cross-repository discovery, each authority class, target/actor separation, named target parsing, coordinator/list target omission for unique/zero/multiple Teams, pinned bindings and information-disclosure cases against that policy.
 - [ ] 3.7 Align help with group-help-by-purpose using team/self and object-local report/inbox; verify English/Japanese root order, Member terminology, executable examples and rejection of obsolete root commands.
 
-## 4. Integration
+## 4. Team names
 
-- [ ] 4.1 Run mise run check and OpenSpec strict validation, report skips, and inspect the final diff for accidental changes to persistent/wire contracts or historical records.
-- [ ] 4.2 Exercise a fresh agent's self discovery, Team status, targeted Member read, seating and Task report workflow; verify both languages explain the selected authority and Team without legacy CLI guidance.
+- [ ] 4.1 Implement validated explicit names and Formation-id seed/suffix allocation, with atomic active-name uniqueness in both storage backends; verify concurrent starts, explicit conflicts, 63-byte suffix truncation, invalid seeds and name reuse after end.
+- [ ] 4.2 Add versioned naming events, rebuildable indexes, capability and compatibility migration policies; verify old histories and receipts remain readable, active unnamed Teams can be named, unsupported servers fail honestly and old readers/rollback are gated before writes.
+- [ ] 4.3 Implement rename for the current coordinator and owning Operator, with exact command replay; verify same-name no-op, conflicting intent, lost responses, end/rename races and unchanged Task/seat/delivery IDs.
+- [ ] 4.4 Implement name-or-ID resolution and pinning shared with cross-Team contact; test reused/unbound names, authorized suggestions, hidden-history non-disclosure, retry pinning and concurrent rename. Confirm this change owns naming while contact-team-coordinators owns contact authorization.
+- [ ] 4.5 Update name-bearing JSON, help, directory/status display and upgrade/rollback instructions; parse the three-Team examples and verify each reports assigned name and immutable ID without publishing live environment details.
+
+## 5. Integration
+
+- [ ] 5.1 Run mise run check and OpenSpec strict validation, report skips, and inspect the final diff for accidental changes to persistent/wire contracts or historical records.
+- [ ] 5.2 Exercise a fresh agent's self discovery, Team status, targeted Member read, seating and Task report workflow; verify both languages explain the selected authority and Team without legacy CLI guidance.

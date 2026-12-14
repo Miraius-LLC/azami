@@ -66,7 +66,7 @@ The system SHALL provide team list for all started, non-ended Teams on the confi
 
 #### Scenario: Coordinator sees another owner's Team
 - **WHEN** a current coordinator lists Teams and another owner has an active Team
-- **THEN** that Team appears with only its ID and Formation display name
+- **THEN** that Team appears with its ID, Team name and Formation display name
 - **AND** its Member, Task, report and configuration details remain protected
 
 #### Scenario: Ordinary Member is denied
@@ -179,3 +179,58 @@ Each verb SHALL have at most one primary positional target kind, equivalent to i
 - **WHEN** team list receives --team to select the calling seat context
 - **THEN** the listing remains all active Teams rather than filtering to that Team
 - **AND** offline skills remain usable without seat discovery
+
+### Requirement: Active Team name allocation
+Team start SHALL accept --name and otherwise allocate from Formation id, using the lowest available -2, -3 and later suffixes on collision. Names SHALL be unique across active Teams on the server, match lowercase ASCII alphanumeric segments separated by single hyphens, and fit 63 bytes. Explicit invalid or occupied names SHALL fail without silent adjustment.
+
+#### Scenario: Two starts from one Formation
+- **WHEN** two concurrent starts omit --name for Formation azami-mini-2
+- **THEN** they atomically receive distinct names azami-mini-2 and azami-mini-2-2 when neither name was occupied
+- **AND** each result includes the assigned name and immutable ID
+
+#### Scenario: Invalid default seed
+- **WHEN** the Formation id cannot form a valid name seed
+- **THEN** start stops with explicit --name guidance without creating a Team
+
+#### Scenario: Ended name is reused
+- **WHEN** a Team ends and another start requests its released name
+- **THEN** that name can be allocated to the new Team without changing either immutable ID
+
+### Requirement: Authorized replayable rename
+Team rename SHALL accept a Team selector, --name and --command-id. Only the active Team's current coordinator or owning Operator SHALL rename it. Rename SHALL atomically record the change and release the previous name without changing seats, Tasks or existing history. Same-name rename SHALL succeed as a recorded no-op.
+
+#### Scenario: Rename preserves ongoing work
+- **WHEN** the owning coordinator renames a Team with open Tasks
+- **THEN** its immutable ID, Task IDs and ongoing delivery targets remain unchanged
+
+#### Scenario: Lost response and reused name
+- **WHEN** the same actor retries the same recorded rename command after the old name has been reused or the Team ended
+- **THEN** the original receipt is returned without resolving the old name to another Team
+- **AND** different content under the same command ID is rejected
+
+#### Scenario: Unauthorized rename
+- **WHEN** an ordinary Member or another Team's coordinator attempts rename
+- **THEN** the request fails before disclosing name-conflict details
+
+### Requirement: Stable resolution of mutable names
+Team selectors SHALL accept current active names or immutable IDs under existing visibility checks. After resolution operations SHALL pin the ID through retries. An unbound old name SHALL NOT redirect automatically; an authorized unambiguous current-name suggestion can be shown. Fresh resolution of a reused name SHALL address its current Team, and historical access SHALL use IDs.
+
+#### Scenario: Rename during contact
+- **WHEN** a contact resolves a name and that Team is renamed before submission
+- **THEN** the contact retains the resolved Team ID subject to normal authority and lifecycle checks
+
+#### Scenario: Unbound old name
+- **WHEN** a caller submits an old name that no longer has an active binding
+- **THEN** no operation runs through a historical alias
+- **AND** guidance reveals a former Team only if the caller may discover it
+
+### Requirement: Naming data compatibility
+Name facts SHALL be versioned, with transactional uniqueness and command receipts in storage. Existing payloads and immutable IDs SHALL remain readable. Legacy unnamed Teams SHALL remain ID-addressable without read-time backfill. Unsupported servers SHALL reject name-dependent operations, and reader compatibility gates SHALL prevent unsafe naming writes or rollback.
+
+#### Scenario: Legacy Team gains a name
+- **WHEN** an authorized rename targets an active unnamed Team by ID
+- **THEN** its first name is recorded without rewriting its historical start event
+
+#### Scenario: Old server cannot name Teams
+- **WHEN** a new client requests a name-dependent operation from an unsupported server
+- **THEN** it fails as unsupported rather than silently creating an unnamed Team

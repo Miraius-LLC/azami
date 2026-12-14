@@ -26,6 +26,9 @@ specific Member without learning a second status model.
   agent actions to self, require explicit --operator for Operator mode, and
   infer omitted Tasks only from a unique owned Task. Remove --as-member and
   --as-team; derive the actor from a verified seat.
+- Add start --name, unique active Team names with Formation-id defaults and
+  suffixes, team rename --name with command replay, and name-or-ID selectors.
+  Preserve immutable IDs; add versioned naming events and compatibility gates.
 - Amend ADR 0009 for Team, self, and the targeted Member read.
 
 ## Capabilities
@@ -37,7 +40,8 @@ specific Member without learning a second status model.
 
 ### Modified Capabilities
 
-None. Stored lifecycle semantics and Formation definitions do not change.
+None. Existing lifecycle semantics and Formation definitions do not change;
+new naming facts are additive and versioned.
 
 ## Impact
 
