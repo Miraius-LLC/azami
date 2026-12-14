@@ -1236,6 +1236,40 @@ impl Client {
         }
     }
 
+    /// Inspect the old enrollment without connecting a Worker generation.
+    pub async fn inspect_worker_enrollment(
+        &self,
+    ) -> Result<azami_protocol::azami::v1::InspectWorkerEnrollmentResponse, ClientError> {
+        let deadline = deadline_after(self.unary_budget)?;
+        timeout_at(deadline, async {
+            let channel = self
+                .member_channel(azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY)
+                .await?;
+            let response = channel
+                .member_credential_unary(async |client, options| {
+                    client
+                        .inspect_worker_enrollment_with_options(
+                            azami_protocol::azami::v1::InspectWorkerEnrollmentRequest::default(),
+                            options,
+                        )
+                        .await
+                })
+                .await?;
+            let (_, result, _) = response.into_owned_parts();
+            if result.node_id.is_empty()
+                || result
+                    .teams
+                    .iter()
+                    .any(|team| team.run_id.is_empty() || team.seat_count == 0)
+            {
+                return Err(ClientError::ProtocolIncompatible);
+            }
+            Ok(result)
+        })
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+    }
+
     /// Discover all active seats without opening a Worker generation or minting a token.
     /// The caller must verify the local binding before and after this read.
     pub async fn discover_member_seats(

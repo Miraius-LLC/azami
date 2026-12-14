@@ -469,6 +469,7 @@ fn worker_peer(
         WORKER_CONNECTION_CAPABILITY.to_owned(),
         WORKER_OBSERVATIONS_CAPABILITY.to_owned(),
         PICKER_VIEW_CAPABILITY.to_owned(),
+        azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY.to_owned(),
         azami_protocol::RUN_MEMBER_STATUS_CAPABILITY.to_owned(),
     ];
     if member_credentials_supported {
@@ -512,6 +513,7 @@ impl HandshakeService for WorkerTransport {
             if offered.capabilities.iter().any(|capability| {
                 capability == MEMBER_CREDENTIAL_CAPABILITY
                     || capability == MEMBER_IDENTITY_CAPABILITY
+                    || capability == azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY
             }) {
                 self.authenticate(&ctx).await?;
             } else if !offered
@@ -640,6 +642,48 @@ impl EnrollmentService for WorkerTransport {
 }
 
 impl WorkerService for WorkerTransport {
+    async fn inspect_worker_enrollment<'a>(
+        &'a self,
+        ctx: RequestContext,
+        _: ServiceRequest<'_, azami_protocol::azami::v1::InspectWorkerEnrollmentRequest>,
+    ) -> ServiceResult<
+        impl Encodable<azami_protocol::azami::v1::InspectWorkerEnrollmentResponse> + Send + use<'a>,
+    > {
+        use azami_protocol::azami::v1::{InspectWorkerEnrollmentResponse, WorkerEnrollmentTeam};
+
+        let node_id = self.authenticate(&ctx).await?;
+        let snapshot = self
+            .storage
+            .read_team_directory_snapshot()
+            .await
+            .map_err(|_| registry_unavailable())?;
+        let teams = snapshot
+            .iter()
+            .filter(|team| !team.is_ended())
+            .filter_map(|team| {
+                let seat_count = team
+                    .effective_roles()
+                    .filter(|role| {
+                        team.occupant(&role.id)
+                            .and_then(|member| team.seat_binding(member))
+                            .is_some_and(|binding| binding.node_id == node_id)
+                    })
+                    .count() as u64;
+                (seat_count > 0).then(|| WorkerEnrollmentTeam {
+                    run_id: team.id().0.clone(),
+                    seat_count,
+                    ..Default::default()
+                })
+            })
+            .collect();
+        Ok(Response::new(InspectWorkerEnrollmentResponse {
+            node_id,
+            teams,
+            ..Default::default()
+        })
+        .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
+    }
+
     async fn subscribe_deliveries(
         &self,
         ctx: RequestContext,

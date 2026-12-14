@@ -73,6 +73,21 @@ service WorkerService {
   // Read active seats for the authenticated Worker and verified local binding.
   // Requires worker.member_identity; does not mint credentials.
   rpc DiscoverMemberSeats(DiscoverMemberSeatsRequest) returns (DiscoverMemberSeatsResponse);
+
+  // Read only the active seats on the authenticated Node, without a generation.
+  rpc InspectWorkerEnrollment(InspectWorkerEnrollmentRequest) returns (InspectWorkerEnrollmentResponse);
+}
+
+message InspectWorkerEnrollmentRequest {}
+
+message WorkerEnrollmentTeam {
+  string run_id = 1;
+  uint64 seat_count = 2;
+}
+
+message InspectWorkerEnrollmentResponse {
+  string node_id = 1;
+  repeated WorkerEnrollmentTeam teams = 2;
 }
 
 message BeginDeliveryInputRequest {

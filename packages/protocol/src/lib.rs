@@ -80,6 +80,9 @@ pub const MEMBER_PREPARATION_HEADER: &str = "azami-member-preparation";
 /// Binding-scoped discovery of active Member seats.
 pub const MEMBER_IDENTITY_CAPABILITY: &str = "worker.member_identity";
 
+/// Inspect the authenticated Node before replacing its enrollment.
+pub const WORKER_ENROLLMENT_INSPECTION_CAPABILITY: &str = "worker.enrollment-inspection";
+
 /// Minimal deployment pane inventory authorized by a current Member seat.
 pub const MEMBER_PANE_LIST_CAPABILITY: &str = "formation.member-pane-list";
 
