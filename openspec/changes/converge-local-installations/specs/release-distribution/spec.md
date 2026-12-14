@@ -2,34 +2,38 @@
 
 ## ADDED Requirements
 
-### Requirement: Gate automatic updates on mixed-version acceptance
+### Requirement: Gate automatic updates on steady-state mixed-version acceptance
 
-Automatic updates SHALL remain disabled for a previous-stable/candidate pair until executable acceptance passes for all supported server, Worker, and CLI combinations. Acceptance SHALL execute delivered command text unchanged, hooks, and reporting, and verify the resulting task and delivery state. Version negotiation alone SHALL NOT count as acceptance.
+Automatic updates SHALL require steady-state acceptance for all supported server, Worker, and CLI combinations of the previous stable and candidate. Acceptance SHALL execute delivered command text unchanged, installed hooks, and reports and verify task and delivery outcomes. Stage 1 can ship independently of automatic-update eligibility.
 
 #### Scenario: Previous stable and candidate coexist
 - **WHEN** a candidate is evaluated for automatic updates
-- **THEN** acceptance tests all eight previous-stable/candidate server, Worker, and CLI combinations on supported Worker platforms and provider integrations
+- **THEN** acceptance tests all eight server, Worker, and CLI combinations on supported Worker platforms and providers
+- **AND** it tests actual previous and candidate hook executables against each running Worker version
 - **AND** candidate guidance uses first-stage vocabulary including `team` and `task write`
-- **AND** emitted commands succeed unchanged with the selected CLI and reports remain associated with the intended task and member
+- **AND** emitted commands succeed unchanged and reports reach the intended task and member
 
-#### Scenario: Command or hook incompatibility
-- **WHEN** a delivered command, installed hook, or report fails in any supported combination
+#### Scenario: Steady-state incompatibility
+- **WHEN** a delivered command, installed hook, or report fails in a required combination
 - **THEN** the pair is ineligible for automatic updates even if protocol negotiation succeeds
-- **AND** the failure is recorded rather than skipped or hidden by rewriting the command in the test
+- **AND** the failure is recorded without rewriting the command or replacing the old hook in the fixture
 
-### Requirement: Verify local activation before automatic updates
+### Requirement: Gate automatic updates on stage 2 activation acceptance
 
-Automatic-update acceptance SHALL verify repeated installation, preserved configuration, safe activation during delivery, receipt continuity, and owned hook and skill behavior using isolated services. An unavailable previous stable or unsupported safe activation SHALL block automatic-update eligibility rather than imply compatibility.
+Automatic updates SHALL also require separate activation tests covering admission pause, interrupted activation recovery, intentional stops, and receipt continuity during replacement. Required platform, provider, and executable combinations SHALL run against exact artifacts. Missing coverage or unsupported continuity SHALL block the affected transition.
 
-#### Scenario: Package replacement while delivery is active
-- **WHEN** an installed executable is replaced while the previous Worker is delivering and installation is repeated
-- **THEN** the test verifies no interrupted or duplicate input, preserved receipt evidence, eventual safe activation, and matching replacement startup identity
+#### Scenario: Interrupted activation and deliberate stop
+- **WHEN** the acceptance suite exercises a verified committed switch interrupted before startup and separately a user-stopped Worker
+- **THEN** install resumes only the interrupted switch, verifies the replacement identity, and leaves the user-stopped Worker stopped
 
-#### Scenario: Bootstrap lacks safe activation
-- **WHEN** the previous stable cannot attest identity or safely activate the candidate
-- **THEN** automatic activation from that version remains disabled
-- **AND** release documentation identifies the required deliberate transition to a compatible baseline
+#### Scenario: Eligible hook fires during replacement
+- **WHEN** a hook with verified continuity fires after the old listener is gone and before the new listener is ready
+- **THEN** acceptance verifies that the receipt is retained and delivered
 
-#### Scenario: Acceptance evidence is incomplete
-- **WHEN** a required platform, provider, or version combination was not executed
-- **THEN** the result explicitly records the missing coverage and automatic-update eligibility is withheld
+#### Scenario: Retained hook cannot survive a socket gap
+- **WHEN** an effective previous-release hook cannot preserve receipts across the planned socket gap
+- **THEN** acceptance verifies that activation is blocked before the Worker stops
+
+#### Scenario: Incomplete activation coverage
+- **WHEN** a required artifact or test is unavailable or the previous Worker cannot safely activate the candidate
+- **THEN** release evidence records the gap and withholds automatic-update eligibility

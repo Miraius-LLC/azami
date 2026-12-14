@@ -6,8 +6,8 @@ Replacing an installed binary leaves the Worker running its previous build, whil
 
 ## What Changes
 
-- Make `worker install` preserve the owned saved configuration and converge the running executable at an acknowledged safe point; identical running builds remain a no-op.
-- Make `hooks install` converge owned hook entries to the current executable through a verified stable entry where available. Preserve user edits and the existing `skills install` rules.
+- **Stage 1 — installation convergence.** Preserve the owned Worker configuration and report the existing state on repeated installation. Keep same-build installs idempotent, converge verifiably owned hook entries through a stable executable entry where available, and keep explicit skill installation under its existing ownership and revision rules.
+- **Stage 2 — Worker activation.** Pause admission, finish accepted work, preserve receipts across process replacement, and verify the new process. Resume only a stop attributable to an unfinished activation. Report deliberately stopped or unexplained stopped services and guide the operator to explicit restart.
 - Separate package acquisition from activation: Homebrew continues to own Homebrew binaries. Add no `update` command, downloader, server updater, or implicit installation of other integrations.
 - Require previous-stable/candidate acceptance of delivered commands, hooks, and reports before automatic updates may ship. Use first-stage vocabulary (`team`, `task write`) in new guidance and candidate fixtures.
 
@@ -23,4 +23,4 @@ Replacing an installed binary leaves the Worker running its previous build, whil
 
 ## Impact
 
-The future implementation affects the CLI hook installer, application service adapters, Worker local control and delivery admission, build identity records, service documentation, and release acceptance fixtures. It adds no Formation ledger event and no central server control endpoint. It refines the in-flight `autostart-services` definition of an identical installation to include the running executable identity; that change must be reconciled before archive. This proposal contains no implementation or automatic-update enablement.
+The future implementation affects the CLI hook installer, application service adapters, Worker local control and delivery admission, build identity records, service documentation, and release acceptance fixtures. It adds no Formation ledger event and no central server control endpoint. Stage 1 follows the in-flight `autostart-services` repeat-registration behavior. Stage 2 adds a qualified transition for a changed executable. Its receipt continuity and interrupted activation tests must pass together before activation ships. This proposal contains no implementation or automatic-update enablement.

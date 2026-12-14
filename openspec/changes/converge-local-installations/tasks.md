@@ -1,37 +1,25 @@
 # Tasks
 
-Design only: every checkbox is future implementation work, not a completed test.
+The two stages have separate release criteria. All tasks below are planned.
 
-## 1. Installation identity and preserved configuration
+## 1. Stage 1: Installation convergence
 
-- [ ] 1.1 Derive repeated installation plans from the locked owned manifest, retaining omitted settings and rejecting explicit conflicts; verify saved Herdr/PATH/configuration/working-directory fixtures and concurrent installer tests.
-- [ ] 1.2 Add backward-readable startup content/process identity and versioned transition records; verify old records, unknown identity, same-version rebuilds, executable replacement races, and unsupported record versions.
-- [ ] 1.3 Document selected versus invoking executable behavior and preserved configuration in the Worker service guide; verify examples against clap and unchanged-install tests.
+- [ ] 1.1 Derive repeated installation from the locked owned manifest. Test saved Herdr socket, PATH, configuration and working directory, explicit conflicts, and preservation of the registration bytes.
+- [ ] 1.2 Verify same-build repeated install leaves the running process unchanged and intentionally stopped installation stays stopped with explicit restart guidance, including when Herdr is unavailable. Check against the repeat-registration scenarios in `autostart-services`.
+- [ ] 1.3 Converge verifiably owned hooks through a stable executable entry where available. Test Homebrew symlink replacement, direct relocation, edited hooks and preserved provider arguments.
+- [ ] 1.4 Verify explicit `skills install` retains its revision, ownership and edit rules, and repeating Worker or hook installation leaves skills untouched. Document the separate install operations and Homebrew ownership.
+- [ ] 1.5 Verify and document the stage 1 release scope, including unchanged service process state on repeat install. Run strict OpenSpec validation and the workspace check.
 
-## 2. Safe local activation
+## 2. Stage 2: Activation and recovery
 
-- [ ] 2.1 Add authenticated versioned local prepare/commit/cancel/status control alongside receipt handling; verify wrong UID/instance, old Worker, expired acknowledgements, and old receipt message compatibility.
-- [ ] 2.2 Integrate atomic admission pause and bounded drain with existing delivery/input gates; verify active native input, queued offers, recovery checks, delayed outcomes, and busy cancellation without replay or Herdr fallback.
-- [ ] 2.3 Provide durable receipt/correlation handoff across the socket gap; verify hooks during exit/start, interrupted spool writes, duplicate replay, invalid evidence, and preserved task/member association.
-- [ ] 2.4 Implement installer reconciliation and single replacement startup for macOS and Linux service adapters; verify installer death before/after commit, lost commit response, concurrent installs, startup failure, and unchanged service settings.
-- [ ] 2.5 Add deterministic commit-versus-expiry and admission-versus-prepare tests; verify exactly one state transition and no second Worker or interrupted input.
-- [ ] 2.6 Expose typed failure classification and selected/running/transition status; verify JSON codes, retry safety, next commands, and human output for busy, unknown, unsupported, conflict, and startup failure. Document the bounded wait and deliberate older-baseline transition.
+- [ ] 2.1 Add executable and process identity, authenticated local control, and atomic admission pause. Test same-version rebuilds, unsupported Workers, active input, queued offers, timeout, and commit versus expiry without force-stop or replay.
+- [ ] 2.2 Add the durable receipt handoff and verify effective-hook eligibility before prepare, commit and recovery. Test paused input with ongoing receipts, invalid evidence, duplicate replay, and delayed startup.
+- [ ] 2.3 Reconcile only a proven transition-owned stop. Test interruption after committed exit and before startup, deliberate stop with and without stale evidence, superseding operator actions, ambiguous dispatch, startup failure, and concurrent installers on macOS and Linux.
+- [ ] 2.4 Verify typed busy, unknown, compatibility blocked, stopped and startup failure results. Document explicit restart, hook and provider session reconciliation, and the boundaries of interrupted recovery.
 
-## 3. Hook convergence and skill preservation
+## 3. Separate acceptance suites
 
-- [ ] 3.1 Converge verified owned hook commands through stable executable entries while retaining omitted provider arguments; verify Homebrew-style symlink replacement, direct relocation, spaces in paths, edited entries, and unrelated settings.
-- [ ] 3.2 Retain independent skill installation semantics; verify Worker/hook convergence does not write skills and explicit skill installation still preserves edits and detects revision conflicts.
-- [ ] 3.3 Document the separate package replacement and install workflow, Homebrew ownership, and stable-entry limits; verify documented command availability without adding an update verb or formula side effects.
-
-## 4. Compatibility acceptance and release evidence
-
-- [ ] 4.1 Add isolated exact-artifact P/N fixtures for all eight server/Worker/CLI combinations and both supported Worker platforms/providers; verify the harness records versions/digests and treats absent baseline or required coverage as ineligible.
-- [ ] 4.2 Execute emitted commands unchanged, using first-stage candidate vocabulary, installed old/new hooks, and reports; verify actual task/member/delivery outcomes and reject parser-only or protocol-only success.
-- [ ] 4.3 Exercise idle and active P-to-N activation, late receipts, saved configuration, same-version rebuilds, edited skills/hooks, and failed startup with isolated services; record pass/fail/skips and verify unsupported old activation blocks eligibility.
-- [ ] 4.4 Add the automatic-update eligibility gate and evidence requirements to release documentation/checks without enabling acquisition; verify a deliberately incompatible command fixture and a skipped matrix row both block eligibility.
-
-## 5. Integration verification
-
-- [ ] 5.1 Reconcile service-autostart's identical-install wording with executable identity and retained ownership rules; verify there are no conflicting normative scenarios before archive.
-- [ ] 5.2 Run strict OpenSpec validation and the workspace check after implementation; record failures and unavailable services explicitly, and regenerate/verify bindings if shared protocol types change.
-- [ ] 5.3 Review the final diff and acceptance evidence against both delta specs; verify no downloader, server updater, public update verb, or user-environment test mutation was introduced.
+- [ ] 3.1 Run steady-state acceptance with exact previous stable and candidate artifacts for all eight server/Worker/CLI combinations, supported platforms and both providers. Execute actual delivered commands, old and new hooks with a listening Worker, and reports, then verify task and delivery state.
+- [ ] 3.2 Run independent activation acceptance with an enforced socket gap. Exercise retained previous hook executables, previous hook commands resolving to the candidate via a stable entry, and candidate hook executables. Verify durable evidence for supported combinations and refusal before stopping for a retained v0.0.2 hook that cannot survive the gap.
+- [ ] 3.3 Verify the stage 2 release evidence covers admission pause, interrupted recovery, intentional stops, and receipt continuity together. Run strict OpenSpec and workspace checks after implementation. Record each failed or unavailable test.
+- [ ] 3.4 Require both acceptance suites for automatic-update eligibility. Verify a failed command, blocked hook transition, or missing required coverage makes the affected pair ineligible.
