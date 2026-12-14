@@ -61,6 +61,7 @@ cli-option-acceptance = 結果を受け入れるための条件を示します�
 cli-option-task = Task を ID で指定します。
 cli-option-kind = 進捗または結果を選びます。本文は標準入力から読み取ります。
 cli-option-after = 前のページが返したシーケンスの次から読み取ります。
+cli-option-task-list-after = 同じ席の前のページが返したカーソルで続きを読む。
 cli-error-hook-install-failed = Claude Code または Codex のフック設定を安全に更新できませんでした。
 cli-error-hook-install-partial = Claude Code のフックは設定済みです。Codex のフックはインストールできませんでした。
 cli-error-hook-uninstall-failed = Azami の受領フックを安全に削除できませんでした。
@@ -71,7 +72,7 @@ cli-warning-unverified-legacy-receipt-hook = { $path } にある、出所を確�
 cli-error-report-input = 空でない UTF-8 の報告本文を標準入力に渡してください。
 cli-assigned = Task { $id } を記録しました（command { $command }）。
 cli-reported = Report { $id } を記録しました（command { $command }）。
-cli-inbox-more = 続きは --after={ $after } を指定してください。
+cli-inbox-more = 続きは { $command } で読めます。
 cli-inbox-allowed-paths = 作業可能なパス:
 cli-inbox-acceptance = 受け入れ条件:
 cli-command-status = Team の現在の状態を表示します。
@@ -181,6 +182,7 @@ picker-controls = ↑ ↓ ペインを選ぶ   ← → Role を選ぶ   Enter �
 
 cli-option-json = コマンドの結果と診断を JSON で出力します。
 cli-error-invalid-arguments = コマンドライン引数が無効です。
+cli-error-invalid-task-list-cursor = この席の Task 一覧のカーソルを --team と一緒に指定するか、最初から読み直してください。
 cli-error-invalid-task-command-id = Task のコマンド ID には空白以外の文字が必要です。改行などの制御文字は使えません。
 cli-error-server-failed = サーバーコマンドが失敗しました。ログを確認し、次のコマンドにも同じサーバー設定を使ってください。
 -cli-server-repeat-environment = 元の作業ディレクトリとサーバー環境で実行してください。AZAMI_DATABASE_URL を設定していた場合は元の値が必要です。

@@ -368,6 +368,8 @@ version = "0.0.3-dev"
 dependencies = [
  "azami-formation",
  "azami-storage",
+ "hex",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror",
  "tokio",

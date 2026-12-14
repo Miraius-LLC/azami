@@ -306,6 +306,7 @@ async fn run(
     }
     command = match command {
         Command::Task(TaskCommand::List(args)) => {
+            args.validate_continuation()?;
             return run_scoped_read(Some(args), None, json, language).await;
         }
         Command::Run {

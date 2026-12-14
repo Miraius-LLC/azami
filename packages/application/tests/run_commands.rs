@@ -108,7 +108,7 @@ async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
 
         let inbox = f
             .lifecycle
-            .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), 0)
+            .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), None)
             .await
             .unwrap();
         assert_eq!(inbox.entries.len(), 1);
@@ -224,9 +224,19 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
             .unwrap();
         let after = *assigned.sequences.last().unwrap();
         if recipient == "worker" {
+            let first = f
+                .lifecycle
+                .read_inbox(&f.assignee, &f.run, &member, None)
+                .await
+                .unwrap();
             let page = f
                 .lifecycle
-                .read_inbox(&f.assignee, &f.run, &member, after)
+                .read_inbox(
+                    &f.assignee,
+                    &f.run,
+                    &member,
+                    Some(&first.cursor_after(after)),
+                )
                 .await
                 .unwrap();
             assert_eq!(page.entries.len(), 2);
@@ -257,7 +267,7 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
     }
     let inbox = f
         .lifecycle
-        .read_inbox(&f.assignee, &f.run, &member, 0)
+        .read_inbox(&f.assignee, &f.run, &member, None)
         .await
         .unwrap();
     assert_eq!(inbox.entries.len(), 3);
@@ -276,7 +286,7 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
 
     let coordinator_inbox = f
         .lifecycle
-        .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), 0)
+        .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), None)
         .await
         .unwrap();
     let cancellations: Vec<_> = coordinator_inbox
@@ -368,7 +378,7 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
     };
     let inbox = f
         .lifecycle
-        .read_inbox(&principal, &f.run, &successor, 0)
+        .read_inbox(&principal, &f.run, &successor, None)
         .await
         .unwrap();
     assert_eq!(inbox.entries.len(), 3);
@@ -391,13 +401,18 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
     let after = *handed_over.sequences.last().unwrap();
     let update = f
         .lifecycle
-        .read_inbox(&principal, &f.run, &successor, after)
+        .read_inbox(
+            &principal,
+            &f.run,
+            &successor,
+            Some(&inbox.cursor_after(after)),
+        )
         .await
         .unwrap();
     assert_eq!(update.entries, inbox.entries[1..]);
     let former_recipient = f
         .lifecycle
-        .read_inbox(&f.assignee, &f.run, &recipient, 0)
+        .read_inbox(&f.assignee, &f.run, &recipient, None)
         .await;
     assert!(
         matches!(
@@ -830,7 +845,12 @@ async fn only_the_reserved_worker_generation_can_defer_an_offer() {
     );
     let inbox = fixture
         .lifecycle
-        .read_inbox(&fixture.leader, &fixture.run, &MemberId("leader".into()), 0)
+        .read_inbox(
+            &fixture.leader,
+            &fixture.run,
+            &MemberId("leader".into()),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(inbox.entries.len(), 1);
@@ -1815,7 +1835,7 @@ async fn capacity_deferral_preserves_the_first_generation_and_is_visible() {
     assert_eq!(status.latest_delivery_deferral.unwrap().reason, reason);
     let inbox = f
         .lifecycle
-        .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), 0)
+        .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), None)
         .await
         .unwrap();
     assert!(
@@ -1981,7 +2001,7 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
     }
     let inbox = f
         .lifecycle
-        .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), 0)
+        .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), None)
         .await
         .unwrap();
     let notices = inbox
@@ -2139,8 +2159,238 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
     assert!(f.lifecycle.read_status(&f.assignee, &f.run).await.is_err());
     assert!(
         f.lifecycle
-            .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), 0)
+            .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), None)
             .await
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn task_list_rejects_a_cursor_from_another_seat() {
+    let f = seated_run().await;
+    let worker = MemberId("worker".into());
+    let leader = MemberId("leader".into());
+    for index in 0..52 {
+        let command_id = format!("cursor-task-{index}");
+        let task = TaskId(command_id.clone());
+        let command = RunCommand {
+            run: &f.run,
+            command_id: &command_id,
+            occurred_at: 2,
+        };
+        f.lifecycle
+            .create_task(
+                &command,
+                &f.leader,
+                Task {
+                    id: task.clone(),
+                    member: if index == 0 {
+                        worker.clone()
+                    } else {
+                        leader.clone()
+                    },
+                    summary: "Cursor fixture".into(),
+                    touching: vec![],
+                    acceptance: vec!["Read the cancellation".into()],
+                },
+            )
+            .await
+            .unwrap();
+        if index == 0 {
+            f.lifecycle
+                .cancel_task(
+                    &RunCommand {
+                        command_id: "cursor-cancel",
+                        ..command
+                    },
+                    &f.leader,
+                    task,
+                    "Fixture canceled".into(),
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let first = f
+        .lifecycle
+        .read_inbox(&f.assignee, &f.run, &worker, None)
+        .await
+        .unwrap();
+    assert!(
+        first
+            .entries
+            .iter()
+            .any(|entry| entry.kind == azami_application::InboxKind::TaskCanceled)
+    );
+    let foreign = f
+        .lifecycle
+        .read_inbox(&f.leader, &f.run, &leader, None)
+        .await
+        .unwrap()
+        .next_cursor()
+        .unwrap();
+    let next = f
+        .lifecycle
+        .read_inbox(&f.leader, &f.run, &leader, Some(&foreign))
+        .await
+        .unwrap();
+    assert!(
+        !next.entries.is_empty(),
+        "a cursor advances on its original seat"
+    );
+    let reused = f
+        .lifecycle
+        .read_inbox(&f.assignee, &f.run, &worker, Some(&foreign))
+        .await;
+    assert!(
+        matches!(reused, Err(ReadRunError::InvalidCursor)),
+        "foreign cursor was accepted: {reused:?}"
+    );
+}
+
+#[tokio::test]
+async fn task_list_cursor_tracks_team_and_seat_placement() {
+    let f = seated_run().await;
+    let member = MemberId("worker".into());
+    let original = f.lifecycle.load_run(&f.run).await.unwrap().unwrap();
+    let binding = original.seat_binding(&member).unwrap().clone();
+    let role = original.member_role(&member).unwrap().clone();
+    let team = RunId("other-team".into());
+    let spare = RoleId("spare".into());
+    let actor = SeatingActor::Operator {
+        operator_id: "operator".into(),
+    };
+    f.lifecycle.start_with_seating(
+        &SeatingCommand { run: &team, command_id: "start-other-team", occurred_at: 3, actor: &actor },
+        InitialSeating {
+            start: RunStart {
+                definition: FormationDefinition::from_toml(
+                    "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'contributor'\n[[roles]]\nid = 'spare'\n",
+                ).unwrap(),
+                ..original.start_facts().clone()
+            },
+            operator_id: "operator".into(),
+            communication_tag: None,
+            source_run: None,
+            seats: vec![
+                SeatingChange::Add {
+                    role: RoleId("coordinator".into()),
+                    member: MemberId("lead-other".into()),
+                    binding: SeatBinding {
+                        node_id: "node".into(), pane_id: "other-pane".into(), session_id: "other-session".into(),
+                    },
+                },
+                SeatingChange::Add { role: role.clone(), member: member.clone(), binding: binding.clone() },
+            ],
+        },
+        |_| true,
+    ).await.unwrap();
+
+    let operator = RunPrincipal::deployment_operator();
+    let principal = |run: &RunId, role: &RoleId| RunPrincipal::Member {
+        run: run.clone(),
+        role: role.clone(),
+        member: member.clone(),
+        binding: binding.clone(),
+    };
+    let coordinator = RunPrincipal::Member {
+        run: team.clone(),
+        role: RoleId("coordinator".into()),
+        member: MemberId("lead-other".into()),
+        binding: SeatBinding {
+            node_id: "node".into(),
+            pane_id: "other-pane".into(),
+            session_id: "other-session".into(),
+        },
+    };
+    let task = TaskId("cursor-reseat-task".into());
+    let command = RunCommand {
+        run: &team,
+        command_id: "issue-before-reseat",
+        occurred_at: 4,
+    };
+    f.lifecycle
+        .create_task(
+            &command,
+            &coordinator,
+            Task {
+                id: task.clone(),
+                member: member.clone(),
+                summary: "Seat cursor fixture".into(),
+                touching: vec![],
+                acceptance: vec!["Read the cancellation".into()],
+            },
+        )
+        .await
+        .unwrap();
+    f.lifecycle
+        .cancel_task(
+            &RunCommand {
+                command_id: "cancel-before-reseat",
+                ..command
+            },
+            &operator,
+            task,
+            "Canceled before the seat moved".into(),
+        )
+        .await
+        .unwrap();
+
+    let page = f
+        .lifecycle
+        .read_inbox(&principal(&team, &role), &team, &member, None)
+        .await
+        .unwrap();
+    let cursor = page.cursor_after(page.entries[0].sequence);
+    assert!(matches!(
+        f.lifecycle
+            .read_inbox(&principal(&f.run, &role), &f.run, &member, Some(&cursor))
+            .await,
+        Err(ReadRunError::InvalidCursor)
+    ));
+    let movement = [SeatingChange::Reseat {
+        source: role,
+        destination: spare.clone(),
+        member: member.clone(),
+        binding: binding.clone(),
+    }];
+    let revision = f
+        .lifecycle
+        .load_run(&team)
+        .await
+        .unwrap()
+        .unwrap()
+        .seating_revision(&movement);
+    f.lifecycle
+        .seat(
+            &RunCommand {
+                command_id: "move-worker",
+                ..command
+            },
+            &operator,
+            &revision,
+            &movement,
+            None,
+            |_| true,
+        )
+        .await
+        .unwrap();
+    let new_seat = principal(&team, &spare);
+    assert!(matches!(
+        f.lifecycle
+            .read_inbox(&new_seat, &team, &member, Some(&cursor))
+            .await,
+        Err(ReadRunError::InvalidCursor)
+    ));
+    let restarted = f
+        .lifecycle
+        .read_inbox(&new_seat, &team, &member, None)
+        .await
+        .unwrap();
+    assert!(
+        restarted
+            .entries
+            .iter()
+            .any(|entry| entry.kind == azami_application::InboxKind::TaskCanceled)
     );
 }

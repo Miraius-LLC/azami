@@ -14228,10 +14228,12 @@ pub struct ReadInboxRequest {
     pub run_id: ::buffa::alloc::string::String,
     /// Field 2: `member_id`
     pub member_id: ::buffa::alloc::string::String,
-    /// Exclusive ledger cursor. Zero starts at the first entry.
+    /// Legacy cursor field. New servers reject nonzero unscoped values.
     ///
     /// Field 3: `after_sequence`
     pub after_sequence: u64,
+    /// Field 4: `cursor`
+    pub cursor: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -14241,6 +14243,7 @@ impl ::core::fmt::Debug for ReadInboxRequest {
             .field("run_id", &self.run_id)
             .field("member_id", &self.member_id)
             .field("after_sequence", &self.after_sequence)
+            .field("cursor", &self.cursor)
             .finish()
     }
 }
@@ -14250,6 +14253,18 @@ impl ReadInboxRequest {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReadInboxRequest";
+}
+impl ReadInboxRequest {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::cursor`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_cursor(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.cursor = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(ReadInboxRequest);
 impl ::buffa::MessageName for ReadInboxRequest {
@@ -14281,6 +14296,9 @@ impl ::buffa::Message for ReadInboxRequest {
             size
                 += 1u64 + ::buffa::types::uint64_encoded_len(self.after_sequence) as u64;
         }
+        if let Some(ref v) = self.cursor {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -14299,6 +14317,9 @@ impl ::buffa::Message for ReadInboxRequest {
         }
         if self.after_sequence != 0u64 {
             ::buffa::types::put_uint64_field(3u32, self.after_sequence, buf);
+        }
+        if let Some(ref v) = self.cursor {
+            ::buffa::types::put_string_field(4u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -14334,6 +14355,16 @@ impl ::buffa::Message for ReadInboxRequest {
                 )?;
                 self.after_sequence = ::buffa::types::decode_uint64(buf)?;
             }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self.cursor.get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -14345,6 +14376,7 @@ impl ::buffa::Message for ReadInboxRequest {
         self.run_id.clear();
         self.member_id.clear();
         self.after_sequence = 0u64;
+        self.cursor = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -14403,6 +14435,8 @@ pub struct InboxEntry {
     pub delivery_recovery: ::buffa::alloc::vec::Vec<DeliveryRecoverySummary>,
     /// Field 23: `cancellation_notices`
     pub cancellation_notices: ::buffa::alloc::vec::Vec<CancellationNotice>,
+    /// Field 24: `cursor`
+    pub cursor: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -14423,6 +14457,7 @@ impl ::core::fmt::Debug for InboxEntry {
             .field("assignment_cancellation", &self.assignment_cancellation)
             .field("delivery_recovery", &self.delivery_recovery)
             .field("cancellation_notices", &self.cancellation_notices)
+            .field("cursor", &self.cursor)
             .finish()
     }
 }
@@ -14442,6 +14477,16 @@ impl InboxEntry {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.command_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::cursor`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_cursor(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.cursor = Some(value.into());
         self
     }
 }
@@ -14546,6 +14591,9 @@ impl ::buffa::Message for InboxEntry {
                 += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if let Some(ref v) = self.cursor {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -14635,6 +14683,9 @@ impl ::buffa::Message for InboxEntry {
                 buf,
             );
             v.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.cursor {
+            ::buffa::types::put_string_field(24u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -14791,6 +14842,16 @@ impl ::buffa::Message for InboxEntry {
                 ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
                 self.cancellation_notices.push(elem);
             }
+            24u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self.cursor.get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -14813,6 +14874,7 @@ impl ::buffa::Message for InboxEntry {
         self.assignment_cancellation = ::buffa::MessageField::none();
         self.delivery_recovery.clear();
         self.cancellation_notices.clear();
+        self.cursor = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -14831,6 +14893,12 @@ pub struct ReadInboxResponse {
     pub entries: ::buffa::alloc::vec::Vec<InboxEntry>,
     /// Field 2: `next_after`
     pub next_after: ::core::option::Option<u64>,
+    /// Field 3: `next_cursor`
+    pub next_cursor: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Lets a client detect a server that ignored the new request field.
+    ///
+    /// Field 4: `scoped_cursors`
+    pub scoped_cursors: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -14839,6 +14907,8 @@ impl ::core::fmt::Debug for ReadInboxResponse {
         f.debug_struct("ReadInboxResponse")
             .field("entries", &self.entries)
             .field("next_after", &self.next_after)
+            .field("next_cursor", &self.next_cursor)
+            .field("scoped_cursors", &self.scoped_cursors)
             .finish()
     }
 }
@@ -14855,6 +14925,16 @@ impl ReadInboxResponse {
     ///Sets [`Self::next_after`] to `Some(value)`, consuming and returning `self`.
     pub fn with_next_after(mut self, value: u64) -> Self {
         self.next_after = Some(value);
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::next_cursor`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_next_cursor(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.next_cursor = Some(value.into());
         self
     }
 }
@@ -14889,6 +14969,12 @@ impl ::buffa::Message for ReadInboxResponse {
         if let Some(v) = self.next_after {
             size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
         }
+        if let Some(ref v) = self.next_cursor {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if self.scoped_cursors {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -14909,6 +14995,12 @@ impl ::buffa::Message for ReadInboxResponse {
         }
         if let Some(v) = self.next_after {
             ::buffa::types::put_uint64_field(2u32, v, buf);
+        }
+        if let Some(ref v) = self.next_cursor {
+            ::buffa::types::put_string_field(3u32, v, buf);
+        }
+        if self.scoped_cursors {
+            ::buffa::types::put_bool_field(4u32, self.scoped_cursors, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -14944,6 +15036,25 @@ impl ::buffa::Message for ReadInboxResponse {
                     ::buffa::types::decode_uint64(buf)?,
                 );
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .next_cursor
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.scoped_cursors = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -14954,6 +15065,8 @@ impl ::buffa::Message for ReadInboxResponse {
     fn clear(&mut self) {
         self.entries.clear();
         self.next_after = ::core::option::Option::None;
+        self.next_cursor = ::core::option::Option::None;
+        self.scoped_cursors = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -44434,10 +44547,12 @@ pub mod __buffa {
             pub run_id: &'a str,
             /// Field 2: `member_id`
             pub member_id: &'a str,
-            /// Exclusive ledger cursor. Zero starts at the first entry.
+            /// Legacy cursor field. New servers reject nonzero unscoped values.
             ///
             /// Field 3: `after_sequence`
             pub after_sequence: u64,
+            /// Field 4: `cursor`
+            pub cursor: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadInboxRequestView<'a> {
@@ -44497,6 +44612,13 @@ pub mod __buffa {
                         )?;
                         view.after_sequence = ::buffa::types::decode_uint64(&mut cur)?;
                     }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.cursor = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -44529,6 +44651,7 @@ pub mod __buffa {
                     run_id: self.run_id.to_string(),
                     member_id: self.member_id.to_string(),
                     after_sequence: self.after_sequence,
+                    cursor: self.cursor.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -44559,6 +44682,9 @@ pub mod __buffa {
                             + ::buffa::types::uint64_encoded_len(self.after_sequence)
                                 as u64;
                 }
+                if let Some(ref v) = self.cursor {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -44578,6 +44704,9 @@ pub mod __buffa {
                 }
                 if self.after_sequence != 0u64 {
                     ::buffa::types::put_uint64_field(3u32, self.after_sequence, buf);
+                }
+                if let Some(ref v) = self.cursor {
+                    ::buffa::types::put_string_field(4u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -44684,12 +44813,17 @@ pub mod __buffa {
             pub fn member_id(&self) -> &'_ str {
                 self.0.reborrow().member_id
             }
-            /// Exclusive ledger cursor. Zero starts at the first entry.
+            /// Legacy cursor field. New servers reject nonzero unscoped values.
             ///
             /// Field 3: `after_sequence`
             #[must_use]
             pub fn after_sequence(&self) -> u64 {
                 self.0.reborrow().after_sequence
+            }
+            /// Field 4: `cursor`
+            #[must_use]
+            pub fn cursor(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().cursor
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ReadInboxRequestView<'static>>>
@@ -44765,6 +44899,8 @@ pub mod __buffa {
                 'a,
                 super::super::__buffa::view::CancellationNoticeView<'a>,
             >,
+            /// Field 24: `cursor`
+            pub cursor: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for InboxEntryView<'a> {
@@ -44940,6 +45076,13 @@ pub mod __buffa {
                             }
                         }
                     }
+                    24u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.cursor = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
                     6u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -45106,6 +45249,7 @@ pub mod __buffa {
                         .iter()
                         .map(|v| v.to_owned_from_source(__buffa_src))
                         .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
+                    cursor: self.cursor.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -45207,6 +45351,9 @@ pub mod __buffa {
                         += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if let Some(ref v) = self.cursor {
+                    size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -45297,6 +45444,9 @@ pub mod __buffa {
                         buf,
                     );
                     v.write_to(__cache, buf);
+                }
+                if let Some(ref v) = self.cursor {
+                    ::buffa::types::put_string_field(24u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -45496,6 +45646,11 @@ pub mod __buffa {
             > {
                 &self.0.reborrow().cancellation_notices
             }
+            /// Field 24: `cursor`
+            #[must_use]
+            pub fn cursor(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().cursor
+            }
         }
         impl ::core::convert::From<::buffa::OwnedView<InboxEntryView<'static>>>
         for InboxEntryOwnedView {
@@ -45528,6 +45683,12 @@ pub mod __buffa {
             >,
             /// Field 2: `next_after`
             pub next_after: ::core::option::Option<u64>,
+            /// Field 3: `next_cursor`
+            pub next_cursor: ::core::option::Option<&'a str>,
+            /// Lets a client detect a server that ignored the new request field.
+            ///
+            /// Field 4: `scoped_cursors`
+            pub scoped_cursors: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadInboxResponseView<'a> {
@@ -45572,6 +45733,20 @@ pub mod __buffa {
                             ::buffa::encoding::WireType::Varint,
                         )?;
                         view.next_after = Some(::buffa::types::decode_uint64(&mut cur)?);
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.next_cursor = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.scoped_cursors = ::buffa::types::decode_bool(&mut cur)?;
                     }
                     1u32 => {
                         ::buffa::encoding::check_wire_type(
@@ -45628,6 +45803,8 @@ pub mod __buffa {
                         .map(|v| v.to_owned_from_source(__buffa_src))
                         .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
                     next_after: self.next_after,
+                    next_cursor: self.next_cursor.map(|s| s.to_string()),
+                    scoped_cursors: self.scoped_cursors,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -45653,6 +45830,12 @@ pub mod __buffa {
                 if let Some(v) = self.next_after {
                     size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
                 }
+                if let Some(ref v) = self.next_cursor {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                if self.scoped_cursors {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -45674,6 +45857,12 @@ pub mod __buffa {
                 }
                 if let Some(v) = self.next_after {
                     ::buffa::types::put_uint64_field(2u32, v, buf);
+                }
+                if let Some(ref v) = self.next_cursor {
+                    ::buffa::types::put_string_field(3u32, v, buf);
+                }
+                if self.scoped_cursors {
+                    ::buffa::types::put_bool_field(4u32, self.scoped_cursors, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -45784,6 +45973,18 @@ pub mod __buffa {
             #[must_use]
             pub fn next_after(&self) -> ::core::option::Option<u64> {
                 self.0.reborrow().next_after
+            }
+            /// Field 3: `next_cursor`
+            #[must_use]
+            pub fn next_cursor(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().next_cursor
+            }
+            /// Lets a client detect a server that ignored the new request field.
+            ///
+            /// Field 4: `scoped_cursors`
+            #[must_use]
+            pub fn scoped_cursors(&self) -> bool {
+                self.0.reborrow().scoped_cursors
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ReadInboxResponseView<'static>>>
