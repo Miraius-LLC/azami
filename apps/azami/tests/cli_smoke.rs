@@ -3150,7 +3150,7 @@ mod worker_connection {
 
         let assigned = invoke("lead-pane", &assign, None).await.unwrap();
         assert!(assigned.status.success(), "{assigned:?}");
-        assert!(String::from_utf8_lossy(&assigned.stdout).contains("assignment:assign-fixture"));
+        assert!(String::from_utf8_lossy(&assigned.stdout).contains("task:assign-fixture"));
 
         let offer = timeout(Duration::from_secs(2), offers.receive())
             .await
@@ -3163,7 +3163,7 @@ mod worker_connection {
         let delivered =
             azami_worker::native_input::render_delivery_text(&offer, &token, &catalog).unwrap();
         let expected_header = format!(
-            "Run: {run} | Member: reviewer | Assignment: assignment:assign-fixture\nReport (stdin): azami report --run='{run}' --as-member='reviewer' --assignment='assignment:assign-fixture' --kind result\nScope and acceptance: azami inbox --run='{run}' --as-member='reviewer'"
+            "Run: {run} | Member: reviewer | Assignment: task:assign-fixture\nReport (stdin): azami report --run='{run}' --as-member='reviewer' --assignment='task:assign-fixture' --kind result\nScope and acceptance: azami inbox --run='{run}' --as-member='reviewer'"
         );
         let expected_delivery = format!(
             "{expected_header}\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"
@@ -3181,7 +3181,7 @@ mod worker_connection {
         for field in [
             r#""pending_deliveries":1"#,
             r#""deferred_deliveries":0"#,
-            r#""latest_pending_delivery":{"delivery_id":"delivery:assign-fixture","assignment_id":"assignment:assign-fixture","reason_code":"handoff_outcome_unknown""#,
+            r#""latest_pending_delivery":{"delivery_id":"delivery:assign-fixture","assignment_id":"task:assign-fixture","reason_code":"handoff_outcome_unknown""#,
         ] {
             assert!(pending.contains(field), "{pending}");
         }
@@ -3198,7 +3198,7 @@ mod worker_connection {
             .unwrap();
         let deferred = operator_status().await;
         let latest_deferral = format!(
-            r#""latest_delivery_deferral":{{"delivery_id":"delivery:assign-fixture","assignment_id":"assignment:assign-fixture","reason":{},"reason_code":"no_eligible_native_route","next_commands":["azami run panes --json"]}}"#,
+            r#""latest_delivery_deferral":{{"delivery_id":"delivery:assign-fixture","assignment_id":"task:assign-fixture","reason":{},"reason_code":"no_eligible_native_route","next_commands":["azami run panes --json"]}}"#,
             reason as i32
         );
         for field in [
@@ -3277,7 +3277,7 @@ mod worker_connection {
                 &[
                     "assign",
                     "close",
-                    "assignment:assign-fixture",
+                    "task:assign-fixture",
                     "--run",
                     run,
                     "--as-member",
@@ -3309,7 +3309,7 @@ mod worker_connection {
                 "--as-member",
                 "reviewer",
                 "--assignment",
-                "assignment:assign-fixture",
+                "task:assign-fixture",
                 "--kind",
                 "progress",
                 "--command-id",
@@ -3476,7 +3476,7 @@ mod worker_connection {
             "--as-member",
             "reviewer",
             "--assignment",
-            "assignment:assign-fixture",
+            "task:assign-fixture",
             "--kind",
             "result",
             "--command-id",
@@ -3541,7 +3541,7 @@ mod worker_connection {
             ),
         );
         let next = format!(
-            r#""next_commands":["azami report --run='{run}' --as-member='reviewer' --assignment='assignment:assign-fixture' --kind=result --command-id='report-fixture'"]"#
+            r#""next_commands":["azami report --run='{run}' --as-member='reviewer' --assignment='task:assign-fixture' --kind=result --command-id='report-fixture'"]"#
         );
         for server_deadline in [true, false] {
             let (observed, terminal_fault) = tokio::sync::oneshot::channel();
@@ -3599,7 +3599,7 @@ mod worker_connection {
         let history = [
             "assign",
             "reports",
-            "assignment:assign-fixture",
+            "task:assign-fixture",
             "--run",
             run,
             "--as-member",
@@ -3661,7 +3661,7 @@ mod worker_connection {
         assert!(closed.status.success(), "{closed:?}");
         let result = String::from_utf8_lossy(&closed.stdout);
         assert!(
-            result.contains(r#""assignment_id":"assignment:assign-fixture""#),
+            result.contains(r#""assignment_id":"task:assign-fixture""#),
             "{result}"
         );
         assert!(
