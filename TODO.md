@@ -68,9 +68,27 @@ work and acceptance checks are listed below.
   disposable blocked-sink tests prove transport progress and bounded shutdown
   without waiting indefinitely for the writer. Keep optional foreground notices
   separate from this follow-up.
+- Seat restoration: do not implement now. In the maintainer-reported reboot
+  on 2026-12-14 at 16:01 JST, the Worker started automatically after 9 seconds;
+  Herdr 0.9.5 restored pane IDs, labels and conversations, preserving all nine
+  seats. All eight recipients received work and replied. Recovery when a
+  conversation does not reopen remains unverified.
+  Seat identity depends on Node, pane and session, not the label alone.
+  If the coordinator loses that binding, its pane alone cannot restore it.
+- [ ] Consider a diagnostic command such as `azami doctor` in future;
+  no implementation is planned now.
+- [ ] Make Task cancellation visible in the recipient's pane. In the
+  maintainer-reported session on 2026-12-14, two Members stopped on questions
+  about canceled work without receiving its cancellation.
+- [ ] Address deferred Delivery recovery: fixing the Worker and reconnecting
+  does not revive an already deferred Delivery. See the
+  [code investigation](docs/reviews/worker-service-path.md#deferred-delivery-investigation-no-implementation);
+  this is distinct from the implemented recovery of pending Deliveries.
 - [ ] Finish [service autostart acceptance and later platforms](openspec/changes/autostart-services/tasks.md).
-  macOS Worker implementation and disposable acceptance are complete; daily-user
-  login/reboot, actual provider login and end-to-end Formation checks remain.
+  macOS Worker implementation and disposable acceptance are complete; the
+  maintainer reported successful reboot recovery and eight-recipient Formation
+  delivery on 2026-12-14 as recorded above. Other provider/session recovery
+  scenarios remain unverified.
   Linux Worker implementation and mock checks are complete; real Linux session
   acceptance remains. Then implement Linux server and macOS server in that order.
   Server stages own boot startup and explicit login fallback.
