@@ -35,6 +35,27 @@ async fn postgres_member_discovery_is_complete_scoped_and_read_only() {
         .execute(pool)
         .await
         .unwrap();
+    sqlx::query("CREATE SCHEMA azami_member_discovery_budget")
+        .execute(pool)
+        .await
+        .unwrap();
+    let options = url
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", "azami_member_discovery_budget")]);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Storage test uses an isolated disposable schema."
+    )]
+    let fixture = sqlx::PgPool::connect_with(options).await.unwrap();
+    discovery_exchange_contract(Storage {
+        pool: Pool::Postgres(fixture),
+    })
+    .await;
+    sqlx::query("DROP SCHEMA azami_member_discovery_budget CASCADE")
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 async fn contract(storage: Storage) {
@@ -283,6 +304,142 @@ async fn team_directory_contract(storage: Storage) {
         assert_eq!(
             storage.read_run_events(run.id()).await.unwrap(),
             before[index]
+        );
+    }
+}
+
+// Count awaited history statements, without mixing in fixture setup or
+// concurrent tests. The unchanged transaction and RPC exchanges are taken
+// from the successful first-attempt path in the round-trip audit.
+tokio::task_local! {
+    static HISTORY_STATEMENTS: std::cell::Cell<usize>;
+}
+
+pub(super) fn count_history_statement() {
+    let _ = HISTORY_STATEMENTS.try_with(|count| count.set(count.get() + 1));
+}
+
+async fn counted<T>(operation: impl Future<Output = T>) -> (T, usize) {
+    HISTORY_STATEMENTS
+        .scope(std::cell::Cell::new(0), async {
+            let result = operation.await;
+            (result, HISTORY_STATEMENTS.with(std::cell::Cell::get))
+        })
+        .await
+}
+
+// This reproduces only the previous history-loading strategy. It reads the
+// actual fixture and runs the same decoding and replay as live discovery.
+async fn prior_discovery_seats(
+    storage: &Storage,
+    binding: &SeatBinding,
+) -> Result<Vec<ActiveMemberSeat>, LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    count_history_statement();
+    const IDS: &str = "SELECT DISTINCT run_id FROM azami_ledger_events ORDER BY run_id";
+    let ids: Vec<String> = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query_scalar(IDS).fetch_all(conn).await,
+        LedgerConnection::Postgres(conn) => sqlx::query_scalar(IDS).fetch_all(conn).await,
+    }
+    .map_err(|_| LedgerError::Read)?;
+    let mut seats = Vec::new();
+    for id in ids {
+        let mut history = read_run_events_through(tx.connection(), &RunId(id), i64::MAX).await?;
+        collect_discovery_seats(&mut history, binding, &mut seats)?;
+    }
+    tx.finish(Ok(seats)).await
+}
+
+#[tokio::test]
+async fn member_discovery_history_and_command_exchange_budgets_are_constant() {
+    discovery_exchange_contract(Storage::connect("sqlite://:memory:").await.unwrap()).await;
+}
+
+async fn discovery_exchange_contract(storage: Storage) {
+    storage
+        .migrate(crate::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let origin = "https://discovery.example.test";
+    let digest = [43; 32];
+    storage
+        .create_worker_pairing(
+            "node",
+            origin,
+            &[42; 32],
+            std::time::Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    storage
+        .redeem_worker_pairing(origin, &[42; 32], &digest)
+        .await
+        .unwrap();
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "pane".into(),
+        session_id: "session".into(),
+    };
+    let other_binding = SeatBinding {
+        pane_id: "other-pane".into(),
+        ..binding.clone()
+    };
+    let discover = || storage.discover_member_seats(&binding, origin, &digest, || Ok(()));
+
+    let (empty, count) = counted(discover()).await;
+    assert!(empty.unwrap().is_empty());
+    assert_eq!(count, 1);
+    seed(&storage, "selected", &binding, false).await;
+    let mut actual = Vec::new();
+    for teams in [1, 32] {
+        if teams > 1 {
+            for index in 1..teams {
+                // Ended Teams had the matching binding, as they may in a real
+                // Ledger. Live distractors must not introduce a second seat.
+                let ended = index % 2 == 1;
+                seed(
+                    &storage,
+                    &format!("distractor-{index:02}"),
+                    if ended { &binding } else { &other_binding },
+                    ended,
+                )
+                .await;
+            }
+        }
+        let (old, old_history) = counted(prior_discovery_seats(&storage, &binding)).await;
+        let (new, new_history) = counted(discover()).await;
+        let old = old.unwrap();
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].run.0, "selected");
+        assert_eq!(new.unwrap(), old);
+        assert_eq!(old_history, 1 + teams);
+        assert_eq!(new_history, 1, "seat discovery exceeded its history budget");
+        actual.push((old_history, new_history));
+    }
+
+    // Fixed application SQL exchanges (BEGIN + statements + COMMIT),
+    // excluding the history statements actually counted above. Discovery
+    // contributes six fixed exchanges: two external Worker checks, BEGIN,
+    // advisory lock, credential recheck and COMMIT. The remaining command
+    // exchanges follow the unchanged paths in the database round-trip audit.
+    // The CLI applies its explicit Team selector to the same discovery result.
+    for (command, fixed, expected) in [
+        ("seat discovery", 6, [(8, 7), (39, 7)]),
+        ("task create", 49, [(51, 50), (82, 50)]),
+        ("task write", 44, [(46, 45), (77, 45)]),
+        ("task read", 37, [(39, 38), (70, 38)]),
+        ("task list", 34, [(36, 35), (67, 35)]),
+        ("member show", 34, [(36, 35), (67, 35)]),
+        ("team show (seated)", 34, [(36, 35), (67, 35)]),
+    ] {
+        let projected: Vec<_> = actual
+            .iter()
+            .map(|&(before, after)| (fixed + before, fixed + after))
+            .collect();
+        assert_eq!(projected, expected, "{command}");
+        println!(
+            "{command}: 1 Team {:?}, 32 Teams {:?}",
+            projected[0], projected[1]
         );
     }
 }

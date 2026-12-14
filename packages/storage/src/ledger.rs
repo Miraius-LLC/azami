@@ -954,33 +954,7 @@ impl Storage {
                 worker_digest,
             )
             .await?;
-            const RUNS: &str = "SELECT DISTINCT run_id FROM azami_ledger_events ORDER BY run_id";
-            let runs: Vec<String> = match transaction.connection() {
-                LedgerConnection::Sqlite(conn) => sqlx::query_scalar(RUNS).fetch_all(conn).await,
-                LedgerConnection::Postgres(conn) => sqlx::query_scalar(RUNS).fetch_all(conn).await,
-            }
-            .map_err(|_| LedgerError::Read)?;
-            let mut seats = Vec::new();
-            for id in runs {
-                let history =
-                    read_run_events_through(transaction.connection(), &RunId(id), i64::MAX).await?;
-                let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
-                let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-                if run.is_ended() {
-                    continue;
-                }
-                for role in run.effective_roles() {
-                    if let Some(member) = run.occupant(&role.id)
-                        && run.seat_binding(member) == Some(binding)
-                    {
-                        seats.push(ActiveMemberSeat {
-                            run: run.id().clone(),
-                            member: member.clone(),
-                            role: role.id.clone(),
-                        });
-                    }
-                }
-            }
+            let mut seats = read_discovery_seats(transaction.connection(), binding).await?;
             confirm()?;
             seats.sort_by(|left, right| {
                 (&left.run.0, &left.member.0).cmp(&(&right.run.0, &right.member.0))
@@ -3490,6 +3464,72 @@ async fn advance_credential_snapshot(
         .map_err(|_| LedgerError::InvalidEvent)
 }
 
+// The column order is the same as READ_RANGE. Group contiguous Team rows
+// before validating the seating envelope and replaying each Team's history.
+const READ_DISCOVERY_HISTORIES: &str =
+    "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
+        occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
+        command_id, causation_id, transition, actor_kind, actor_operator_id
+     FROM azami_ledger_events
+     ORDER BY run_id, sequence";
+
+async fn read_discovery_seats(
+    connection: LedgerConnection<'_>,
+    binding: &SeatBinding,
+) -> Result<Vec<ActiveMemberSeat>, LedgerError> {
+    #[cfg(test)]
+    member_discovery_tests::count_history_statement();
+    let mut rows = match connection {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES).fetch(conn)
+        }
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES).fetch(conn)
+        }
+    };
+    let mut seats = Vec::new();
+    let mut history: Vec<LedgerEvent> = Vec::new();
+    // Buffer only the current Team rather than materializing the Ledger.
+    while let Some(row) = std::future::poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
+        let row = row.map_err(|_| LedgerError::Read)?;
+        if history
+            .first()
+            .is_some_and(|first| first.entry.event.run.0 != row.run_id)
+        {
+            collect_discovery_seats(&mut history, binding, &mut seats)?;
+        }
+        history.push(row.decode()?);
+    }
+    if !history.is_empty() {
+        collect_discovery_seats(&mut history, binding, &mut seats)?;
+    }
+    Ok(seats)
+}
+
+fn collect_discovery_seats(
+    history: &mut Vec<LedgerEvent>,
+    binding: &SeatBinding,
+    seats: &mut Vec<ActiveMemberSeat>,
+) -> Result<(), LedgerError> {
+    validate_seating_envelopes(history)?;
+    let events: Vec<_> = history.drain(..).map(|row| row.entry.event).collect();
+    let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+    if !run.is_ended() {
+        for role in run.effective_roles() {
+            if let Some(member) = run.occupant(&role.id)
+                && run.seat_binding(member) == Some(binding)
+            {
+                seats.push(ActiveMemberSeat {
+                    run: run.id().clone(),
+                    member: member.clone(),
+                    role: role.id.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 const READ_RANGE: &str =
     "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
         occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
@@ -3529,6 +3569,8 @@ async fn read_run_events_range(
     first_sequence: i64,
     last_sequence: i64,
 ) -> Result<Vec<LedgerEvent>, LedgerError> {
+    #[cfg(test)]
+    member_discovery_tests::count_history_statement();
     match connection {
         LedgerConnection::Sqlite(connection) => {
             read(connection, run, first_sequence, last_sequence).await
