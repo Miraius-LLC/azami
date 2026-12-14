@@ -214,7 +214,7 @@ cli-error-client-outcome-unknown = サーバーが操作を適用した可能性
 cli-error-report-retry-stdin = 再試行するときは、元と同じ Report 本文を標準入力で渡してください。
 cli-error-client-endpoint-rejected = サーバーの接続先が拒否されました。
 cli-error-client-tls-failed = サーバーとの TLS 接続を検証できませんでした。
-cli-error-client-authentication-failed = サーバーが Client または Worker の資格情報を拒否しました。
+cli-error-client-authentication-failed = Client または Worker の資格情報を利用できませんでした。
 cli-error-client-worker-pairing-invalid = 新しい Worker のペアリング入力を使ってください。
 cli-error-client-worker-pairing-expired = Worker のペアリング入力の期限が切れました。Operator に再発行を依頼してください。
 cli-error-client-worker-pairing-revoked = Worker のペアリング入力は失効しています。Operator に再発行を依頼してください。
@@ -253,3 +253,16 @@ cli-error-seating-plan-conflict = 配席の変更が互いに競合していま�
 cli-error-member-has-open-assignments = 席を空ける前に、Member の未完了の Assignment に対処してください。
 cli-error-handover-set-changed = 引き継ぐ Assignment が変わりました。配席案を更新して確認してください。
 cli-error-coordinator-role-required = 配席案では Coordinator Role に担当者を置いてください。
+
+cli-repair-missing = 必須の引数がありません: { $arguments }。
+cli-repair-command = 引数{ $position }のコマンドを認識できません。
+cli-repair-option = 引数{ $position }の指定を認識できません。
+cli-repair-value = 引数に有効な値が必要です: { $arguments }。
+cli-repair-integer = { $option } には{ $minimum }以上{ $maximum }以下の整数を指定してください。
+cli-repair-equals = 値がハイフンで始まる場合は、{ $option }='--example' のように = で渡してください（例の文字は実際の本文に置き換えてください）。別の引数を引用符で囲むだけでは渡せません。
+cli-repair-candidate = 候補: { $candidate }。
+cli-repair-local-credential = 手元にOperatorの資格情報が設定されていません。Memberの席からOperatorの資格情報は得られません。Operatorに、資格情報を設定した端末からこの操作を行うよう依頼してください。手元の設定は設定ヘルプで確認できます。資格情報をagentの会話に貼らないでください。
+cli-repair-remote-credential = サーバーが指定された資格情報を拒否しました。Operatorに、設定済みの端末で登録と権限を確認するよう依頼してください。
+cli-repair-missing-command = 必須のコマンドまたは引数がありません。コマンドのヘルプを確認してください。
+
+cli-repair-allowed-values = 指定できる値: { $values }。

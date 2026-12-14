@@ -541,8 +541,8 @@ fn json_diagnostics_remain_english_across_display_languages() {
         String::from_utf8(output.stderr).unwrap()
     };
 
-    let english = "The server rejected the Client or Worker credential.";
-    let japanese = "サーバーが Client または Worker の資格情報を拒否しました。";
+    let english = "The Client or Worker credential could not be used.";
+    let japanese = "Client または Worker の資格情報を利用できませんでした。";
     let en = run("en", true);
     assert_eq!(en, run("ja", true));
     assert!(en.starts_with('{'), "{en}");
@@ -587,7 +587,7 @@ fn duplicate_language_flag_preserves_json_diagnostics() {
 }
 
 #[test]
-fn json_before_and_after_the_subcommand_returns_the_same_diagnostic() {
+fn json_position_preserves_classification_and_tracks_unknown_input_position() {
     let fixture = ServerConfigFixture::new("json-position");
     let run = |args: &[&str], status| {
         let output = fixture
@@ -603,12 +603,29 @@ fn json_before_and_after_the_subcommand_returns_the_same_diagnostic() {
         diagnostic
     };
 
-    for (name, status) in [("worker", 12), ("unknown", 2)] {
-        assert_eq!(
-            run(&["--json", name], status),
-            run(&[name, "--json"], status)
-        );
-    }
+    assert_eq!(
+        run(&["--json", "worker"], 12),
+        run(&["worker", "--json"], 12)
+    );
+    let mut before: serde_json::Value =
+        serde_json::from_str(&run(&["--json", "unknown"], 2)).unwrap();
+    let mut after: serde_json::Value =
+        serde_json::from_str(&run(&["unknown", "--json"], 2)).unwrap();
+    assert_eq!(before["diagnostic"]["input_position"], 4);
+    assert_eq!(after["diagnostic"]["input_position"], 3);
+    assert_eq!(before["message"], "Unknown command at argument 4.");
+    assert_eq!(after["message"], "Unknown command at argument 3.");
+    before.as_object_mut().unwrap().remove("message");
+    after.as_object_mut().unwrap().remove("message");
+    before["diagnostic"]
+        .as_object_mut()
+        .unwrap()
+        .remove("input_position");
+    after["diagnostic"]
+        .as_object_mut()
+        .unwrap()
+        .remove("input_position");
+    assert_eq!(before, after);
 }
 
 #[test]
@@ -4476,7 +4493,7 @@ mod worker_connection {
         .unwrap();
         assert_eq!(
             unprivileged.grant_worker_pairing().await.err(),
-            Some(ClientError::AuthenticationFailed)
+            Some(ClientError::RemoteAuthenticationRejected)
         );
         let revoked = operator.grant_worker_pairing().await.unwrap();
         operator.revoke_worker(&revoked.node_id).await.unwrap();
@@ -4583,7 +4600,7 @@ mod worker_connection {
         assert_ne!(reconnected.generation(), replacement.generation());
         assert_eq!(
             unprivileged.revoke_worker(&link.node_id).await,
-            Err(ClientError::AuthenticationFailed)
+            Err(ClientError::RemoteAuthenticationRejected)
         );
         let reconnected_stream = reconnected.subscribe_deliveries().await.unwrap();
         drop(reconnected_stream);
@@ -4628,7 +4645,7 @@ mod worker_connection {
         );
         assert_eq!(
             client.connect_worker(report()).await.err(),
-            Some(ClientError::AuthenticationFailed)
+            Some(ClientError::RemoteAuthenticationRejected)
         );
         #[cfg(unix)]
         {
@@ -5425,4 +5442,138 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
     assert!(requests.try_recv().is_err());
     serve.abort();
     assert!(serve.await.unwrap_err().is_cancelled());
+}
+
+#[test]
+fn cli_mistakes_redact_input_and_explain_local_operator_credentials() {
+    let fixture = ServerConfigFixture::new("safe-cli-repairs");
+    for language in ["en", "ja"] {
+        for json in [false, true] {
+            let mut command = fixture.azami();
+            command.args(["--lang", language]);
+            if json {
+                command.arg("--json");
+            }
+            let output = command
+                .args([
+                    "assign",
+                    "--run",
+                    "private-run-fixture",
+                    "--as-member",
+                    "private-member-fixture",
+                    "--member",
+                    "private-assignee-fixture",
+                    "--summary",
+                    "private-summary-fixture",
+                    "--acceptance",
+                    "--private-token-fixture",
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty());
+            let text = String::from_utf8(output.stderr).unwrap();
+            assert!(!text.contains("private-"), "{text}");
+            assert!(text.contains("--acceptance='--example'"), "{text}");
+            assert!(text.contains("azami assign --help"));
+        }
+    }
+    for args in [
+        vec!["run", "panes"],
+        vec!["status", "--run", "private-run-fixture"],
+        vec![
+            "run",
+            "start",
+            "--formation",
+            "private-path-fixture",
+            "--seat",
+            "coordinator=member@fixture",
+        ],
+    ] {
+        let output = fixture
+            .azami()
+            .arg("--json")
+            .args(args)
+            .env("AZAMI_SERVER_URL", "http://127.0.0.1:1")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(12));
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(!text.contains("private-"));
+        assert!(!text.contains("member current"));
+        let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(report["diagnostic"]["reason"], "missing_local_credential");
+        assert!(report["message"].as_str().unwrap().contains("Member seat"));
+    }
+}
+
+#[test]
+fn cli_mistakes_ip_and_enum_repairs_use_help_and_allowed_values() {
+    let fixture = ServerConfigFixture::new("typed-cli-repairs");
+    for language in ["en", "ja"] {
+        for json in [false, true] {
+            for (args, help, option, choices) in [
+                (
+                    vec!["server", "--bind-address", "--private-value"],
+                    "azami server --help",
+                    "--bind-address",
+                    false,
+                ),
+                (
+                    vec!["server", "--bind-address=private-value"],
+                    "azami server --help",
+                    "--bind-address",
+                    false,
+                ),
+                (
+                    vec!["report", "--kind", "--private-value"],
+                    "azami report --help",
+                    "--kind",
+                    true,
+                ),
+                (
+                    vec!["report", "--kind=private-value"],
+                    "azami report --help",
+                    "--kind",
+                    true,
+                ),
+            ] {
+                let mut command = fixture.azami();
+                command.args(["--lang", language]);
+                if json {
+                    command.arg("--json");
+                }
+                let output = command.args(args).output().unwrap();
+                assert_eq!(output.status.code(), Some(2));
+                assert!(output.stdout.is_empty());
+                let text = String::from_utf8(output.stderr).unwrap();
+                assert!(text.contains(help), "{text}");
+                assert!(!text.contains("--example"), "{text}");
+                assert!(!text.contains("private-value"), "{text}");
+                if choices {
+                    assert!(text.contains("progress, result"), "{text}");
+                }
+                if json {
+                    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(value["next_commands"][0], help);
+                    if value["diagnostic"]["reason"] == "unknown_argument" {
+                        assert!(value["diagnostic"]["input_position"].is_u64());
+                        assert!(value["diagnostic"].get("arguments").is_none());
+                    } else {
+                        assert_eq!(
+                            value["diagnostic"]["arguments"],
+                            serde_json::json!([option])
+                        );
+                    }
+                    assert_eq!(value["code"], "invalid_arguments");
+                } else if choices {
+                    assert!(text.contains(if language == "ja" {
+                        "指定できる値"
+                    } else {
+                        "Allowed values"
+                    }));
+                }
+            }
+        }
+    }
 }

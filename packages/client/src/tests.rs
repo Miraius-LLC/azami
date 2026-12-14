@@ -126,7 +126,7 @@ async fn worker_subscription_distinguishes_truncation_from_peer_errors() {
         ),
         (
             r#"{"error":{"code":"unauthenticated","message":"credential revoked"}}"#,
-            Err(ClientError::AuthenticationFailed),
+            Err(ClientError::RemoteAuthenticationRejected),
             false,
         ),
     ];
@@ -335,7 +335,7 @@ async fn distinguishes_legacy_member_exchange_peers_from_rejected_worker_credent
 
     for (supports_exchange, expected) in [
         (false, ClientError::ProtocolIncompatible),
-        (true, ClientError::AuthenticationFailed),
+        (true, ClientError::RemoteAuthenticationRejected),
     ] {
         let handshakes = Arc::new(AtomicUsize::new(0));
         let calls = Arc::clone(&handshakes);
@@ -1651,5 +1651,44 @@ async fn classifies_run_preconditions_on_all_formation_reads() {
         assert_eq!(error.code(), "run_ended");
         assert_eq!(error.exit_code(), 5);
         assert!(!error.retry_safe());
+    }
+}
+
+#[tokio::test]
+async fn authentication_provenance_distinguishes_local_validation_from_remote_rejection() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let server = TestServer::start(Router::new().route(
+        HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+        post(move || {
+            let count = count.clone();
+            async move {
+                count.fetch_add(1, Ordering::Relaxed);
+                StatusCode::UNAUTHORIZED
+            }
+        }),
+    ))
+    .await;
+    for (credential, expected, expected_calls) in [
+        ("private@fixture", ClientError::AuthenticationFailed, 0),
+        (
+            "fixture-valid-format",
+            ClientError::RemoteAuthenticationRejected,
+            1,
+        ),
+    ] {
+        let client = Client::new(
+            &server.origin,
+            5_000,
+            Credential::Client(SecretString::from(credential)),
+        )
+        .unwrap();
+        let error = client.connect().await.unwrap_err();
+        assert_eq!(error, expected);
+        assert_eq!(error.code(), "client_authentication_failed");
+        assert_eq!(error.exit_code(), 12);
+        assert!(!error.retry_safe());
+        assert!(!format!("{error:?}").contains(credential));
+        assert_eq!(calls.load(Ordering::Relaxed), expected_calls);
     }
 }

@@ -4,7 +4,7 @@
 
 use std::{
     error::Error,
-    fmt, io,
+    io,
     pin::Pin,
     sync::{
         Arc,
@@ -113,12 +113,15 @@ impl Credential {
 }
 
 /// Connection failures with stable codes and no raw transport or server text.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("{}", self.code())]
 pub enum ClientError {
     InvalidConfiguration,
     EndpointRejected,
     TlsFailed,
     AuthenticationFailed,
+    /// A remote peer definitively rejected the supplied credential.
+    RemoteAuthenticationRejected,
     WorkerPairingInvalid,
     WorkerPairingExpired,
     WorkerPairingRevoked,
@@ -318,7 +321,9 @@ impl ClientError {
             Self::InvalidConfiguration => "invalid_configuration",
             Self::EndpointRejected => "client_endpoint_rejected",
             Self::TlsFailed => "client_tls_failed",
-            Self::AuthenticationFailed => "client_authentication_failed",
+            Self::AuthenticationFailed | Self::RemoteAuthenticationRejected => {
+                "client_authentication_failed"
+            }
             Self::WorkerPairingInvalid => "client_worker_pairing_invalid",
             Self::WorkerPairingExpired => "client_worker_pairing_expired",
             Self::WorkerPairingRevoked => "client_worker_pairing_revoked",
@@ -348,6 +353,7 @@ impl ClientError {
             Self::EndpointRejected => 10,
             Self::TlsFailed => 11,
             Self::AuthenticationFailed
+            | Self::RemoteAuthenticationRejected
             | Self::WorkerPairingInvalid
             | Self::WorkerPairingExpired
             | Self::WorkerPairingRevoked
@@ -365,6 +371,7 @@ impl ClientError {
                 RecoveryAction::InspectConfiguration
             }
             Self::AuthenticationFailed
+            | Self::RemoteAuthenticationRejected
             | Self::WorkerPairingInvalid
             | Self::WorkerPairingExpired
             | Self::WorkerPairingRevoked
@@ -378,14 +385,6 @@ impl ClientError {
         }
     }
 }
-
-impl fmt::Display for ClientError {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(self.code())
-    }
-}
-
-impl Error for ClientError {}
 
 /// Connection inputs supplied by the caller after configuration resolution.
 pub struct Client {
@@ -1038,7 +1037,7 @@ impl Client {
             })?;
         match response.status() {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                Err(ClientError::AuthenticationFailed)
+                Err(ClientError::RemoteAuthenticationRejected)
             }
             StatusCode::SERVICE_UNAVAILABLE => Err(ClientError::OutcomeUnknown),
             _ => Ok(response),
@@ -1147,7 +1146,7 @@ impl Client {
                 Some(MEMBER_CREDENTIAL_CAPABILITY),
             )
             .await;
-        if negotiated == Err(ClientError::AuthenticationFailed) {
+        if negotiated == Err(ClientError::RemoteAuthenticationRejected) {
             // Older peers verify enrolled Workers only when opening a
             // generation. Use their enrollment discovery to tell unsupported
             // peers apart from a rejected credential on a supporting peer.
@@ -1863,7 +1862,10 @@ impl Client {
             return failure;
         }
         match error.code {
-            ErrorCode::Unauthenticated => self.credential.rejected(),
+            ErrorCode::Unauthenticated => match self.credential {
+                Credential::Member(_) => ClientError::MemberCredentialRejected,
+                _ => ClientError::RemoteAuthenticationRejected,
+            },
             ErrorCode::DeadlineExceeded => ClientError::DeadlineExceeded,
             ErrorCode::Unavailable => ClientError::Unavailable,
             _ => ClientError::ServerErrorUnknown,
@@ -1959,7 +1961,7 @@ fn delivery_rpc_error(error: ConnectError) -> ClientError {
 
 fn worker_rpc_error(error: ConnectError) -> ClientError {
     match error.code {
-        ErrorCode::Unauthenticated => ClientError::AuthenticationFailed,
+        ErrorCode::Unauthenticated => ClientError::RemoteAuthenticationRejected,
         ErrorCode::FailedPrecondition | ErrorCode::Aborted => ClientError::Unavailable,
         ErrorCode::DeadlineExceeded => ClientError::DeadlineExceeded,
         ErrorCode::Unavailable => error

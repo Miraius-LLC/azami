@@ -6,8 +6,8 @@ Argument failures SHALL identify missing canonical arguments, unknown input posi
 
 #### Scenario: Missing required option
 
-- **WHEN** `azami run status` lacks its required Run selection
-- **THEN** the diagnostic names `--run` and provides `azami run status --help`
+- **WHEN** `azami status` lacks its required Run selection
+- **THEN** the diagnostic names `--run` and provides `azami status --help`
 
 #### Scenario: Unknown option or command
 
@@ -43,7 +43,7 @@ For a missing option value followed by an unexpected hyphen-leading argument, th
 
 ### Requirement: Preserve identity concealment while offering recovery
 
-Definitive Member binding rejection SHALL offer `azami member current` once as a static next command. Missing Run and mismatched Member outcomes SHALL remain indistinguishable in messages and structured details. Rendering SHALL perform no additional IPC, network requests, discovery or actor-switch retries and SHALL preserve failure classification.
+Definitive Member binding rejection SHALL offer available Worker help as a static next command. This version SHALL NOT advertise the unavailable `azami member current` command. Missing Run and mismatched Member outcomes SHALL remain indistinguishable in messages and structured details. Rendering SHALL perform no additional IPC, network requests, discovery or actor-switch retries and SHALL preserve failure classification.
 
 #### Scenario: Missing Run or different Member
 
@@ -58,12 +58,12 @@ Definitive Member binding rejection SHALL offer `azami member current` once as a
 
 ### Requirement: Explain credential failure provenance
 
-The diagnostic SHALL distinguish credentials absent locally from credentials rejected by the server using only already established failure provenance. It SHALL retain existing codes, exit statuses and retry safety, disclose no credential values, and retain the static Operator identity hint supplied by member discovery.
+The diagnostic SHALL distinguish credentials absent locally from credentials rejected by the server using only already established failure provenance. It SHALL retain existing codes, exit statuses and retry safety, disclose no credential values, and explain that a Member seat does not supply Operator credentials.
 
 #### Scenario: No local Operator credential
 
 - **WHEN** an Operator invocation finds no configured local credential
-- **THEN** guidance states that a local credential is missing rather than claiming the server rejected it, and offers configuration help and `azami member current`
+- **THEN** guidance states that a local credential is missing rather than claiming the server rejected it, and asks the Operator to use their configured terminal and offers configuration help
 - **AND** client_authentication_failed and exit 12 remain unchanged
 
 #### Scenario: Remote rejection
@@ -89,14 +89,14 @@ Scoped JSON diagnostics SHALL add only an optional diagnostic object: required s
 
 ### Requirement: Prioritize the actionable next command
 
-Parser failures SHALL put the nearest recognized command's help first in next_commands. Definitive Operator authentication/actor and Member binding rejections SHALL put azami member current first. Other existing commands SHALL follow in their original relative order without duplicates. Rendering SHALL NOT add communication or automatic retries.
+Parser failures SHALL put the nearest recognized command's help first in next_commands. Credential and binding rejections SHALL retain available configuration or Worker help; unavailable identity commands SHALL NOT be suggested. Other existing commands SHALL follow in their original relative order without duplicates. Rendering SHALL NOT add communication or automatic retries.
 
 #### Scenario: Prefer specific help
 
 - **WHEN** a parser failure has command-specific help
 - **THEN** that help precedes generic help in terminal and JSON next commands
 
-#### Scenario: Prefer seat discovery
+#### Scenario: Omit unavailable seat discovery
 
 - **WHEN** a definitive Operator authentication/actor or Member binding rejection is rendered
-- **THEN** azami member current appears first and only once, ahead of prior configuration or Worker help
+- **THEN** configuration or Worker help remains available and the unavailable member current command is absent

@@ -214,7 +214,7 @@ cli-error-client-outcome-unknown = The server may have applied the command. Insp
 cli-error-report-retry-stdin = When retrying, pass the original Report body on standard input.
 cli-error-client-endpoint-rejected = The server origin was rejected.
 cli-error-client-tls-failed = The server TLS connection could not be verified.
-cli-error-client-authentication-failed = The server rejected the Client or Worker credential.
+cli-error-client-authentication-failed = The Client or Worker credential could not be used.
 cli-error-client-worker-pairing-invalid = Use a new Worker pairing input.
 cli-error-client-worker-pairing-expired = The Worker pairing input expired. Ask an Operator for a new input.
 cli-error-client-worker-pairing-revoked = The Worker pairing input was revoked. Ask an Operator for a new input.
@@ -253,3 +253,16 @@ cli-error-seating-plan-conflict = The seating changes conflict. Revise and confi
 cli-error-member-has-open-assignments = Resolve the Member's open Assignments before vacating the seat.
 cli-error-handover-set-changed = The Assignments to hand over changed. Refresh and confirm the seating plan.
 cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the seating plan.
+
+cli-repair-missing = Required arguments are missing: { $arguments }.
+cli-repair-command = Unknown command at argument { $position }.
+cli-repair-option = Unknown argument at position { $position }.
+cli-repair-value = An argument requires a valid value: { $arguments }.
+cli-repair-integer = { $option } requires an integer from { $minimum } through { $maximum }.
+cli-repair-equals = If the intended value begins with a hyphen, use equals syntax, for example { $option }='--example' (replace the example text with your actual text). Quoting a separate value is insufficient.
+cli-repair-candidate = Did you mean { $candidate }?
+cli-repair-local-credential = No local Operator credential is configured. A Member seat does not supply Operator credentials. Ask the Operator to perform this operation from a terminal with their configured credentials; use configuration help to inspect local setup. Do not copy credentials into the agent conversation.
+cli-repair-remote-credential = The server rejected the supplied credential. Ask the Operator to verify its enrollment and permissions using their configured terminal.
+cli-repair-missing-command = A required command or argument is missing. See the command help.
+
+cli-repair-allowed-values = Allowed values: { $values }.
