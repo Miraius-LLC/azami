@@ -16,9 +16,9 @@ The [v0.0.3 roadmap](docs/roadmap/v0-0-3.md) holds the longer-term plan.
 - [ ] Explain two refusals in place: a follow-on `team create` with another
   Formation (say it must use the source Team's Formation) and a Task ID
   without the `task:` prefix. Close when each error names the fix.
-- [ ] Retarget the maintainer's real Claude Code and Codex hooks to the
-  current azami. `azami hooks install` refuses them with
-  `hook_settings_conflict`; close when it converges them without hand edits.
+- [ ] Let the maintainer's dotfiles distribute hooks and skills through
+  `azami hooks install` and `azami skills install`. Close when the dev Codex
+  config with `[[skills.config]]` installs cleanly.
 
 ### Stage 2 CLI (one at a time after daily use)
 
@@ -36,6 +36,12 @@ command table. Each goes through research, need reviews, design and reviews.
   when each task list matches the code and real-agent checks are recorded.
 - [ ] Land Worker diagnostic isolation. Close when a blocked diagnostic sink cannot stall Delivery, heartbeat,
   reconnect or shutdown.
+
+### Database round trips
+
+- [ ] Shorten command round trips in order: the shared command entry (frequent
+  commands; admit inside the write transaction), then `task wait` batch reads.
+  Close when counts meet the design budgets, with before/after in CHANGELOG.
 
 ### Updates without manual work
 
