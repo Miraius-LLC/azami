@@ -149,24 +149,29 @@ Wake on deferral/proof commit, Worker reconnection, observation updates and
 recorded handoff progress. A timer guarantees progress even without an observable
 endpoint or capacity event. Proposed defaults: retries after 1, 2, 4, 8, 16, 32,
 then 60 seconds, capped at 60 seconds while eligible. Readiness notifications
-can wake scanning, but cannot bypass the recorded next-check time. These are
+can wake scanning, but cannot bypass the current next-check time. These are
 policy defaults for review, not measured latency claims or user configuration.
 
-Persist check result, consecutive failure count and next-check server timestamp
-as a versioned recovery-state Event, keyed by check ID; repeated result RPCs
-are idempotent. On reconnect, skip checks while the server knows there is no
+Persist a versioned recovery-state Event only when the classified check outcome
+changes. Keep consecutive failures, check IDs and next-check deadlines in the
+connection scheduler, not in the Ledger. Repeated identical results write no
+Events. Restart conservatively rebuilds backoff at its capped delay from the
+last durable state; it never infers non-submission from elapsed time. Definitive
+non-submission evidence and successor links remain durable and immutable. On reconnect, skip checks while the server knows there is no
 live capable Worker/current projection, and resume once available. No events
-are written merely for polling an unchanged disconnected state. Only a committed
-check result or recovery transition advances the durable schedule. A lost check
+are written merely for polling an unchanged disconnected state. Every completed check advances the in-memory schedule, whether or not its
+classified state changed. A recovery transition remains durable. A lost check
 response is retried read-only after the bounded check deadline.
 
 Use at most one recovery check/offer awaiting admission outcome per Node, with
-bounded batches (32 candidates per scan) and a persistent ordering by due time
-then original Ledger sequence; paginate so later candidates are not stranded.
+bounded batches (32 registration identities per scan), ordered by original
+Ledger sequence with a rotating cursor. Check each candidate against its
+in-memory due time; advance past ineligible and completed registrations so
+later pages are not stranded. Persist no scheduling order or deadline.
 Interleave ordinary offers and recovery offers fairly. A bounded outstanding
 offer timeout lets other candidates progress but does not prove non-submission
-or permit a competing attempt for the timed-out intent. Temporary failures go
-to the back of the due queue with backoff; no finite retry cap strands an
+or permit a competing attempt for the timed-out intent. Temporary failures wait
+for their next eligible scan with backoff; no finite retry cap strands an
 otherwise eligible Task. Cancel/close/end or manual Report stops its schedule.
 
 ### 5. Make the recovery intent visible
@@ -202,8 +207,8 @@ and seat checks rather than impersonating a Member with renewed credentials.
 - **A false non-submission assertion could duplicate work** → preserve the
   adapter's definitive-evidence boundary and test lost responses at every stage;
   this does not promise exactly-once agent execution.
-- **Repeated checks add Ledger records** → bounded backoff, one check per Node,
-  no disconnected polling records; measure storage cost only through the project's
+- **Repeated checks could add Ledger records** → record classified state changes
+  only, retain counters/deadlines in memory and rebuild conservative backoff; measure storage cost only through the project's
   experiment process if later used to justify an optimization.
 - **Manual work before any Report is invisible** → stop on Reports, document
   that inbox continuation should report progress promptly; do not claim Azami
@@ -218,7 +223,7 @@ and seat checks rather than impersonating a Member with renewed credentials.
 
 1. Keep historical payloads unchanged. Add gated Event kinds/versions for
    successor registration and recovery-state results in the storage Event
-   registry. Replay builds lineage, proof and schedule without rewriting old
+   registry. Replay builds lineage, proof and recovery state without rewriting old
    deferrals. No database schema migration is planned: use the existing Ledger
    and bounded reads first. If implementation requires an index/table migration,
    give it an explicit policy in `packages/storage/src/compatibility.rs` and
@@ -251,5 +256,9 @@ proof versus unknown input; report/cancel/handover races; oversized/invalid and
 changed-session stops; old histories, unsupported readers and Workers; projected
 status/inbox localization and historical counts. Run storage/replay cases on
 SQLite and disposable PostgreSQL, regenerate protocol bindings, and run the
-workspace check during implementation. None of these runtime checks is claimed
-as executed by this design-only change.
+workspace check during implementation. Record executed checks, failures and
+unexecuted cases separately in the implementation verification record; this
+plan alone is not evidence that any check ran.
+
+Executed results and remaining verification are recorded in
+[the implementation verification record](../../../docs/reviews/deferred-delivery-recovery-verification.md).

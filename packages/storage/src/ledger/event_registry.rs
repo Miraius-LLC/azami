@@ -30,6 +30,8 @@ pub(super) enum GatedEventKind {
     // Old readers can keep serving before activation. Their live leases block
     // new writes, and admission rejects them once the new kinds are active.
     DeliveryRegistered,
+    DeliverySuccessorRegistered,
+    DeliveryRecoveryObserved,
     DeliverySessionBound,
     DeliveryReceiptRecorded,
     DeliveryDeferred,
@@ -42,7 +44,7 @@ pub(super) enum GatedEventKind {
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 21] = [
         Self::RunStartedWithCommunication,
         Self::RunEnded,
         Self::SeatingPlanApplied,
@@ -53,6 +55,8 @@ impl GatedEventKind {
         Self::AssignmentHandedOverByOperator,
         Self::AssignmentCanceled,
         Self::DeliveryRegistered,
+        Self::DeliverySuccessorRegistered,
+        Self::DeliveryRecoveryObserved,
         Self::DeliverySessionBound,
         Self::DeliveryReceiptRecorded,
         Self::DeliveryDeferred,
@@ -75,6 +79,8 @@ impl GatedEventKind {
             Self::MemberReseated => "member_reseated",
             Self::AssignmentHandedOverByOperator => "assignment_handed_over_by_operator",
             Self::AssignmentCanceled => "assignment_canceled",
+            Self::DeliverySuccessorRegistered => "delivery_successor_registered",
+            Self::DeliveryRecoveryObserved => "delivery_recovery_observed",
             Self::DeliveryRegistered => "delivery_registered",
             Self::DeliverySessionBound => "delivery_session_bound",
             Self::DeliveryReceiptRecorded => "delivery_receipt_recorded",
@@ -940,5 +946,44 @@ mod tests {
         assert_eq!(suffix.len(), 32);
         assert!(suffix.bytes().all(|byte| byte.is_ascii_hexdigit()));
         name
+    }
+    #[tokio::test]
+    async fn old_readers_block_recovery_and_cannot_rejoin_after_activation() {
+        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let old_versions: Vec<_> = gated_event_versions()
+            .filter(|(kind, _)| {
+                *kind != GatedEventKind::DeliverySuccessorRegistered.name()
+                    && *kind != GatedEventKind::DeliveryRecoveryObserved.name()
+            })
+            .collect();
+        let old = advertise(&storage, &old_versions, |_| {}).await.unwrap();
+        let _current = storage.register_ledger_reader().await.unwrap();
+        for kind in [
+            GatedEventKind::DeliverySuccessorRegistered,
+            GatedEventKind::DeliveryRecoveryObserved,
+        ] {
+            let mut tx = storage.begin_ledger_write().await.unwrap();
+            assert_eq!(
+                require_gate(&mut tx, kind.name(), SCHEMA_VERSION).await,
+                Err(LedgerError::EventKindUnavailable)
+            );
+            tx.finish(Ok(())).await.unwrap();
+        }
+        old.retire().await.unwrap();
+        for kind in [
+            GatedEventKind::DeliverySuccessorRegistered,
+            GatedEventKind::DeliveryRecoveryObserved,
+        ] {
+            let mut tx = storage.begin_ledger_write().await.unwrap();
+            require_gate(&mut tx, kind.name(), SCHEMA_VERSION)
+                .await
+                .unwrap();
+            tx.finish(Ok(())).await.unwrap();
+        }
+        assert!(matches!(
+            advertise(&storage, &old_versions, |_| {}).await,
+            Err(LedgerError::ReaderIncompatible)
+        ));
     }
 }

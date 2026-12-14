@@ -22,15 +22,16 @@ pub use azami_protocol::azami::v1::{
     DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryAction, DeliveryDeferralNotice,
     DeliveryDeferralReason, DeliveryHookEvidence, DeliveryInputLeaseActive, DeliveryNativeRoute,
     DeliveryNonSubmission, DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt,
-    DiscoverMemberSeatsRequest, DiscoverMemberSeatsResponse, DiscoveredMemberSeat, EndRunRequest,
-    EndRunResponse, InboxEntry, InboxEntryKind, ListAssignmentReportsRequest,
-    ListAssignmentReportsResponse, ListMemberPanesRequest, ListMemberPanesResponse,
-    MemberCredentialBinding, MemberCredentialRevision, MemberPane, ObservationContinuityLost,
-    ObservationContinuityReason, ObservationFreshness, ObservationSnapshot, ObservedPane,
-    ObservedSession, PickerPaneObservation, PickerSeat, PickerSeating, ReadInboxRequest,
-    ReadInboxResponse, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
-    ReadRunStatusResponse, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
-    ReportDeliveryDeferralRequest, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer,
+    DeliveryRecoveryOutcome, DeliveryRecoverySummary, DiscoverMemberSeatsRequest,
+    DiscoverMemberSeatsResponse, DiscoveredMemberSeat, EndRunRequest, EndRunResponse, InboxEntry,
+    InboxEntryKind, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
+    ListMemberPanesRequest, ListMemberPanesResponse, MemberCredentialBinding,
+    MemberCredentialRevision, MemberPane, ObservationContinuityLost, ObservationContinuityReason,
+    ObservationFreshness, ObservationSnapshot, ObservedPane, ObservedSession,
+    PickerPaneObservation, PickerSeat, PickerSeating, ReadInboxRequest, ReadInboxResponse,
+    ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse,
+    ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest,
+    ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer,
     SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction,
     StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse, WorkerHandshake,
     WorkerResources, report_observations_request::Report as WorkerObservationReport,
@@ -538,6 +539,7 @@ pub struct ConnectedWorker {
     delivery_input_supported: bool,
     delivery_offers_supported: bool,
     delivery_payload_size_supported: bool,
+    delivery_recovery_supported: bool,
     client: WorkerServiceClient<OriginTransport>,
     delivery_transport: OriginTransport,
     bearer: HeaderValue,
@@ -880,6 +882,24 @@ impl ConnectedWorker {
     #[must_use]
     pub const fn supports_payload_size_deferral(&self) -> bool {
         self.delivery_payload_size_supported
+    }
+
+    /// Report a read-only readiness check; this never consumes input admission.
+    pub async fn report_delivery_recovery(
+        &self,
+        mut request: azami_protocol::azami::v1::ReportDeliveryRecoveryRequest,
+    ) -> Result<String, ClientError> {
+        if !self.delivery_recovery_supported {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        request.connection_generation.clone_from(&self.generation);
+        self.delivery_command(async |client, options| {
+            client
+                .report_delivery_recovery_with_options(request.clone(), options)
+                .await
+                .map(|response| response.into_owned().check_id)
+        })
+        .await
     }
 
     /// Reports no input for the original Delivery.
@@ -1281,6 +1301,7 @@ impl Client {
         if self.delivery_offers && suspend_aware_now().is_some() {
             optional.push(WORKER_DELIVERY_INPUT_CAPABILITY);
             optional.push(WORKER_DELIVERY_REOFFER_CAPABILITY);
+            optional.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY);
             optional.push(WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY);
         }
         self.connect_worker_with_capabilities(report, &optional)
@@ -1341,6 +1362,11 @@ impl Client {
                     .capabilities
                     .iter()
                     .any(|capability| capability == WORKER_DELIVERY_OFFERS_CAPABILITY),
+            delivery_recovery_supported: optional_capabilities
+                .contains(&azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY)
+                && response.peer.capabilities.iter().any(|capability| {
+                    capability == azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY
+                }),
             delivery_payload_size_supported: optional_capabilities
                 .contains(&WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY)
                 && response

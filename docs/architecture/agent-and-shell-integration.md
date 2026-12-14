@@ -253,3 +253,34 @@ The bundled workflow uses the planned noun/Task commands. This candidate must sh
 only after that CLI cutover and Member identity support. Automated filesystem/CLI
 checks do not establish real-provider discovery, explicit activation, or seated
 workflow acceptance; those require separate disposable-provider trials before release.
+
+## Automatic recovery of deferred Task handoffs
+
+For a compatible server and Worker, transient pre-input deferrals (capacity,
+Worker availability, observation and a temporarily missing native endpoint)
+are checked automatically. The original Task stays open. Each actual retry
+has a new Delivery ID linked to the original Message; no retry command is
+required. The Worker uses the existing native Codex queue or Claude Code socket.
+Readiness checks do not enqueue or submit text.
+
+Use `azami run status --run <run> --as-member <member> --json` or the corresponding
+`azami inbox --run <run> --as-member <member> --json` to inspect `delivery_recovery`.
+Waiting, retrying, recovered, blocked and uncertain are distinct. The original
+`deferred_deliveries` count is historical; current recovery counts are separate.
+A recorded handoff does not imply a turn-start Receipt. Inbox preserves the
+original deferrals and later state changes. Follow its pagination cursor for
+all notices; status indicates when recovery details exceed its summary limit.
+
+A payload that is too large, an invalid original frame or a changed conversation
+blocks automatic recovery. Inspect the cause and use the existing Task in inbox
+when appropriate; report progress promptly if continuing manually so recovery
+stops before another input admission. Already admitted input cannot be recalled.
+An unknown input outcome remains unconfirmed: do not resend or switch routes
+because a Receipt is absent. Existing approval/reconciliation guidance applies.
+
+Only changed check outcomes, definitive non-submission evidence and successor
+links enter the Ledger. Next-check times are live scheduler estimates and may
+be absent during reconnect or restart; restart rebuilds conservative backoff.
+Old Workers receive no recovery checks. Old Ledger readers block activation of
+new recovery Events and cannot read a database after unsupported kinds activate;
+roll back only to a server that understands the activated Event versions.

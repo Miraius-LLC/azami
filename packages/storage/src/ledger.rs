@@ -14,7 +14,9 @@ use crate::{Backend, Pool, Storage};
 pub(super) mod event_registry;
 // Frozen persistence codecs own serialized vocabulary; domain names are not
 // storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
+mod recovery;
 mod report_content;
+pub use recovery::DeliveryRecoveryCandidate;
 mod seating;
 mod v1;
 mod write_secrets;
@@ -1271,7 +1273,7 @@ impl Storage {
 
             const RUNS: &str = "SELECT DISTINCT changed.run_id
                 FROM azami_ledger_events AS changed
-                WHERE changed.node_id = $1 AND changed.event_type IN ($2, $3)
+                WHERE changed.node_id = $1 AND changed.event_type IN ($2, $3, 'delivery_successor_registered')
                 AND changed.sequence > $4
                 AND NOT EXISTS (
                     SELECT 1 FROM azami_ledger_events AS ended
@@ -1323,6 +1325,7 @@ impl Storage {
                             }
                             let delivery = match &event.transition {
                                 RunTransition::RegisterDelivery { delivery, .. }
+                                | RunTransition::RegisterDeliverySuccessor { delivery, .. }
                                 | RunTransition::ReserveFencedDeliveryOffer {
                                     delivery,
                                     previous_generation: Some(_),
@@ -1433,7 +1436,7 @@ async fn delivery_run_for_node(
     node_id: &str,
 ) -> Result<Option<RunId>, LedgerError> {
     const DESTINATION_RUN: &str = "SELECT run_id FROM azami_ledger_events
-        WHERE event_id = $1 AND event_type = $2 AND node_id = $3";
+        WHERE event_id = $1 AND (event_type = $2 OR event_type = 'delivery_successor_registered') AND node_id = $3";
     let kind = GatedEventKind::DeliveryRegistered.name();
     match connection {
         LedgerConnection::Sqlite(connection) => {
@@ -1459,6 +1462,12 @@ async fn delivery_run_for_node(
 
 fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskId>) {
     match transition {
+        RunTransition::RegisterDeliverySuccessor { .. } => {
+            (GatedEventKind::DeliverySuccessorRegistered.name(), None)
+        }
+        RunTransition::RecordDeliveryRecovery { .. } => {
+            (GatedEventKind::DeliveryRecoveryObserved.name(), None)
+        }
         RunTransition::Start(_) => ("run_started", None),
         RunTransition::End => (GatedEventKind::RunEnded.name(), None),
         RunTransition::StartWithSeating { .. } => {
@@ -1560,6 +1569,10 @@ fn delivery_envelope_matches(
             destination,
             ..
         } => event_id == delivery.0 && node_id == Some(destination.node_id.as_str()),
+        RunTransition::RegisterDeliverySuccessor { delivery, .. } => {
+            event_id == delivery.0 && node_id.is_some()
+        }
+        RunTransition::RecordDeliveryRecovery { .. } => node_id.is_some(),
         RunTransition::RecordDeliveryReceipt { receipt, .. } => {
             receipt.event_id == event_id
                 && receipt.occurred_at == occurred_at
@@ -1751,6 +1764,8 @@ async fn append(
         ),
     };
     let facts = match transition {
+        RunTransition::RegisterDeliverySuccessor { .. }
+        | RunTransition::RecordDeliveryRecovery { .. } => recovery::encode(transition),
         RunTransition::DeferDelivery {
             delivery,
             generation,
@@ -2941,12 +2956,19 @@ event_row!(PgRow);
 
 impl EventRow {
     fn decode_event_facts(&self) -> Result<RunTransition, LedgerError> {
-        let transition = v1::decode_event(
-            &self.transition,
-            &self.event_id,
-            self.occurred_at,
-            self.source_at,
-        )
+        let transition = if matches!(
+            self.event_type.as_str(),
+            "delivery_successor_registered" | "delivery_recovery_observed"
+        ) {
+            recovery::decode(&self.transition)
+        } else {
+            v1::decode_event(
+                &self.transition,
+                &self.event_id,
+                self.occurred_at,
+                self.source_at,
+            )
+        }
         .map_err(|_| LedgerError::InvalidEvent)?;
         if transition_schema_version(&transition) != self.schema_version {
             return Err(LedgerError::InvalidEvent);

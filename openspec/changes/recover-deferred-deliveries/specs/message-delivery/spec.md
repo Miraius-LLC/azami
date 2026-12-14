@@ -134,6 +134,13 @@ Azami SHALL preserve an immutable link from every successor to its predecessor a
 
 Azami SHALL retry recoverable failures with bounded per-Node scheduling, backoff and fair ordering while the Task remains eligible. Recovery SHALL operate on an unchanged live connection and resume from durable state after restart. Loss of a wake notification SHALL not strand a recoverable Task. Connection or binding readiness SHALL be checked before any input.
 
+#### Scenario: Repeat an unchanged readiness check
+
+- **WHEN** repeated checks produce the same classified recovery outcome
+- **THEN** they do not append Ledger Events for counters or retry timestamps
+- **AND** after restart Azami rebuilds conservative backoff without inferring non-submission from time
+- **AND** definitive proof and successor links remain durable
+
 #### Scenario: Avoid a retry storm
 
 - **WHEN** native input remains unavailable across repeated recovery checks

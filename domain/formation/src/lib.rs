@@ -15,9 +15,10 @@ pub use run::{
     DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputAdmission,
     DeliveryInputBinding, DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
     DeliveryNonSubmissionReport, DeliveryReceiptRecord, DeliveryReceiptSource,
-    DeliveryReceiptStage, ReplayError, Report, ReportId, ReportKind, Run, RunEvent, RunId,
-    RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingError,
-    SeatingPlanError, TaskState, TransitionError,
+    DeliveryReceiptStage, DeliveryRecoveryOutcome, DeliveryRecoveryProof, DeliveryRecoverySummary,
+    ReplayError, Report, ReportId, ReportKind, Run, RunEvent, RunId, RunStart, RunTransition,
+    SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError, TaskState,
+    TransitionError,
 };
 
 /// Identifier of a formation.

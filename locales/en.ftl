@@ -95,6 +95,16 @@ cli-receipt-source = { $source ->
 cli-delivery-receipt = Receipt { $event } for Delivery { $delivery }: { cli-receipt-stage } ({ cli-receipt-source }).
 cli-status-late-receipt = Receipt { $event } for Delivery { $delivery } was recorded after Run end: { cli-receipt-stage } ({ cli-receipt-source }).
 cli-delivery-reason = { $reason ->
+    [input_outcome_unknown] the input outcome is unknown
+    [invalid_identity] the original Delivery frame is invalid
+    [unsupported_runtime] this runtime has no supported native route
+    [native_route_unavailable] the native endpoint is temporarily unavailable
+    [checking_native_route] checking the native route without sending input
+    [task_or_destination_changed] the Task or destination no longer permits automatic recovery
+    [non_submission_unproven] non-submission has not been proven
+    [awaiting_handoff] waiting for handoff evidence
+    [receipt_recorded] matching handoff evidence is recorded
+    [recovery_unavailable] required Worker or Ledger reader support is unavailable
     [handoff_outcome_unknown] the handoff outcome is unknown
     [worker_unavailable] the Worker is unavailable
     [binding_changed] the seat binding changed
@@ -428,3 +438,13 @@ cli-service-codex = Codex executable (saved service environment)
 cli-service-saved-path = Uses the saved PATH. To change it, run azami worker uninstall, then azami worker install from the intended terminal.
 cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Installation can continue, but delivery to Codex windows will not work. Make codex and its dependencies available on PATH, then run azami worker uninstall and azami worker install.
 cli-service-minimal-path = The saved PATH contains only system directories. To include tools installed elsewhere, run azami worker uninstall, then azami worker install from the intended terminal.
+
+cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attempt }: { $state ->
+    [waiting] waiting for automatic recovery
+    [retrying] retrying; handoff remains unconfirmed
+    [recovered] handoff evidence recorded
+    [blocked] recovery blocked; inspect the reason and read the original Task in inbox
+    [uncertain] input outcome unknown; inspect existing evidence without resending
+   *[stopped] automatic recovery stopped
+    }. Reason: { cli-delivery-reason } ({ $reason }). Next check (Unix ms; — means unscheduled): { $next }.
+cli-recovery-more-in-inbox = More recovery details are available in the paginated inbox.

@@ -8,13 +8,29 @@ use azami_agent_runtime::{AgentDefinition, NativeRoute};
 use azami_client::{
     ClientError, ConnectedWorker, Delivery, DeliveryAction, DeliveryDeferralReason,
     DeliveryInputPermit, DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
-    DeliveryReceipt, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
-    ReportDeliveryDeferralRequest,
+    DeliveryReceipt, DeliveryRecoveryOutcome as RecoveryOutcome, ReceiptSource, ReceiptStage,
+    RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest,
 };
 use azami_message::{DeliveryFrame, HandoffAdapter, HandoffKey, HandoffOutcome};
 use azami_plugin::{
     HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome,
 };
+
+async fn report_recovery(
+    worker: &ConnectedWorker,
+    offer: Delivery,
+    outcome: RecoveryOutcome,
+) -> Result<(), ClientError> {
+    worker
+        .report_delivery_recovery(ReportDeliveryRecoveryRequest {
+            delivery_id: offer.delivery_id,
+            check_id: offer.recovery_check_id,
+            outcome: outcome.into(),
+            ..Default::default()
+        })
+        .await
+        .map(|_| ())
+}
 
 /// Report an offer as pending when the Worker has no eligible native route.
 ///
@@ -44,6 +60,9 @@ pub(crate) async fn defer_capacity_offer(
     worker: &ConnectedWorker,
     offer: Delivery,
 ) -> Result<(), ClientError> {
+    if offer.action.as_known() == Some(DeliveryAction::CheckRecovery) {
+        return report_recovery(worker, offer, RecoveryOutcome::AtCapacity).await;
+    }
     if offer.action.as_known() != Some(DeliveryAction::HandOff) {
         return Ok(());
     }
@@ -797,7 +816,9 @@ pub mod native_input {
         budget: Duration,
         find_codex: impl AsyncFn(&str, Instant) -> Option<PathBuf>,
     ) -> Result<(), ClientError> {
+        let recovery_check = offer.action.as_known() == Some(DeliveryAction::CheckRecovery);
         match offer.action.as_known() {
+            Some(DeliveryAction::CheckRecovery) => {}
             Some(DeliveryAction::Reconcile) => return Ok(()),
             Some(DeliveryAction::HandOff) => {}
             _ => return Err(ClientError::ProtocolIncompatible),
@@ -808,6 +829,9 @@ pub mod native_input {
             return Err(ClientError::ProtocolIncompatible);
         }
         if !DeliveryFrame::is_valid_id(&offer.delivery_id) {
+            if recovery_check {
+                return report_recovery(worker, offer, RecoveryOutcome::InvalidIdentity).await;
+            }
             return defer_unroutable_offer(worker, offer).await;
         }
         let deadline = Instant::now()
@@ -817,6 +841,10 @@ pub mod native_input {
             Some(Ok(sessions)) => sessions,
             Some(Err(_)) | None => {
                 log_native_deferral("selection", NativeRouteRejection::ObservationUnavailable);
+                if recovery_check {
+                    return report_recovery(worker, offer, RecoveryOutcome::ObservationUnavailable)
+                        .await;
+                }
                 return OfferDeferralReason::ObservationUnavailable
                     .report(worker, offer)
                     .await;
@@ -826,6 +854,9 @@ pub mod native_input {
             Ok(identity) => identity,
             Err(reason) => {
                 log_native_deferral("selection", reason);
+                if recovery_check {
+                    return report_recovery(worker, offer, RecoveryOutcome::BindingChanged).await;
+                }
                 return OfferDeferralReason::BindingChanged
                     .report(worker, offer)
                     .await;
@@ -833,6 +864,9 @@ pub mod native_input {
         };
         let Some(agent) = catalog.agents.resolve_herdr_alias(&identity.agent_label) else {
             log_native_deferral("selection", NativeRouteRejection::AgentUnsupported);
+            if recovery_check {
+                return report_recovery(worker, offer, RecoveryOutcome::UnsupportedRuntime).await;
+            }
             return defer_unroutable_offer(worker, offer).await;
         };
         let mut endpoint = None;
@@ -891,6 +925,20 @@ pub mod native_input {
         })
         .await;
         let (Some(route), Some(endpoint)) = (route, endpoint) else {
+            if recovery_check {
+                let outcome = match rejection {
+                    NativeRouteRejection::AgentSessionMismatch
+                    | NativeRouteRejection::BindingMismatch
+                    | NativeRouteRejection::ForegroundIdentityMismatch
+                    | NativeRouteRejection::ForegroundChanged => RecoveryOutcome::BindingChanged,
+                    NativeRouteRejection::ObservationUnavailable => {
+                        RecoveryOutcome::ObservationUnavailable
+                    }
+                    NativeRouteRejection::AgentUnsupported => RecoveryOutcome::UnsupportedRuntime,
+                    _ => RecoveryOutcome::Unavailable,
+                };
+                return report_recovery(worker, offer, outcome).await;
+            }
             #[cfg(target_os = "macos")]
             let reobservation_exhausted = can_reobserve_foreground(rejection);
             #[cfg(not(target_os = "macos"))]
@@ -910,9 +958,16 @@ pub mod native_input {
             }
             return defer_unroutable_offer(worker, offer).await;
         };
-        let token = correlation_token()?;
+        let token = if recovery_check {
+            "0".repeat(64)
+        } else {
+            correlation_token()?
+        };
         let text = render_delivery_text(&offer, &token, &catalog.messages)?;
         if matches!(endpoint, Endpoint::Codex(_)) && !codex_payload_fits(&text) {
+            if recovery_check {
+                return report_recovery(worker, offer, RecoveryOutcome::PayloadTooLarge).await;
+            }
             eprintln!(
                 "{}",
                 serde_json::json!({
@@ -927,6 +982,9 @@ pub mod native_input {
                     .await;
             }
             return Ok(());
+        }
+        if recovery_check {
+            return report_recovery(worker, offer, RecoveryOutcome::Ready).await;
         }
         let selected = SelectedInput {
             host,
@@ -1810,6 +1868,116 @@ exit 1
         }
 
         #[tokio::test]
+        async fn recovery_checks_never_bind_admit_or_submit_native_input() {
+            for (available, oversized, invalid) in [
+                (false, false, false),
+                (true, false, false),
+                (true, true, false),
+                (false, false, true),
+            ] {
+                let directory = tempfile::tempdir().unwrap();
+                let program = queue_fixture(directory.path());
+                let (worker, server) = connect_fixture_worker(vec![(
+                    "/azami.v1.WorkerService/ReportDeliveryRecovery",
+                    "200 OK",
+                    "application/proto",
+                    b"\x0a\x05check".to_vec(),
+                )])
+                .await;
+                let mut offer = offer();
+                offer.action = DeliveryAction::CheckRecovery.into();
+                offer.recovery_check_id = "check".into();
+                if oversized {
+                    offer.message.get_or_insert_default().body = "x".repeat(128 * 1024);
+                }
+                if invalid {
+                    offer.delivery_id = "invalid\nframe".into();
+                }
+                let gate = DeliveryInputGate::for_offer(&offer, "generation");
+                let host = Host {
+                    agent: "codex",
+                    socket: None,
+                    changes: AtomicUsize::new(0),
+                    replace_after_selection: false,
+                    failed_lookups: 0,
+                    lookup_delay: Duration::ZERO,
+                };
+                handle_offer_with(
+                    &host,
+                    &runtime_catalog(Language::English).unwrap(),
+                    &worker,
+                    &gate,
+                    offer,
+                    Duration::from_secs(3),
+                    async |_, _| available.then(|| program.clone()),
+                )
+                .await
+                .unwrap();
+                server.await.unwrap();
+                assert!(
+                    !directory.path().join("transcript").exists(),
+                    "readiness must not run queue input"
+                );
+            }
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[tokio::test]
+        async fn claude_recovery_check_does_not_connect_or_write_to_the_socket() {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("peer.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let (worker, server) = connect_fixture_worker(vec![(
+                "/azami.v1.WorkerService/ReportDeliveryRecovery",
+                "200 OK",
+                "application/proto",
+                b"\x0a\x05check".to_vec(),
+            )])
+            .await;
+            let mut offer = offer();
+            offer.action = DeliveryAction::CheckRecovery.into();
+            offer.recovery_check_id = "check".into();
+            let gate = DeliveryInputGate::for_offer(&offer, "generation");
+            let host = Host {
+                agent: "claude",
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+                socket: Some(NativeSocket {
+                    path,
+                    process_id: std::process::id(),
+                    #[cfg(target_os = "macos")]
+                    process_generation: std::num::NonZeroU64::MIN,
+                    #[cfg(target_os = "macos")]
+                    identity: NativeSessionIdentity {
+                        target: TargetId("pane".into()),
+                        binding: SessionId(BINDING.into()),
+                        agent_label: "claude".into(),
+                        id: SESSION.into(),
+                    },
+                }),
+            };
+            handle_offer_with(
+                &host,
+                &runtime_catalog(Language::English).unwrap(),
+                &worker,
+                &gate,
+                offer,
+                Duration::from_secs(3),
+                async |_, _| panic!("socket readiness must not resolve a queue executable"),
+            )
+            .await
+            .unwrap();
+            server.await.unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), listener.accept())
+                    .await
+                    .is_err()
+            );
+        }
+
+        #[tokio::test]
         async fn codex_input_uses_one_approved_thread_and_does_not_retry_on_failure() {
             let dir = tempfile::tempdir().unwrap();
             let program = queue_fixture(dir.path());
@@ -2363,7 +2531,13 @@ pub(super) mod tests {
     }
 
     fn append_fixture_field(message: &mut Vec<u8>, tag: u8, value: &[u8]) {
-        message.extend([tag, u8::try_from(value.len()).unwrap()]);
+        message.push(tag);
+        let mut length = value.len();
+        while length >= 128 {
+            message.push((length as u8 & 0x7f) | 0x80);
+            length >>= 7;
+        }
+        message.push(length as u8);
         message.extend(value);
     }
 
@@ -2380,6 +2554,7 @@ pub(super) mod tests {
             "worker.delivery-receipts",
             "worker.delivery-offers",
             "worker.delivery-input",
+            "worker.delivery_recovery",
         ] {
             append_fixture_field(&mut peer, 0x1a, capability.as_bytes());
         }

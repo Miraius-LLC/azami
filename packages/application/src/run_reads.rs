@@ -16,6 +16,7 @@ const INBOX_PAGE_SIZE: usize = 50;
 /// The current state of an authorized Run.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RunStatus {
+    pub delivery_recovery: Vec<azami_formation::DeliveryRecoverySummary>,
     pub run: RunId,
     pub formation_id: String,
     pub ended: bool,
@@ -67,6 +68,7 @@ pub struct DeliveryAbandonmentNotice {
 /// The recorded lifecycle fact that placed work in a Member's inbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InboxKind {
+    DeliveryRecovery,
     TaskIssued,
     TaskHandedOver,
     TaskCanceled,
@@ -85,6 +87,7 @@ pub struct TaskCancellation {
 /// A fact in a recipient's inbox, identified by its original ledger sequence.
 #[derive(Debug, PartialEq, Eq)]
 pub struct InboxEntry {
+    pub delivery_recovery: Vec<azami_formation::DeliveryRecoverySummary>,
     pub sequence: i64,
     pub task: TaskId,
     pub kind: InboxKind,
@@ -176,7 +179,8 @@ impl RunLifecycle {
             events
                 .iter()
                 .filter_map(|event| match &event.entry.event.transition {
-                    RunTransition::RegisterDelivery { delivery, .. } => Some(delivery),
+                    RunTransition::RegisterDelivery { delivery, .. }
+                    | RunTransition::RegisterDeliverySuccessor { delivery, .. } => Some(delivery),
                     _ => None,
                 })
                 .flat_map(|delivery| receipts_for_delivery(&run, delivery))
@@ -205,6 +209,11 @@ impl RunLifecycle {
         let canceled_tasks =
             usize::from(latest_task_cancellation.is_some()) + cancellations.count();
         Ok(RunStatus {
+            delivery_recovery: if can_see_delivery_state {
+                run.delivery_recovery_summaries()
+            } else {
+                Vec::new()
+            },
             run: id.clone(),
             formation_id: definition.id.0.clone(),
             ended: run.is_ended(),
@@ -264,7 +273,13 @@ impl RunLifecycle {
             .next()
             .and_then(|_| page.last().map(|entry| entry.sequence));
         let receipts = inbox_receipts(&run, &events, &page);
+        let recovery = run.delivery_recovery_summaries();
         for entry in &mut page {
+            entry.delivery_recovery = recovery
+                .iter()
+                .filter(|summary| summary.task_id == entry.task.0)
+                .cloned()
+                .collect();
             if let Some(deliveries) = receipts.get(&entry.sequence) {
                 entry.delivery_receipts = deliveries
                     .iter()
@@ -470,6 +485,15 @@ fn inbox_receipts<'a>(
             | RunTransition::SeatingHandover { task, .. } => {
                 notices.insert(task, event.sequence);
             }
+            RunTransition::RegisterDeliverySuccessor { delivery, .. } => {
+                if let Some((task, _)) = run.delivery_binding(delivery)
+                    && !run.delivery_receipts(delivery).is_empty()
+                    && let Some(sequence) = notices.get(task)
+                    && let Some(deliveries) = receipts.get_mut(sequence)
+                {
+                    deliveries.push(delivery);
+                }
+            }
             RunTransition::RegisterDelivery { delivery, task, .. } => {
                 if !run.delivery_receipts(delivery).is_empty()
                     && let Some(sequence) = notices.get(task)
@@ -491,6 +515,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
         let work = run.task(task)?;
         if is_coordinator || &work.task().member == recipient {
             return Some(InboxEntry {
+                delivery_recovery: Vec::new(),
                 sequence: event.sequence,
                 task: task.clone(),
                 kind: InboxKind::TaskCanceled,
@@ -510,6 +535,36 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
         }
     }
     if is_coordinator {
+        let recovery_delivery = match transition {
+            RunTransition::RecordDeliveryRecovery { delivery, .. }
+            | RunTransition::RegisterDeliverySuccessor { delivery, .. } => Some(delivery),
+            RunTransition::RecordDeliveryReceipt { delivery, .. }
+                if run
+                    .delivery_root(delivery)
+                    .is_some_and(|root| root != delivery) =>
+            {
+                Some(delivery)
+            }
+            _ => None,
+        };
+        if let Some(delivery) = recovery_delivery {
+            let (task, _) = run.delivery_binding(delivery)?;
+            return Some(InboxEntry {
+                delivery_recovery: Vec::new(),
+                sequence: event.sequence,
+                task: task.clone(),
+                kind: InboxKind::DeliveryRecovery,
+                command_id: event.entry.command_id.clone(),
+                summary: String::new(),
+                touching: Vec::new(),
+                acceptance: Vec::new(),
+                delivery_deferral: None,
+                pending_delivery: None,
+                delivery_abandonment: None,
+                task_cancellation: None,
+                delivery_receipts: receipts_for_delivery(run, delivery).collect(),
+            });
+        }
         let deferred = delivery_deferral(run, transition);
         let pending = delivery_pending(run, transition);
         let abandoned = delivery_abandonment(run, transition);
@@ -528,6 +583,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
             });
         if let Some((task, kind)) = entry {
             return Some(InboxEntry {
+                delivery_recovery: Vec::new(),
                 sequence: event.sequence,
                 task: task.clone(),
                 kind,
@@ -566,6 +622,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
         None
     };
     Some(InboxEntry {
+        delivery_recovery: Vec::new(),
         sequence: event.sequence,
         task: task.clone(),
         kind,

@@ -534,7 +534,10 @@ async fn serve_inner(
     );
     let lifecycle = Arc::clone(&workers.lifecycle);
     let reads = authenticated_api(
-        formation_reads::router(Arc::clone(&lifecycle)),
+        formation_reads::router_with_connections(
+            Arc::clone(&lifecycle),
+            Arc::clone(&workers.connections),
+        ),
         config.token_hashes,
     );
     let api_service = api(config.token_hashes)

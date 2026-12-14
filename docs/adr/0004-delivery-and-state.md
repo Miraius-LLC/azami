@@ -59,6 +59,17 @@ for migration and readiness checks.
   replaced offer. [Recovery](../../openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-recover-an-offer-after-replacing-the-server)
   bounds the wait between offers. Uncertain input stays unconfirmed until
   evidence or explicit Operator reconciliation resolves it.
+- **Deferred Delivery recovery.** A deferred Delivery remains terminal. The
+  server can register a linked successor for the same Task and original Message
+  only after durable non-submission evidence and a fresh native readiness check.
+  Ordinary deferral proves non-submission only before admission; admitted input
+  requires the separately validated definitive non-submission report. Missing
+  Receipts, disconnects, timeouts and abandonment never qualify. Successor
+  registration and admission are serialized against the intent head and current
+  Task/seat. Recovery checks record only changed classifications; counters and
+  deadlines are rebuilt conservatively after restart. New Event kinds and the
+  Worker recovery capability gate this extension. See the
+  [recovery change](../../openspec/changes/recover-deferred-deliveries/design.md).
 - **Receipt.** The Worker saves an accepted hook Receipt before
   acknowledging it locally. It can resend the saved evidence after
   reconnecting, using the original Command ID. See

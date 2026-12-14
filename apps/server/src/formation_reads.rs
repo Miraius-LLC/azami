@@ -21,18 +21,40 @@ use connectrpc::{ConnectError, RequestContext, Response, ServiceResult, handler_
 /// Registers only the three read routes. The parent server provides the
 /// authenticated Run principal through the request extensions.
 pub fn router(lifecycle: Arc<RunLifecycle>) -> Router {
+    router_with_connections(
+        lifecycle,
+        Arc::new(crate::workers::WorkerConnections::new(
+            std::time::Duration::from_secs(30),
+        )),
+    )
+}
+
+pub(crate) fn router_with_connections(
+    lifecycle: Arc<RunLifecycle>,
+    connections: Arc<crate::workers::WorkerConnections>,
+) -> Router {
+    let status_connections = Arc::clone(&connections);
     let status = Arc::clone(&lifecycle);
     let inbox = Arc::clone(&lifecycle);
     let service = connectrpc::Router::new()
         .route(
             FORMATION_SERVICE_SERVICE_NAME,
             "ReadRunStatus",
-            handler_fn(move |ctx, request| read_status(Arc::clone(&status), ctx, request)),
+            handler_fn(move |ctx, request| {
+                read_status(
+                    Arc::clone(&status),
+                    Arc::clone(&status_connections),
+                    ctx,
+                    request,
+                )
+            }),
         )
         .route(
             FORMATION_SERVICE_SERVICE_NAME,
             "ReadInbox",
-            handler_fn(move |ctx, request| read_inbox(Arc::clone(&inbox), ctx, request)),
+            handler_fn(move |ctx, request| {
+                read_inbox(Arc::clone(&inbox), Arc::clone(&connections), ctx, request)
+            }),
         )
         .route(
             FORMATION_SERVICE_SERVICE_NAME,
@@ -85,6 +107,7 @@ fn read_error(error: ReadRunError) -> ConnectError {
 
 async fn read_status(
     lifecycle: Arc<RunLifecycle>,
+    connections: Arc<crate::workers::WorkerConnections>,
     ctx: RequestContext,
     request: ReadRunStatusRequest,
 ) -> ServiceResult<ReadRunStatusResponse> {
@@ -94,7 +117,20 @@ async fn read_status(
         .read_status(principal, &id)
         .await
         .map_err(read_error)?;
+    let recovery: Vec<_> = status
+        .delivery_recovery
+        .into_iter()
+        .map(|summary| wire_recovery(summary, &connections))
+        .collect();
+    let count = |state: &str| recovery.iter().filter(|item| item.state == state).count() as u64;
+    let (waiting, blocked, uncertain) = (count("waiting"), count("blocked"), count("uncertain"));
+    let more = recovery.len() > 50;
     Response::ok(ReadRunStatusResponse {
+        waiting_recoveries: waiting,
+        blocked_recoveries: blocked,
+        uncertain_recoveries: uncertain,
+        recovery_details_in_inbox: more,
+        delivery_recovery: recovery.into_iter().take(50).collect(),
         run_id: status.run.0,
         formation_id: status.formation_id,
         ended: status.ended,
@@ -233,6 +269,7 @@ fn wire_cancellation(
 
 async fn read_inbox(
     lifecycle: Arc<RunLifecycle>,
+    connections: Arc<crate::workers::WorkerConnections>,
     ctx: RequestContext,
     request: ReadInboxRequest,
 ) -> ServiceResult<ReadInboxResponse> {
@@ -249,6 +286,7 @@ async fn read_inbox(
         .into_iter()
         .map(|entry| {
             let kind = match entry.kind {
+                azami_application::InboxKind::DeliveryRecovery => InboxEntryKind::DeliveryRecovery,
                 azami_application::InboxKind::TaskIssued => InboxEntryKind::AssignmentIssued,
                 azami_application::InboxKind::TaskHandedOver => {
                     InboxEntryKind::AssignmentHandedOver
@@ -261,6 +299,11 @@ async fn read_inbox(
                 }
             };
             Ok(InboxEntry {
+                delivery_recovery: entry
+                    .delivery_recovery
+                    .into_iter()
+                    .map(|summary| wire_recovery(summary, &connections))
+                    .collect(),
                 sequence: sequence(entry.sequence)?,
                 assignment_id: entry.task.0,
                 kind: kind.into(),
@@ -350,4 +393,30 @@ async fn list_reports(
         next_page_token,
         ..ListAssignmentReportsResponse::default()
     })
+}
+
+fn wire_recovery(
+    mut summary: azami_formation::DeliveryRecoverySummary,
+    connections: &crate::workers::WorkerConnections,
+) -> azami_protocol::azami::v1::DeliveryRecoverySummary {
+    if summary.state == "waiting"
+        && (connections.recovery_supported(&summary.node_id) == Some(false)
+            || connections.recovery_is_gated(&summary.current_delivery_id))
+    {
+        summary.state = "blocked".into();
+        summary.reason_code = "recovery_unavailable".into();
+    }
+    azami_protocol::azami::v1::DeliveryRecoverySummary {
+        next_retry_at_unix_ms: (summary.state == "waiting")
+            .then(|| connections.recovery_next_retry(&summary.current_delivery_id))
+            .flatten(),
+        task_id: summary.task_id,
+        root_delivery_id: summary.root_delivery_id,
+        current_delivery_id: summary.current_delivery_id,
+        attempt_count: summary.attempt_count,
+        state: summary.state,
+        reason_code: summary.reason_code,
+        proof_kind: summary.proof_kind,
+        ..Default::default()
+    }
 }
