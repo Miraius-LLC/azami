@@ -23,6 +23,36 @@ A cancellation Message SHALL have an explicit purpose and reference the committe
 - **THEN** the cancellation and notice remain durable with an explicit no-destination deferral
 - **AND** later seating does not automatically retarget the notice
 
+### Requirement: Recover cancellation notices before their first reservation
+
+The server SHALL discover committed, eligible cancellation notices without a prior reservation after restart or Worker reconnection. It SHALL atomically recheck eligibility and record one initial fenced reservation per Delivery before dispatch. Discovery SHALL NOT depend on an earlier offer generation or an old scan cursor. Admission, uncertain input, and terminal outcomes SHALL NOT be treated as unreserved work.
+
+#### Scenario: Crash between notice commit and first reservation
+
+- **GIVEN** cancellation and its notice committed, but no reservation, hook binding, admission, Receipt, deferral, or abandonment exists
+- **WHEN** the server restarts and the compatible recipient Worker subscribes with the unchanged eligible destination in an active Run
+- **THEN** the server discovers the notice even if its registration precedes an earlier scan cursor
+- **AND** it conditionally commits the first reservation for the original Delivery ID before offering it, without another cancel invocation
+
+#### Scenario: Competing discovery and normal dispatch
+
+- **WHEN** multiple scans or normal dispatch attempt the same notice's first reservation
+- **THEN** only one initial reservation commits after current eligibility and Worker connection authority are rechecked in the serialized write
+- **AND** losing attempts do not emit another offer or allocate another notice
+- **AND** transient lack of Worker capacity leaves the unreserved candidate discoverable
+
+#### Scenario: Crash after the first reservation but before dispatch
+
+- **WHEN** the first reservation committed but the server crashed before emitting its offer
+- **THEN** recovery uses the existing fenced replacement-generation path for that Delivery ID
+- **AND** it never records a second initial reservation
+
+#### Scenario: Exclude ineligible or uncertain notices from initial recovery
+
+- **WHEN** a discovered notice has any reservation, admission, hook binding, Receipt, deferral, abandonment, ended Run, or invalidated destination
+- **THEN** it is not eligible for an initial reservation
+- **AND** existing recovery or terminal-state rules apply without repeating uncertain input or reviving a superseded destination
+
 ### Requirement: Preserve notice evidence independently of work state
 
 Cancellation notice Delivery SHALL preserve the existing stages, Receipt provenance, unknown-input fencing, and reconciliation rules. Notice registration, handoff, turn acceptance, and cessation of prior work SHALL remain distinct facts. Existing status and inbox SHALL associate notice evidence with its Delivery purpose and canceled Task.

@@ -7,6 +7,7 @@ A Member can keep working or waiting on a question after the coordinator cancels
 ## What Changes
 
 - Make successful `azami task cancel` atomically record one cancellation Message and its Delivery intent for the canceled Task's current assignee, alongside the cancellation Event; dispatch asynchronously through the existing Worker.
+- Recover committed but never-reserved notices after restart with one conditional initial reservation; protect seating against unresolved notice input even when the recipient has no open Tasks.
 - Give cancellation notices an explicit Delivery purpose and eligibility rule. Preserve the prohibition on delivering ordinary work for closed Tasks and preserve session binding, admission fencing, reconciliation, and Receipt provenance.
 - Prefer verified Codex queue and Claude Code socket routes. Do not interrupt tools, roll back work, bypass approvals, or equate notice acceptance with stopped work. Do not add a command or a user setting.
 - Expose notice identity and evidence through existing cancel output, inbox, and status. Explain closed-Task recovery through inbox and document delivery limitations.

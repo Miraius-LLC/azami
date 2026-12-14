@@ -66,3 +66,31 @@ Delivery evidence SHALL remain readable. The same transaction SHALL register one
 - **THEN** no new notice input is admitted after Run end and existing reads retain the reason it was not sent
 - **AND** an unresolved notice admission blocks Run end under the existing input lease and abandonment rules
 - **AND** late matching Receipts for an already admitted notice remain recordable with their original provenance
+
+## ADDED Requirements
+
+### Requirement: Fence seating against unresolved cancellation notice input
+
+Seating validation SHALL include unresolved cancellation-notice admissions for each withdrawn Member, independently of open Task count. Removal, reseating, and transfer SHALL reject such input under the existing unresolved-input classification. Admission and seating SHALL revalidate atomically against current state; seating that commits first SHALL invalidate unadmitted notices for that recipient without retargeting them.
+
+#### Scenario: Admit cancellation notice before removing or moving its Member
+
+- **GIVEN** the recipient has zero open Tasks and a cancellation notice for closed work
+- **WHEN** notice admission commits before a plan to vacate, reseat, or transfer that Member
+- **THEN** the seating plan is rejected while that notice input remains unresolved, including a reseat to the same session
+- **AND** no part of the seating plan commits and cancellation remains recorded
+- **AND** an unrelated Member's plan is not blocked by that notice
+
+#### Scenario: Remove or move the Member before notice admission
+
+- **GIVEN** the recipient has zero open Tasks and its cancellation notice is not admitted, whether reserved or unreserved
+- **WHEN** a valid vacate, reseat, or transfer commits before notice admission
+- **THEN** subsequent notice reservation, binding, and admission are rejected for the old destination and the notice exposes binding-changed deferral
+- **AND** identical Node/pane/session values after reseating or later returning do not revive the old notice
+- **AND** the notice is never redirected to a successor
+
+#### Scenario: Resolve the notice input fence
+
+- **WHEN** matching evidence or authorized abandonment under the existing lease and grace rules resolves the notice admission
+- **THEN** seating can proceed if its other preconditions hold
+- **AND** lease expiry alone does not remove the fence or establish that the agent stopped
