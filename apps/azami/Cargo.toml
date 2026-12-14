@@ -46,7 +46,7 @@ tokio = { workspace = true, features = ["test-util"] }
 azami-application.workspace = true
 azami-formation.workspace = true
 azami-message = { path = "../../packages/message" }
-azami-storage.workspace = true
+azami-storage = { workspace = true, features = ["test-fixtures"] }
 tempfile = "3"
 
 [lints]

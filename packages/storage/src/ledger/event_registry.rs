@@ -753,7 +753,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
-    async fn postgres_reader_renewal_cannot_outlast_its_local_lease() {
+    async fn postgres_reader_expiry_reports_writer_wait_and_preserves_codec_gate() {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
         let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
@@ -800,7 +800,17 @@ mod tests {
         let Pool::Postgres(pool) = &storage.pool else {
             panic!("expected a PostgreSQL fixture");
         };
-        let reader = storage.register_ledger_reader().await.unwrap();
+        let kind = report_content::KIND;
+        let reader = advertise(storage, &[(kind, 1)], |_| {}).await.unwrap();
+        let newer = advertise(storage, &[(kind, 1), (kind, 2)], |_| {})
+            .await
+            .unwrap();
+        let mut gate = storage.begin_ledger_write().await.unwrap();
+        assert_eq!(
+            require_gate(&mut gate, kind, 2).await,
+            Err(LedgerError::EventKindUnavailable)
+        );
+        gate.finish(Ok(())).await.unwrap();
         let mut blocker = pool.begin().await.unwrap();
         let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut *blocker)
@@ -837,16 +847,51 @@ mod tests {
             }
         };
         *reader.local_deadline.write().unwrap() = Some(Instant::now() + Duration::from_secs(5));
-        let renewal = reader.renew();
+        let renewal = reader.renew_with_evidence();
         tokio::pin!(renewal);
         tokio::select! {
             result = &mut renewal => panic!("renewal finished before the database reported the writer wait: {result:?}"),
             () = see_wait => {}
         }
-        assert_eq!(renewal.await, Err(LedgerError::ReaderLeaseExpired));
+        let failure = renewal.await.unwrap_err();
+        assert_eq!(failure.stage, RenewalStage::AcquireTransaction);
+        assert_eq!(failure.error.as_ref(), &LedgerError::ReaderLeaseExpired);
+        assert!(failure.budget.is_some());
+        assert_eq!(failure.transaction_error, None);
         assert!(!reader.is_current());
         blocker.rollback().await.unwrap();
-        reader.retire().await.unwrap();
+
+        // Local expiry alone does not remove the old reader from the DB gate.
+        let mut gate = storage.begin_ledger_write().await.unwrap();
+        assert_eq!(
+            require_gate(&mut gate, kind, 2).await,
+            Err(LedgerError::EventKindUnavailable)
+        );
+        gate.finish(Ok(())).await.unwrap();
+
+        // Advance only the fixture row's expiry instead of waiting 30 seconds.
+        let mut expire = storage.begin_ledger_write().await.unwrap();
+        let LedgerConnection::Postgres(connection) = expire.connection() else {
+            unreachable!();
+        };
+        assert_eq!(
+            sqlx::query("UPDATE azami_ledger_readers SET expires_at = 0 WHERE id = $1")
+                .bind(&reader.id)
+                .execute(connection)
+                .await
+                .unwrap()
+                .rows_affected(),
+            1
+        );
+        expire.finish(Ok(())).await.unwrap();
+        newer.renew_with_evidence().await.unwrap();
+        let mut gate = storage.begin_ledger_write().await.unwrap();
+        assert_eq!(require_gate(&mut gate, kind, 2).await, Ok(()));
+        gate.finish(Ok(())).await.unwrap();
+        assert!(matches!(
+            advertise(storage, &[(kind, 1)], |_| {}).await,
+            Err(LedgerError::ReaderIncompatible)
+        ));
     }
 
     async fn reader_lease_lifecycle(storage: &Storage) {

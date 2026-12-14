@@ -11,6 +11,9 @@ mod ledger;
 mod migration_tests;
 mod postgres;
 mod sqlite;
+#[cfg(feature = "test-fixtures")]
+#[doc(hidden)]
+pub mod test_fixtures;
 mod workers;
 
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};

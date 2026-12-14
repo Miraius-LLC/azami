@@ -931,6 +931,93 @@ fn failure_exit_status_survives_an_unwritable_stderr() {
     }
 }
 
+#[tokio::test]
+async fn renewal_expiry_keeps_typed_exit_when_reader_retirement_fails() {
+    use std::{process::Stdio, time::Duration};
+    use tokio::{process::Command, time::timeout};
+
+    let fixture = ServerConfigFixture::new("reader-retirement-failure");
+    let directory = tempfile::tempdir().unwrap();
+    let database_url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("reader.sqlite").display(),
+    );
+    let listeners = support::ServerListeners::reserve();
+    let api = listeners.api_address();
+    let health = listeners.health_address().port();
+    fixture.write(
+        "server.toml",
+        &format!("listen = '{api}'\nhealth_port = {health}\n"),
+    );
+    drop(listeners);
+
+    let command = || {
+        let mut command = Command::from(fixture.azami());
+        command.env("AZAMI_DATABASE_URL", &database_url).args([
+            "--json",
+            "server",
+            "--config",
+            "server.toml",
+        ]);
+        command
+    };
+    let child = command()
+        .arg("start")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    timeout(Duration::from_secs(8), async {
+        let storage = loop {
+            let check = command().arg("check-ready").output().await.unwrap();
+            if check.status.success() {
+                break azami_storage::Storage::connect(&database_url)
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        azami_storage::test_fixtures::expire_reader_and_reject_retirement(&storage)
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("the disposable server should be ready before installing the fault");
+
+    let output = timeout(Duration::from_secs(15), child.wait_with_output())
+        .await
+        .expect("reader renewal and retirement should finish within the fixture deadline")
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let records: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("structured server log"))
+        .collect();
+    let event_position = |event| {
+        records
+            .iter()
+            .position(|record| record["fields"]["event"] == event)
+            .unwrap_or_else(|| panic!("missing {event}: {stdout}"))
+    };
+    assert!(
+        event_position("ledger_reader_renewal_failed")
+            < event_position("server_shutdown_cleanup_failed")
+    );
+    assert_eq!(
+        records[event_position("ledger_reader_renewal_failed")]["fields"]["code"],
+        "ledger_reader_lease_expired"
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let report: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "ledger_reader_lease_expired", "{stderr}");
+    assert_eq!(report["cause"], "rollback", "{stderr}");
+    assert_eq!(report["exit_code"], 1, "{stderr}");
+    assert_eq!(report["retry_safe"], false, "{stderr}");
+}
+
 #[test]
 fn readiness_distinguishes_startup_from_an_unavailable_ledger() {
     use std::io::{BufRead as _, BufReader, Write as _};
