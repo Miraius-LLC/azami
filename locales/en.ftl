@@ -253,3 +253,6 @@ cli-error-seating-plan-conflict = The seating changes conflict. Revise and confi
 cli-error-member-has-open-assignments = Resolve the Member's open Assignments before vacating the seat.
 cli-error-handover-set-changed = The Assignments to hand over changed. Refresh and confirm the seating plan.
 cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the seating plan.
+
+cli-pane-seating-stale = Current seating cannot be confirmed from this stale observation. Inspect the intended pane, then refresh the pane list.
+cli-pane-seating-unknown = Seating readiness and its reason cannot be determined from this observation. Inspect the intended pane, then refresh the pane list.

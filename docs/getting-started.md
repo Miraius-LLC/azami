@@ -180,9 +180,21 @@ export AZAMI_TOKEN="$(cat azami-preview/operator-token)"
 azami --json run panes
 ```
 
-Find `review-pane` on the enrolled Node. Check that its freshness is
-`current` and its `binding_revision` is present. If the pane is missing
-or stale, check the Worker connection and Herdr socket.
+Find `review-pane` on the enrolled Node. Each row now includes `seating`
+with a `status`, guidance and refresh commands. `ready` means the current
+observation has a session and binding revision; it does not guarantee that
+label selection or a later seating write will succeed.
+
+For `identity_pending`, start the intended agent in that pane if needed and
+complete one turn there, such as a short greeting, before refreshing the list.
+A newly opened Codex pane may not report its identity until that first turn
+finishes. Refreshing alone cannot complete it. For `stale`, inspect the pane
+and Worker connection before refreshing; old evidence does not prove that a
+first turn is needed. For `unknown`, the observation cannot establish readiness
+or its reason: inspect the intended pane and refresh without guessing a cause.
+A missing pane also calls for checking the Worker connection and Herdr socket.
+The list only explains evidence; it never sends the greeting or seats an agent.
+JSON guidance remains English; terminal guidance follows the display language.
 
 Create a [Formation file](formation-file.md) with a coordinator Role. Use
 the exact label from the pane list in the `ROLE=MEMBER@LABEL` seat.

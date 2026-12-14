@@ -253,3 +253,6 @@ cli-error-seating-plan-conflict = 配席の変更が互いに競合していま�
 cli-error-member-has-open-assignments = 席を空ける前に、Member の未完了の Assignment に対処してください。
 cli-error-handover-set-changed = 引き継ぐ Assignment が変わりました。配席案を更新して確認してください。
 cli-error-coordinator-role-required = 配席案では Coordinator Role に担当者を置いてください。
+
+cli-pane-seating-stale = 観測が古いため、今そのペインに配席できるか確認できません。対象のペインを確認してから、一覧を更新してください。
+cli-pane-seating-unknown = この観測では、配席できるかどうかとその理由を判断できません。対象のペインを確認してから、一覧を更新してください。

@@ -8,6 +8,7 @@ pub mod formation_picker;
 mod help;
 mod hook_settings;
 mod output;
+mod pane_readiness;
 mod presentation;
 mod seating_target;
 
