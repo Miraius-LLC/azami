@@ -24,16 +24,17 @@ pub use azami_protocol::azami::v1::{
     DeliveryNonSubmission, DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt,
     DiscoverMemberSeatsRequest, DiscoverMemberSeatsResponse, DiscoveredMemberSeat, EndRunRequest,
     EndRunResponse, InboxEntry, InboxEntryKind, ListAssignmentReportsRequest,
-    ListAssignmentReportsResponse, MemberCredentialBinding, MemberCredentialRevision,
-    ObservationContinuityLost, ObservationContinuityReason, ObservationFreshness,
-    ObservationSnapshot, ObservedPane, ObservedSession, PickerPaneObservation, PickerSeat,
-    PickerSeating, ReadInboxRequest, ReadInboxResponse, ReadPickerViewRequest,
-    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource,
-    ReceiptStage, RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest, ReportKind, SeatAdd,
-    SeatReseat, SeatTarget, SeatTransfer, SeatVacate, SeatingChange, SeatingIssue,
-    SeatingIssueReason, SeatingRecoveryAction, StartRunRequest, StartRunResponse,
-    SubmitReportRequest, SubmitReportResponse, WorkerHandshake, WorkerResources,
-    report_observations_request::Report as WorkerObservationReport, seating_change,
+    ListAssignmentReportsResponse, ListMemberPanesRequest, ListMemberPanesResponse,
+    MemberCredentialBinding, MemberCredentialRevision, MemberPane, ObservationContinuityLost,
+    ObservationContinuityReason, ObservationFreshness, ObservationSnapshot, ObservedPane,
+    ObservedSession, PickerPaneObservation, PickerSeat, PickerSeating, ReadInboxRequest,
+    ReadInboxResponse, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
+    ReadRunStatusResponse, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
+    ReportDeliveryDeferralRequest, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer,
+    SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction,
+    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse, WorkerHandshake,
+    WorkerResources, report_observations_request::Report as WorkerObservationReport,
+    seating_change,
 };
 use azami_protocol::azami::v1::{
     BeginDeliveryInputRequest, EnrollRequest, EnrollmentScope, EnrollmentServiceClient,
@@ -45,11 +46,11 @@ use azami_protocol::azami::v1::{
 pub use azami_protocol::start_run_id;
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
-    MEMBER_CREDENTIAL_HEADER, MEMBER_IDENTITY_CAPABILITY, MEMBER_PREPARATION_HEADER,
-    PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
-    WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY,
-    WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
-    WORKER_OBSERVATIONS_CAPABILITY,
+    MEMBER_CREDENTIAL_HEADER, MEMBER_IDENTITY_CAPABILITY, MEMBER_PANE_LIST_CAPABILITY,
+    MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY,
+    WORKER_DELIVERY_INPUT_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
+    WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+    WORKER_DELIVERY_REOFFER_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
 };
 use base64::{
     Engine as _,
@@ -1670,6 +1671,26 @@ impl Client {
             async |client, options| {
                 client
                     .list_assignment_reports_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
+        .await
+    }
+
+    /// Read minimal deployment inventory using a verified active Member seat.
+    /// Old servers fail before dispatch with the normal compatibility guidance.
+    pub async fn list_member_panes(
+        &self,
+        request: ListMemberPanesRequest,
+    ) -> Result<ListMemberPanesResponse, ClientError> {
+        self.formation_unary(
+            ReplayPolicy::ReadOnly,
+            Some(MEMBER_PANE_LIST_CAPABILITY),
+            |error| self.classify_run_rpc_error(error),
+            async |client, options| {
+                client
+                    .list_member_panes_with_options(request.clone(), options)
                     .await
                     .map(|response| response.into_owned())
             },

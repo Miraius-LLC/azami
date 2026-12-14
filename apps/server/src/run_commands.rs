@@ -19,11 +19,13 @@ use azami_protocol::azami::v1::{
     EndRunResponse, FORMATION_SERVICE_ABANDON_DELIVERY_INPUT_SPEC,
     FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC,
     FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC, FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC,
-    FORMATION_SERVICE_END_RUN_SPEC, FORMATION_SERVICE_READ_PICKER_VIEW_SPEC,
-    FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC, Message, PickerSeat,
-    PickerSeating, ReadPickerViewRequest, ReadPickerViewResponse, ReportKind as WireReportKind,
-    SeatTarget, SeatingChange as WireSeatingChange, StartRunRequest, StartRunResponse,
-    SubmitReportRequest, SubmitReportResponse, seating_change::Action,
+    FORMATION_SERVICE_END_RUN_SPEC, FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC,
+    FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_START_RUN_SPEC,
+    FORMATION_SERVICE_SUBMIT_REPORT_SPEC, ListMemberPanesRequest, ListMemberPanesResponse,
+    MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating, ReadPickerViewRequest,
+    ReadPickerViewResponse, ReportKind as WireReportKind, SeatTarget,
+    SeatingChange as WireSeatingChange, StartRunRequest, StartRunResponse, SubmitReportRequest,
+    SubmitReportResponse, seating_change::Action,
 };
 use azami_protocol::start_run_id;
 use azami_storage::LedgerError;
@@ -41,6 +43,7 @@ pub(crate) fn router(
 ) -> Router {
     let start = FORMATION_SERVICE_START_RUN_SPEC;
     let view = FORMATION_SERVICE_READ_PICKER_VIEW_SPEC;
+    let panes = FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC;
     let end = FORMATION_SERVICE_END_RUN_SPEC;
     let abandon = FORMATION_SERVICE_ABANDON_DELIVERY_INPUT_SPEC;
     let seat = FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
@@ -60,6 +63,19 @@ pub(crate) fn router(
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
                         async move { start_run(&lifecycle, &workers, hashes, context, request).await }
+                    }
+                }),
+            )
+            .route(
+                panes.service(),
+                panes.method(),
+                FnHandler::new({
+                    let lifecycle = Arc::clone(&lifecycle);
+                    let workers = Arc::clone(&workers);
+                    move |context, request| {
+                        let lifecycle = Arc::clone(&lifecycle);
+                        let workers = Arc::clone(&workers);
+                        async move { list_member_panes(&lifecycle, &workers, hashes, context, request).await }
                     }
                 }),
             )
@@ -161,6 +177,7 @@ pub(crate) fn router(
     Router::new()
         .route_service(start.procedure, service.clone())
         .route_service(view.procedure, service.clone())
+        .route_service(panes.procedure, service.clone())
         .route_service(end.procedure, service.clone())
         .route_service(abandon.procedure, service.clone())
         .route_service(assign.procedure, service.clone())
@@ -250,6 +267,44 @@ async fn start_run(
         formation_definition_digest: recorded.definition_digest.clone(),
         azami_version: recorded.azami_version.clone(),
         policy_version: recorded.policy_version.clone(),
+        ..Default::default()
+    }))
+}
+
+async fn list_member_panes(
+    lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
+    hashes: TokenHashes,
+    context: RequestContext,
+    request: ListMemberPanesRequest,
+) -> ServiceResult<ListMemberPanesResponse> {
+    let principal = authenticate_run_principal(hashes, &context).await?;
+    if !matches!(principal, RunPrincipal::Member { .. }) {
+        return Err(authorization_error(RunAuthorizationError::Denied));
+    }
+    lifecycle
+        .load_authorized_run(&principal, &RunId(request.run_id), RunIntent::Status)
+        .await
+        .map_err(load_error)?
+        .ok_or_else(run_not_found)?;
+    // Construct a closed projection: never forward session, binding, seating,
+    // activity, or unknown fields from the full coordinator picker response.
+    let panes = workers
+        .picker_observations()
+        .into_iter()
+        .map(|observation| MemberPane {
+            node_id: observation.node_id,
+            pane_id: observation.pane.pane_id.clone(),
+            label: observation.pane.label.clone(),
+            freshness: observation.freshness,
+            eligible: observation.freshness == ObservationFreshness::Current
+                && observation.binding_revision.is_some(),
+            seating_issue: observation.seating_issue,
+            ..Default::default()
+        })
+        .collect();
+    Ok(Response::new(ListMemberPanesResponse {
+        panes,
         ..Default::default()
     }))
 }
