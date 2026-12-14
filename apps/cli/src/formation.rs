@@ -893,6 +893,46 @@ pub struct ReportArgs {
 }
 
 impl ReportArgs {
+    /// Preserve an explicitly replayable report when seat discovery fails before stdin is read.
+    pub fn selection_failure(&self, failure: Failure) -> Failure {
+        if let Failure::SelectedActor { mode, error } = failure {
+            return Failure::SelectedActor {
+                mode,
+                error: Box::new(self.selection_failure(*error)),
+            };
+        }
+        let error = match &failure {
+            Failure::MemberPreparationTimedOut => ClientError::DeadlineExceeded,
+            Failure::MemberConnection(
+                error @ (ClientError::Unavailable | ClientError::DeadlineExceeded),
+            ) => *error,
+            _ => return failure,
+        };
+        let Some(id) = self
+            .command_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+        else {
+            return failure;
+        };
+        if self.actor.run.is_empty() || self.task.is_empty() {
+            return failure;
+        }
+        let kind = match self.kind {
+            ReportType::Progress => "progress",
+            ReportType::Result => "result",
+        };
+        Failure::ReportRetry {
+            error,
+            retry_command: format!(
+                "azami task write --team={} --task={} --kind={kind} --command-id={}",
+                quote_shell_word(&self.actor.run),
+                quote_shell_word(&self.task),
+                quote_shell_word(id)
+            ),
+        }
+    }
+
     pub(crate) fn normalize_target(&mut self) -> Result<(), Failure> {
         normalize_target(&mut self.task, self.task_option.take(), false)
     }
@@ -969,9 +1009,8 @@ impl ReportArgs {
                 command_id: Some(id.clone()),
                 inspect_command: Some(if error.code() == "assignment_already_closed" {
                     format!(
-                        "azami inbox --run={} --as-member={}",
-                        quote_shell_word(&self.actor.run),
-                        quote_shell_word(&self.actor.as_member)
+                        "azami task list --team={}",
+                        quote_shell_word(&self.actor.run)
                     )
                 } else {
                     self.actor.status_command()

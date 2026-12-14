@@ -249,8 +249,13 @@ async fn run(
         _ => None,
     };
     let mut selected = if let Some(actor) = actor {
-        resolve_member_selection(actor, &mut binding).await?;
-        Some(actor.clone())
+        let resolution = resolve_member_selection(actor, &mut binding).await;
+        let selected_actor = actor.clone();
+        resolution.map_err(|error| match &command {
+            Command::Task(TaskCommand::Write(args)) => args.selection_failure(error),
+            _ => error,
+        })?;
+        Some(selected_actor)
     } else {
         None
     };
