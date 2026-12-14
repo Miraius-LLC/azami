@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Add macOS Worker login service commands with verified Herdr selection, owned LaunchAgent lifecycle, retained private logs, and separate selected/running build evidence.
+
 ## 2026-12
 
 These December 6–7 development entries describe the

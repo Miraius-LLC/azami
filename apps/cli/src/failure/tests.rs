@@ -408,3 +408,28 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         );
     }
 }
+
+#[test]
+fn service_failures_keep_localized_guidance_and_machine_classification_together() {
+    for error in [
+        ServiceFailure::ManagerUnavailable,
+        ServiceFailure::ConfigurationInvalid,
+        ServiceFailure::DefinitionConflict,
+        ServiceFailure::StartFailed,
+        ServiceFailure::StopTimeout,
+        ServiceFailure::OperationFailed,
+        ServiceFailure::ForegroundWorker,
+        ServiceFailure::ProviderUnavailable,
+    ] {
+        let failure = Failure::Service(error);
+        let en = failure.report();
+        let ja = failure.terminal_report(Language::Japanese);
+        assert!(en.code.starts_with("service_"));
+        assert_eq!(en.code, ja.code);
+        assert_eq!(en.exit_code, 5);
+        assert!(!en.retry_safe);
+        assert_eq!(en.next_commands, ["azami worker status"]);
+        assert_ne!(en.message, ja.message);
+        assert!(!en.message.contains("cli-error"));
+    }
+}

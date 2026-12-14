@@ -21,14 +21,14 @@ pub use azami_i18n::Language;
 pub use catalog::product_catalog;
 use clap::{Args, FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
-pub use failure::{Failure, FailureReport};
+pub use failure::{Failure, FailureReport, ServiceFailure};
 pub use formation::{
     AssignArgs, AssignmentReportsArgs, CancelArgs, CloseArgs, InboxArgs, MemberArgs, ReportArgs,
     RunSubcommand, end_run, member_client, operator_client, write_member_status,
     write_run_end_result, write_run_status,
 };
 pub use hook_settings::HookSettingsResult;
-pub use output::{SuccessReport, write_json};
+pub use output::{SuccessReport, service_message, write_json};
 
 const JSON_OPTION: &str = "json";
 const HOOK_RECEIPT_COMMAND: &str = "hook-receipt";
@@ -160,6 +160,25 @@ pub enum ServerCommand {
 
 #[derive(Subcommand)]
 pub enum WorkerCommand {
+    /// Start the enrolled Worker at login on this Mac.
+    #[cfg(target_os = "macos")]
+    Install {
+        /// Preserve this executable entry for future restarts.
+        #[arg(long)]
+        executable: Option<PathBuf>,
+        /// Use this absolute directory for the service process.
+        #[arg(long)]
+        working_directory: Option<PathBuf>,
+    },
+    /// Inspect the owned login service, its process, and logs.
+    #[cfg(target_os = "macos")]
+    Status,
+    /// Gracefully stop and restart the owned login service.
+    #[cfg(target_os = "macos")]
+    Restart,
+    /// Remove the owned login service, retaining enrollment and logs.
+    #[cfg(target_os = "macos")]
+    Uninstall,
     /// Join a server using a one-time pairing input read from standard input.
     Join { server: String },
     /// Restore the server origin using the saved Worker credential.
@@ -306,6 +325,20 @@ fn validate_command(command: Command) -> Result<Command, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_service_actions_are_platform_scoped_and_keep_enrollment_separate() {
+        for action in ["install", "status", "restart", "uninstall"] {
+            assert_eq!(
+                Cli::try_parse_from(["azami", "worker", action]).is_ok(),
+                cfg!(target_os = "macos")
+            );
+        }
+        assert!(
+            Cli::try_parse_from(["azami", "worker", "join", "https://example.invalid"]).is_ok()
+        );
+        assert!(Cli::try_parse_from(["azami", "worker", "install", "--token", "example"]).is_err());
+    }
 
     #[test]
     fn formation_assignment_commands_keep_raw_binding_out_of_arguments() {

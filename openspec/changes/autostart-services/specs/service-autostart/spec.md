@@ -6,12 +6,12 @@ Provide an explicit owned boot/session service lifecycle for Azami server and Wo
 
 ### Requirement: Expose independently shippable service actions
 
-The CLI SHALL expose server install, status, restart and uninstall under Advanced, on Linux first, macOS second, then Worker actions as stage three. Existing foreground start and server check-ready SHALL retain their contracts. Help SHALL NOT advertise unsupported platform or Worker actions.
+The CLI SHALL expose install, status, restart and uninstall under Advanced in this order: macOS Worker, Linux Worker, Linux server, macOS server. Existing foreground start and server check-ready SHALL retain their contracts. Help SHALL NOT advertise unsupported platform or Worker actions.
 
-#### Scenario: Install only the server stage
+#### Scenario: Install only the first Worker stage
 
-- **WHEN** only the server stage is shipped
-- **THEN** all server lifecycle actions work without Worker service support
+- **WHEN** only the macOS Worker stage is shipped
+- **THEN** macOS Worker lifecycle actions work without server service support
 - **AND** hooks installation remains a separate operation
 
 ### Requirement: Own only explicit service registration
@@ -40,7 +40,7 @@ Install SHALL resolve config, executable and working-directory defaults with opt
 
 ### Requirement: Bound recovery and distinguish readiness
 
-Linux managed server launches SHALL exclude typed port, migration and configuration exit codes from restart and bound other failure restarts to four starts per 300 seconds with a five-second delay. No prior-readiness gate SHALL apply. macOS SHALL start at boot without automatic respawn in stage two. Status SHALL distinguish registration, process, readiness and platform recovery limits. Explicit migration SHALL remain a user action.
+Linux managed server launches SHALL exclude typed port, migration and configuration exit codes from restart and bound other failure restarts to four starts per 300 seconds with a five-second delay. No prior-readiness gate SHALL apply. macOS server SHALL start at boot and macOS Worker at login, both without automatic respawn. Status SHALL distinguish registration, process, readiness and platform recovery limits. Explicit migration SHALL remain a user action.
 
 #### Scenario: Port collision or migration requirement
 

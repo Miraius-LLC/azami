@@ -20,3 +20,11 @@ pub fn write_json(mut output: impl Write, report: &impl Serialize) -> io::Result
 pub(super) fn product_message(language: Language, key: &str) -> Option<String> {
     cached_product_catalog(language)?.render(key, &[]).ok()
 }
+
+/// Render fixed service-management prose through the product catalog.
+pub fn service_message(language: Language, key: &str) -> String {
+    let key = format!("cli-service-{key}");
+    product_message(language, &key)
+        .or_else(|| product_message(Language::English, &key))
+        .unwrap_or(key)
+}

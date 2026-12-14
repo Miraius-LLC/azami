@@ -253,3 +253,63 @@ cli-error-seating-plan-conflict = The seating changes conflict. Revise and confi
 cli-error-member-has-open-assignments = Resolve the Member's open Assignments before vacating the seat.
 cli-error-handover-set-changed = The Assignments to hand over changed. Refresh and confirm the seating plan.
 cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the seating plan.
+
+cli-error-service-manager-unavailable = The login service manager is unavailable. Run this command in your logged-in macOS user session.
+
+cli-error-service-configuration-invalid = The service configuration is invalid. Check absolute executable, configuration, and runtime paths.
+
+cli-error-service-definition-conflict = The service files or loaded job do not match the owned definition. Inspect them before making changes.
+
+cli-error-service-start-failed = The service did not start. Inspect its status and retained logs before retrying.
+
+cli-error-service-stop-timeout = The Worker has not stopped within 30 seconds. No replacement was started and no force kill was sent.
+
+cli-error-service-operation-failed = The service operation failed. Inspect its status and retained files before retrying.
+
+cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
+
+cli-error-service-provider-unavailable = The selected Herdr socket is unavailable or did not answer as Herdr. Start Herdr at that path before installing.
+
+cli-command-worker-install = Start the enrolled Worker at login on this Mac.
+
+cli-command-worker-status = Inspect the owned login service, process, and logs.
+
+cli-command-worker-restart = Gracefully stop and restart the owned login service.
+
+cli-command-worker-uninstall = Remove the owned login service, retaining enrollment and logs.
+
+cli-service-plan = Worker login service plan:
+
+cli-service-verified = Herdr verified. This socket will be saved.
+
+cli-service-selected = Selected build
+
+cli-service-running = Running build
+
+cli-service-status = Worker status
+
+cli-service-login = Starts after login. Does not respawn after a crash.
+
+cli-service-absent = No login service is installed. Enrollment and logs are retained.
+
+cli-service-unknown = unknown
+
+cli-service-provider-wait = Herdr is unavailable. Start Herdr at the saved socket. If its location changed, uninstall and install with the intended socket; enrollment and receipts remain.
+
+cli-service-connection-unknown = Server connection is not observed by this command; inspect Worker diagnostics. A running process alone does not prove it is connected.
+
+cli-service-next = Next
+
+cli-service-logs = Logs
+
+cli-service-executable = Executable
+
+cli-service-config = Configuration
+
+cli-service-workdir = Working directory
+
+cli-service-default = default sources
+
+cli-service-installed = Installed
+
+cli-service-enabled = Enabled at login

@@ -1,0 +1,1013 @@
+//! The macOS Worker's owned, session-scoped LaunchAgent.
+//!
+//! No manager output is forwarded: it can contain inherited environment values.
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use azami_cli::{
+    Failure, Language, ServiceFailure as Error, SuccessReport, WorkerCommand, quote_shell_word,
+    write_json,
+};
+use azami_config::{
+    Invocation, WORKER_PROVIDER_SOCKET_ENV, load_worker_deployment, resolve_worker,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+const LABEL: &str = "org.azami.worker";
+const STOP_BUDGET: Duration = Duration::from_secs(30);
+const MAX_RECORD: u64 = 128 * 1024;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    executable: PathBuf,
+    config: Option<PathBuf>,
+    working_directory: PathBuf,
+    provider_socket: PathBuf,
+    provider_source: String,
+    environment: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    schema: u32,
+    label: String,
+    plist_sha256: String,
+    plan: Plan,
+}
+
+#[derive(Clone)]
+struct Paths {
+    uid: u32,
+    label: String,
+    home: PathBuf,
+    state: PathBuf,
+    plist: PathBuf,
+}
+
+impl Paths {
+    fn new(home: PathBuf, uid: u32, label: String) -> Self {
+        Self {
+            state: home.join("Library/Application Support/azami").join(&label),
+            plist: home
+                .join("Library/LaunchAgents")
+                .join(format!("{label}.plist")),
+            home,
+            uid,
+            label,
+        }
+    }
+    fn target(&self) -> String {
+        format!("gui/{}/{}", self.uid, self.label)
+    }
+    fn domain(&self) -> String {
+        format!("gui/{}", self.uid)
+    }
+    fn manifest(&self) -> PathBuf {
+        self.state.join("ownership.json")
+    }
+    fn log(&self, name: &str) -> PathBuf {
+        self.state.join(format!("{name}.log"))
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct Job {
+    path: PathBuf,
+    arguments: Vec<String>,
+    pid: Option<u32>,
+    state: String,
+}
+
+trait Manager {
+    fn inspect(&self, paths: &Paths) -> Result<Option<Job>, Error>;
+    fn action(&self, args: &[String]) -> Result<(), Error>;
+    fn enabled(&self, _paths: &Paths) -> Result<Option<bool>, Error> {
+        Ok(None)
+    }
+}
+
+struct Launchctl;
+
+impl Launchctl {
+    fn output(&self, args: &[String]) -> Result<(bool, i32, String), Error> {
+        // A private temporary file prevents a full pipe from blocking wait, and
+        // bounds memory when launchctl prints a job's environment.
+        let output = tempfile::tempfile().map_err(|_| Error::OperationFailed)?;
+        let mut child = Command::new("/bin/launchctl")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(output.try_clone().map_err(|_| Error::OperationFailed)?)
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| Error::ManagerUnavailable)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            match child.try_wait().map_err(|_| Error::OperationFailed)? {
+                Some(status) => break status,
+                None if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Error::ManagerUnavailable);
+                }
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        use std::io::{Seek, SeekFrom};
+        let mut output = output;
+        output
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| Error::OperationFailed)?;
+        let mut text = String::new();
+        output
+            .take(MAX_RECORD)
+            .read_to_string(&mut text)
+            .map_err(|_| Error::OperationFailed)?;
+        Ok((status.success(), status.code().unwrap_or(-1), text))
+    }
+}
+
+impl Manager for Launchctl {
+    fn inspect(&self, paths: &Paths) -> Result<Option<Job>, Error> {
+        let (ok, code, text) = self.output(&["print".into(), paths.target()])?;
+        if !ok {
+            // A missing job is only meaningful in a live GUI bootstrap domain.
+            if matches!(code, 3 | 113) && self.output(&["print".into(), paths.domain()])?.0 {
+                return Ok(None);
+            }
+            return Err(Error::ManagerUnavailable);
+        }
+        parse_job(&text).map(Some)
+    }
+    fn enabled(&self, paths: &Paths) -> Result<Option<bool>, Error> {
+        let (ok, _, text) = self.output(&["print-disabled".into(), paths.domain()])?;
+        if !ok {
+            return Err(Error::ManagerUnavailable);
+        }
+        let prefix = format!("\"{}\" => ", paths.label);
+        Ok(Some(
+            !text
+                .lines()
+                .map(str::trim)
+                .any(|line| line.strip_prefix(&prefix) == Some("true")),
+        ))
+    }
+    fn action(&self, args: &[String]) -> Result<(), Error> {
+        if self.output(args)?.0 {
+            Ok(())
+        } else {
+            Err(Error::OperationFailed)
+        }
+    }
+}
+
+fn parse_job(text: &str) -> Result<Job, Error> {
+    let mut job = Job::default();
+    let mut arguments = false;
+    for line in text.lines().map(str::trim) {
+        if arguments {
+            if line == "}" {
+                arguments = false;
+            } else {
+                job.arguments.push(line.into());
+            }
+        } else if line == "arguments = {" {
+            arguments = true;
+        } else if let Some(path) = line.strip_prefix("path = ") {
+            if job.path.as_os_str().is_empty() {
+                job.path = path.into();
+            }
+        } else if let Some(pid) = line.strip_prefix("pid = ") {
+            job.pid = pid.parse().ok();
+        } else if let Some(state) = line.strip_prefix("state = ") {
+            job.state = match state {
+                "running" => "running",
+                "not running" | "exited" | "waiting" => "stopped",
+                _ => "unknown",
+            }
+            .into();
+        }
+    }
+    if !job.path.is_absolute() || job.arguments.is_empty() {
+        return Err(Error::DefinitionConflict);
+    }
+    Ok(job)
+}
+
+fn safe_path(path: &Path, uid: u32, directory: bool, private: bool) -> Result<bool, Error> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(Error::OperationFailed),
+    };
+    if metadata.file_type().is_symlink()
+        || metadata.is_dir() != directory
+        || (!directory && (!metadata.is_file() || metadata.nlink() != 1))
+        || metadata.uid() != uid
+        || metadata.mode() & if private { 0o077 } else { 0o022 } != 0
+    {
+        return Err(Error::DefinitionConflict);
+    }
+    Ok(true)
+}
+
+fn directory(path: &Path, uid: u32, private: bool) -> Result<(), Error> {
+    if safe_path(path, uid, true, private)? {
+        return Ok(());
+    }
+    let parent = path.parent().ok_or(Error::ConfigurationInvalid)?;
+    directory(parent, uid, false)?;
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .map_err(|_| Error::OperationFailed)
+}
+
+fn read_private(path: &Path, uid: u32) -> Result<Option<Vec<u8>>, Error> {
+    if !safe_path(path, uid, false, true)? {
+        return Ok(None);
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|_| Error::OperationFailed)?;
+    if file.metadata().map_err(|_| Error::OperationFailed)?.len() > MAX_RECORD {
+        return Err(Error::DefinitionConflict);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_RECORD)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::OperationFailed)?;
+    Ok(Some(bytes))
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let mut file =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or(Error::ConfigurationInvalid)?)
+            .map_err(|_| Error::OperationFailed)?;
+    file.write_all(bytes)
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(|_| Error::OperationFailed)?;
+    file.persist(path).map_err(|_| Error::OperationFailed)?;
+    Ok(())
+}
+
+fn lock(paths: &Paths) -> Result<File, Error> {
+    validate_paths(paths)?;
+    directory(&paths.state, paths.uid, true)?;
+    let path = paths.state.join("operation.lock");
+    safe_path(&path, paths.uid, false, true)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|_| Error::OperationFailed)?;
+    file.try_lock().map_err(|_| Error::OperationFailed)?;
+    Ok(file)
+}
+
+fn arguments(_paths: &Paths, plan: &Plan) -> Result<Vec<String>, Error> {
+    let mut args = vec!["/usr/bin/env".into(), "-i".into()];
+    for (key, value) in &plan.environment {
+        args.push(format!("{key}={value}"));
+    }
+    args.push(string(&plan.executable)?);
+    args.push("worker".into());
+    if let Some(config) = &plan.config {
+        args.extend(["--config".into(), string(config)?]);
+    }
+    Ok(args)
+}
+
+fn string(path: &Path) -> Result<String, Error> {
+    let text = path.to_str().ok_or(Error::ConfigurationInvalid)?;
+    if text.chars().any(char::is_control) {
+        return Err(Error::ConfigurationInvalid);
+    }
+    Ok(text.into())
+}
+
+fn xml(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn plist(paths: &Paths, plan: &Plan) -> Result<Vec<u8>, Error> {
+    let args = arguments(paths, plan)?
+        .iter()
+        .map(|arg| format!("<string>{}</string>", xml(arg)))
+        .collect::<String>();
+    Ok(format!(r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>{}</string>
+<key>ProgramArguments</key><array>{args}</array>
+<key>WorkingDirectory</key><string>{}</string>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><false/>
+<key>ExitTimeOut</key><integer>30</integer>
+<key>Umask</key><integer>63</integer>
+<key>StandardOutPath</key><string>{}</string>
+<key>StandardErrorPath</key><string>{}</string>
+</dict></plist>
+"#, xml(&paths.label), xml(&string(&plan.working_directory)?), xml(&string(&paths.log("stdout"))?), xml(&string(&paths.log("stderr"))?)).into_bytes())
+}
+
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn validate_paths(paths: &Paths) -> Result<(), Error> {
+    safe_path(&paths.home, paths.uid, true, false)?;
+    for path in [
+        &paths.state,
+        paths.plist.parent().ok_or(Error::ConfigurationInvalid)?,
+    ] {
+        for ancestor in path.ancestors().take_while(|path| *path != paths.home) {
+            if !ancestor.starts_with(&paths.home) {
+                return Err(Error::ConfigurationInvalid);
+            }
+            safe_path(ancestor, paths.uid, true, ancestor == paths.state)?;
+        }
+    }
+    Ok(())
+}
+
+fn owned(paths: &Paths, manager: &impl Manager) -> Result<(Option<Manifest>, Option<Job>), Error> {
+    validate_paths(paths)?;
+    // Read-only status never creates files. Validate ancestors before opening.
+    if paths.state.exists() {
+        safe_path(&paths.state, paths.uid, true, true)?;
+    }
+    if let Some(parent) = paths.plist.parent() {
+        safe_path(parent, paths.uid, true, false)?;
+    }
+    let manifest = read_private(&paths.manifest(), paths.uid)?
+        .map(|bytes| {
+            serde_json::from_slice::<Manifest>(&bytes).map_err(|_| Error::DefinitionConflict)
+        })
+        .transpose()?;
+    let saved = read_private(&paths.plist, paths.uid)?;
+    let job = manager.inspect(paths)?;
+    match manifest.as_ref() {
+        None if saved.is_some() || job.is_some() => return Err(Error::DefinitionConflict),
+        Some(manifest) => {
+            let expected = plist(paths, &manifest.plan)?;
+            if manifest.schema != 1
+                || manifest.label != paths.label
+                || manifest.plist_sha256 != digest(&expected)
+                || saved.as_ref().is_some_and(|bytes| bytes != &expected)
+                || job.as_ref().is_some_and(|job| {
+                    job.path != paths.plist
+                        || arguments(paths, &manifest.plan).ok().as_ref() != Some(&job.arguments)
+                })
+            {
+                return Err(Error::DefinitionConflict);
+            }
+        }
+        None => {}
+    }
+    Ok((manifest, job))
+}
+
+fn receipt_running(plan: &Plan) -> Result<bool, Error> {
+    let socket = if let Some(runtime) = plan.environment.get("XDG_RUNTIME_DIR") {
+        PathBuf::from(runtime).join("azami-hooks/receipt.sock")
+    } else {
+        azami_worker::hook_receipts::socket_path().map_err(|_| Error::ConfigurationInvalid)?
+    };
+    azami_worker::hook_receipts::worker_running(&socket).map_err(|_| Error::DefinitionConflict)
+}
+
+fn prepare_logs(paths: &Paths) -> Result<(), Error> {
+    for name in ["stdout", "stderr"] {
+        let path = paths.log(name);
+        if !safe_path(&path, paths.uid, false, true)? {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+                .map_err(|_| Error::OperationFailed)?;
+        }
+    }
+    Ok(())
+}
+
+fn prepare_files(paths: &Paths, plan: &Plan) -> Result<(), Error> {
+    directory(
+        paths.plist.parent().ok_or(Error::ConfigurationInvalid)?,
+        paths.uid,
+        false,
+    )?;
+    prepare_logs(paths)?;
+    let content = plist(paths, plan)?;
+    let manifest = Manifest {
+        schema: 1,
+        label: paths.label.clone(),
+        plist_sha256: digest(&content),
+        plan: plan.clone(),
+    };
+    atomic_write(
+        &paths.manifest(),
+        &serde_json::to_vec_pretty(&manifest).map_err(|_| Error::OperationFailed)?,
+    )?;
+    atomic_write(&paths.plist, &content)
+}
+
+async fn stop_process(
+    paths: &Paths,
+    manager: &impl Manager,
+    budget: Duration,
+) -> Result<(), Error> {
+    let (_, job) = owned(paths, manager)?;
+    let Some(job) = job else {
+        return Ok(());
+    };
+    if job.pid.is_some() {
+        manager.action(&["kill".into(), "SIGTERM".into(), paths.target()])?;
+        let deadline = Instant::now() + budget;
+        loop {
+            if owned(paths, manager)?.1.is_none_or(|job| job.pid.is_none()) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::StopTimeout);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    Ok(())
+}
+
+async fn stop(paths: &Paths, manager: &impl Manager, budget: Duration) -> Result<(), Error> {
+    stop_process(paths, manager, budget).await?;
+    if manager.inspect(paths)?.is_some() {
+        manager.action(&["bootout".into(), paths.target()])?;
+    }
+    if manager.inspect(paths)?.is_some() {
+        return Err(Error::OperationFailed);
+    }
+    Ok(())
+}
+
+async fn start(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
+    let (manifest, job) = owned(paths, manager)?;
+    let manifest = manifest.ok_or(Error::ConfigurationInvalid)?;
+    if job.is_some() {
+        return Ok(());
+    }
+    prepare_logs(paths)?;
+    if receipt_running(&manifest.plan)? {
+        return Err(Error::ForegroundWorker);
+    }
+    if manager.enabled(paths)? == Some(false) {
+        manager.action(&["enable".into(), paths.target()])?;
+    }
+    manager
+        .action(&["bootstrap".into(), paths.domain(), string(&paths.plist)?])
+        .map_err(|_| Error::StartFailed)?;
+    wait_started(paths, manager).await
+}
+
+async fn wait_started(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if owned(paths, manager)?
+            .1
+            .is_some_and(|job| job.pid.is_some())
+        {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::StartFailed);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
+    let (saved, job) = owned(paths, manager)?;
+    let saved = saved.ok_or(Error::ConfigurationInvalid)?;
+    if !paths.plist.exists() {
+        return Err(Error::ConfigurationInvalid);
+    }
+    executable_entry(Some(&saved.plan.executable), &saved.plan.working_directory)?;
+    if job.is_none() && receipt_running(&saved.plan)? {
+        return Err(Error::ForegroundWorker);
+    }
+    prepare_logs(paths)?;
+    stop_process(paths, manager, STOP_BUDGET).await?;
+    if receipt_running(&saved.plan)? {
+        return Err(Error::ForegroundWorker);
+    }
+    if manager.inspect(paths)?.is_some() {
+        manager
+            .action(&["kickstart".into(), paths.target()])
+            .map_err(|_| Error::StartFailed)?;
+        wait_started(paths, manager).await
+    } else {
+        start(paths, manager).await
+    }
+}
+
+fn absolute(path: &Path, cwd: &Path) -> Result<PathBuf, Error> {
+    let path = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        cwd.join(path)
+    };
+    string(&path)?;
+    Ok(path)
+}
+
+fn executable_entry(explicit: Option<&Path>, cwd: &Path) -> Result<PathBuf, Error> {
+    let entry = explicit
+        .map(Path::to_owned)
+        .or_else(|| std::env::args_os().next().map(PathBuf::from))
+        .ok_or(Error::ConfigurationInvalid)?;
+    let entry = if entry.components().count() == 1 && !entry.is_absolute() {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|base| base.join(&entry))
+            .find(|path| path.is_file())
+            .ok_or(Error::ConfigurationInvalid)?
+    } else {
+        entry
+    };
+    let entry = absolute(&entry, cwd)?;
+    let metadata = fs::metadata(&entry).map_err(|_| Error::ConfigurationInvalid)?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return Err(Error::ConfigurationInvalid);
+    }
+    if explicit.is_none() && entry.components().any(|part| part.as_os_str() == "Cellar") {
+        return Err(Error::ConfigurationInvalid);
+    }
+    if explicit.is_none()
+        && fs::canonicalize(&entry).ok()
+            != std::env::current_exe()
+                .ok()
+                .and_then(|path| fs::canonicalize(path).ok())
+    {
+        return Err(Error::ConfigurationInvalid);
+    }
+    Ok(entry)
+}
+
+async fn provider_available(path: &Path) -> bool {
+    use azami_plugin::{ProviderSettings, WorkerProvider};
+    let provider = azami_plugin_herdr::HerdrWorkerProvider::new(path.to_owned());
+    match provider.activate(ProviderSettings::new(
+        std::num::NonZeroU64::new(5000).expect("nonzero"),
+    )) {
+        Ok(host) => host.observe().await.is_ok(),
+        Err(_) => false,
+    }
+}
+
+async fn plan(
+    paths: &Paths,
+    config: Option<&Path>,
+    executable: Option<&Path>,
+    working_directory: Option<&Path>,
+) -> Result<Plan, Failure> {
+    let cwd = std::env::current_dir().map_err(|_| Failure::Service(Error::ConfigurationInvalid))?;
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let local = azami_cli::LocalConfig::load(xdg.as_deref(), Some(&paths.home))
+        .map_err(super::worker_config_failure)?;
+    let config = config
+        .map(|path| absolute(path, &cwd))
+        .transpose()
+        .map_err(Failure::Service)?;
+    let deployment = config
+        .as_deref()
+        .map(load_worker_deployment)
+        .transpose()
+        .map_err(super::worker_config_failure)?;
+    if deployment
+        .as_ref()
+        .is_some_and(|deployment| deployment.resolve().is_none())
+    {
+        return Err(Failure::Service(Error::ConfigurationInvalid));
+    }
+    let environment = azami_config::Environment::capture(|_| None);
+    let socket_env = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV).map(PathBuf::from);
+    let invocation = Invocation::default();
+    let mut settings = resolve_worker(
+        local.inputs(),
+        &environment,
+        &invocation,
+        config.as_deref().zip(deployment.as_ref()),
+        socket_env.as_deref(),
+    )
+    .map_err(super::worker_config_failure)?;
+    let origin = super::worker_origin_path(xdg.as_deref(), Some(&paths.home))
+        .ok_or(Failure::Service(Error::ConfigurationInvalid))?;
+    super::apply_saved_worker_origin(&mut settings, Some(&origin))?;
+    let origin = settings
+        .server_url
+        .as_ref()
+        .ok_or(Failure::Service(Error::ConfigurationInvalid))?;
+    // Validate existing enrollment without making any server connection.
+    super::enrolled_worker_client(
+        origin.value.as_str(),
+        settings.non_replayable_unary_deadline_ms().get(),
+    )?;
+    let provider_source = if socket_env.is_some() {
+        "AZAMI_WORKER_PROVIDER_SOCKET"
+    } else if settings.worker_provider_socket.is_some() {
+        "worker.provider_socket"
+    } else if std::env::var_os("HERDR_SOCKET_PATH").is_some_and(|value| !value.is_empty()) {
+        "HERDR_SOCKET_PATH"
+    } else {
+        "default"
+    }
+    .into();
+    let provider = settings
+        .worker_provider_socket
+        .map(|socket| socket.value)
+        .or_else(|| {
+            std::env::var_os("HERDR_SOCKET_PATH")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| {
+            xdg.clone()
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| paths.home.join(".config"))
+                .join("herdr/herdr.sock")
+        });
+    let provider_socket = absolute(&provider, &cwd).map_err(Failure::Service)?;
+    let mut environment = BTreeMap::from([
+        (
+            "HOME".into(),
+            string(&paths.home).map_err(Failure::Service)?,
+        ),
+        ("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+        (
+            WORKER_PROVIDER_SOCKET_ENV.into(),
+            string(&provider_socket).map_err(Failure::Service)?,
+        ),
+    ]);
+    for key in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"] {
+        if let Some(value) = std::env::var_os(key) {
+            let path = PathBuf::from(value);
+            if !path.is_absolute() {
+                return Err(Failure::Service(Error::ConfigurationInvalid));
+            }
+            environment.insert(key.into(), string(&path).map_err(Failure::Service)?);
+        }
+    }
+    let working_directory =
+        absolute(working_directory.unwrap_or(&paths.home), &cwd).map_err(Failure::Service)?;
+    if !working_directory.is_dir() {
+        return Err(Failure::Service(Error::ConfigurationInvalid));
+    }
+    Ok(Plan {
+        executable: executable_entry(executable, &cwd).map_err(Failure::Service)?,
+        config,
+        working_directory,
+        provider_socket,
+        provider_source,
+        environment,
+    })
+}
+
+#[derive(Serialize)]
+struct Status {
+    component: &'static str,
+    manager: &'static str,
+    installed: bool,
+    loaded: bool,
+    enabled: Option<bool>,
+    readiness: &'static str,
+    executable_entry: Option<PathBuf>,
+    selected_build: Option<String>,
+    running_build: Option<Build>,
+    startup_mode: &'static str,
+    boot_start: bool,
+    login_required: bool,
+    state: String,
+    pid: Option<u32>,
+    provider_availability: &'static str,
+    server_connection: &'static str,
+    plan: Option<Plan>,
+    log_commands: Vec<String>,
+    next_commands: Vec<String>,
+}
+
+async fn status(paths: &Paths, manager: &impl Manager) -> Result<Status, Error> {
+    let (manifest, job) = owned(paths, manager)?;
+    let provider_availability = match manifest.as_ref() {
+        Some(manifest) if provider_available(&manifest.plan.provider_socket).await => "available",
+        Some(_) => "unavailable",
+        None => "unknown",
+    };
+    Ok(Status {
+        component: "worker",
+        manager: "launchd",
+        installed: manifest.is_some() && paths.plist.exists(),
+        loaded: job.is_some(),
+        enabled: if manifest.is_some() && paths.plist.exists() {
+            manager.enabled(paths)?
+        } else {
+            Some(false)
+        },
+        readiness: "unknown",
+        executable_entry: manifest
+            .as_ref()
+            .map(|manifest| manifest.plan.executable.clone()),
+        selected_build: manifest
+            .as_ref()
+            .and_then(|manifest| selected_build(&manifest.plan)),
+        running_build: job
+            .as_ref()
+            .and_then(|job| job.pid)
+            .and_then(|pid| running_build(paths, pid)),
+        startup_mode: "login",
+        boot_start: false,
+        login_required: true,
+        state: job
+            .as_ref()
+            .map_or("not_loaded", |job| job.state.as_str())
+            .into(),
+        pid: job.and_then(|job| job.pid),
+        provider_availability,
+        server_connection: "unknown",
+        plan: manifest.as_ref().map(|manifest| manifest.plan.clone()),
+        log_commands: vec![format!(
+            "tail -n 100 {}",
+            quote_shell_word(&string(&paths.log("stderr"))?)
+        )],
+        next_commands: if manifest.is_some() {
+            vec!["azami worker status".into(), "azami worker restart".into()]
+        } else {
+            vec!["azami worker install".into()]
+        },
+    })
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct Build {
+    version: String,
+    commit: String,
+    source_state: String,
+}
+
+#[derive(Deserialize)]
+struct Startup {
+    event: String,
+    role: String,
+    pid: u32,
+    started_at_unix_ms: u64,
+    #[serde(flatten)]
+    build: Build,
+}
+
+fn identity_text(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b" .()+-_;".contains(&byte))
+}
+
+fn selected_build(plan: &Plan) -> Option<String> {
+    // --version is a parser-only operation. Do not pass enrollment or shell inputs.
+    let output = tempfile::tempfile().ok()?;
+    let mut child = Command::new(&plan.executable)
+        .arg("--version")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().ok()?)
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let success = loop {
+        match child.try_wait().ok()? {
+            Some(status) => break status.success(),
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    if !success {
+        return None;
+    }
+    use std::io::{Seek, SeekFrom};
+    let mut output = output;
+    output.seek(SeekFrom::Start(0)).ok()?;
+    let mut text = String::new();
+    output.take(1024).read_to_string(&mut text).ok()?;
+    let text = text.trim();
+    identity_text(text).then(|| text.to_owned())
+}
+
+fn startup_build(text: &str, pid: u32, process_start_seconds: u64) -> Option<Build> {
+    text.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Startup>(line).ok())
+        .find(|record| {
+            record.event == "build_identity"
+                && record.role == "worker"
+                && record.pid == pid
+                && record.started_at_unix_ms / 1000 >= process_start_seconds
+                && identity_text(&record.build.version)
+                && identity_text(&record.build.commit)
+                && identity_text(&record.build.source_state)
+        })
+        .map(|record| record.build)
+}
+
+fn running_build(paths: &Paths, pid: u32) -> Option<Build> {
+    use std::io::{Seek, SeekFrom};
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let process_id = Pid::from_u32(pid);
+    let mut system = System::new().ok()?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[process_id]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    let start = system.process(process_id)?.start_time();
+    if start == 0 {
+        return None;
+    }
+    let path = paths.log("stderr");
+    if !safe_path(&path, paths.uid, false, true).ok()? {
+        return None;
+    }
+    let mut log = OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    let offset = log.metadata().ok()?.len().saturating_sub(MAX_RECORD);
+    log.seek(SeekFrom::Start(offset)).ok()?;
+    let mut text = String::new();
+    log.take(MAX_RECORD).read_to_string(&mut text).ok()?;
+    startup_build(&text, pid, start)
+}
+
+pub(super) async fn run(
+    config: Option<&Path>,
+    action: &WorkerCommand,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .ok_or(Failure::Service(Error::ConfigurationInvalid))?;
+    let uid = nix::unistd::Uid::effective().as_raw();
+    if uid == 0 {
+        return Err(Failure::Service(Error::ConfigurationInvalid));
+    }
+    let paths = Paths::new(home, uid, LABEL.into());
+    let manager = Launchctl;
+    let message = |key| azami_cli::service_message(language, key);
+    let result = async {
+        if matches!(action, WorkerCommand::Status) { return status(&paths, &manager).await.map_err(Failure::Service); }
+        let proposed = if let WorkerCommand::Install { executable, working_directory } = action {
+            Some(plan(&paths, config, executable.as_deref(), working_directory.as_deref()).await?)
+        } else { None };
+        // Preview is emitted before any managed file or manager mutation.
+        if let Some(plan) = &proposed {
+            if json { write_json(std::io::stderr().lock(), &serde_json::json!({"service_plan": plan})).map_err(Failure::OutputFailed)?; }
+            else {
+                eprintln!("{}", message("plan"));
+                eprintln!("  executable: {}\n  Herdr: {} ({})\n  working directory: {}\n  config: {}", plan.executable.display(), plan.provider_socket.display(), plan.provider_source, plan.working_directory.display(), plan.config.as_ref().map_or_else(|| "(default)".into(), |path| path.display().to_string()));
+            }
+        }
+        let _lock = lock(&paths).map_err(Failure::Service)?;
+        let (saved, job) = owned(&paths, &manager).map_err(Failure::Service)?;
+        match action {
+            WorkerCommand::Install { .. } => {
+                let plan = proposed.ok_or(Failure::Service(Error::ConfigurationInvalid))?;
+                if saved.as_ref().is_some_and(|saved| saved.plan != plan) { return Err(Failure::Service(Error::DefinitionConflict)); }
+                if job.is_none() && receipt_running(&plan).map_err(Failure::Service)? { return Err(Failure::Service(Error::ForegroundWorker)); }
+                if saved.is_none() || !paths.plist.exists() {
+                    if !provider_available(&plan.provider_socket).await { return Err(Failure::Service(Error::ProviderUnavailable)); }
+                    if json { write_json(std::io::stderr().lock(), &serde_json::json!({"provider_verification": "available", "provider_source": plan.provider_source})).map_err(Failure::OutputFailed)?; }
+                    else { eprintln!("{} ({})", message("verified"), plan.provider_source); }
+                    prepare_files(&paths, &plan).map_err(Failure::Service)?;
+                }
+                start(&paths, &manager).await.map_err(Failure::Service)?;
+            }
+            WorkerCommand::Restart => restart(&paths, &manager).await.map_err(Failure::Service)?,
+            WorkerCommand::Uninstall => {
+                if saved.is_some() {
+                    stop(&paths, &manager, STOP_BUDGET).await.map_err(Failure::Service)?;
+                    if paths.plist.exists() { fs::remove_file(&paths.plist).map_err(|_| Failure::Service(Error::OperationFailed))?; }
+                    fs::remove_file(paths.manifest()).map_err(|_| Failure::Service(Error::OperationFailed))?;
+                }
+            }
+            _ => return Err(Failure::InvalidArguments),
+        }
+        status(&paths, &manager).await.map_err(Failure::Service)
+    }.await?;
+    render_status(&result, json, language).map_err(Failure::OutputFailed)
+}
+
+fn render_status(result: &Status, json: bool, language: Language) -> std::io::Result<()> {
+    if json {
+        return write_json(std::io::stdout().lock(), &SuccessReport { result });
+    }
+    let message = |key| azami_cli::service_message(language, key);
+    let mut output = std::io::stdout().lock();
+    writeln!(
+        output,
+        "{}: {} (pid: {})",
+        message("status"),
+        result.state,
+        result.pid.map_or_else(|| "-".into(), |pid| pid.to_string())
+    )?;
+    writeln!(
+        output,
+        "{}: {}; {}: {}",
+        message("installed"),
+        result.installed,
+        message("enabled"),
+        result
+            .enabled
+            .map_or_else(|| message("unknown"), |enabled| enabled.to_string())
+    )?;
+    writeln!(
+        output,
+        "{}: {}\n{}: {}",
+        message("selected"),
+        result
+            .selected_build
+            .as_deref()
+            .unwrap_or(&message("unknown")),
+        message("running"),
+        result.running_build.as_ref().map_or_else(
+            || message("unknown"),
+            |build| format!(
+                "{} ({} {})",
+                build.version, build.commit, build.source_state
+            )
+        )
+    )?;
+    if let Some(plan) = &result.plan {
+        writeln!(
+            output,
+            "{}: {}\nHerdr: {} ({})",
+            message("executable"),
+            plan.executable.display(),
+            plan.provider_socket.display(),
+            result.provider_availability
+        )?;
+    }
+    writeln!(
+        output,
+        "{}",
+        message(if result.installed { "login" } else { "absent" })
+    )?;
+    if result.provider_availability == "unavailable" {
+        writeln!(output, "{}", message("provider-wait"))?;
+    }
+    if result.pid.is_some() {
+        writeln!(output, "{}", message("connection-unknown"))?;
+    }
+    writeln!(
+        output,
+        "{}: {}",
+        message("logs"),
+        result.log_commands.join("\n")
+    )?;
+    writeln!(
+        output,
+        "{}: {}",
+        message("next"),
+        result.next_commands.join("; ")
+    )
+}
+
+#[cfg(test)]
+mod tests;

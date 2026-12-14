@@ -18,6 +18,9 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
     let name = command.get_name().to_owned();
     let key = match (parent, name.as_str()) {
         (None, "azami") => "cli-about".to_owned(),
+        (Some("worker"), "install" | "status" | "restart" | "uninstall") => {
+            format!("cli-command-worker-{name}")
+        }
         (Some("uninstall"), "hooks") => "cli-command-uninstall-hooks".to_owned(),
         _ => format!("cli-command-{name}"),
     };
