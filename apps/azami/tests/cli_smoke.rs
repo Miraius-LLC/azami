@@ -3,6 +3,23 @@ mod support;
 use std::process::Command;
 
 #[test]
+fn build_identity_version_matches_embedded_metadata_without_configuration() {
+    let fixture = ServerConfigFixture::new("build-version");
+    let output = fixture
+        .azami()
+        .arg("--version")
+        .env("AZAMI_SERVER_URL", "invalid-private-value")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("azami {}\n", azami_cli::build_identity::DISPLAY_VERSION)
+    );
+}
+
+#[test]
 fn executable_and_server_help_are_available() {
     for (args, entries) in [
         (&["--help"][..], &["config", "server", "worker"][..]),
@@ -757,6 +774,16 @@ fn server_startup_reports_unavailable_ledger_before_readiness() {
         .output()
         .unwrap();
     assert_ne!(health_port, 7420);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let identity = stderr
+        .lines()
+        .find(|line| line.contains("\"event\":\"build_identity\""))
+        .unwrap();
+    assert!(identity.contains("\"role\":\"server\""));
+    assert!(identity.contains("\"started_at_unix_ms\":"));
+    assert!(identity.contains(azami_cli::build_identity::COMMIT));
+    assert!(!identity.contains(url));
+    assert!(!identity.contains("private-value"));
     assert_ledger_diagnostic(
         &output,
         url,
@@ -1561,6 +1588,18 @@ impl ServerConfigFixture {
 
 fn assert_failure(stderr: &[u8], code: &str, retry_safe: bool, next: &str) {
     let stderr = std::str::from_utf8(stderr).unwrap();
+    assert!(!stderr.contains("private-value"), "{stderr}");
+    let stderr = match stderr.split_once('\n') {
+        Some((record, diagnostic)) if record.starts_with("{\"event\":\"build_identity\",") => {
+            assert!(
+                record.contains("\"role\":\"server\"") || record.contains("\"role\":\"worker\"")
+            );
+            assert!(record.contains("\"started_at_unix_ms\":"));
+            assert!(record.contains(azami_cli::build_identity::COMMIT));
+            diagnostic
+        }
+        _ => stderr,
+    };
     assert!(stderr.starts_with(&format!("{code}: ")), "{stderr}");
     assert!(
         stderr.contains(&format!("retry_safe: {retry_safe}")),

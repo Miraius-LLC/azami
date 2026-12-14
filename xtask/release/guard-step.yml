@@ -1,0 +1,6 @@
+      - name: Validate stable publication before creating a release
+        if: github.event_name == 'push'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: cargo run --quiet --locked --package xtask -- require-release-version "$RELEASE_TAG" "$RELEASE_COMMIT"
