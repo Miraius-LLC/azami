@@ -790,6 +790,58 @@ async fn does_not_replay_a_possibly_dispatched_run_start_without_a_command_id() 
 }
 
 #[tokio::test]
+async fn role_addition_stops_before_dispatch_on_an_old_server() {
+    use super::{ApplySeatingPlanRequest, ReadPickerViewRequest};
+    use azami_protocol::azami::v1::{
+        FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_READ_PICKER_VIEW_SPEC,
+    };
+
+    let calls = Arc::new(AtomicUsize::default());
+    let unexpected = |State(calls): State<Arc<AtomicUsize>>| async move {
+        calls.fetch_add(1, Ordering::Relaxed);
+        StatusCode::IM_A_TEAPOT
+    };
+    let server = TestServer::start(
+        Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(|| async { handshake_response(1, 1, 1) }),
+            )
+            .route(
+                FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
+                post(unexpected),
+            )
+            .route(
+                FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure,
+                post(unexpected),
+            )
+            .with_state(Arc::clone(&calls)),
+    )
+    .await;
+    let client = client(&server.origin);
+    let intent = Some(br#"[3,"member-add","team",[]]"#.to_vec());
+    assert_eq!(
+        client
+            .read_picker_view(ReadPickerViewRequest {
+                seating_intent: intent.clone(),
+                ..Default::default()
+            })
+            .await,
+        Err(ClientError::ProtocolIncompatible)
+    );
+    assert_eq!(
+        client
+            .apply_seating_plan(ApplySeatingPlanRequest {
+                seating_intent: intent,
+                ..Default::default()
+            })
+            .await,
+        Err(ClientError::ProtocolIncompatible)
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
 async fn sends_seating_preconditions_and_does_not_retry_a_command_conflict() {
     use azami_protocol::azami::v1::FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
 

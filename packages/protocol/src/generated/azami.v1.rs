@@ -9775,12 +9775,19 @@ pub struct ApplySeatingPlanResponse {
     ///
     /// Field 1: `run_id`
     pub run_id: ::buffa::alloc::string::String,
+    /// Confirmed Stage B allocations, including when the command was replayed.
+    ///
+    /// Field 2: `added_seats`
+    pub added_seats: ::buffa::alloc::vec::Vec<PickerSeat>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
 impl ::core::fmt::Debug for ApplySeatingPlanResponse {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        f.debug_struct("ApplySeatingPlanResponse").field("run_id", &self.run_id).finish()
+        f.debug_struct("ApplySeatingPlanResponse")
+            .field("run_id", &self.run_id)
+            .field("added_seats", &self.added_seats)
+            .finish()
     }
 }
 impl ApplySeatingPlanResponse {
@@ -9806,25 +9813,41 @@ impl ::buffa::Message for ApplySeatingPlanResponse {
     /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
     /// points reject, never a silently wrapped size.
     #[allow(clippy::let_and_return)]
-    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         let mut size = 0u64;
         if !self.run_id.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.run_id) as u64;
         }
+        for v in &self.added_seats {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
     fn write_to(
         &self,
-        _cache: &mut ::buffa::SizeCache,
+        __cache: &mut ::buffa::SizeCache,
         buf: &mut impl ::buffa::EncodeSink,
     ) {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         if !self.run_id.is_empty() {
             ::buffa::types::put_string_field(1u32, &self.run_id, buf);
+        }
+        for v in &self.added_seats {
+            ::buffa::types::put_len_delimited_header(
+                2u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -9846,6 +9869,18 @@ impl ::buffa::Message for ApplySeatingPlanResponse {
                 )?;
                 ::buffa::types::merge_string(&mut self.run_id, buf)?;
             }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.added_seats.push(elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -9855,6 +9890,7 @@ impl ::buffa::Message for ApplySeatingPlanResponse {
     }
     fn clear(&mut self) {
         self.run_id.clear();
+        self.added_seats.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -11826,6 +11862,8 @@ pub struct ReadRunStatusResponse {
         RunMemberOverview,
         ::buffa::Inline<RunMemberOverview>,
     >,
+    /// Field 31: `added_role_ids`
+    pub added_role_ids: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -11857,6 +11895,7 @@ impl ::core::fmt::Debug for ReadRunStatusResponse {
             .field("cancellation_notices", &self.cancellation_notices)
             .field("recovery_details_in_inbox", &self.recovery_details_in_inbox)
             .field("member_overview", &self.member_overview)
+            .field("added_role_ids", &self.added_role_ids)
             .finish()
     }
 }
@@ -12015,6 +12054,9 @@ impl ::buffa::Message for ReadRunStatusResponse {
                 += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        for v in &self.added_role_ids {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -12130,6 +12172,9 @@ impl ::buffa::Message for ReadRunStatusResponse {
                 buf,
             );
             self.member_overview.write_to(__cache, buf);
+        }
+        for v in &self.added_role_ids {
+            ::buffa::types::put_string_field(31u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -12333,6 +12378,17 @@ impl ::buffa::Message for ReadRunStatusResponse {
                     ctx,
                 )?;
             }
+            31u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __elem = ::buffa::types::decode_string(buf)?;
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&__elem),
+                )?;
+                self.added_role_ids.push(__elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -12363,6 +12419,7 @@ impl ::buffa::Message for ReadRunStatusResponse {
         self.recovery_details_in_inbox = false;
         self.cancellation_notices.clear();
         self.member_overview = ::buffa::MessageField::none();
+        self.added_role_ids.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -15717,7 +15774,7 @@ pub struct PickerSeating {
     ///
     /// Field 2: `seating_plan_revision`
     pub seating_plan_revision: ::buffa::alloc::string::String,
-    /// All Roles in Formation definition order, including vacant Roles.
+    /// All effective Roles in original definition and then addition order.
     ///
     /// Field 3: `role_ids`
     pub role_ids: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
@@ -15725,6 +15782,8 @@ pub struct PickerSeating {
     ///
     /// Field 4: `seats`
     pub seats: ::buffa::alloc::vec::Vec<PickerSeat>,
+    /// Field 5: `added_role_ids`
+    pub added_role_ids: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -15735,6 +15794,7 @@ impl ::core::fmt::Debug for PickerSeating {
             .field("seating_plan_revision", &self.seating_plan_revision)
             .field("role_ids", &self.role_ids)
             .field("seats", &self.seats)
+            .field("added_role_ids", &self.added_role_ids)
             .finish()
     }
 }
@@ -15785,6 +15845,9 @@ impl ::buffa::Message for PickerSeating {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        for v in &self.added_role_ids {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -15811,6 +15874,9 @@ impl ::buffa::Message for PickerSeating {
                 buf,
             );
             v.write_to(__cache, buf);
+        }
+        for v in &self.added_role_ids {
+            ::buffa::types::put_string_field(5u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -15862,6 +15928,17 @@ impl ::buffa::Message for PickerSeating {
                 ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
                 self.seats.push(elem);
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __elem = ::buffa::types::decode_string(buf)?;
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&__elem),
+                )?;
+                self.added_role_ids.push(__elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -15874,6 +15951,7 @@ impl ::buffa::Message for PickerSeating {
         self.seating_plan_revision.clear();
         self.role_ids.clear();
         self.seats.clear();
+        self.added_role_ids.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -34885,6 +34963,13 @@ pub mod __buffa {
             ///
             /// Field 1: `run_id`
             pub run_id: &'a str,
+            /// Confirmed Stage B allocations, including when the command was replayed.
+            ///
+            /// Field 2: `added_seats`
+            pub added_seats: ::buffa::RepeatedView<
+                'a,
+                super::super::__buffa::view::PickerSeatView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ApplySeatingPlanResponseView<'a> {
@@ -34930,6 +35015,26 @@ pub mod __buffa {
                         )?;
                         view.run_id = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::core::mem::size_of::<
+                                super::super::__buffa::view::PickerSeatView,
+                            >(),
+                        )?;
+                        view.added_seats
+                            .push(
+                                <super::super::__buffa::view::PickerSeatView as ::buffa::MessageView>::decode_view_ctx(
+                                    sub,
+                                    __sub_ctx,
+                                )?,
+                            );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -34960,6 +35065,11 @@ pub mod __buffa {
                 let _ = __buffa_src;
                 ::core::result::Result::Ok(super::super::ApplySeatingPlanResponse {
                     run_id: self.run_id.to_string(),
+                    added_seats: self
+                        .added_seats
+                        .iter()
+                        .map(|v| v.to_owned_from_source(__buffa_src))
+                        .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -34970,7 +35080,7 @@ pub mod __buffa {
         }
         impl<'a> ::buffa::ViewEncode<'a> for ApplySeatingPlanResponseView<'a> {
             #[allow(clippy::needless_borrow, clippy::let_and_return)]
-            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
                 #[allow(unused_imports)]
                 use ::buffa::Enumeration as _;
                 let mut size = 0u64;
@@ -34979,19 +35089,35 @@ pub mod __buffa {
                         += 1u64
                             + ::buffa::types::string_encoded_len(&self.run_id) as u64;
                 }
+                for v in &self.added_seats {
+                    let __slot = __cache.reserve();
+                    let inner_size = v.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
             #[allow(clippy::needless_borrow)]
             fn write_to(
                 &self,
-                _cache: &mut ::buffa::SizeCache,
+                __cache: &mut ::buffa::SizeCache,
                 buf: &mut impl ::buffa::EncodeSink,
             ) {
                 #[allow(unused_imports)]
                 use ::buffa::Enumeration as _;
                 if !self.run_id.is_empty() {
                     ::buffa::types::put_string_field(1u32, &self.run_id, buf);
+                }
+                for v in &self.added_seats {
+                    ::buffa::types::put_len_delimited_header(
+                        2u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    v.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -35096,6 +35222,18 @@ pub mod __buffa {
             #[must_use]
             pub fn run_id(&self) -> &'_ str {
                 self.0.reborrow().run_id
+            }
+            /// Confirmed Stage B allocations, including when the command was replayed.
+            ///
+            /// Field 2: `added_seats`
+            #[must_use]
+            pub fn added_seats(
+                &self,
+            ) -> &::buffa::RepeatedView<
+                '_,
+                super::super::__buffa::view::PickerSeatView<'_>,
+            > {
+                &self.0.reborrow().added_seats
             }
         }
         impl ::core::convert::From<
@@ -39340,6 +39478,8 @@ pub mod __buffa {
             pub member_overview: ::buffa::MessageFieldView<
                 super::super::__buffa::view::RunMemberOverviewView<'a>,
             >,
+            /// Field 31: `added_role_ids`
+            pub added_role_ids: ::buffa::RepeatedView<'a, &'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadRunStatusResponseView<'a> {
@@ -39677,6 +39817,17 @@ pub mod __buffa {
                                 )?,
                             );
                     }
+                    31u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __elem = ::buffa::types::borrow_str(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::buffa::__private::element_footprint(&__elem),
+                        )?;
+                        view.added_role_ids.push(__elem);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -39792,6 +39943,11 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    added_role_ids: self
+                        .added_role_ids
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -39955,6 +40111,9 @@ pub mod __buffa {
                         += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                for v in &self.added_role_ids {
+                    size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -40099,6 +40258,9 @@ pub mod __buffa {
                         buf,
                     );
                     self.member_overview.write_to(__cache, buf);
+                }
+                for v in &self.added_role_ids {
+                    ::buffa::types::put_string_field(31u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -40341,6 +40503,11 @@ pub mod __buffa {
                 super::super::__buffa::view::RunMemberOverviewView<'_>,
             > {
                 &self.0.reborrow().member_overview
+            }
+            /// Field 31: `added_role_ids`
+            #[must_use]
+            pub fn added_role_ids(&self) -> &::buffa::RepeatedView<'_, &'_ str> {
+                &self.0.reborrow().added_role_ids
             }
         }
         impl ::core::convert::From<
@@ -46731,7 +46898,7 @@ pub mod __buffa {
             ///
             /// Field 2: `seating_plan_revision`
             pub seating_plan_revision: &'a str,
-            /// All Roles in Formation definition order, including vacant Roles.
+            /// All effective Roles in original definition and then addition order.
             ///
             /// Field 3: `role_ids`
             pub role_ids: ::buffa::RepeatedView<'a, &'a str>,
@@ -46742,6 +46909,8 @@ pub mod __buffa {
                 'a,
                 super::super::__buffa::view::PickerSeatView<'a>,
             >,
+            /// Field 5: `added_role_ids`
+            pub added_role_ids: ::buffa::RepeatedView<'a, &'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for PickerSeatingView<'a> {
@@ -46827,6 +46996,17 @@ pub mod __buffa {
                                 )?,
                             );
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __elem = ::buffa::types::borrow_str(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::buffa::__private::element_footprint(&__elem),
+                        )?;
+                        view.added_role_ids.push(__elem);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -46864,6 +47044,11 @@ pub mod __buffa {
                         .iter()
                         .map(|v| v.to_owned_from_source(__buffa_src))
                         .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
+                    added_role_ids: self
+                        .added_role_ids
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -46901,6 +47086,9 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                for v in &self.added_role_ids {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -46932,6 +47120,9 @@ pub mod __buffa {
                         buf,
                     );
                     v.write_to(__cache, buf);
+                }
+                for v in &self.added_role_ids {
+                    ::buffa::types::put_string_field(5u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -47041,7 +47232,7 @@ pub mod __buffa {
             pub fn seating_plan_revision(&self) -> &'_ str {
                 self.0.reborrow().seating_plan_revision
             }
-            /// All Roles in Formation definition order, including vacant Roles.
+            /// All effective Roles in original definition and then addition order.
             ///
             /// Field 3: `role_ids`
             #[must_use]
@@ -47059,6 +47250,11 @@ pub mod __buffa {
                 super::super::__buffa::view::PickerSeatView<'_>,
             > {
                 &self.0.reborrow().seats
+            }
+            /// Field 5: `added_role_ids`
+            #[must_use]
+            pub fn added_role_ids(&self) -> &::buffa::RepeatedView<'_, &'_ str> {
+                &self.0.reborrow().added_role_ids
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<PickerSeatingView<'static>>>

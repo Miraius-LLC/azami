@@ -156,6 +156,7 @@ async fn read_status(
         formation_id: status.formation_id,
         ended: status.ended,
         seated_roles: status.seated_roles as u64,
+        added_role_ids: status.added_role_ids,
         open_assignments: status.open_tasks as u64,
         ledger_sequence: sequence(status.ledger_sequence)?,
         pending_deliveries: status.pending_deliveries as u64,

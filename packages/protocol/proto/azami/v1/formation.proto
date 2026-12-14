@@ -748,6 +748,8 @@ message ApplySeatingPlanRequest {
 message ApplySeatingPlanResponse {
   // The Run whose seating changes were committed.
   string run_id = 1;
+  // Confirmed Stage B allocations, including when the command was replayed.
+  repeated PickerSeat added_seats = 2;
 }
 
 // An explicit change within a confirmed plan.
@@ -866,6 +868,7 @@ message ReadRunStatusResponse {
   repeated CancellationNotice cancellation_notices = 29;
   bool recovery_details_in_inbox = 28;
   RunMemberOverview member_overview = 30;
+  repeated string added_role_ids = 31;
 }
 
 // Optional, capability-gated summary. Existing status fields retain their scope.
@@ -1085,11 +1088,12 @@ message PickerSeating {
   // changes. Independent of the pane-to-session binding revisions.
   string seating_plan_revision = 2;
 
-  // All Roles in Formation definition order, including vacant Roles.
+  // All effective Roles in original definition and then addition order.
   repeated string role_ids = 3;
 
   // The Run's current Members and their seating.
   repeated PickerSeat seats = 4;
+  repeated string added_role_ids = 5;
 }
 
 message PickerSeat {

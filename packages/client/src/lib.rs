@@ -1414,9 +1414,10 @@ impl Client {
         &self,
         request: ApplySeatingPlanRequest,
     ) -> Result<ApplySeatingPlanResponse, ClientError> {
+        let capability = role_add_capability(request.seating_intent.as_deref());
         self.formation_unary(
             ReplayPolicy::Mutation,
-            None,
+            capability,
             |error| self.classify_run_rpc_error(error),
             async |client, options| {
                 client
@@ -1829,7 +1830,8 @@ impl Client {
         let view = self
             .formation_unary(
                 ReplayPolicy::ReadOnly,
-                Some(PICKER_VIEW_CAPABILITY),
+                role_add_capability(request.seating_intent.as_deref())
+                    .or(Some(PICKER_VIEW_CAPABILITY)),
                 |error| self.classify_run_rpc_error(error),
                 async |client, options| {
                     client
@@ -2639,4 +2641,10 @@ async fn run_member_status_is_optional_but_advertised_support_requires_a_respons
         }
         server.abort();
     }
+}
+
+fn role_add_capability(intent: Option<&[u8]>) -> Option<&'static str> {
+    intent
+        .filter(|bytes| bytes.starts_with(b"[3,"))
+        .map(|_| azami_protocol::ROLE_ADDITION_CAPABILITY)
 }
