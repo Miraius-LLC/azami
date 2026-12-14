@@ -13,6 +13,7 @@ mod pane_readiness;
 mod presentation;
 mod seating_target;
 mod worker_pairing;
+mod worker_running;
 
 use std::{
     ffi::{OsStr, OsString},
@@ -34,6 +35,9 @@ pub use formation::{
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, write_json};
 pub use worker_pairing::{worker_join_prompt, write_worker_pairing};
+pub use worker_running::{
+    WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
+};
 
 /// Identity embedded at compilation; source state covers build inputs only.
 pub mod build_identity {

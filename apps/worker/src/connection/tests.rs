@@ -116,12 +116,16 @@ async fn shutdown_reports_a_retained_receipt_without_waiting_for_connection() {
         let (request_stop, stop) = oneshot::channel();
         let mut request_stop = Some(request_stop);
         let mut diagnostics = Vec::new();
+        let lifecycle = std::cell::RefCell::new(Vec::new());
         let run = run_connection_inner(
             &client,
             timing,
             None,
             async { stop.await.unwrap() },
-            |_| panic!("the handshake must not complete"),
+            (
+                |_| panic!("the handshake must not complete"),
+                |event| lifecycle.borrow_mut().push(event),
+            ),
             async |_, _, _| panic!("shutdown must not send input"),
             (
                 true,
@@ -148,6 +152,7 @@ async fn shutdown_reports_a_retained_receipt_without_waiting_for_connection() {
             ),
         );
         assert_eq!(timeout(Duration::from_secs(2), run).await, Ok(Ok(())));
+        assert_eq!(*lifecycle.borrow(), [WorkerLifecycle::Stopping]);
         assert_eq!(
             diagnostics,
             delivery_id
@@ -940,3 +945,5 @@ async fn exercise_capacity_with_live_subscription(worker: &ConnectedWorker) {
     assert!(matches!(next_outcome, DeliveryStep::Completed(Ok(()))));
     assert!(queued.is_none());
 }
+
+mod lifecycle;

@@ -32,11 +32,12 @@ rustix = { version = "1", features = ["fs", "termios"] }
 rustix = { version = "1", features = ["pty", "process"] }
 
 [dev-dependencies]
+serde_json = "1"
+tokio = { workspace = true, features = ["test-util"] }
 azami-application.workspace = true
 azami-formation.workspace = true
 azami-message = { path = "../../packages/message" }
 azami-storage.workspace = true
-serde_json = "1"
 tempfile = "3"
 
 [lints]

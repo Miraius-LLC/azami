@@ -267,6 +267,12 @@ cli-repair-missing-command = 必須のコマンドまたは引数がありませ
 
 cli-repair-allowed-values = 指定できる値: { $values }。
 
+cli-worker-connected = Worker が接続し、稼働しています。
+cli-worker-waiting = Worker はまだ接続できていません。自動で再試行します。
+cli-worker-interrupted = Worker の接続が途切れました。安定した接続を待っています。
+cli-worker-restored = Worker の接続が復旧しました。稼働中です。
+cli-worker-stopping = Worker を停止しています…
+cli-worker-keep-open = この端末を開いたままにしてください。停止するには Ctrl+C を押してください。
 cli-pane-seating-stale = 観測が古いため、今そのペインに配席できるか確認できません。Worker の接続と対象のペインを確認してから、一覧を更新してください。
 cli-pane-seating-unknown = この観測では、配席できるかどうかとその理由を判断できません。対象のペインを確認してから、一覧を更新してください。
 cli-pairing-node = Node ID

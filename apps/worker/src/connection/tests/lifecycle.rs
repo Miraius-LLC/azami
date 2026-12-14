@@ -1,0 +1,310 @@
+use super::*;
+use std::sync::Mutex;
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+
+#[derive(Clone)]
+enum Reply {
+    Reject,
+    Session(&'static str),
+    Delivery,
+    Deny,
+}
+
+fn field(message: &mut Vec<u8>, tag: u8, bytes: &[u8]) {
+    message.extend([tag, u8::try_from(bytes.len()).unwrap()]);
+    message.extend(bytes);
+}
+
+async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = Client::new(
+        &format!("http://{}", listener.local_addr().unwrap()),
+        3000,
+        azami_client::Credential::Worker("fixture-worker".into()),
+    )
+    .unwrap()
+    .with_delivery_offers();
+    let server = tokio::spawn(async move {
+        for reply in script {
+            let hold = matches!(reply, Reply::Delivery);
+            let mut replies = Vec::new();
+            match reply {
+                Reply::Reject => replies.push((
+                    "HandshakeService/Handshake",
+                    "503 Unavailable",
+                    "application/json",
+                    br#"{"code":"unavailable"}"#.to_vec(),
+                )),
+                Reply::Deny => replies.push((
+                    "HandshakeService/Handshake",
+                    "401 Unauthorized",
+                    "application/json",
+                    br#"{"code":"unauthenticated"}"#.to_vec(),
+                )),
+                Reply::Session(_) | Reply::Delivery => {
+                    let node = match reply {
+                        Reply::Session(node) => node,
+                        _ => "node",
+                    };
+                    let mut peer = vec![8, 1, 16, 1];
+                    for capability in [
+                        "worker.connection-generation",
+                        "worker.delivery-receipts",
+                        "worker.delivery-offers",
+                        "worker.delivery-input",
+                    ] {
+                        field(&mut peer, 26, capability.as_bytes());
+                    }
+                    let mut handshake = vec![16, 1];
+                    field(&mut handshake, 10, &peer);
+                    let mut connection = Vec::new();
+                    field(&mut connection, 10, node.as_bytes());
+                    field(&mut connection, 18, b"fixture-generation");
+                    field(&mut handshake, 34, &connection);
+                    replies.push((
+                        "HandshakeService/Handshake",
+                        "200 OK",
+                        "application/proto",
+                        handshake,
+                    ));
+                    let body = if hold {
+                        let mut delivery = vec![56, 1];
+                        field(&mut delivery, 10, b"fixture-delivery");
+                        let mut frame = vec![0];
+                        frame.extend(u32::try_from(delivery.len()).unwrap().to_be_bytes());
+                        frame.extend(delivery);
+                        frame
+                    } else {
+                        vec![2, 0, 0, 0, 2, b'{', b'}']
+                    };
+                    replies.push((
+                        "WorkerService/SubscribeDeliveries",
+                        "200 OK",
+                        "application/connect+proto",
+                        body,
+                    ));
+                }
+            }
+            for (path, status, content_type, body) in replies {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut request = BufReader::new(stream);
+                let mut line = String::new();
+                request.read_line(&mut line).await.unwrap();
+                assert_eq!(line.trim_end(), format!("POST /azami.v1.{path} HTTP/1.1"));
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    request.read_line(&mut line).await.unwrap();
+                    if line.trim_end().is_empty() {
+                        break;
+                    }
+                    if let Some((key, value)) = line.split_once(':')
+                        && key.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                request.read_exact(&mut vec![0; length]).await.unwrap();
+                let mut stream = request.into_inner();
+                if hold && path.ends_with("SubscribeDeliveries") {
+                    stream.write_all(format!("HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n{:x}\r\n", body.len()).as_bytes()).await.unwrap();
+                    stream.write_all(&body).await.unwrap();
+                    stream.write_all(b"\r\n").await.unwrap();
+                    let _ = stream.read(&mut [0u8; 1]).await;
+                } else {
+                    stream.write_all(format!("HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+                    stream.write_all(&body).await.unwrap();
+                }
+            }
+        }
+    });
+    (client, server)
+}
+
+fn immediate_timing() -> WorkerTiming {
+    // Transport ordering checks have no real retry delay. Timer policy is tested
+    // separately using Tokio's paused clock, never by waiting two seconds.
+    let mut timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+    timing.reconnect_initial_delay = Duration::ZERO;
+    timing.reconnect_max_delay = Duration::ZERO;
+    timing
+}
+
+#[tokio::test]
+async fn initialized_lifecycle_excludes_repeated_attempts_and_terminal_retry_promises() {
+    use WorkerLifecycle::*;
+    let (client, server) = fixture(vec![
+        Reply::Reject,
+        Reply::Reject,
+        Reply::Session("node"),
+        Reply::Reject,
+        Reply::Session("node"),
+        Reply::Deny,
+    ])
+    .await;
+    let events = Mutex::new(Vec::new());
+    let result = run_connection_with_worker_and_receipts_observed(
+        &client,
+        immediate_timing(),
+        None,
+        (pending(), |event| events.lock().unwrap().push(event)),
+        async |_, _, _| panic!("no deliveries"),
+        async || pending().await,
+    )
+    .await;
+    assert_eq!(result, Err(ClientError::AuthenticationFailed));
+    assert_eq!(
+        *events.lock().unwrap(),
+        [
+            InitialWaiting,
+            Connected,
+            Interrupted,
+            Restored,
+            Interrupted,
+            Failed
+        ]
+    );
+    server.await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn receipt_initialization_failure_after_first_or_replacement_subscription_is_not_success() {
+    use WorkerLifecycle::*;
+    for replacement in [false, true] {
+        let script = if replacement {
+            vec![Reply::Session("node"), Reply::Session("replacement")]
+        } else {
+            vec![Reply::Session("node")]
+        };
+        let (client, server) = fixture(script).await;
+        let directory = tempfile::tempdir().unwrap();
+        let store = ReceiptStore::open(directory.path(), "http://127.0.0.1:7420").unwrap();
+        if !replacement {
+            std::fs::remove_dir_all(directory.path()).unwrap();
+        }
+        let events = Mutex::new(Vec::new());
+        let result = run_connection_with_persistent_receipts_observed(
+            &client,
+            store,
+            immediate_timing(),
+            None,
+            (pending(), |event| {
+                events.lock().unwrap().push(event);
+                if event == Connected {
+                    std::fs::remove_dir_all(directory.path()).unwrap();
+                }
+            }),
+            async |_, _, _| panic!("no deliveries"),
+            async || pending().await,
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(
+            *events.lock().unwrap(),
+            if replacement {
+                vec![Connected, Interrupted, Failed]
+            } else {
+                vec![Failed]
+            }
+        );
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn shutdown_during_initial_retry_has_one_stopping_event() {
+    use WorkerLifecycle::*;
+    let (client, server) = fixture(vec![Reply::Reject]).await;
+    let stop = Notify::new();
+    let events = Mutex::new(Vec::new());
+    let result = run_connection_with_worker_and_receipts_observed(
+        &client,
+        immediate_timing(),
+        None,
+        (stop.notified(), |event| {
+            events.lock().unwrap().push(event);
+            if event == InitialWaiting {
+                stop.notify_one();
+            }
+        }),
+        async |_, _, _| panic!("no deliveries"),
+        async || pending().await,
+    )
+    .await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(*events.lock().unwrap(), [InitialWaiting, Stopping]);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn stopping_precedes_successful_or_failed_delivery_drain() {
+    use WorkerLifecycle::*;
+    for completion in [Ok(()), Err(ClientError::OutcomeUnknown)] {
+        let (client, server) = fixture(vec![Reply::Delivery]).await;
+        let stop = Notify::new();
+        let draining = Notify::new();
+        let events = Mutex::new(Vec::new());
+        let run = run_connection_with_worker_and_receipts_observed(
+            &client,
+            immediate_timing(),
+            None,
+            (stop.notified(), |event| {
+                events.lock().unwrap().push(event);
+                if event == Stopping {
+                    draining.notify_one();
+                }
+            }),
+            async |_, gate, delivery| {
+                assert_eq!(delivery.delivery_id, "fixture-delivery");
+                assert!(gate.is_open());
+                stop.notify_one();
+                draining.notified().await;
+                assert_eq!(*events.lock().unwrap(), [Connected, Stopping]);
+                completion
+            },
+            async || pending().await,
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), run)
+                .await
+                .unwrap(),
+            completion
+        );
+        assert_eq!(
+            *events.lock().unwrap(),
+            if completion.is_ok() {
+                vec![Connected, Stopping]
+            } else {
+                vec![Connected, Stopping, Failed]
+            }
+        );
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn shutdown_during_outage_backoff_prevents_a_replacement_notice() {
+    use WorkerLifecycle::*;
+    let (client, server) = fixture(vec![Reply::Session("node")]).await;
+    let stop = Notify::new();
+    let events = Mutex::new(Vec::new());
+    let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+    let result = run_connection_with_worker_and_receipts_observed(
+        &client,
+        timing,
+        None,
+        (stop.notified(), |event| {
+            events.lock().unwrap().push(event);
+            if event == Interrupted {
+                stop.notify_one();
+            }
+        }),
+        async |_, _, _| panic!("no deliveries"),
+        async || pending().await,
+    )
+    .await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(*events.lock().unwrap(), [Connected, Interrupted, Stopping]);
+    server.await.unwrap();
+}

@@ -1,6 +1,7 @@
 //! Assemble the application libraries into the azami executable.
 
 mod build_identity;
+mod worker_notices;
 mod worker_pairing;
 
 use std::{
@@ -838,35 +839,37 @@ async fn run_worker(
             };
             #[cfg(unix)]
             let run_connection =
-                azami_worker::hook_receipts::run_connection_with_persistent_receipts;
+                azami_worker::hook_receipts::run_connection_with_persistent_receipts_observed;
             #[cfg(not(unix))]
-            let run_connection = azami_worker::run_connection_with_worker_and_receipts;
+            let run_connection = azami_worker::run_connection_with_worker_and_receipts_observed;
             build_identity::log("worker");
-            let result = run_connection(
-                &client,
-                #[cfg(unix)]
-                receipt_store,
-                timing,
-                observation_host,
-                shutdown,
-                async |connected, _gate, delivery| {
+            let notices = worker_notices::WorkerNotices::new(json, language);
+            let result = notices
+                .run(run_connection(
+                    &client,
                     #[cfg(unix)]
-                    if let Some(host) = host.as_deref() {
-                        return azami_worker::native_input::handle_offer(
-                            host,
-                            &runtime_catalog,
-                            connected,
-                            _gate,
-                            delivery,
-                            delivery_budget,
-                        )
-                        .await;
-                    }
-                    azami_worker::defer_unroutable_offer(connected, delivery).await
-                },
-                receive_receipt,
-            )
-            .await;
+                    receipt_store,
+                    timing,
+                    observation_host,
+                    (shutdown, |event| notices.observe(event)),
+                    async |connected, _gate, delivery| {
+                        #[cfg(unix)]
+                        if let Some(host) = host.as_deref() {
+                            return azami_worker::native_input::handle_offer(
+                                host,
+                                &runtime_catalog,
+                                connected,
+                                _gate,
+                                delivery,
+                                delivery_budget,
+                            )
+                            .await;
+                        }
+                        azami_worker::defer_unroutable_offer(connected, delivery).await
+                    },
+                    receive_receipt,
+                ))
+                .await;
             result.map_err(|error| Failure::Worker {
                 error,
                 retry_command: deployment.is_none().then_some("azami worker"),

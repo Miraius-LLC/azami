@@ -86,6 +86,15 @@ work and confirm that the shipping workflow works in practice.
   reports on a terminal that it is connected and must stay open, reports
   a lost and restored connection, and keeps its diagnostic log events
   unchanged.
+- [ ] Isolate Worker diagnostic writes from transport progress. Synchronous stderr
+  writes can stall Delivery, heartbeat, reconnect, and shutdown when a terminal
+  or pipe stops draining, a filesystem stalls, or another writer holds stderr's
+  lock. A local service log file avoids reader backpressure but not stalled I/O.
+  Close when a bounded diagnostic path defines overflow and failure behavior,
+  preserves diagnostic content/schema and ordering under normal operation, and
+  disposable blocked-sink tests prove transport progress and bounded shutdown
+  without waiting indefinitely for the writer. Keep optional foreground notices
+  separate from this follow-up.
 - [ ] Complete the server stage of [autostart-services](openspec/changes/autostart-services/proposal.md).
   Close when server install/status/restart/uninstall manage an owned systemd
   user unit with linger or non-root macOS LaunchDaemon that starts after

@@ -52,7 +52,12 @@ connection callback in other wrappers.
 
 Keep current JSON logging at its existing sites. Do not parse those logs to
 infer state, change their schemas, or replace them with translated strings.
-Keep diagnostic records as complete lines. Coalesce only human notices using
+When terminal output is congested, an optional notice may be truncated before
+its newline, so the next diagnostic can follow that partial line. The notice
+path does not discard or alter diagnostic content; existing diagnostic write
+failures retain their existing behavior. Nonterminal and JSON invocations have
+no optional notices and retain their machine-readable framing. Accept this
+terminal-only degradation rather than adding output coordination. Coalesce only human notices using
 the policy below; do not delay diagnostics to match presentation. Avoid an unbounded event queue
 or a presentation task that can block shutdown. A failed optional notice write
 must not disconnect the Worker or replace its operation result; follow the
@@ -182,8 +187,9 @@ independently with the existing diagnostic and enrollment contracts.
 
 ## Risks / Trade-offs
 
-- Human notices and JSON logs share terminal stderr → keep records intact and
-  notices line-oriented, without cursor movement, ANSI requirements, or repainting.
+- Human notices and JSON logs share terminal stderr → preserve diagnostic content,
+  accepting truncated notice lines under terminal backpressure as described above;
+  use no cursor movement, ANSI requirements, or repainting.
 - A transport handshake alone is insufficient → announce success only after
   subscription and required local connection setup succeed.
 - Slow graceful shutdown could look stuck → keep one stopping notice, cancel
@@ -198,3 +204,16 @@ the running-Worker guide together. No persisted data or deployment migration is
 required; rollback removes the added presentation only. Verify controlled state
 sequences and PTY/redirected-output fixtures without using live user services.
 Run strict OpenSpec validation and the workspace check before shipping.
+
+### Nonblocking optional output
+
+The transport observer only replaces bounded presentation state. The executable
+runs a cancellable output future with one latest pending notice; state changes
+cancel superseded writes. Unix output independently reopens and verifies the
+stderr terminal with NONBLOCK, without changing stderr flags or taking its lock.
+WouldBlock retries sleep for 20 ms and never delay transport polling. Shutdown
+spends at most 100 ms on the stopping notice and cancels output afterward; it
+never joins a stuck writer. Unsupported terminal adapters suppress optional
+prose. Already accepted bytes cannot be retracted; partial writes are not retried.
+Existing synchronous diagnostic logs are a separate known blocking path and
+remain unchanged in this change.

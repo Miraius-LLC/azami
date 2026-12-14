@@ -267,6 +267,12 @@ cli-repair-missing-command = A required command or argument is missing. See the 
 
 cli-repair-allowed-values = Allowed values: { $values }.
 
+cli-worker-connected = Worker connected and running.
+cli-worker-waiting = Worker is not connected yet. Retrying automatically.
+cli-worker-interrupted = Worker connection interrupted. Waiting for a stable connection.
+cli-worker-restored = Worker connection restored and running.
+cli-worker-stopping = Stopping Worker...
+cli-worker-keep-open = { " " }Keep this terminal open. Press Ctrl+C to stop.
 cli-pane-seating-stale = Current seating cannot be confirmed from this stale observation. Check the Worker connection and inspect the intended pane, then refresh the pane list.
 cli-pane-seating-unknown = Seating readiness and its reason cannot be determined from this observation. Inspect the intended pane, then refresh the pane list.
 cli-pairing-node = Node ID
