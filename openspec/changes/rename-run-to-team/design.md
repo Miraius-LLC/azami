@@ -91,7 +91,7 @@ those seats to that Team. Exactly one matching seat permits execution; zero or
 multiple matching seats stop with safe selection guidance, never selecting by
 order, repository, recency, --member or --task. If an explicit cross-Team read has
 no matching local seat, a single verified local seat may supply the caller only
-where the pending cross-Team policy permits it. Multiple source seats cannot be
+where the same-owner coordinator discovery policy permits it. Multiple source seats cannot be
 chosen with another flag: stop and ask the caller to use the intended seated pane.
 This is a deliberate limitation of the four-option design, not permission to
 invent a source selector. Zero verified seats always stops Member-mode actions.
@@ -135,7 +135,7 @@ usage guidance. Do not echo secret input. For multi-Task wait, compare ordered
 Task-ID lists; do not silently concatenate conflicting positional/flag lists.
 All other identity kinds use flags. A Task ID never chooses the actor's seat.
 
-Content options are --summary, --acceptance, --touching, --kind and stdin for the
+Content options are --title, --summary, --acceptance, --touching, --kind and stdin for the
 body. Keep --command-id for replay and --json/--lang for presentation. These are
 not identity selectors. Preserve verb-specific controls such as wait timeout,
 pagination, Formation input and atomic seating plan syntax; do not turn their
@@ -159,13 +159,13 @@ and replay controls, not options that have no meaning for that verb.
 | team seat | T | — | — | Team | Member/O; --add, --seat, --vacate, --reseat plans and existing conflicts |
 | team end | T | — | — | Team | Member/O; existing closure checks |
 | team abandon-input | T, explicit | — | — | Team | O only; --delivery, reason body on stdin |
-| team list | T (authority context only) | — | — | Team (authority context) | Member/O; all active Teams regardless of T; pagination; O needs no T |
+| team list | T (authority context only) | — | — | Team (authority context) | Member/O; all active same-owner Teams regardless of T; pagination; O needs no T |
 | member self | T | self only | — | Member (self only) | Member; unique own-seat identity, no arbitrary target |
 | member show | T | M | — | Member | Member/O; shared status row |
 | member inbox | T | self only | — | Member (self only) | Member; own incoming work, existing paging |
-| member coordinator | T | coordinator only | — | Team | Member/P; selected Team's coordinator |
+| member coordinator | T | coordinator only | — | Team | Member/O lookup; same-owner policy, contact writes owned separately |
 | member list | T | — | — | Team | Member/P; selected Team's Members |
-| task create | T | M | — | Member (recipient) | Member; --summary, --acceptance, --touching, body stdin |
+| task create | T | M | — | Member (recipient) | Member; --title, --summary, --acceptance, --touching, body stdin |
 | task report | T | — | K | Task | Member; --kind, body stdin; actor authors report |
 | task reports | T | — | K | Task | Member; pagination |
 | task wait | T | — | K, repeatable | Tasks | Member; --timeout, --progress, --after |
@@ -191,7 +191,7 @@ Examples: `member show member-3` equals `member show --member member-3`;
 `task close task:x` equals `task close --task task:x`; `member coordinator`
 uses the caller's Team, and `member coordinator OTHER` equals
 `member coordinator --team OTHER`. Add azami and required content when presenting
-executable examples. Cross-Team access remains gated by the pending policy.
+executable examples. Cross-Team coordinator access is limited by the same-owner policy below.
 
 ### Targeted Member read
 
@@ -219,14 +219,37 @@ or a false not-found. Ended-Team and late-receipt restrictions remain those of
 the shared status policy. Fetching all authorized rows costs more than a targeted
 RPC, but avoids a new transport and duplicated authorization for this first read.
 
+### Short Task titles
+
+Add optional `task create --title TITLE`, a coordinator-authored display label,
+separate from summary, acceptance criteria and the stdin body. Recommend 1–80
+Unicode scalar values, nonblank single-line text without control characters;
+reject invalid explicit input without silently trimming or truncating. Omission
+stores null for compatibility with existing Tasks and scripts. Never synthesize
+a title by copying potentially sensitive body text. Existing Task authorization
+and immutable IDs remain unchanged.
+
+Include nullable title in authorized Task lists and each open Task's team status
+row, retaining task_id as the identity. Multiple Tasks each keep their own title;
+never infer ownership or completion from it. Preserve the shared status proposal's
+visibility rules. Future Herdr labels may render team-name|member-id|title, but
+no window rename or provider integration belongs to this change. Escape display
+separators/control syntax at that future boundary, not by altering stored titles.
+
+Add explicit versioned title data and optional transport fields with old-history
+null defaults. Include supplied title in new command intent and receipts; same
+command ID with a changed title conflicts. Legacy receipts replay unchanged.
+Older servers lacking title support must reject an explicit title rather than
+silently discard it; omitted titles retain existing compatibility. Coordinate the
+additive persistence and reader gates with naming, without rewriting old events.
+
 ### Team names: authoritative contract
 
 This change owns Team name allocation, grammar, resolution, reuse and rename.
 `contact-team-coordinators` must consume this contract; its earlier permanent,
 non-reusable names and no-rename alternative are superseded. Contact permissions
-and message delivery remain that proposal's responsibility. Its newer same-owner
-directory policy differs from the directory table here: reconcile that separately
-with the owner, without treating naming as approval of either access expansion.
+and message delivery remain that proposal's responsibility. Its same-owner directory boundary is adopted here; compare stored nonempty
+owner IDs rather than assuming all Teams share the current deployment account.
 
 Names use 1–63 ASCII bytes: `[a-z0-9]+(?:-[a-z0-9]+)*`. No spaces, uppercase,
 Unicode, underscores, leading/trailing/repeated hyphens or colons. Exact case-
@@ -328,7 +351,7 @@ illustrate these rules, and no private machine/repository details are published.
 ### Active-Team directory
 
 `azami team list` means every active Team on the configured server, across
-owners, Nodes and caller memberships. It is not a list of Formation templates
+Nodes and caller memberships within the authenticated Operator owner. It is not a list of Formation templates
 or a federation across servers. A Formation can have multiple active Teams;
 return one row per Team and do not collapse them by Formation name. Active
 means started and not ended, regardless of Worker connectivity or empty seats.
@@ -336,13 +359,13 @@ An ended Team disappears from this directory but remains in its ledger.
 
 | Caller | Directory access | Detail access |
 | --- | --- | --- |
-| Authenticated Operator | All active Teams on this server | Existing ownership checks still apply to status and mutation. |
-| Current verified coordinator | All active Teams on this server, including other owners | Full status only for Teams where the caller has existing authority. |
+| Authenticated Operator | All active Teams owned by that Operator | Existing ownership checks still apply to status and mutation. |
+| Current verified coordinator | All active Teams with the same Operator owner | Full status only for Teams where the caller has existing authority. |
 | Ordinary Member | Denied, not silently filtered to own Teams | Own row through the existing status policy. |
 | Unauthenticated, stale or ended seat | Denied | Existing command-specific rules. |
 
-This deliberately grants Operators and coordinators knowledge that other Teams
-exist; it does not grant access to their Members, Tasks, reports, pane identities,
+This grants Operators and coordinators knowledge of other same-owner Teams
+only; it does not grant access to their Members, Tasks, reports, pane identities,
 paths or configuration. Rows contain team_id, nullable team_name and the Formation's display name (null if absent). Treat these names as shared directory metadata and
 document that boundary. Do not return owner identities, source files, definition
 bodies, counts of Tasks or reports, or recovery commands implying detail access.
@@ -350,8 +373,20 @@ An ordinary Member denial must be independent of the number or names of Teams.
 Use `member self` to discover that caller's own seats.
 
 No flags uses the caller's uniquely verified seat. --team narrows the calling
-seat context only; the result still includes every active Team. --operator
+seat context only; the result still includes every active same-owner Team. --operator
 selects Operator authority explicitly. There is no --as-member or --as-team.
+
+Filter by the authenticated Operator owner before pagination or projection.
+For coordinator calls use the owner of the verified source Team. Unknown owner
+identity fails closed. Directory cursor scope includes owner and actor; recheck
+on each page. A cross-owner Team and an unknown/unauthorized Team must have the
+same unavailable outcome during coordinator lookup, with no name, ID, count or
+historical-name suggestion disclosure. Ordinary Members may look up only their
+own coordinator; current coordinators may look up same-owner peers; Operators
+may inspect owned coordinators but cannot impersonate a coordinator to send.
+Detailed contact writes remain owned by contact-team-coordinators. member list
+is not approved as a cross-Team roster. Global active-name uniqueness still spans
+owners: a collision returns only generic unavailable-name guidance, not owner data.
 
 Add a capability-gated ListActiveTeams RPC (`formation.active-team-directory`)
 with bounded pagination and opaque cursors bound to the authorized caller and
@@ -392,12 +427,11 @@ verified Team under the shared selector rules; zero or ambiguous seats stop with
 selection guidance. --team names the target and verified seat discovery identifies the caller;
 --member never selects authority. Repository location is not authority.
 
-Only these command shapes are decided. The access-policy investigation owns
-which Operators, coordinators and ordinary Members can discover other Teams'
-Members, which fields they receive, and absent/ended/unauthorized outcomes.
+Coordinator discovery uses the same-owner policy above. The remaining access-policy
+investigation owns member list visibility and its absent/ended/unauthorized outcomes.
 Do not infer permission from the existing team list metadata table, silently
-reuse its cross-Team permission, or expose names before that decision. Gate
-implementation and final authorization scenarios on the investigation result.
+reuse its cross-Team permission, or expose names before that decision. Gate member list
+implementation and final authorization scenarios on that investigation result.
 Existing targeted Member inspection and team list permissions remain unchanged.
 Use named target selectors; no positional Member ID parser exception remains.
 
@@ -460,3 +494,29 @@ by the help change and must not be advertised as available before it ships.
 
 No implementation, service operation, or live data conversion occurs in this
 planning change. Public current-use documentation changes with the executable.
+
+## Reconciliation with contact-team-coordinators at 26c85c2
+
+This comparison is against the specified commit, not a claim about later edits.
+The contracts here own names and common arguments. The other worktree remains
+unchanged; its owner applies these corrections. The same-Operator boundary is now
+aligned here and is no longer an open policy conflict.
+
+| Topic / reference in contact design | Required reconciliation |
+| --- | --- |
+| Context says rename spec still has --as-member/--as-team and positional restrictions | Stale: four selectors, verified actor, and equivalent primary positional targets are now authoritative here. Remove that claim. |
+| Section 1: names start with a letter, maximum 48 characters | Use this design's 1–63 ASCII bytes, lowercase alphanumeric segments; a digit may start a name. |
+| Section 1: invalid Formation id becomes team-N | Stop and request explicit --name; do not invent another seed. |
+| Section 1 / Non-Goals: no explicit naming or rename | Adopt start --name and authorized team rename --name --command-id; this change owns both. |
+| Section 1: names never reused after end | Names are unique only among active Teams and released on end or rename. Fresh name resolution can target a successor; ongoing work/replies/retries pin immutable IDs. |
+| Section 1: allocation always resolves collisions automatically | Only omitted names get suffixes. Explicit occupied names fail without disclosure. |
+| Section 2: directory has exactly team_id/team_name | This design also retains nullable Formation display name as authorized same-owner metadata. Align the row contract; never include Formation body/path or other-owner metadata. |
+| Section 3: reply example uses a peer name | Use the original immutable peer Team ID in executable reply guidance, as its Section 5 already requires. Names are display labels, not stable reply targets. |
+| Sections 2–3: four selectors, positional equivalence, self defaults, coordinator-only target | Consistent; preserve these rules and the zero/multiple-seat stop. Do not revive actor flags. |
+| Section 2: same-owner directory and coordinator discovery | Adopted here: server-side owner filtering, ordinary Member own-coordinator only, opaque unavailable for foreign targets. No cross-Team roster permission follows. |
+| Section 6: owns name allocation events/index | Naming schema, migration and event contract belong here; contact consumes the resolver and pins IDs. Avoid two independent allocators or event versions. |
+| Contact has no task title | No contact Task is created. --title belongs to task create here; contact message bodies and purpose stay separate. |
+
+The shared status proposal must additionally project nullable Task titles and
+current Team names without expanding authorization. This is a dependency update,
+not implementation of Herdr window labels or cross-Team Task visibility.

@@ -14,13 +14,14 @@ specific Member without learning a second status model.
   retaining readable stored data and the existing transport contract.
 - Add `azami member show --member MEMBER_ID` using the authorized single-Member projection
   owned by `show-run-member-status`.
-- Add `team list` as a server-wide directory of all active Teams, with explicit
+- Add `team list` as a directory of all active same-Operator Teams, with explicit
   Operator/coordinator access and no ordinary-Member access.
 - **BREAKING**: replace root `report` with `task report` and root `inbox`
   with `member inbox`, without compatibility aliases.
 - Reserve `member coordinator [--team TEAM]` and `member list [--team TEAM]` for Team-scoped
-  discovery; both default to the uniquely resolved own Team and stops
-  on missing or ambiguous seats. Authorization awaits the separate investigation.
+  discovery; both default to the uniquely resolved own Team and stop
+  on missing or ambiguous seats. Coordinator discovery uses the same-owner policy; member list authorization
+  awaits the separate investigation.
 - **BREAKING**: standardize four identity/authority options and primary-target positional
   shorthand, default seated
   agent actions to self, require explicit --operator for Operator mode, and
@@ -29,6 +30,8 @@ specific Member without learning a second status model.
 - Add start --name, unique active Team names with Formation-id defaults and
   suffixes, team rename --name with command replay, and name-or-ID selectors.
   Preserve immutable IDs; add versioned naming events and compatibility gates.
+- Add optional task create --title and nullable titles in authorized Task lists
+  and team status; future Herdr labels remain outside this implementation.
 - Amend ADR 0009 for Team, self, and the targeted Member read.
 
 ## Capabilities

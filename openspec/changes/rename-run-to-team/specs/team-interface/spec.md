@@ -62,10 +62,10 @@ Existing operations SHALL retain their wire compatibility. A targeted Member rea
 - **THEN** the result identifies unsupported availability and does not claim the target does not exist
 
 ### Requirement: Server-wide active-Team directory
-The system SHALL provide team list for all started, non-ended Teams on the configured server. Authenticated Operators and current verified coordinators SHALL see the complete directory, not only their own Teams. Ordinary Members and invalid seats SHALL be denied. Directory access SHALL NOT grant detail or mutation authority.
+The system SHALL provide team list for all started, non-ended Teams of the authenticated Operator owner on the configured server. Authenticated Operators and current verified coordinators SHALL see the owner-scoped directory, not only their own seated Teams. Ordinary Members and invalid seats SHALL be denied. Directory access SHALL NOT grant detail or mutation authority.
 
-#### Scenario: Coordinator sees another owner's Team
-- **WHEN** a current coordinator lists Teams and another owner has an active Team
+#### Scenario: Coordinator sees another same-owner Team
+- **WHEN** a current coordinator lists Teams and another Team with the same Operator owner is active
 - **THEN** that Team appears with its ID, Team name and Formation display name
 - **AND** its Member, Task, report and configuration details remain protected
 
@@ -108,11 +108,11 @@ The CLI SHALL expose task report and member inbox and reject the obsolete root r
 - **AND** the root inbox spelling is rejected
 
 ### Requirement: Reserved Team-scoped Member command shapes
-The planned Member discovery interface SHALL use member coordinator [--team TEAM] and member list [--team TEAM]. Their implementation SHALL wait for an explicit access policy defining authorized callers and visible fields. Directory permission alone SHALL NOT authorize either operation.
+The planned Member discovery interface SHALL use member coordinator [--team TEAM] and member list [--team TEAM]. Coordinator discovery SHALL follow the owner-scoped policy. Member list implementation SHALL wait for its explicit access policy; directory permission alone SHALL NOT grant roster access.
 
 #### Scenario: Policy remains undecided
-- **WHEN** Team-scoped Member discovery authorization has not been approved
-- **THEN** these shapes remain planned and are not exposed as available executable operations
+- **WHEN** member list authorization has not been approved
+- **THEN** member list remains planned and are not exposed as available executable operations
 - **AND** no cross-Team Member disclosure is inferred from team list access
 
 ### Requirement: Coordinator lookup defaults to the caller's Team
@@ -177,7 +177,7 @@ Each verb SHALL have at most one primary positional target kind, equivalent to i
 
 #### Scenario: Directory and offline scope
 - **WHEN** team list receives --team to select the calling seat context
-- **THEN** the listing remains all active Teams rather than filtering to that Team
+- **THEN** the listing remains all active same-owner Teams rather than filtering to that Team
 - **AND** offline skills remain usable without seat discovery
 
 ### Requirement: Active Team name allocation
@@ -234,3 +234,25 @@ Name facts SHALL be versioned, with transactional uniqueness and command receipt
 #### Scenario: Old server cannot name Teams
 - **WHEN** a new client requests a name-dependent operation from an unsupported server
 - **THEN** it fails as unsupported rather than silently creating an unnamed Team
+
+### Requirement: Owner-scoped discovery
+Directory and cross-Team coordinator lookup SHALL be scoped to the same stored Operator owner. Unknown ownership SHALL fail closed. Ordinary Members SHALL discover only their own coordinator. Foreign-owner and unknown targets SHALL be indistinguishable, including historical name suggestions. Filtering SHALL precede pagination and projection.
+
+#### Scenario: Foreign Team is hidden
+- **WHEN** a coordinator lists Teams or looks up a coordinator owned by another Operator
+- **THEN** no foreign row is listed and lookup returns the same unavailable outcome as an unknown target
+
+#### Scenario: Owner-bound cursor
+- **WHEN** a directory cursor is used under a different owner context
+- **THEN** it is rejected without exposing rows from the original owner
+
+### Requirement: Task display titles
+Task create SHALL accept an optional --title independent of summary and body. Authorized Task lists and team status SHALL show the nullable title alongside task_id. Existing Tasks SHALL remain readable with null title. Titles SHALL NOT change authority or trigger Herdr window changes. Explicit titles SHALL NOT be silently discarded by unsupported servers.
+
+#### Scenario: Title and command replay
+- **WHEN** a coordinator creates a Task with a title and repeats the same command ID
+- **THEN** identical intent returns the original Task and changing the title conflicts
+
+#### Scenario: Legacy and multiple Tasks
+- **WHEN** authorized status contains a legacy Task and multiple titled Tasks
+- **THEN** the legacy title is null and each titled Task retains its own ID and title without body-derived fallback

@@ -23,7 +23,7 @@
 - [ ] 3.3 Implement targeted Member reads through the shared authorized overview; test self/other/nonexistent/reserved targets, both authority modes, ambiguous seats, unsupported servers and ended Teams with no information disclosure.
 - [ ] 3.4 Update Worker delivery, skill sources, recovery commands, docs and upgrade/rollback instructions for task report and member inbox; parse every example and exercise a delivered report without rewriting stored Task bodies.
 
-- [ ] 3.5 Add the capability-gated active-Team directory RPC and CLI with bounded pagination; test all authority classes, cross-owner visibility, lifecycle, multiple Teams per Formation, failed pages and unsupported servers. Verify generated bindings and document the new shared-metadata boundary and authority-source selectors.
+- [ ] 3.5 Add the capability-gated active-Team directory RPC and CLI with bounded pagination; test all authority classes, same-owner visibility and cross-owner denial, lifecycle, multiple Teams per Formation, failed pages and unsupported servers. Verify generated bindings and document the new shared-metadata boundary and authority-source selectors.
 
 - [ ] 3.6 After 1.1 resolves authorization, implement member coordinator [--team TEAM] and member list [--team TEAM]; verify cross-repository discovery, each authority class, target/actor separation, named target parsing, coordinator/list target omission for unique/zero/multiple Teams, pinned bindings and information-disclosure cases against that policy.
 - [ ] 3.7 Align help with group-help-by-purpose using team/self and object-local report/inbox; verify English/Japanese root order, Member terminology, executable examples and rejection of obsolete root commands.
@@ -35,6 +35,9 @@
 - [ ] 4.3 Implement rename for the current coordinator and owning Operator, with exact command replay; verify same-name no-op, conflicting intent, lost responses, end/rename races and unchanged Task/seat/delivery IDs.
 - [ ] 4.4 Implement name-or-ID resolution and pinning shared with cross-Team contact; test reused/unbound names, authorized suggestions, hidden-history non-disclosure, retry pinning and concurrent rename. Confirm this change owns naming while contact-team-coordinators owns contact authorization.
 - [ ] 4.5 Update name-bearing JSON, help, directory/status display and upgrade/rollback instructions; parse the three-Team examples and verify each reports assigned name and immutable ID without publishing live environment details.
+
+- [ ] 4.6 Implement title validation, optional wire/storage data and authorized list/status projection; verify legacy nulls, changed-title replay conflict, unsupported servers and no body-derived labels. Document future Herdr display as unimplemented.
+- [ ] 4.7 Reconcile contact-team-coordinators using the design discrepancy table; verify one name allocator/contract, immutable reply targets, owner-scoped directory cursors and opaque foreign-target errors.
 
 ## 5. Integration
 
