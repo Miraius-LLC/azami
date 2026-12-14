@@ -121,7 +121,7 @@ cli-delivery-pending = Task { $assignment } の Delivery { $delivery } は、{ c
 cli-delivery-pending-guidance =
     対象が Claude Code のペインなら、保留中に元のメッセージ1件だけを承認してください。メッセージが見当たらなければ、承認ダイアログの期限（既定は5分）が切れた可能性があります。
     この Delivery の Receipt を確認してください。応答がないことだけを根拠に再送しないでください。
-    結果が未解決なら、入力リースと猶予期間の満了後に Operator が azami run abandon-input で理由を記録できます。
+    結果が未解決なら、入力リースと猶予期間の満了後に Operator が azami team abandon-input で理由を記録できます。
     作業がまだ必要なら、Assignee は azami inbox で同じ Task を読み、手動で進めて azami report で報告できます。
 cli-delivery-deferred = Task { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
 cli-delivery-check-native-route = { $command } で対象ペインと binding を確認し、Worker ログで経路が使えなかった理由を確認してください。
@@ -224,23 +224,23 @@ cli-error-client-worker-pairing-revoked = Worker のペアリング入力は失�
 cli-error-client-worker-pairing-scope-mismatch = Worker 用に発行されたペアリング入力を使ってください。
 cli-error-client-protocol-incompatible = サーバーとクライアントが互換性のあるプロトコルを選べませんでした。両方のバージョンを確認し、元の導入経路で更新してください。Homebrew の formula を更新するか、配布アーカイブを入れ替えるか、互換性のあるソースのタグから再ビルドしてください。
 cli-error-client-server-error-unknown = サーバーが未認識のエラーを返しました。
-cli-error-client-member-credential-rejected = Member の席を確認できませんでした。Worker の接続とセッションの結び付きを確認し、azami member current で再確認してください。
+cli-error-client-member-credential-rejected = Member の席を確認できませんでした。Worker の接続とセッションの結び付きを確認し、azami member show で再確認してください。
 
-cli-run-status = Run { $run }（{ $formation }）は { $ended ->
+cli-run-status = Team { $run }（{ $formation }）は { $ended ->
     [true] 終了済み
    *[false] 実行中
     }です。配席済みの Role は { $seats } 件、未完了の Task は { $assignments } 件、台帳の連番は { $sequence } です。
-cli-run-started = Run { $run } を開始しました（コマンド { $command }）。
-cli-run-seated = Run { $run } の配席を更新しました（コマンド { $command }）。
+cli-run-started = Team { $run } を開始しました（コマンド { $command }）。
+cli-run-seated = Team { $run } の配席を更新しました（コマンド { $command }）。
 cli-error-formation-file = Formation の TOML ファイルを読み込めませんでした。
 cli-error-invalid-seating-selection = 配席には現在のペインの一意なラベルを、席を外すには配席済みの Role を指定してください。
-cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された status コマンドで Run を確認してください。
-cli-run-ended = Run { $run } を終了しました（コマンド ID: { $command }）。
-cli-error-run-end-outcome-unknown = サーバーが Run を終了した可能性があります。新たな書き込みの前に、案内された status コマンドで Run を確認してください。
-cli-error-run-not-found = Run が見つかりません。Run ID とサーバーの接続先を確認してください。
-cli-error-run-actor-required = この Run の操作を許可された資格情報を使用してください。
-cli-error-run-ended = この Run はすでに終了しています。
-cli-error-run-has-open-tasks = Run を終了する前に、未完了の Task に対処してください。
+cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された status コマンドで Team を確認してください。
+cli-run-ended = Team { $run } を終了しました（コマンド ID: { $command }）。
+cli-error-run-end-outcome-unknown = サーバーが Team を終了した可能性があります。新たな書き込みの前に、案内された status コマンドで Team を確認してください。
+cli-error-run-not-found = Team が見つかりません。Team ID とサーバーの接続先を確認してください。
+cli-error-run-actor-required = この Team の操作を許可された資格情報を使用してください。
+cli-error-run-ended = この Team はすでに終了しています。
+cli-error-run-has-open-tasks = Team を終了する前に、未完了の Task に対処してください。
 cli-error-delivery-input-unresolved = 続行する前に、結果が未確定の Delivery の入力を解決してください。
 cli-error-delivery-input-lease-active = Delivery の入力を放棄するには、入力許可の有効期間が過ぎるまで待ってください。
 cli-error-delivery-input-already-admitted = この Delivery には入力許可がすでに発行されています。
@@ -360,7 +360,7 @@ cli-command-create = Member に範囲を決めた Task を割り当てます。
 
 cli-command-member = 現在の Member の席を確認します。
 cli-command-current = 現在のローカルペインの有効な席を調べます。
-cli-member-current-empty = 有効な席がありません。Operatorまたは司令塔にこのagentの配席を依頼し、azami member current で再確認してください。Operatorのtokenを取得しないでください。
+cli-member-current-empty = 有効な席がありません。Operatorまたは司令塔にこのagentの配席を依頼し、azami member show で再確認してください。Operatorのtokenを取得しないでください。
 cli-member-current-one = 有効な席が1つあります。表示されたstatusコマンドで確認してください。後続の操作では席を再検証します。
 cli-member-current-many = 有効な席が複数あります。次の操作ではRunとMemberを明示して選んでください。席は自動選択していません。
 cli-error-service-recovery-required = ファイルを { $path } に残しました。安全な削除または復元を完了できませんでした。残したファイルと元の場所を確認してからやり直してください。
@@ -409,7 +409,7 @@ cli-error-member-selection-no-match = 一致する有効な席がありません
 cli-error-member-selection-ambiguous = 一致する席が複数あります。azami member show で確認し、目的の Team を --team で指定してください。
 
 cli-member-added = Member を { $count } 人追加しました。
-cli-error-member-add-role-unavailable = 既存の空いている Role だけに追加できます。選択した Run を確認し、空いている Role を選んでください。席の置き換えや別の Run の開始はしません。
+cli-error-member-add-role-unavailable = 既存の空いている Role だけに追加できます。選択した Team を確認し、空いている Role を選んでください。席の置き換えや別の Team の開始はしません。
 
 cli-example-run-seat =
     追加: --add ROLE@LABEL ... は空いた Role だけに、自動生成した Member ID で追加します。Role の名前は Run を始めたときの Formation で確認してください。pane list は窓の label の一覧で、Role の一覧ではありません:

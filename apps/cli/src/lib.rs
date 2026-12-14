@@ -167,13 +167,21 @@ pub enum PaneCommand {
     /// List observed panes before choosing seats.
     #[command(alias = "ls")]
     List {
-        /// Select the Run used for Member authority.
-        #[arg(long, requires = "as_member")]
-        run: Option<String>,
-        /// Act as a verified Member; omit the value to discover the seat.
-        #[arg(long, num_args = 0..=1, default_missing_value = "")]
-        as_member: Option<String>,
+        /// Limit panes to this immutable machine ID.
+        #[arg(long, value_parser = parse_machine_id)]
+        machine: Option<String>,
+        /// Use Operator credentials instead of verified local seats.
+        #[arg(long)]
+        operator: bool,
     },
+}
+
+fn parse_machine_id(value: &str) -> Result<String, String> {
+    if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(value.to_owned())
+    } else {
+        Err("Use the immutable 64-character hexadecimal machine ID.".into())
+    }
 }
 
 #[derive(Subcommand)]
@@ -394,6 +402,28 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
 mod tests {
     use super::*;
     use clap::{Args, CommandFactory};
+
+    #[test]
+    fn pane_inventory_has_explicit_operator_and_id_only_machine_filter() {
+        for args in [
+            vec!["azami", "pane", "list"],
+            vec!["azami", "panes", "ls", "--operator"],
+        ] {
+            let parsed = Cli::try_parse_from(args).unwrap();
+            assert!(matches!(parsed.command, Command::Pane { .. }));
+        }
+        let id = "a".repeat(64);
+        let parsed = Cli::try_parse_from(["azami", "pane", "list", "--machine", &id]).unwrap();
+        assert!(
+            matches!(parsed.command, Command::Pane { action: PaneCommand::List { machine: Some(value), operator: false }} if value == id)
+        );
+        for option in ["--team", "--run", "--as-member"] {
+            assert!(Cli::try_parse_from(["azami", "pane", "list", option, "fixture"]).is_err());
+        }
+        for id in ["mini", "", "abc", &"z".repeat(64)] {
+            assert!(Cli::try_parse_from(["azami", "pane", "list", "--machine", id]).is_err());
+        }
+    }
 
     #[test]
     fn stage_one_object_paths_and_hidden_aliases() {

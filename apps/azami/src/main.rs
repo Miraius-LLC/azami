@@ -248,23 +248,6 @@ async fn run(
                 selected = Some(actor);
             }
         }
-        Command::Pane {
-            action:
-                azami_cli::PaneCommand::List {
-                    run,
-                    as_member: Some(member),
-                    ..
-                },
-        } => {
-            let mut actor = MemberArgs {
-                run: run.clone().unwrap_or_default(),
-                as_member: member.clone(),
-            };
-            resolve_member_selection(&mut actor, &mut binding).await?;
-            *run = Some(actor.run.clone());
-            *member = actor.as_member.clone();
-            selected = Some(actor);
-        }
         Command::Task(TaskCommand::Cancel(args)) => {
             if let Some(mut actor) = args.member_actor() {
                 resolve_member_selection(&mut actor, &mut binding).await?;
@@ -279,7 +262,7 @@ async fn run(
     let operator_mode = selected.is_none()
         && matches!(
             &command,
-            Command::Run { .. } | Command::Pane { .. } | Command::Task(TaskCommand::Cancel(_))
+            Command::Run { .. } | Command::Task(TaskCommand::Cancel(_))
         );
     let source_run = match &command {
         Command::Run {
@@ -309,10 +292,7 @@ async fn run(
             if let Some(actor) = &selected {
                 error.for_member(actor)
             } else {
-                Failure::SelectedActor {
-                    mode,
-                    error: Box::new(error),
-                }
+                error.for_operator()
             }
         })?;
         if json {
@@ -355,7 +335,7 @@ async fn run(
             if let Some(source) = source_run {
                 writeln!(
                     io::stdout().lock(),
-                    "source_run_id: {}",
+                    "source_team_id: {}",
                     source.escape_debug()
                 )
                 .map_err(Failure::OutputFailed)?;
@@ -497,20 +477,8 @@ async fn run_command(
             .await
         }
         Command::Pane {
-            action: azami_cli::PaneCommand::List { run, as_member },
-        } => {
-            if let Some(as_member) = as_member {
-                let actor = MemberArgs {
-                    run: run.ok_or(Failure::InvalidArguments)?,
-                    as_member,
-                };
-                let client = configured_member_client(&actor, &mut binding).await?;
-                azami_cli::list_member_panes(&client, &actor, &mut *output, json, language).await
-            } else {
-                let client = configured_operator_client()?;
-                azami_cli::list_panes(&client, &mut *output, json, language).await
-            }
-        }
+            action: azami_cli::PaneCommand::List { machine, operator },
+        } => write_pane_contexts(machine.as_deref(), operator, &mut *output, json, language).await,
         Command::Run { action } => {
             let client = if let Some(actor) = action.member_actor() {
                 configured_member_client(&actor, &mut binding).await?
@@ -606,6 +574,93 @@ async fn run_command(
         } => write_hook_settings_result(azami_cli::uninstall_agent_hooks()?, json, language),
         Command::HookReceipt => Ok(()),
     }
+}
+
+/// Buffer every authorized context before exposing any inventory.
+async fn write_pane_contexts(
+    machine: Option<&str>,
+    operator: bool,
+    output: &mut dyn io::Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let mut contexts = Vec::new();
+    let mut terminal = Vec::new();
+    if operator {
+        let client = configured_operator_client().map_err(|error| Failure::SelectedActor {
+            mode: "operator",
+            error: Box::new(error),
+        })?;
+        let mut bytes = Vec::new();
+        azami_cli::list_panes(&client, &mut bytes, machine, json, language)
+            .await
+            .map_err(|error| Failure::SelectedActor {
+                mode: "operator",
+                error: Box::new(error),
+            })?;
+        if json {
+            let mut value: serde_json::Value = serde_json::from_slice(&bytes)
+                .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
+            value["actor"] = serde_json::json!({"mode":"operator"});
+            return serde_json::to_writer(output, &value)
+                .map_err(|error| Failure::OutputFailed(io::Error::other(error)));
+        }
+        writeln!(terminal, "Operator").map_err(Failure::OutputFailed)?;
+        terminal.extend(bytes);
+    } else {
+        let mut binding = None;
+        let mut seats = configured_member_seats_with_binding(&mut binding)
+            .await
+            .map_err(|error| Failure::SelectedActor {
+                mode: "member",
+                error: Box::new(error),
+            })?;
+        seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
+        if seats.is_empty() {
+            return Err(Failure::SelectedActor {
+                mode: "member",
+                error: Box::new(Failure::MemberSelection(
+                    azami_cli::member_selection::SelectionError::NoMatch,
+                )),
+            });
+        }
+        for seat in seats {
+            let actor = MemberArgs {
+                run: seat.run_id,
+                as_member: seat.member_id,
+            };
+            let client = configured_member_client(&actor, &mut binding)
+                .await
+                .map_err(|error| error.for_member(&actor))?;
+            let mut bytes = Vec::new();
+            azami_cli::list_member_panes(&client, &actor, &mut bytes, machine, json, language)
+                .await
+                .map_err(|error| error.for_member(&actor))?;
+            if json {
+                let mut value: serde_json::Value = serde_json::from_slice(&bytes)
+                    .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
+                value["actor"] = serde_json::json!({"mode":"member", "team_id":actor.run,"member_id":actor.as_member});
+                contexts.push(value);
+            } else {
+                writeln!(
+                    terminal,
+                    "Member: {} | Team: {}",
+                    actor.as_member.escape_debug(),
+                    actor.run.escape_debug()
+                )
+                .map_err(Failure::OutputFailed)?;
+                terminal.extend(bytes);
+            }
+        }
+        if json {
+            return serde_json::to_writer(
+                output,
+                &serde_json::json!({"result":{"contexts":contexts}}),
+            )
+            .map_err(|error| Failure::OutputFailed(io::Error::other(error)));
+        }
+    }
+    output.write_all(&terminal).map_err(Failure::OutputFailed)
 }
 
 fn write_hook_settings_result(

@@ -1741,7 +1741,7 @@ pub enum RunSubcommand {
         #[arg(long, value_parser = nonblank_reason)]
         reason: String,
         /// Use a caller-chosen command ID.
-        #[arg(long = "command-id", id = "abandon_input_command_id")]
+        #[arg(long = "command-id", id = "abandon_input_command_id", required = true)]
         command_id: Option<String>,
     },
     /// Close a Team that satisfies the lifecycle's closure conditions.
@@ -1769,17 +1769,27 @@ pub enum RunSubcommand {
 pub async fn list_panes(
     client: &Client,
     output: impl Write,
+    machine: Option<&str>,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    let view = client
+    let mut view = client
         .read_picker_view(ReadPickerViewRequest::default())
         .await
         .map_err(|error| Failure::Client {
             error,
-            retry_command: Some(pane_list_command(json, false)),
+            retry_command: Some(format!(
+                "{} --operator{}",
+                pane_list_command(json, false),
+                machine
+                    .map(|id| format!(" --machine={}", quote_shell_word(id)))
+                    .unwrap_or_default()
+            )),
             inspect_command: Some(pane_list_command(false, true)),
         })?;
+    if let Some(machine) = machine {
+        view.panes.retain(|pane| pane.node_id == machine);
+    }
     write_observed_panes(output, &view, json, language)
 }
 
@@ -1788,16 +1798,20 @@ pub async fn list_member_panes(
     client: &Client,
     actor: &MemberArgs,
     mut output: impl Write,
+    machine: Option<&str>,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    let view = client
+    let mut view = client
         .list_member_panes(azami_client::ListMemberPanesRequest {
             run_id: actor.run.clone(),
             ..Default::default()
         })
         .await
         .map_err(Failure::MemberConnection)?;
+    if let Some(machine) = machine {
+        view.panes.retain(|pane| pane.node_id == machine);
+    }
     #[derive(Serialize)]
     struct Pane<'a> {
         node_id: &'a str,
@@ -2114,16 +2128,20 @@ fn write_observed_panes(
                 Some(ObservationFreshness::Stale) => "stale",
                 _ => "unavailable",
             };
+            let mut seating = Seating::from_observation(
+                observation,
+                if json { Language::English } else { language },
+            );
+            for command in &mut seating.next_commands {
+                command.push_str(" --operator");
+            }
             Ok(Pane {
                 node_id: &observation.node_id,
                 pane_id: &pane.pane_id,
                 label: pane.label.as_deref(),
                 freshness,
                 binding_revision: observation.binding_revision.as_deref(),
-                seating: Seating::from_observation(
-                    observation,
-                    if json { Language::English } else { language },
-                ),
+                seating,
             })
         })
         .collect::<Result<Vec<_>, Failure>>()?;
@@ -2744,7 +2762,7 @@ mod tests {
                 if status == "ready" {
                     serde_json::json!([])
                 } else {
-                    serde_json::json!([pane_list_command(false, false)])
+                    serde_json::json!([format!("{} --operator", pane_list_command(false, false))])
                 }
             );
         }

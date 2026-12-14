@@ -4,8 +4,8 @@ use serde_json::{json, to_value};
 
 #[test]
 fn failure_kinds_have_stable_reports() {
-    let review = "azami run seat --help";
-    let retry = "azami run status --run run-1";
+    let review = "azami member add --help";
+    let retry = "azami team show --team run-1";
     let cases = [
         (
             Failure::InvalidArguments,
@@ -113,7 +113,7 @@ fn formation_client_failures_share_the_exit_code_and_json_classification() {
     };
 
     let retry = "azami report --command-id report-fixture";
-    let inspect = "azami run status --run run-fixture";
+    let inspect = "azami team show --team run-fixture";
     for (error, next) in [
         (InvalidConfiguration, "azami config explain"),
         (EndpointRejected, "azami config explain"),
@@ -123,7 +123,7 @@ fn formation_client_failures_share_the_exit_code_and_json_classification() {
         (WorkerPairingExpired, "azami config explain"),
         (WorkerPairingRevoked, "azami config explain"),
         (WorkerPairingScopeMismatch, "azami config explain"),
-        (MemberCredentialRejected, "azami run status --help"),
+        (MemberCredentialRejected, "azami team show --help"),
         (ProtocolIncompatible, "azami --version"),
         (ServerErrorUnknown, "azami --version"),
         (DeadlineExceeded, retry),

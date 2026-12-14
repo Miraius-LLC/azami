@@ -199,6 +199,36 @@ impl FailureReport<'_> {
 }
 
 impl Failure {
+    /// Keep explicit Operator authority in recovery commands for Team operations.
+    pub fn for_operator(mut self) -> Self {
+        match &mut self {
+            Self::RunWrite {
+                inspect_command: Some(command),
+                ..
+            }
+            | Self::RunStatus { command, .. }
+            | Self::CancellationInputUnresolved {
+                inspect_command: command,
+                ..
+            } => {
+                command.push_str(" --operator");
+            }
+            Self::RunEnd {
+                inspect_command,
+                retry_command,
+                ..
+            } => {
+                inspect_command.push_str(" --operator");
+                retry_command.push_str(" --operator");
+            }
+            _ => {}
+        }
+        Self::SelectedActor {
+            mode: "operator",
+            error: Box::new(self),
+        }
+    }
+
     /// Preserve the selected Member in inspection and exact-retry guidance.
     pub fn for_member(mut self, actor: &crate::MemberArgs) -> Self {
         let inspect = format!(

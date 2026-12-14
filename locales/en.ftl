@@ -121,7 +121,7 @@ cli-delivery-pending = Delivery { $delivery } for Task { $assignment } is pendin
 cli-delivery-pending-guidance =
     If the target is a Claude Code pane, approve the original message once while it is held. If the message is gone, the approval dialog may have expired (5 minutes by default).
     Check Receipts for this Delivery. Do not resend based on silence.
-    If the outcome is still unresolved, the Operator can record the reason with azami run abandon-input after the input lease and grace period expire.
+    If the outcome is still unresolved, the Operator can record the reason with azami team abandon-input after the input lease and grace period expire.
     If work is still needed, the Assignee can read the same Task with azami inbox, do the work manually, and submit azami report.
 cli-delivery-deferred = Delivery { $delivery } for Task { $assignment } was deferred: { cli-delivery-reason }.
 cli-delivery-check-native-route = Run { $command } to check the target pane and its binding. Check the Worker log for the route rejection.
@@ -224,23 +224,23 @@ cli-error-client-worker-pairing-revoked = The Worker pairing input was revoked. 
 cli-error-client-worker-pairing-scope-mismatch = The pairing input must be issued for a Worker.
 cli-error-client-protocol-incompatible = The server and client could not negotiate a compatible protocol. Compare their versions and update through the original installation channel. Upgrade the Homebrew formula, replace the release archive, or rebuild from a compatible source tag.
 cli-error-client-server-error-unknown = The server returned an unrecognized failure.
-cli-error-client-member-credential-rejected = The Member seat could not be verified. Check the Worker connection and session binding, then run azami member current again.
+cli-error-client-member-credential-rejected = The Member seat could not be verified. Check the Worker connection and session binding, then run azami member show again.
 
-cli-run-status = Run { $run } ({ $formation }) — { $ended ->
+cli-run-status = Team { $run } ({ $formation }) — { $ended ->
     [true] ended
    *[false] active
     }; seated Roles { $seats }, open Tasks { $assignments }, ledger sequence { $sequence }.
-cli-run-started = Started Run { $run } (command { $command }).
-cli-run-seated = Updated seating for Run { $run } (command { $command }).
+cli-run-started = Started Team { $run } (command { $command }).
+cli-run-seated = Updated seating for Team { $run } (command { $command }).
 cli-error-formation-file = The Formation TOML file could not be read.
 cli-error-invalid-seating-selection = Select a unique current pane label for each seat and an occupied Role for each removal.
-cli-error-run-write-outcome-unknown = The server may have recorded command { $command }. Inspect the Run with the suggested status command before submitting another write.
-cli-run-ended = Ended Run { $run } (command { $command }).
-cli-error-run-end-outcome-unknown = The server may have ended the Run. Check the Run with the suggested status command before submitting another write.
-cli-error-run-not-found = The Run does not exist. Verify the Run ID and server origin.
-cli-error-run-actor-required = Use a credential authorized for this Run operation.
-cli-error-run-ended = The Run has already ended.
-cli-error-run-has-open-tasks = Resolve the Run's open Tasks before ending it.
+cli-error-run-write-outcome-unknown = The server may have recorded command { $command }. Inspect the Team with the suggested status command before submitting another write.
+cli-run-ended = Ended Team { $run } (command { $command }).
+cli-error-run-end-outcome-unknown = The server may have ended the Team. Check the Team with the suggested status command before submitting another write.
+cli-error-run-not-found = The Team does not exist. Verify the Team ID and server origin.
+cli-error-run-actor-required = Use a credential authorized for this Team operation.
+cli-error-run-ended = The Team has already ended.
+cli-error-run-has-open-tasks = Resolve the Team's open Tasks before ending it.
 cli-error-delivery-input-unresolved = Resolve the outstanding Delivery input before continuing.
 cli-error-delivery-input-lease-active = Wait until the Delivery input lease expires before abandoning it.
 cli-error-delivery-input-already-admitted = An input permit has already been issued for this Delivery.
@@ -360,7 +360,7 @@ cli-command-create = Give a Member a bounded Task.
 
 cli-command-member = Inspect the current Member seats.
 cli-command-current = Discover active seats for the current local pane.
-cli-member-current-empty = No active seat was found. Ask the Operator or coordinator to seat this agent, then run azami member current again. Do not obtain an Operator token.
+cli-member-current-empty = No active seat was found. Ask the Operator or coordinator to seat this agent, then run azami member show again. Do not obtain an Operator token.
 cli-member-current-one = One active seat was found. Use its status command; later operations verify the seat again.
 cli-member-current-many = Multiple active seats were found. Select Run and Member explicitly for the next operation; no seat was selected automatically.
 cli-error-service-recovery-required = A file was preserved at { $path }. Safe removal or restoration could not be completed. Inspect the retained file and the original location before retrying.
@@ -409,7 +409,7 @@ cli-error-member-selection-no-match = No active seat matches. Run azami member s
 cli-error-member-selection-ambiguous = Several seats match. Run azami member show and choose the intended Team explicitly with --team.
 
 cli-member-added = Added { $count } Members.
-cli-error-member-add-role-unavailable = Only existing vacant Roles can be filled. Inspect the selected Run and choose vacant Roles; this command never replaces seats or starts another Run.
+cli-error-member-add-role-unavailable = Only existing vacant Roles can be filled. Inspect the selected Team and choose vacant Roles; this command never replaces seats or starts another Team.
 
 cli-example-run-seat =
     Add: --add ROLE@LABEL ... uses automatic Member IDs and only vacant Roles; check Role names in the Formation used to start the Run. pane list shows window labels, not Roles:

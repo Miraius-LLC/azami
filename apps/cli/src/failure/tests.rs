@@ -554,3 +554,28 @@ fn seated_recovery_preserves_member_mode_and_original_command() {
         assert!(text.contains("does not imply write authorization"));
     }
 }
+
+#[test]
+fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
+    use clap::Parser;
+    for error in [
+        azami_client::ClientError::Unavailable,
+        azami_client::ClientError::OutcomeUnknown,
+    ] {
+        let failure = Failure::RunEnd {
+            error,
+            inspect_command: "azami team show --team=run:fixture".into(),
+            retry_command: "azami team close --team=run:fixture --command-id=close:fixture".into(),
+        }
+        .for_operator();
+        let report = failure.report();
+        assert_eq!(report.actor.as_ref().unwrap()["mode"], "operator");
+        let command = report.next_commands[0];
+        assert!(command.ends_with(" --operator"));
+        let words = command.split_whitespace();
+        assert!(crate::Cli::try_parse_from(words).is_ok());
+        if error == azami_client::ClientError::Unavailable {
+            assert!(command.contains("--command-id=close:fixture"));
+        }
+    }
+}
