@@ -75,7 +75,35 @@ work and acceptance checks are listed below.
 - [ ] Address deferred Delivery recovery: fixing the Worker and reconnecting
   does not revive an already deferred Delivery. See the
   [code investigation](docs/reviews/worker-service-path.md#deferred-delivery-investigation-no-implementation);
-  this is distinct from the implemented recovery of pending Deliveries.
+  this is distinct from the implemented recovery of pending Deliveries. On 2026-12-14, creating seven Tasks at once
+  deferred two with `worker_at_capacity`; they were noticed only by looking at
+  the panes.
+- [ ] Research whether a slow database COMMIT should stop the server. On
+  2026-12-14 a ~20 s COMMIT let the ledger reader lease (30 s,
+  [event registry](packages/storage/src/ledger/event_registry.rs)) expire and
+  the server exited; the container restart brought it back in ~10 s. The cause
+  was slow storage on the database host, not more writes from azami. Close when
+  research and need reviews decide whether lease renewal should ride out slow
+  commits, and whether the exit status distinguishes this failure.
+- [ ] When building the Herdr plugin, provide the
+  [Formation picker](openspec/changes/add-herdr-formation-picker/proposal.md)
+  and rename seated panes automatically: `TEAM|coordinator` for the
+  coordinator and `TEAM|MEMBER` (for example `docs|member-1`) for others,
+  using the team name chosen at `team start`. Seat identity is the Node, pane
+  ID and agent session, not the label, so renaming after seating keeps seats.
+  Never rename panes that azami did not seat, and keep showing the old label
+  if a rename fails. If possible, also show the Member's current Task title,
+  for example `TEAM|member-1|Update TODO`. The coordinator gives the short
+  title at creation (`azami task create member-1 --title "Update TODO" ...`);
+  task lists and team status can show it too. Without a title, show no Task
+  part (or a short cut of the summary). Keep it short (truncate), update it
+  when the Member's open Task changes, drop it when no Task is open, and never
+  put report bodies or secrets in the label. Close when a seated pane shows its
+  team and member in Herdr without manual renaming.
+- [ ] Explain the Formation rule when a seated follow-on `run start` is refused.
+  Using a Formation other than the source Run's fails with only
+  `run_actor_required`; the error should say that the follow-on Run must use
+  the source Run's Formation.
 - [ ] Finish [service autostart acceptance and later platforms](openspec/changes/autostart-services/tasks.md).
   macOS Worker implementation and disposable acceptance are complete; the
   maintainer reported successful reboot recovery and eight-recipient Formation
