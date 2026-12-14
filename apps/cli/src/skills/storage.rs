@@ -225,7 +225,7 @@ impl Context {
                 .open(&lock)
                 .map_err(|e| io_error(&lock, e))?;
             file.try_lock().map_err(|_| SkillsError::Busy(lock))?;
-            locks.push(file);
+            locks.push(InstallationLock(file));
         }
         self.preflight()?;
         for agent in &selected {
@@ -559,4 +559,37 @@ fn checkpoint(name: &str, path: &Path) -> Result<(), SkillsError> {
         Some(hook) => hook(name, path),
         None => Ok(()),
     })
+}
+
+// A forked process can briefly retain the open file description before exec.
+// Releasing only our descriptor would leave its advisory lock held meanwhile.
+struct InstallationLock(fs::File);
+
+impl Drop for InstallationLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    #[test]
+    fn release_unlocks_even_while_a_duplicate_descriptor_survives() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("installation.lock");
+        let file = fs::File::create(&path).unwrap();
+        file.lock().unwrap();
+        let inherited = file.try_clone().unwrap();
+        let owner = InstallationLock(file);
+        let contender = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        assert!(contender.try_lock().is_err());
+        drop(owner);
+        contender
+            .try_lock()
+            .expect("retained descriptors must not retain operation ownership");
+        contender.unlock().unwrap();
+        drop(inherited);
+    }
 }
