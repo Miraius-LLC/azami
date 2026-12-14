@@ -46,7 +46,7 @@ No Linux target/toolchain is installed on this Mac. Linux compilation,
 actual systemd user-bus behavior, journal persistence/retention, logout/login,
 preexisting linger variations, real-provider Formation delivery and actual
 binary replacement/restart remain unexecuted. The executable guide's
-[Linux acceptance list](../worker-service-linux.md#remaining-linux-acceptance)
+[Linux acceptance list](../worker-service-linux.md#disposable-linux-acceptance-procedure-not-executed-on-macos)
 and task 2.2 preserve those checks explicitly.
 
 No new ignored test was added. Existing ignored LaunchAgent and PostgreSQL
