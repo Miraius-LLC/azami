@@ -423,3 +423,8 @@ cli-example-run-seat =
     --add cannot mix with --seat, --vacate or --reseat. --reseat moves a current Member/session between Roles.
     Without --as-member these commands use Operator credentials. With multiple Runs, add --run '[RUN ID]' to each command.
 cli-option-add = Add only to vacant Roles, with automatic Member IDs; repeat ROLE@LABEL entries. Cannot combine with --seat, --vacate or --reseat.
+
+cli-service-codex = Codex executable (saved service environment)
+cli-service-saved-path = Uses the saved PATH. To change it, run azami worker uninstall, then azami worker install from the intended terminal.
+cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Installation can continue, but delivery to Codex windows will not work. Make codex and its dependencies available on PATH, then run azami worker uninstall and azami worker install.
+cli-service-minimal-path = The saved PATH contains only system directories. To include tools installed elsewhere, run azami worker uninstall, then azami worker install from the intended terminal.

@@ -49,7 +49,7 @@ attempts did not register a production service.
 
 - Daily-user logout/login, reboot, Keychain/session behavior and end-to-end
   Formation work were not executed. Follow the
-  [manual acceptance draft](../worker-service.md#manual-loginreboot-acceptance-draft).
+  [manual acceptance](../worker-service.md#manual-loginreboot-acceptance).
 - Linux Worker and both server stages were not implemented or tested.
 - The default workspace suite skips OS-mutating, PostgreSQL and manual
   trial checks according to the repository policy. The disposable launchd

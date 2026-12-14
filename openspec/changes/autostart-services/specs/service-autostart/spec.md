@@ -260,3 +260,28 @@ user-run command and report effective startup scope or unknown.
 - **WHEN** status observes enabled, disabled or unavailable linger
 - **THEN** it reports the corresponding effective startup scope or unknown
 - **AND** install and uninstall do not change account-wide linger
+
+### Requirement: Preserve native tool discovery in managed Workers
+
+Worker install SHALL save the invoking PATH's absolute entries in order and
+discard relative/empty entries, without expanding the environment allowlist.
+Repeat install SHALL preserve the saved PATH and explain uninstall/install
+for changes. Existing minimal-PATH manifests SHALL remain readable.
+
+#### Scenario: Codex depends on another PATH runtime
+
+- **WHEN** codex and its runtime are in separate absolute PATH directories
+- **THEN** both are available in the generated service environment
+- **AND** the delivery resolver and service diagnostics use that environment
+
+#### Scenario: Repeat install from a different terminal
+
+- **WHEN** only the invoking terminal PATH differs
+- **THEN** install keeps the saved PATH without conflict or replacement
+- **AND** it explains how to reinstall with a new PATH
+
+#### Scenario: Codex cannot run in the saved environment
+
+- **WHEN** Codex or a required dependency is missing or queue capability fails
+- **THEN** install may continue but install/status warn that Codex-window delivery is unavailable
+- **AND** JSON includes the detected executable or null, capability status and repair commands

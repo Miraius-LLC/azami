@@ -423,3 +423,8 @@ cli-example-run-seat =
     --add は --seat、--vacate、--reseat と併用できません。--reseat は現在の Member と session を別の Role に移します。
     --as-member を省くと Operator 用です。複数の Run に席がある場合は、各コマンドに --run '[RUN ID]' を付けてください。
 cli-option-add = 空いた Role だけに、自動生成した Member ID で追加します。ROLE@LABEL を複数指定できます。--seat、--vacate、--reseat とは併用できません。
+
+cli-service-codex = Codex の場所（保存済みの service 環境）
+cli-service-saved-path = 保存済みの PATH を使います。変更するには azami worker uninstall の後、使いたい端末で azami worker install を実行してください。
+cli-service-codex-unavailable = 保存済み PATH に利用できる Codex queue コマンドがありません。登録は続けられますが、Codex の窓へは届きません。codex と必要な実行ファイルを PATH で使えるようにして、azami worker uninstall、azami worker install を実行してください。
+cli-service-minimal-path = 保存済み PATH はシステムのディレクトリだけです。それ以外の場所のツールを使うには、azami worker uninstall の後、使いたい端末で azami worker install を実行してください。

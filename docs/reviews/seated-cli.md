@@ -134,3 +134,19 @@ Final fold verification: `mise run check` passed, with 750 tests passed and
 36 skipped; all 42 OpenSpec items and documentation tests passed. PostgreSQL
 remains unexecuted without a disposable service. No push, live service operation
 or user-configuration change was performed.
+
+## Integration preparation against origin/develop
+
+Fetched origin and merged `d51f939`, including the Worker login-status repair,
+service PATH handling and reboot/TODO records. CHANGELOG and both localization
+catalogs had independent appended sections; resolution retains both sides.
+No runtime authority or seating logic was changed for the merge.
+
+Parser regressions now reject mixed seating flags both before and after `--add`.
+A separate test checks that repeated groups preserve the full Role/label order,
+using nonalphabetical inputs to detect sorting or regrouping.
+
+`mise run check` passed: 758 tests passed, 36 skipped, documentation tests passed.
+The separate OpenSpec strict invocation passed all 42 items. Diff checks passed.
+PostgreSQL, real service registration, login/reboot and live Worker/Herdr checks
+were not run. No push, including dry-run, or user-configuration change was made.

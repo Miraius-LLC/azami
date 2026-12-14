@@ -14,6 +14,10 @@
 
 - [x] 1.9 Retain retired definitions with reported paths, preserve early startup errors and bounded final-line drains, document socket-preserving transitions, and test over ten minutes of provider retry with an advanced clock.
 
+- [x] 1.10 Preserve installer absolute PATH on both platforms, retain it on repeat install, expose native Codex diagnostics, verify dependent runtimes in the actual service environment and document legacy repair.
+
+- [x] 1.11 Parse nested login-time LWCR blocks, verify sanitized running/PID/arguments/path evidence, and reject restart/uninstall when missing PID does not prove a stopped process. Record operator-observed daily reboot and Formation round-trip acceptance.
+
 ## 2. Linux Worker
 
 - [x] 2.1 Add session-scoped systemd Worker lifecycle using shared ownership, provider and build evidence; mock command construction, conflicts, partial state, graceful restart, failures and retained uninstall on macOS. Preserve macOS behavior and document journal/linger guidance.
@@ -40,5 +44,8 @@ Task 1.4 passed with the actual Worker after the explicitly approved
 build-identity merge. The d383211 merge includes the repository-fixture
 isolation repair. The review revision passed the full workspace check
 (640 passed, 35 skipped), strict validation, targeted checks and the
-explicit isolated Worker log-retention test. Daily-user reboot, actual provider login and end-to-end Formation
-acceptance remain manual release checks. Deferred stages remain unchecked.
+explicit isolated Worker log-retention test. On 2026-12-14 the operator confirmed daily reboot on macOS 27.2: Herdr 0.9.5
+reopened eight Codex windows and one Claude Code window; automatic Worker startup,
+seats, Tasks and result reports recovered without manually starting Azami.
+The resulting LWCR status defect is covered by task 1.11; post-fix daily status
+verification remains unexecuted. Deferred stages remain unchecked.

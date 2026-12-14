@@ -1078,13 +1078,42 @@ pub mod native_input {
         if !uuid_shape(session) {
             return None;
         }
-        let executable = std::env::split_paths(&std::env::var_os("PATH")?)
+        resolve_codex_executable(None, None, deadline).await
+    }
+
+    /// Check the native Codex route with exactly the managed service environment.
+    /// Like delivery, this requires a Codex queue supporting thread/message flags.
+    pub async fn codex_executable_in_environment(
+        environment: &std::collections::BTreeMap<String, String>,
+        working_directory: &std::path::Path,
+        deadline: Instant,
+    ) -> Option<PathBuf> {
+        resolve_codex_executable(Some(environment), Some(working_directory), deadline).await
+    }
+
+    async fn resolve_codex_executable(
+        environment: Option<&std::collections::BTreeMap<String, String>>,
+        working_directory: Option<&std::path::Path>,
+        deadline: Instant,
+    ) -> Option<PathBuf> {
+        let path = match environment {
+            Some(environment) => std::ffi::OsString::from(environment.get("PATH")?),
+            None => std::env::var_os("PATH")?,
+        };
+        let executable = std::env::split_paths(&path)
             .filter(|path| path.is_absolute())
             .map(|path| path.join("codex"))
             .find(|path| path.is_file())?;
+        let mut command = Command::new(&executable);
+        if let Some(directory) = working_directory {
+            command.current_dir(directory);
+        }
+        if let Some(environment) = environment {
+            command.env_clear().envs(environment);
+        }
         let output = until(
             deadline,
-            Command::new(&executable)
+            command
                 .args(["queue", "--help"])
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())

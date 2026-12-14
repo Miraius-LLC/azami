@@ -234,7 +234,7 @@ fn parse_job(text: &str) -> Result<Job, Error> {
             depth = depth.saturating_sub(1);
             continue;
         }
-        if line.ends_with(" = {") {
+        if line.ends_with(" = {") || line.ends_with(" => {") {
             arguments = depth == 1 && line == "arguments = {";
             depth += 1;
             continue;
@@ -572,12 +572,22 @@ async fn stop_process(
     let Some(job) = job else {
         return Ok(());
     };
+    if job.pid.is_none() && job.state != "stopped" {
+        return Err(Error::ManagerUnavailable);
+    }
     if job.pid.is_some() {
         manager.action(&["kill".into(), "SIGTERM".into(), paths.target()])?;
         let deadline = Instant::now() + budget;
         loop {
-            if owned(paths, manager)?.1.is_none_or(|job| job.pid.is_none()) {
-                break;
+            match owned(paths, manager)?.1 {
+                None => break,
+                Some(job) if job.pid.is_none() => {
+                    if job.state != "stopped" {
+                        return Err(Error::ManagerUnavailable);
+                    }
+                    break;
+                }
+                Some(_) => {}
             }
             if Instant::now() >= deadline {
                 return Err(Error::StopTimeout);
@@ -747,6 +757,54 @@ async fn provider_available(path: &Path) -> bool {
     }
 }
 
+const MINIMAL_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+fn service_path(value: Option<&std::ffi::OsStr>) -> Result<String, Error> {
+    let entries = value
+        .map(std::env::split_paths)
+        .into_iter()
+        .flatten()
+        .filter(|path| path.is_absolute())
+        .filter(|path| {
+            path.to_str()
+                .is_some_and(|s| !s.chars().any(char::is_control))
+        })
+        .collect::<Vec<_>>();
+    std::env::join_paths(entries)
+        .map_err(|_| Error::ConfigurationInvalid)?
+        .into_string()
+        .map_err(|_| Error::ConfigurationInvalid)
+}
+
+fn keep_saved_path(proposed: &mut Plan, saved: &Plan) -> Result<(), Error> {
+    match saved.environment.get("PATH") {
+        Some(path) => {
+            proposed.environment.insert("PATH".into(), path.clone());
+        }
+        None => {
+            proposed.environment.remove("PATH");
+        }
+    }
+    if proposed != saved {
+        return Err(Error::DefinitionConflict);
+    }
+    Ok(())
+}
+
+async fn service_codex(paths: &Paths, plan: &Plan) -> Option<PathBuf> {
+    let mut environment = plan.environment.clone();
+    environment.insert(
+        "AZAMI_WORKER_SERVICE_STATE".into(),
+        string(&paths.state).ok()?,
+    );
+    azami_worker::native_input::codex_executable_in_environment(
+        &environment,
+        &plan.working_directory,
+        Instant::now() + Duration::from_secs(2),
+    )
+    .await
+}
+
 async fn plan(
     paths: &Paths,
     config: Option<&Path>,
@@ -825,7 +883,10 @@ async fn plan(
             "HOME".into(),
             string(&paths.home).map_err(Failure::Service)?,
         ),
-        ("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+        (
+            "PATH".into(),
+            service_path(std::env::var_os("PATH").as_deref()).map_err(Failure::Service)?,
+        ),
         (
             WORKER_PROVIDER_SOCKET_ENV.into(),
             string(&provider_socket).map_err(Failure::Service)?,
@@ -874,6 +935,10 @@ struct Status {
     provider_availability: &'static str,
     server_connection: &'static str,
     plan: Option<Plan>,
+    codex_executable: Option<PathBuf>,
+    codex_delivery: &'static str,
+    minimal_service_path: bool,
+    codex_repair_commands: Vec<String>,
     log_commands: Vec<String>,
     retained_files: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -897,6 +962,17 @@ async fn status(paths: &Paths, manager: &impl Manager) -> Result<Status, Error> 
         manager.enabled(paths)?
     } else {
         Some(false)
+    };
+    let codex_executable = match manifest.as_ref() {
+        Some(manifest) => service_codex(paths, &manifest.plan).await,
+        None => None,
+    };
+    let codex_delivery = if manifest.is_none() {
+        "not_installed"
+    } else if codex_executable.is_some() {
+        "available"
+    } else {
+        "unavailable"
     };
     Ok(Status {
         component: "worker",
@@ -938,6 +1014,23 @@ async fn status(paths: &Paths, manager: &impl Manager) -> Result<Status, Error> 
         provider_availability,
         server_connection: "unknown",
         plan: manifest.as_ref().map(|manifest| manifest.plan.clone()),
+        codex_delivery,
+        codex_repair_commands: if manifest.is_some() && codex_executable.is_none() {
+            vec![
+                "azami worker uninstall".into(),
+                "azami worker install".into(),
+            ]
+        } else {
+            Vec::new()
+        },
+        codex_executable,
+        minimal_service_path: manifest.as_ref().is_some_and(|manifest| {
+            manifest
+                .plan
+                .environment
+                .get("PATH")
+                .is_some_and(|path| path == MINIMAL_PATH)
+        }),
         log_commands: if paths.platform == Platform::Linux {
             vec![systemd::journal_command(paths)]
         } else {
@@ -993,7 +1086,13 @@ fn selected_build(plan: &Plan) -> Option<String> {
     let mut child = Command::new(&plan.executable)
         .arg("--version")
         .env_clear()
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env(
+            "PATH",
+            plan.environment
+                .get("PATH")
+                .map(String::as_str)
+                .unwrap_or(""),
+        )
         .stdin(Stdio::null())
         .stdout(output.try_clone().ok()?)
         .stderr(Stdio::null())
@@ -1110,9 +1209,15 @@ pub(super) async fn run(
     let message = |key| azami_cli::service_message(language, key);
     let result = async {
         if matches!(action, WorkerCommand::Status) { return status(&paths, &manager).await.map_err(Failure::Service); }
-        let proposed = if let WorkerCommand::Install { executable, working_directory } = action {
+        let previous = owned(&paths, &manager).map_err(Failure::Service)?.0;
+        let mut proposed = if let WorkerCommand::Install { executable, working_directory } = action {
             Some(plan(&paths, config, executable.as_deref(), working_directory.as_deref()).await?)
         } else { None };
+        if let (Some(plan), Some(previous)) = (&mut proposed, &previous) {
+            keep_saved_path(plan, &previous.plan).map_err(Failure::Service)?;
+            if json { write_json(std::io::stderr().lock(), &serde_json::json!({"service_path_source": "saved", "path_change_commands": ["azami worker uninstall", "azami worker install"]})).map_err(Failure::OutputFailed)?; }
+            else { eprintln!("{}", message("saved-path")); }
+        }
         // Preview is emitted before any managed file or manager mutation.
         if let Some(plan) = &proposed {
             if json { write_json(std::io::stderr().lock(), &serde_json::json!({"service_plan": plan})).map_err(Failure::OutputFailed)?; }
@@ -1156,6 +1261,24 @@ fn render_status(result: &Status, json: bool, language: Language) -> std::io::Re
     }
     let message = |key| azami_cli::service_message(language, key);
     let mut output = std::io::stdout().lock();
+    if result.plan.is_some() {
+        writeln!(
+            output,
+            "{}: {}",
+            message("codex"),
+            result
+                .codex_executable
+                .as_ref()
+                .map_or_else(|| message("unknown"), |path| path.display().to_string())
+        )?;
+        writeln!(output, "{}", message("saved-path"))?;
+        if result.codex_executable.is_none() {
+            writeln!(output, "{}", message("codex-unavailable"))?;
+        }
+        if result.minimal_service_path {
+            writeln!(output, "{}", message("minimal-path"))?;
+        }
+    }
     if let Some(command) = &result.linger_command {
         writeln!(output, "{}: {command}", message("linger"))?;
     }
@@ -1239,3 +1362,6 @@ fn render_status(result: &Status, json: bool, language: Language) -> std::io::Re
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
+
+#[cfg(test)]
+mod path_tests;

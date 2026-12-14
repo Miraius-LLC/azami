@@ -530,3 +530,14 @@ For a persistent database deployment, see
    may need a first turn and explicit seating; do not recreate the Run or work.
 5. Run `azami skills status`, select the role in each agent conversation,
    then use `azami member current` and inbox to verify the seat and resume.
+
+### Switch to automatic Worker startup
+
+Use [macOS](worker-service.md) or [Linux](worker-service-linux.md) instructions.
+Run install from the terminal where `codex queue --help` works: the service
+saves its absolute PATH entries, including runtimes such as node. Check the
+Codex path shown by install/status and test delivery from the registered
+Worker. Repeating install preserves the old PATH; uninstall/install is needed
+to replace it. A missing Codex warning permits registration but means Codex
+windows cannot receive native Delivery. Enrollment and credentials remain
+separate from the saved non-secret service environment.

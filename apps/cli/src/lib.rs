@@ -402,7 +402,16 @@ mod tests {
                 "--add",
                 "review@pane",
             ];
-            assert!(Cli::try_parse_from(prefix.into_iter().chain(extra)).is_err());
+            assert!(Cli::try_parse_from(prefix.into_iter().chain(extra.iter().copied())).is_err());
+            assert!(
+                Cli::try_parse_from(
+                    ["azami", "run", "seat", "--as-member"]
+                        .into_iter()
+                        .chain(extra)
+                        .chain(["--add", "review@pane"])
+                )
+                .is_err()
+            );
         }
         for args in [
             vec!["azami", "member", "add", "review@pane"],
@@ -420,6 +429,36 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(args).is_err());
         }
+    }
+
+    #[test]
+    fn repeated_add_groups_preserve_role_and_label_order() {
+        let parsed = Cli::try_parse_from([
+            "azami",
+            "run",
+            "seat",
+            "--as-member",
+            "--add",
+            "third@c",
+            "first@a",
+            "--add",
+            "fourth@d",
+            "second@b",
+        ])
+        .unwrap();
+        let Command::Run {
+            action: RunSubcommand::Seat { add, .. },
+        } = parsed.command
+        else {
+            panic!("expected run seat");
+        };
+        assert_eq!(
+            serde_json::to_value(add).unwrap(),
+            serde_json::json!([
+                {"role":"third", "label":"c"}, {"role":"first", "label":"a"},
+                {"role":"fourth", "label":"d"}, {"role":"second", "label":"b"},
+            ])
+        );
     }
 
     #[test]

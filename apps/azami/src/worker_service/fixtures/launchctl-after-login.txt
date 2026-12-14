@@ -1,0 +1,94 @@
+gui/501/org.azami.worker = {
+	active count = 1
+	path = /Users/example/Library/LaunchAgents/org.azami.worker.plist
+	type = LaunchAgent
+	state = running
+
+	program = /usr/bin/env
+	arguments = {
+		/usr/bin/env
+		-i
+		AZAMI_WORKER_PROVIDER_SOCKET=/Users/example/.config/herdr/sessions/main/herdr.sock
+		HOME=/Users/example
+		PATH=/Users/example/.local/bin:/usr/bin:/bin
+		XDG_CONFIG_HOME=/Users/example/.config
+		AZAMI_WORKER_SERVICE_STATE=/Users/example/Library/Application Support/azami/org.azami.worker
+		/Users/example/.local/bin/azami
+		worker
+		start
+	}
+
+	working directory = /Users/example
+
+	stdout path = /dev/null
+	stderr path = /Users/example/Library/Application Support/azami/org.azami.worker/startup.log
+	inherited environment = {
+		SSH_AUTH_SOCK => /var/run/com.apple.launchd.EXAMPLE/Listeners
+		PATH => /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => org.azami.worker
+	}
+
+	LWCR = {
+		"reqs" => {
+			"signing-identifier" => "com.apple.env"
+			"validation-category" => 1
+		}
+		"vers" => 1
+		"comp" => 1
+		"ccat" => 0
+	}
+
+	domain = gui/501 [100002]
+	umask = 77
+	asid = 100002
+	minimum runtime = 10
+	exit timeout = 30
+	runs = 1
+	pid = 4242
+	immediate reason = speculative
+	forks = 17
+	execs = 2
+	initialized = 1
+	trampolined = 1
+	started suspended = 0
+	proxy started suspended = 0
+	checked allocations = 0 (queried = 1)
+	checked allocations reason = no host
+	checked allocations flags = 0x0
+	last exit code = (never exited)
+
+	resource coalition = {
+		ID = 634
+		type = resource
+		state = active
+		active count = 1
+		name = org.azami.worker
+	}
+
+	jetsam coalition = {
+		ID = 635
+		type = jetsam
+		state = active
+		active count = 1
+		name = org.azami.worker
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+	sanitizer flags = 0x0
+
+	properties = runatload | inferred program | system service | managed LWCR | has LWCR | tle system
+}

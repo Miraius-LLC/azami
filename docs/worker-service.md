@@ -118,8 +118,8 @@ and normal log setup. It contains startup failures, not ongoing diagnostics. Use
 service commands, rather than an older binary with no managed-log support.
 
 Neither service definition nor ownership record contains credentials. The
-service clears inherited application variables and supplies only HOME, a
-fixed system PATH, the selected socket, configured XDG config/data/runtime
+service clears inherited application variables and supplies only HOME,
+saved absolute PATH entries, the selected socket, configured XDG config/data/runtime
 paths and its private service-state path. Enrollment stays in the existing
 protected credential store.
 
@@ -224,7 +224,7 @@ tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/s
 Next: azami worker install
 ```
 
-## Manual login/reboot acceptance draft
+## Manual login/reboot acceptance
 
 This procedure is for the person using the daily Mac, after the integrated
 0.0.3-dev build is available. The automated tests do not reboot the Mac.
@@ -250,3 +250,41 @@ This procedure is for the person using the daily Mac, after the integrated
 Record outcomes, failures and skipped steps in the release acceptance
 record. Do not mark reboot or end-to-end acceptance complete based only on
 unit tests or the disposable LaunchAgent fixture.
+
+## Saved PATH and Codex delivery
+
+Install saves the invoking terminal's absolute PATH entries, in order. Empty
+and relative entries are discarded; no current-directory fallback is added.
+Only the existing non-secret environment allowlist is persisted. This keeps
+Codex and dependencies such as node available to both LaunchAgent and systemd
+Workers without importing shell profiles or credential variables.
+
+An identical install from another terminal keeps the saved PATH and says so.
+To change it, finish active work, run `azami worker uninstall`, then run
+`azami worker install` from the terminal whose PATH can run Codex, preserving
+the intended Herdr socket/configuration. Restart alone does not change PATH.
+Older registrations with only system directories remain readable and receive
+minimal-PATH guidance; their files are not rewritten automatically.
+
+Install/status show the Codex executable found with the saved environment
+and working directory, using delivery's `codex queue --help` capability check.
+JSON exposes `codex_executable`, `codex_delivery`, `minimal_service_path` and
+`codex_repair_commands`; null executable/unavailable means Codex-window
+delivery cannot work, although registration may proceed. A ready executable
+is not proof of a live session or successful delivery. Confirm actual delivery
+from the registered Worker before accepting a daily service installation.
+
+### Recorded daily reboot acceptance: 2026-12-14
+
+The operator rebooted macOS 27.2 with eight Codex windows and one Claude Code
+window. Herdr 0.9.5 reopened the windows and conversations. Without manually
+starting Azami, the Worker started automatically, Member seats recovered, and
+Tasks and result reports completed a round trip. This is operator-observed
+reboot acceptance, not an automated reboot test.
+
+The same login exposed a status parsing defect: launchctl's nested LWCR
+requirements use `=> {`, causing PID and running-build evidence to be lost.
+The sanitized login-output regression fixture covers that nesting. Missing PID
+with an unknown/running state must not authorize restart or uninstall as if
+stopped. The parser repair has automated fixture coverage; its post-fix status
+on the daily LaunchAgent has not been exercised by this change.
