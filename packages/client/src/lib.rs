@@ -4,7 +4,7 @@
 
 use std::{
     error::Error,
-    fmt, io,
+    io,
     pin::Pin,
     sync::{
         Arc,
@@ -24,16 +24,17 @@ pub use azami_protocol::azami::v1::{
     DeliveryNonSubmission, DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt,
     DiscoverMemberSeatsRequest, DiscoverMemberSeatsResponse, DiscoveredMemberSeat, EndRunRequest,
     EndRunResponse, InboxEntry, InboxEntryKind, ListAssignmentReportsRequest,
-    ListAssignmentReportsResponse, MemberCredentialBinding, MemberCredentialRevision,
-    ObservationContinuityLost, ObservationContinuityReason, ObservationFreshness,
-    ObservationSnapshot, ObservedPane, ObservedSession, PickerPaneObservation, PickerSeat,
-    PickerSeating, ReadInboxRequest, ReadInboxResponse, ReadPickerViewRequest,
-    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource,
-    ReceiptStage, RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest, ReportKind, SeatAdd,
-    SeatReseat, SeatTarget, SeatTransfer, SeatVacate, SeatingChange, SeatingIssue,
-    SeatingIssueReason, SeatingRecoveryAction, StartRunRequest, StartRunResponse,
-    SubmitReportRequest, SubmitReportResponse, WorkerHandshake, WorkerResources,
-    report_observations_request::Report as WorkerObservationReport, seating_change,
+    ListAssignmentReportsResponse, ListMemberPanesRequest, ListMemberPanesResponse,
+    MemberCredentialBinding, MemberCredentialRevision, MemberPane, ObservationContinuityLost,
+    ObservationContinuityReason, ObservationFreshness, ObservationSnapshot, ObservedPane,
+    ObservedSession, PickerPaneObservation, PickerSeat, PickerSeating, ReadInboxRequest,
+    ReadInboxResponse, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
+    ReadRunStatusResponse, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
+    ReportDeliveryDeferralRequest, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer,
+    SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction,
+    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse, WorkerHandshake,
+    WorkerResources, report_observations_request::Report as WorkerObservationReport,
+    seating_change,
 };
 use azami_protocol::azami::v1::{
     BeginDeliveryInputRequest, EnrollRequest, EnrollmentScope, EnrollmentServiceClient,
@@ -45,11 +46,11 @@ use azami_protocol::azami::v1::{
 pub use azami_protocol::start_run_id;
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
-    MEMBER_CREDENTIAL_HEADER, MEMBER_IDENTITY_CAPABILITY, MEMBER_PREPARATION_HEADER,
-    PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
-    WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY,
-    WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
-    WORKER_OBSERVATIONS_CAPABILITY,
+    MEMBER_CREDENTIAL_HEADER, MEMBER_IDENTITY_CAPABILITY, MEMBER_PANE_LIST_CAPABILITY,
+    MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY,
+    WORKER_DELIVERY_INPUT_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
+    WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+    WORKER_DELIVERY_REOFFER_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
 };
 use base64::{
     Engine as _,
@@ -114,12 +115,15 @@ impl Credential {
 }
 
 /// Connection failures with stable codes and no raw transport or server text.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("{}", self.code())]
 pub enum ClientError {
     InvalidConfiguration,
     EndpointRejected,
     TlsFailed,
     AuthenticationFailed,
+    /// A remote peer definitively rejected the supplied credential.
+    RemoteAuthenticationRejected,
     WorkerPairingInvalid,
     WorkerPairingExpired,
     WorkerPairingRevoked,
@@ -319,7 +323,9 @@ impl ClientError {
             Self::InvalidConfiguration => "invalid_configuration",
             Self::EndpointRejected => "client_endpoint_rejected",
             Self::TlsFailed => "client_tls_failed",
-            Self::AuthenticationFailed => "client_authentication_failed",
+            Self::AuthenticationFailed | Self::RemoteAuthenticationRejected => {
+                "client_authentication_failed"
+            }
             Self::WorkerPairingInvalid => "client_worker_pairing_invalid",
             Self::WorkerPairingExpired => "client_worker_pairing_expired",
             Self::WorkerPairingRevoked => "client_worker_pairing_revoked",
@@ -349,6 +355,7 @@ impl ClientError {
             Self::EndpointRejected => 10,
             Self::TlsFailed => 11,
             Self::AuthenticationFailed
+            | Self::RemoteAuthenticationRejected
             | Self::WorkerPairingInvalid
             | Self::WorkerPairingExpired
             | Self::WorkerPairingRevoked
@@ -366,6 +373,7 @@ impl ClientError {
                 RecoveryAction::InspectConfiguration
             }
             Self::AuthenticationFailed
+            | Self::RemoteAuthenticationRejected
             | Self::WorkerPairingInvalid
             | Self::WorkerPairingExpired
             | Self::WorkerPairingRevoked
@@ -379,14 +387,6 @@ impl ClientError {
         }
     }
 }
-
-impl fmt::Display for ClientError {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(self.code())
-    }
-}
-
-impl Error for ClientError {}
 
 /// Connection inputs supplied by the caller after configuration resolution.
 pub struct Client {
@@ -1039,7 +1039,7 @@ impl Client {
             })?;
         match response.status() {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                Err(ClientError::AuthenticationFailed)
+                Err(ClientError::RemoteAuthenticationRejected)
             }
             StatusCode::SERVICE_UNAVAILABLE => Err(ClientError::OutcomeUnknown),
             _ => Ok(response),
@@ -1181,7 +1181,7 @@ impl Client {
         let negotiated = self
             .handshake(&handshake, &bearer, deadline, Some(capability))
             .await;
-        if negotiated == Err(ClientError::AuthenticationFailed) {
+        if negotiated == Err(ClientError::RemoteAuthenticationRejected) {
             // Older peers verify enrolled Workers only when opening a
             // generation. Use their enrollment discovery to tell unsupported
             // peers apart from a rejected credential on a supporting peer.
@@ -1677,6 +1677,26 @@ impl Client {
         .await
     }
 
+    /// Read minimal deployment inventory using a verified active Member seat.
+    /// Old servers fail before dispatch with the normal compatibility guidance.
+    pub async fn list_member_panes(
+        &self,
+        request: ListMemberPanesRequest,
+    ) -> Result<ListMemberPanesResponse, ClientError> {
+        self.formation_unary(
+            ReplayPolicy::ReadOnly,
+            Some(MEMBER_PANE_LIST_CAPABILITY),
+            |error| self.classify_run_rpc_error(error),
+            async |client, options| {
+                client
+                    .list_member_panes_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
+        .await
+    }
+
     /// Read the pane observations and optional Run seating for a picker.
     pub async fn read_picker_view(
         &self,
@@ -1892,7 +1912,10 @@ impl Client {
             return failure;
         }
         match error.code {
-            ErrorCode::Unauthenticated => self.credential.rejected(),
+            ErrorCode::Unauthenticated => match self.credential {
+                Credential::Member(_) => ClientError::MemberCredentialRejected,
+                _ => ClientError::RemoteAuthenticationRejected,
+            },
             ErrorCode::DeadlineExceeded => ClientError::DeadlineExceeded,
             ErrorCode::Unavailable => ClientError::Unavailable,
             _ => ClientError::ServerErrorUnknown,
@@ -1988,7 +2011,7 @@ fn delivery_rpc_error(error: ConnectError) -> ClientError {
 
 fn worker_rpc_error(error: ConnectError) -> ClientError {
     match error.code {
-        ErrorCode::Unauthenticated => ClientError::AuthenticationFailed,
+        ErrorCode::Unauthenticated => ClientError::RemoteAuthenticationRejected,
         ErrorCode::FailedPrecondition | ErrorCode::Aborted => ClientError::Unavailable,
         ErrorCode::DeadlineExceeded => ClientError::DeadlineExceeded,
         ErrorCode::Unavailable => error

@@ -2,6 +2,7 @@
 
 mod catalog;
 mod config;
+mod diagnostics;
 mod failure;
 mod formation;
 pub mod formation_picker;
@@ -12,6 +13,7 @@ mod pane_readiness;
 mod presentation;
 mod seating_target;
 mod worker_pairing;
+mod worker_running;
 
 use std::{
     ffi::{OsStr, OsString},
@@ -23,6 +25,7 @@ pub use azami_i18n::Language;
 pub use catalog::product_catalog;
 use clap::{Args, FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
+pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{Failure, FailureReport, ServiceFailure};
 pub use formation::{
     AssignArgs, AssignmentReportsArgs, CancelArgs, CloseArgs, InboxArgs, MemberArgs, ReportArgs,
@@ -32,6 +35,9 @@ pub use formation::{
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};
 pub use worker_pairing::{worker_join_prompt, write_worker_pairing};
+pub use worker_running::{
+    WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
+};
 
 /// Identity embedded at compilation; source state covers build inputs only.
 pub mod build_identity {
@@ -273,12 +279,23 @@ fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
             let _ = output.print();
             (false, Ok(None))
         }
-        _ => {
+        error => {
+            let detail = match error {
+                Some(Err(error)) => {
+                    diagnostics::parse(&error, &args, &help::command(Language::English))
+                }
+                _ => None,
+            };
             // clap cannot return matches for an invalid command. Recover only the output mode.
             let json = options.any(|arg| {
                 arg.as_encoded_bytes().strip_prefix(b"--") == Some(JSON_OPTION.as_bytes())
             });
-            (json, Err(Failure::InvalidArguments))
+            (
+                json,
+                Err(detail.map_or(Failure::InvalidArguments, |detail| {
+                    Failure::ParseArguments(Box::new(detail))
+                })),
+            )
         }
     };
     ParsedInvocation {
@@ -511,7 +528,10 @@ mod tests {
             let invocation = parse_invocation(args.iter().map(OsString::from).collect());
             assert_eq!(invocation.language, Language::Japanese);
             assert!(invocation.json);
-            assert!(matches!(invocation.command, Err(Failure::InvalidArguments)));
+            assert_eq!(
+                invocation.command.err().unwrap().report().code,
+                "invalid_arguments"
+            );
         }
     }
 
@@ -527,7 +547,10 @@ mod tests {
         args.push(OsString::from_vec(vec![b'r', 0xff]));
         let invocation = parse_invocation(args);
         assert!(invocation.json);
-        assert!(matches!(invocation.command, Err(Failure::InvalidArguments)));
+        assert_eq!(
+            invocation.command.err().unwrap().report().code,
+            "invalid_arguments"
+        );
     }
 }
 

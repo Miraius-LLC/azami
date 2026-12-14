@@ -14,6 +14,8 @@ use crate::output::product_message;
 pub enum Failure {
     Service(ServiceFailure),
     InvalidArguments,
+    ParseArguments(Box<crate::ParseDiagnostic>),
+    MissingOperatorCredential,
     InvalidMigrationOptions,
     InvalidAssignmentCommandId,
     FormationFile(#[source] std::io::Error),
@@ -139,7 +141,9 @@ pub struct FailureReport<'a> {
     /// Whether the failed operation is eligible for automatic retry.
     pub retry_safe: bool,
     /// Suggested recovery commands. Their presence does not authorize automatic retry.
-    pub next_commands: [&'a str; 1],
+    pub next_commands: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<crate::Diagnostic>,
     pub exit_code: u8,
     /// Typed manual recovery that cannot be expressed as a CLI command.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -173,7 +177,7 @@ impl Failure {
     pub fn terminal_report(&self, language: Language) -> FailureReport<'_> {
         let (code, retry_safe, next_command, exit_code) = match self {
             Self::Service(error) => (error.code(), false, "azami worker status", 5),
-            Self::InvalidArguments | Self::InvalidMigrationOptions => {
+            Self::InvalidArguments | Self::ParseArguments(_) | Self::InvalidMigrationOptions => {
                 let next = if matches!(self, Self::InvalidMigrationOptions) {
                     "azami server migrate --help"
                 } else {
@@ -337,6 +341,12 @@ impl Failure {
                     .unwrap_or("azami status");
                 default_client_guidance(action, inspect, "azami setup", "azami config explain")
             }),
+            Self::MissingOperatorCredential => (
+                "client_authentication_failed",
+                false,
+                "azami config explain",
+                12,
+            ),
             Self::OperatorConnection(error) => {
                 client_classification(*error, None, |action| match action {
                     RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
@@ -446,7 +456,25 @@ impl Failure {
                 _ => None,
             },
             retry_safe,
-            next_commands: [next_command],
+            next_commands: match self {
+                Self::ParseArguments(detail) if detail.help != next_command => {
+                    vec![detail.help.as_str(), next_command]
+                }
+                _ => vec![next_command],
+            },
+            diagnostic: match self {
+                Self::ParseArguments(detail) => Some(detail.detail.clone()),
+                Self::MissingOperatorCredential => Some(crate::Diagnostic::credential(
+                    crate::DiagnosticReason::MissingLocalCredential,
+                )),
+                _ if self.remote_credential_rejected() => Some(crate::Diagnostic::credential(
+                    crate::DiagnosticReason::RemoteCredentialRejected,
+                )),
+                _ if code == "client_member_credential_rejected" => Some(
+                    crate::Diagnostic::credential(crate::DiagnosticReason::MemberBindingRejected),
+                ),
+                _ => None,
+            },
             exit_code,
             abandon_after_unix_ms,
             unresolved_delivery_id: match self {
@@ -471,8 +499,29 @@ impl Failure {
         }
     }
 
+    fn remote_credential_rejected(&self) -> bool {
+        let error = match self {
+            Self::Client { error, .. }
+            | Self::OperatorConnection(error)
+            | Self::MemberConnection(error)
+            | Self::Worker { error, .. }
+            | Self::InboxRead { error, .. }
+            | Self::AssignmentReportsRead { error, .. }
+            | Self::ReportRetry { error, .. }
+            | Self::RunWrite { error, .. }
+            | Self::RunStatus { error, .. }
+            | Self::RunEnd { error, .. } => Some(error),
+            _ => None,
+        };
+        error == Some(&ClientError::RemoteAuthenticationRejected)
+    }
+
     fn message_key(&self, code: &str) -> String {
+        if self.remote_credential_rejected() {
+            return "cli-repair-remote-credential".to_owned();
+        }
         match self {
+            Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
             Self::InvalidMigrationOptions => "cli-error-invalid-migrate-arguments".to_owned(),
             Self::InvalidAssignmentCommandId => {
                 "cli-error-invalid-assignment-command-id".to_owned()
@@ -544,6 +593,9 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if let Self::ParseArguments(detail) = self {
+            return detail.message(language);
+        }
         if let Some((key, values)) = self.contextual_message() {
             let render = |language| cached_product_catalog(language)?.render(key, &values).ok();
             if let Some(message) = render(language).or_else(|| render(Language::English)) {

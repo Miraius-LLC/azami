@@ -8,9 +8,9 @@ A survey of 15 invocations in Japanese, English and JSON (45 executions) found t
 
 - Explain missing arguments, unknown options or commands, and invalid value shapes with safe argument identification, clap-provided canonical suggestions and command-specific help.
 - Explain equals syntax for values beginning with a hyphen without repeating supplied values.
-- Add static `azami member current` guidance for Member binding rejections without revealing whether a Run exists or belongs to another Member.
+- Explain Member binding rejection without revealing whether a Run exists or belongs to another Member. Retain available Worker help until identity discovery ships.
 - Distinguish missing local credentials from credentials rejected by the server.
-- Put specific help or `azami member current` first in next_commands.
+- Put command-specific parser help first in next_commands; never advertise an unavailable command.
 - Add minimal structured JSON cause and argument information while retaining existing fields, public codes, exit statuses and retry safety. Terminal guidance is localized; JSON remains English.
 
 ## Capabilities
@@ -25,8 +25,11 @@ None independently introduced.
 
 ## Impact
 
-CLI parsing, typed failure presentation, English/Japanese locales and local credential provenance; focused CLI tests and documentation. No server, protocol, communication or generated-binding changes.
+CLI parsing, typed failure presentation, English/Japanese locales and local credential provenance; focused CLI tests and documentation. The shared client preserves remote authentication rejection as a typed cause; no server, protocol, communication behavior or generated-binding changes.
 
-`rename-assignment-to-task` and `organize-cli-by-noun` land first. All examples use the resulting command tree, including `azami run status`, `azami task reports` and `azami report --task`. Static identity hints require `discover-member-identity` to provide `azami member current`.
+Implement against the available command tree before the naming and identity changes.
+Command-specific repair text derives names from clap metadata in one diagnostic
+module. Later naming changes update those definitions rather than localized prose.
+`member current` is unavailable in this version and must not be advertised.
 
 This change owns diagnostic content and scoped Member-rejection guidance. Identity owns seat discovery and its static Operator hint. Its scoped exceptions now assign this diagnostic work to this change; preserve that ownership during integration. No implementation, aliases, authority changes or automatic retries are proposed here.

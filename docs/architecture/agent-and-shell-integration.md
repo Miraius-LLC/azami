@@ -11,6 +11,30 @@ with `azami server` and the Worker on a Node with `azami worker`. The
 [application boundaries](../adr/0002-layout-and-boundaries.md#one-executable)
 describe the planned Web UI and MCP surfaces.
 
+## Member pane inventory API
+
+The development server advertises `formation.member-pane-list` when Member
+credentials are supported. `ListMemberPanes` requires a verified current Member
+in the requested active Run. Ordinary Members and coordinators may see Node
+and pane IDs, labels, freshness, observation eligibility and bounded seating
+issues for the deployment, including unseated panes on enrolled Nodes. Labels
+are intentionally shared within this deployment; this is not tenant isolation.
+Treat pane labels (window names) as visible to everyone in the deployment.
+Do not put secrets or names of work that should remain private in labels.
+Azami does not automatically hide or redact them.
+The response excludes raw sessions, binding revisions, activity, credentials,
+other Runs' seating and Assignment contents. Eligibility is observation
+readiness, not permission to seat a pane.
+
+The full picker remains restricted to seating authority. A coordinator preparing
+a same-Formation follow-on reads it with the source Run and supplies that Run
+as `StartRun.source_run_id`. Start, seating and end retain their existing
+transaction-time authority checks, actor attribution and retry contracts.
+The shared client rejects an old server without the inventory capability using
+`client_protocol_incompatible`; compare versions and update through the original
+installation channel. It never retries with Operator credentials. This API does
+not yet add Member-mode CLI arguments; those are a separate integration stage.
+
 ## Provider usage limits
 
 This is planned after v0.0.2. See the

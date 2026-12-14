@@ -14,7 +14,7 @@ Preserve the failure envelope and authority boundaries while making repair disco
 
 Retain clap error kind and safe context before mapping to the existing failure classification. Build a typed diagnostic from canonical command metadata and bounded, allowlisted shapes. Never print raw clap error text, argv values, arbitrary remote text or a reconstructed invocation. Canonical option names are safe; unknown tokens are identified using one-based argv positions excluding the executable. Missing options need no position. Use only suggestions already supplied by clap, filtered to canonical command/option names; do not implement a search, edit-distance calculation or alternative ranking. When clap has no safe suggestion, omit it and give help.
 
-Put the nearest recognized command's help first for parser failures. Put `azami member current` first for definitive Operator authentication/actor rejection or Member binding rejection. Retain prior next commands after the preferred action, in their relative order, deduplicated. This intentionally changes ordering, not public classification or the array type. The equals example uses synthetic text and describes a possible fix: quoting alone does not make a separate hyphen-leading token an option value.
+Put the nearest recognized command's help first for parser failures. For credential and binding rejection, retain available configuration or Worker help. Do not advertise member current before it is implemented. Retain prior next commands after the preferred action, in their relative order, deduplicated. This intentionally changes ordering, not public classification or the array type. The equals example uses synthetic text and describes a possible fix: quoting alone does not make a separate hyphen-leading token an option value.
 
 ### Decision: retain explicit equals syntax for hyphen-leading prose
 
@@ -53,9 +53,9 @@ Complete JSON examples (all other existing optional fields are absent for these 
 ```json
 {
   "code": "invalid_arguments",
-  "message": "Required option --run is missing.",
+  "message": "Required arguments are missing: --run.",
   "retry_safe": false,
-  "next_commands": ["azami run status --help", "azami --help"],
+  "next_commands": ["azami status --help", "azami --help"],
   "exit_code": 2,
   "diagnostic": {"reason": "missing_argument", "arguments": ["--run"]}
 }
@@ -64,24 +64,18 @@ Complete JSON examples (all other existing optional fields are absent for these 
 ```json
 {
   "code": "invalid_arguments",
-  "message": "Unknown option at argument 3. Did you mean --run?",
+  "message": "Unknown argument at position 2. Did you mean --run?",
   "retry_safe": false,
-  "next_commands": ["azami run status --help", "azami --help"],
+  "next_commands": ["azami status --help", "azami --help"],
   "exit_code": 2,
-  "diagnostic": {"reason": "unknown_argument", "input_position": 3}
+  "diagnostic": {"reason": "unknown_argument", "input_position": 2}
 }
 ```
 
-```json
-{
-  "code": "client_member_credential_rejected",
-  "message": "The Member credential was rejected. Check your current seat with azami member current.",
-  "retry_safe": false,
-  "next_commands": ["azami member current", "azami worker --help"],
-  "exit_code": 15,
-  "diagnostic": {"reason": "member_binding_rejected"}
-}
-```
+Member rejection adds only `{"reason":"member_binding_rejected"}` to the
+existing envelope and retains the existing Worker help. Local credential absence
+uses `missing_local_credential`; server rejection uses `remote_credential_rejected`.
+Neither contains argument names or positions.
 
 ### Preserve provenance at its owner
 
@@ -89,218 +83,52 @@ Distinguish absent local credentials before constructing the shared authenticati
 
 ### Ownership and ordering
 
-1. `rename-assignment-to-task` and `organize-cli-by-noun` own naming and land first. This proposal owns repair details, not aliases or noun grouping.
-2. `define-cli-failures` owns the base capability; integrate/archive it before this additive cli-failures delta.
-3. `discover-member-identity` owns `azami member current`, verification and the static Operator hint. This proposal owns provenance wording and static guidance for definitive Member binding rejection. Both use one deduplicating presentation path; no IPC or network during rendering.
-4. Identity's scoped exceptions assign credential provenance wording and definitive Member diagnostic guidance here. Preserve those exceptions. This change also owns preferred next-command ordering; identity contributes its static Operator hint once. The identity proposal now also puts member current first and preserves the relative order of remaining commands, with the hint deduplicated.
+Implement before the naming and identity prerequisites, as requested for this
+candidate. Parser names and help come from clap metadata in `diagnostics.rs`;
+localized prose uses placeholders, so renaming commands does not duplicate names.
+The existing typed failure path owns credential provenance. The implemented
+`define-cli-failures` base remains the contract; archive that base before this delta.
+Identity discovery remains separate: this version never suggests `member current`.
+When it ships, integrate its preferred static hint once through shared presentation,
+without extra communication or actor-switch retries.
 
 ### Survey coverage
 
-Historical spellings below are described in words; target examples use the new command tree. Each row represents the same case exercised in Japanese, English and JSON in version 0.0.2.
+The survey is mapped to the currently available command tree. Each row represents the same case exercised in Japanese, English and JSON in version 0.0.2.
 
 | Case | Observed category | Outcome after this change |
 | --- | --- | --- |
-| 1 | Status without Run | Fixed: name --run; run status help |
-| 2 | Misspelled status command | Fixed for canonical run status spelling mistakes: safe candidate and help |
+| 1 | Status without Run | Fixed: name --run; status help |
+| 2 | Misspelled status command | Fixed for status spelling mistakes: safe candidate and help |
 | 3 | Misspelled Run option | Fixed: position, --run candidate, command help |
 | 4 | Inbox without Member | Fixed while explicit --as-member remains required |
 | 5 | Hyphen-leading acceptance value | Fixed: option identification and equals example |
 | 6 | Nonnumeric after value | Fixed: --after and expected numeric shape |
 | 7 | Negative after value | Fixed: --after and accepted range |
-| 8 | Report read with zero page size and nonexistent Task | Zero remains valid; original run_actor_required is not diagnosed as a size error. Identity's Operator hint improves navigation; this proposal does not make the read succeed or reveal Task existence |
+| 8 | Report read with zero page size and nonexistent Task | Zero remains valid; original run_actor_required is not diagnosed as a size error. Existing actor guidance remains; this proposal does not make the read succeed or reveal Assignment existence |
 | 9 | Unusable report page token | Not fixed in this change; existing diagnostic remains |
-| 10 | Member status against nonexistent Run | Fixed guidance only: member current; existence remains concealed |
+| 10 | Member status against nonexistent Run | Opaque binding reason and existing Worker help; existence remains concealed |
 | 11 | Status using another Member | Same opaque guidance as case 10 |
-| 12 | Run panes without local Operator credentials | Fixed provenance wording; identity supplies member current |
+| 12 | Run panes without local Operator credentials | Fixed provenance wording; Operator terminal and configuration help |
 | 13 | Member current unavailable in 0.0.2 | Not implemented here; discover-member-identity provides the command |
 | 14 | Task wait unavailable in 0.0.2 | Not implemented here; wait-for-task-reports and naming prerequisites provide it |
-| 15 | Status without Member or local Operator credential | Fixed provenance wording; identity supplies member current |
+| 15 | Status without Member or local Operator credential | Fixed provenance wording; Operator terminal and configuration help |
 
-Examples use `azami task reports`, `azami run status`, `azami member current`, and `azami report --task` where a report selects a Task. Guidance never pastes user IDs into these examples.
+Examples use the available commands; member current and Task naming remain separate changes. Guidance never pastes user IDs into these examples.
 
-### Complete terminal examples
+### Current output and verification
 
-The Japanese blocks below are intentional localized product text. Each block is the complete stderr report for that case; existing exit codes remain unchanged. Positions exclude the executable. Candidate examples apply only when clap supplies that canonical candidate; otherwise omit the candidate sentence. No submitted values or identifiers appear. The Member example is identical for unknown Run and mismatched Member outcomes. The actor-rejection example retains its existing classification and only prioritizes the identity hint; it adds no diagnostic reason beyond the scoped categories.
+The [CLI conventions](../../../docs/conventions/cli.md#repairing-invocation-and-credential-mistakes)
+own complete current English, Japanese and JSON examples. Parser-only tests in
+`apps/cli/src/diagnostics/tests.rs` exercise the actual available command tree,
+including hyphen-leading text, numeric bounds, spelling candidates, JSON omission,
+localization and sentinel redaction. Credential-store fixtures exercise local
+absence, and disposable client tests exercise remote authentication rejection.
 
-#### Missing required option
-
-English:
-
-```text
-invalid_arguments: Required option --run is missing.
-retry_safe: false
-next: azami run status --help
-next: azami --help
-```
-
-Japanese:
-
-```text
-invalid_arguments: 必須の指定 --run がありません。
-retry_safe: false
-next: azami run status --help
-next: azami --help
-```
-
-#### Unknown option with a clap suggestion
-
-English:
-
-```text
-invalid_arguments: Unknown option at argument 3. Did you mean --run?
-retry_safe: false
-next: azami run status --help
-next: azami --help
-```
-
-Japanese:
-
-```text
-invalid_arguments: 引数3の指定を認識できません。候補: --run。
-retry_safe: false
-next: azami run status --help
-next: azami --help
-```
-
-#### Unknown command with a clap suggestion
-
-English:
-
-```text
-invalid_arguments: Unknown command at argument 2. Did you mean status?
-retry_safe: false
-next: azami run --help
-next: azami --help
-```
-
-Japanese:
-
-```text
-invalid_arguments: 引数2のコマンドを認識できません。候補: status。
-retry_safe: false
-next: azami run --help
-next: azami --help
-```
-
-#### Invalid numeric value
-
-English:
-
-```text
-invalid_arguments: Option --after requires a non-negative integer.
-retry_safe: false
-next: azami inbox --help
-next: azami --help
-```
-
-Japanese:
-
-```text
-invalid_arguments: --after には0以上の整数を指定してください。
-retry_safe: false
-next: azami inbox --help
-next: azami --help
-```
-
-#### Possible hyphen-leading value
-
-English:
-
-```text
-invalid_arguments: Option --acceptance requires a value. If your value begins with a hyphen, use equals syntax, for example --acceptance='--example' (example text only).
-retry_safe: false
-next: azami task create --help
-next: azami --help
-```
-
-Japanese:
-
-```text
-invalid_arguments: --acceptance の値が必要です。値がハイフンで始まる場合は、--acceptance='--example' のように = で渡してください（例示用の値です）。
-retry_safe: false
-next: azami task create --help
-next: azami --help
-```
-
-#### Local Operator credential absent
-
-English:
-
-```text
-client_authentication_failed: No local Operator credential is configured. Check your current seat with azami member current; for Operator setup, see configuration help.
-retry_safe: false
-next: azami member current
-next: azami config explain
-```
-
-Japanese:
-
-```text
-client_authentication_failed: 手元にOperatorの資格情報が設定されていません。azami member current で自分の席を確認してください。Operatorの設定は設定ヘルプを参照してください。
-retry_safe: false
-next: azami member current
-next: azami config explain
-```
-
-#### Operator credential rejected remotely
-
-English:
-
-```text
-client_authentication_failed: The server rejected the Operator credential. Check your current seat with azami member current; for Operator setup, see configuration help.
-retry_safe: false
-next: azami member current
-next: azami config explain
-```
-
-Japanese:
-
-```text
-client_authentication_failed: サーバーがOperatorの資格情報を拒否しました。azami member current で自分の席を確認してください。Operatorの設定は設定ヘルプを参照してください。
-retry_safe: false
-next: azami member current
-next: azami config explain
-```
-
-#### Opaque Member rejection
-
-English:
-
-```text
-client_member_credential_rejected: The Member credential was rejected. Check your current seat with azami member current.
-retry_safe: false
-next: azami member current
-next: azami worker --help
-```
-
-Japanese:
-
-```text
-client_member_credential_rejected: Memberの資格情報が拒否されました。azami member current で自分の席を確認してください。
-retry_safe: false
-next: azami member current
-next: azami worker --help
-```
-
-#### Definitive actor rejection
-
-English:
-
-```text
-run_actor_required: This operation requires an authorized Run actor. Check your current seat with azami member current.
-retry_safe: false
-next: azami member current
-next: azami config explain
-```
-
-Japanese:
-
-```text
-run_actor_required: この操作にはRunで認められた実行主体が必要です。azami member current で自分の席を確認してください。
-retry_safe: false
-next: azami member current
-next: azami config explain
-```
+The shared client retains explicit remote rejection provenance rather than treating
+every `AuthenticationFailed` as remote: that older variant also represents local
+credential validation. Both variants preserve the same public code, exit, retry
+safety and recovery classification. The Member rejection remains opaque.
 
 ## Risks / Trade-offs
 
@@ -310,6 +138,43 @@ next: azami config explain
 
 ## Migration Plan
 
-Land prerequisites and reconcile identity text, then implement independently verifiable parser and authentication presentation slices through the shared typed presentation. No ledger migration or persisted configuration rewrite is needed. Reverting the additive diagnostics restores earlier guidance without changing accepted operations or public classifications.
+Implement parser and authentication presentation through the shared typed presentation using the currently available commands. Integrate naming and identity separately when those commands ship. No ledger migration or persisted configuration rewrite is needed. Reverting the additive diagnostics restores earlier guidance without changing accepted operations or public classifications.
 
 Future candidate: classify unusable report page tokens and explain first-page recovery in a separate change.
+
+## Implementation verification
+
+Executed on macOS for this candidate:
+
+- Focused CLI/client tests: 112 passed, 1 existing ignored test. Added executable
+  regression: passed for English/Japanese terminal output, JSON redaction and local
+  credential absence for Run start, pane listing and status.
+- Final `mise run check`: exit 0; formatting, Clippy, dependency boundaries,
+  specification validation, 590 nextest tests passed, 31 skipped, and documentation
+  tests passed. Skipped tests were not executed. Separate PostgreSQL-specific verification and
+  a Linux run were not performed.
+- Strict OpenSpec validation: 38 items passed. `git diff --check`: passed.
+
+Intermediate runs caught old generic-error assertions, an absent trait import,
+missing JSON test dependency, candidate-selection coverage, the enlarged error
+variant, and executable expectations for position-sensitive JSON and the remote
+error variant. These were corrected before the final passing workspace check.
+The parse detail is boxed; suggestions preserve clap's candidate order rather than
+selecting one candidate. Tests use parser-only or disposable fixtures; no running
+service, Worker, Herdr, user configuration or live Run was changed.
+
+The historical prototype above was not repeated as a separate experiment; its
+required grammar cases are covered by the implementation regression tests.
+
+### Typed repair examples
+
+Only free-text summary, acceptance and cancellation-reason arguments receive the
+hyphen-leading equals example. The message explicitly asks callers to replace
+its placeholder with their actual text. IDs, paths, IP addresses and enumerated
+values never receive that prose example. Enum repairs list public clap values;
+other typed values point to the command help. Numeric hints verify fixed zero,
+one and type-maximum bounds against the configured value parser, without retrying
+the submitted invocation; restricted ranges that cannot be established fall back
+to help. Optional-value scanning respects minimum/maximum arity, equals-only
+syntax and subcommand precedence, so a missing optional value does not move the
+reported unknown-token position.

@@ -1846,3 +1846,142 @@ async fn seating_intent_replays_only_the_recorded_actor_run_and_selection() {
         assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), stored);
     }
 }
+
+#[tokio::test]
+async fn prepared_coordinator_commands_recheck_authority_at_write() {
+    stale_coordinator_commands(Fixture::new().await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+async fn postgres_prepared_coordinator_commands_recheck_authority_at_write() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
+        .expect("CI must supply a disposable database");
+    let mut control = PgConnection::connect(&url).await.unwrap();
+    sqlx::query("CREATE SCHEMA azami_seated_authority_contract")
+        .execute(&mut control)
+        .await
+        .unwrap();
+    let mut isolated = url::Url::parse(&url).unwrap();
+    isolated
+        .query_pairs_mut()
+        .append_pair("options", "-csearch_path=azami_seated_authority_contract");
+    let storage = Storage::connect(isolated.as_str()).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    stale_coordinator_commands(Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await)
+        .await;
+    sqlx::query("DROP SCHEMA azami_seated_authority_contract CASCADE")
+        .execute(&mut control)
+        .await
+        .unwrap();
+}
+
+async fn stale_coordinator_commands(f: Fixture) {
+    let history = f.storage.read_run_events(&f.run).await.unwrap();
+    let run = azami_formation::Run::replay(
+        &history
+            .iter()
+            .map(|row| row.entry.event.clone())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let actor = SeatingActor::Member {
+        member: f.lead.clone(),
+        role: RoleId("coordinator".into()),
+        session_id: f.lead_binding.session_id.clone(),
+    };
+    assert!(run.can_manage_seating(&actor));
+    let vacate = SeatingChange::Vacate {
+        role: RoleId("worker".into()),
+        member: f.worker.clone(),
+    };
+    let revision = run.seating_revision(std::slice::from_ref(&vacate));
+    let plan = [
+        f.event(
+            "prepared-plan",
+            "prepared-plan",
+            LedgerActor::default(),
+            RunTransition::SeatingPlanApplied { entries: 1 },
+        ),
+        f.event(
+            "prepared-vacate",
+            "prepared-plan",
+            LedgerActor::default(),
+            RunTransition::ChangeSeat(vacate),
+        ),
+    ];
+    let end = f.event(
+        "prepared-end",
+        "prepared-end",
+        LedgerActor::default(),
+        RunTransition::End,
+    );
+    let mut follow_on = f.event(
+        "prepared-start",
+        "prepared-start",
+        LedgerActor::default(),
+        RunTransition::StartWithSeating {
+            start: run.start_facts().clone(),
+            operator_id: "operator".into(),
+            communication_tag: None,
+            source_run: Some(f.run.clone()),
+            seats: 0,
+        },
+    );
+    follow_on.event.run = RunId("follow-on".into());
+    let transfer = SeatingChange::Transfer {
+        role: RoleId("coordinator".into()),
+        outgoing: f.lead.clone(),
+        successor: MemberId("replacement".into()),
+        binding: binding("replacement"),
+        assignments: vec![],
+    };
+    let transfer_revision = run.seating_revision(std::slice::from_ref(&transfer));
+    let replacement = [
+        f.event(
+            "replacement",
+            "replacement",
+            LedgerActor::default(),
+            RunTransition::SeatingPlanApplied { entries: 1 },
+        ),
+        f.event(
+            "replacement-seat",
+            "replacement",
+            LedgerActor::default(),
+            RunTransition::ChangeSeat(transfer),
+        ),
+    ];
+    f.storage
+        .append_seating_command(&replacement, &f.operator, Some(&transfer_revision), |_| {
+            true
+        })
+        .await
+        .unwrap();
+    let before = f.storage.read_run_events(&f.run).await.unwrap();
+    assert_eq!(
+        f.storage
+            .append_seating_command(&plan, &actor, Some(&revision), |_| true)
+            .await,
+        Err(LedgerError::RunActorRequired)
+    );
+    assert_eq!(
+        f.storage
+            .append_run_end(&end, &actor, Some(&f.lead_binding))
+            .await,
+        Err(LedgerError::SeatBindingChanged)
+    );
+    assert_eq!(
+        f.storage
+            .append_seating_command(&[follow_on], &actor, None, |_| true)
+            .await,
+        Err(LedgerError::RunActorRequired)
+    );
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+    assert!(
+        f.storage
+            .read_run_events(&RunId("follow-on".into()))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

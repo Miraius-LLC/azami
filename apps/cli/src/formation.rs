@@ -64,9 +64,7 @@ pub fn operator_client<K: CredentialKeyring>(
                 .map_err(|error| Failure::InvalidConfiguration {
                     diagnostic: error.to_string(),
                 })?
-                .ok_or(Failure::OperatorConnection(
-                    ClientError::AuthenticationFailed,
-                ))?;
+                .ok_or(Failure::MissingOperatorCredential)?;
             Ok(Credential::Client(credential.secret))
         },
         Failure::OperatorConnection,

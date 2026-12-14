@@ -137,15 +137,16 @@ fn formation_client_failures_share_the_exit_code_and_json_classification() {
         };
         let report = failure.report();
         assert_eq!(report.exit_code, error.exit_code());
-        assert_eq!(
-            to_value(&report).unwrap(),
-            json!({
-                "code": error.code(),
-                "message": failure.to_string(),
-                "retry_safe": error.retry_safe(),
-                "next_commands": [next],
-                "exit_code": error.exit_code(),
-            }),
-        );
+        let mut expected = json!({
+            "code": error.code(),
+            "message": failure.to_string(),
+            "retry_safe": error.retry_safe(),
+            "next_commands": [next],
+            "exit_code": error.exit_code(),
+        });
+        if error == MemberCredentialRejected {
+            expected["diagnostic"] = json!({"reason": "member_binding_rejected"});
+        }
+        assert_eq!(to_value(&report).unwrap(), expected);
     }
 }

@@ -126,7 +126,7 @@ async fn worker_subscription_distinguishes_truncation_from_peer_errors() {
         ),
         (
             r#"{"error":{"code":"unauthenticated","message":"credential revoked"}}"#,
-            Err(ClientError::AuthenticationFailed),
+            Err(ClientError::RemoteAuthenticationRejected),
             false,
         ),
     ];
@@ -335,7 +335,7 @@ async fn distinguishes_legacy_member_exchange_peers_from_rejected_worker_credent
 
     for (supports_exchange, expected) in [
         (false, ClientError::ProtocolIncompatible),
-        (true, ClientError::AuthenticationFailed),
+        (true, ClientError::RemoteAuthenticationRejected),
     ] {
         let handshakes = Arc::new(AtomicUsize::new(0));
         let calls = Arc::clone(&handshakes);
@@ -1655,6 +1655,45 @@ async fn classifies_run_preconditions_on_all_formation_reads() {
 }
 
 #[tokio::test]
+async fn authentication_provenance_distinguishes_local_validation_from_remote_rejection() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let server = TestServer::start(Router::new().route(
+        HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+        post(move || {
+            let count = count.clone();
+            async move {
+                count.fetch_add(1, Ordering::Relaxed);
+                StatusCode::UNAUTHORIZED
+            }
+        }),
+    ))
+    .await;
+    for (credential, expected, expected_calls) in [
+        ("private@fixture", ClientError::AuthenticationFailed, 0),
+        (
+            "fixture-valid-format",
+            ClientError::RemoteAuthenticationRejected,
+            1,
+        ),
+    ] {
+        let client = Client::new(
+            &server.origin,
+            5_000,
+            Credential::Client(SecretString::from(credential)),
+        )
+        .unwrap();
+        let error = client.connect().await.unwrap_err();
+        assert_eq!(error, expected);
+        assert_eq!(error.code(), "client_authentication_failed");
+        assert_eq!(error.exit_code(), 12);
+        assert!(!error.retry_safe());
+        assert!(!format!("{error:?}").contains(credential));
+        assert_eq!(calls.load(Ordering::Relaxed), expected_calls);
+    }
+}
+
+#[tokio::test]
 async fn discovery_rejects_old_peers_without_sending_the_read() {
     let server = TestServer::start(
         Router::new()
@@ -1748,6 +1787,78 @@ async fn discovery_reads_complete_results_and_rejects_missing_revision() {
             assert_eq!(result.unwrap().seats.len(), 3);
         } else {
             assert_eq!(result.unwrap_err(), ClientError::ProtocolIncompatible);
+        }
+    }
+}
+
+#[tokio::test]
+async fn member_pane_inventory_is_capability_gated_without_actor_fallback() {
+    use azami_protocol::{
+        MEMBER_PANE_LIST_CAPABILITY, azami::v1::FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC,
+    };
+    for supported in [false, true] {
+        let router = Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(move |headers: HeaderMap, body: Bytes| async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
+                    let request = HandshakeRequest::decode_from_slice(&body).unwrap();
+                    assert_eq!(request.peer.capabilities, [MEMBER_PANE_LIST_CAPABILITY]);
+                    protobuf(&HandshakeResponse {
+                        peer: PeerCompatibility {
+                            version: 1,
+                            minimum_supported_version: 1,
+                            capabilities: if supported {
+                                vec![MEMBER_PANE_LIST_CAPABILITY.into()]
+                            } else {
+                                vec![]
+                            },
+                            ..Default::default()
+                        }
+                        .into(),
+                        outcome: Some(Outcome::NegotiatedVersion(1)),
+                        ..Default::default()
+                    })
+                }),
+            )
+            .route(
+                FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC.procedure,
+                post(move |headers: HeaderMap, body: Bytes| async move {
+                    assert!(supported, "an old server must not receive an inventory RPC");
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
+                    let request = super::ListMemberPanesRequest::decode_from_slice(&body).unwrap();
+                    assert_eq!(request.run_id, "source");
+                    protobuf(&super::ListMemberPanesResponse {
+                        panes: vec![super::MemberPane {
+                            node_id: "node".into(),
+                            pane_id: "pane".into(),
+                            eligible: true,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    })
+                }),
+            );
+        let server = TestServer::start(router).await;
+        let result = Client::new(
+            &server.origin,
+            5_000,
+            Credential::Member(SecretString::from("fixture-credential")),
+        )
+        .unwrap()
+        .list_member_panes(super::ListMemberPanesRequest {
+            run_id: "source".into(),
+            ..Default::default()
+        })
+        .await;
+        if supported {
+            assert_eq!(result.unwrap().panes[0].pane_id, "pane");
+        } else {
+            assert_eq!(result, Err(ClientError::ProtocolIncompatible));
+            assert_eq!(
+                ClientError::ProtocolIncompatible.code(),
+                "client_protocol_incompatible"
+            );
         }
     }
 }

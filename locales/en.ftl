@@ -214,7 +214,7 @@ cli-error-client-outcome-unknown = The server may have applied the command. Insp
 cli-error-report-retry-stdin = When retrying, pass the original Report body on standard input.
 cli-error-client-endpoint-rejected = The server origin was rejected.
 cli-error-client-tls-failed = The server TLS connection could not be verified.
-cli-error-client-authentication-failed = The server rejected the Client or Worker credential.
+cli-error-client-authentication-failed = The Client or Worker credential could not be used.
 cli-error-client-worker-pairing-invalid = Use a new Worker pairing input.
 cli-error-client-worker-pairing-expired = The Worker pairing input expired. Ask an Operator for a new input.
 cli-error-client-worker-pairing-revoked = The Worker pairing input was revoked. Ask an Operator for a new input.
@@ -313,6 +313,25 @@ cli-service-default = default sources
 cli-service-installed = Installed
 
 cli-service-enabled = Enabled at login
+cli-repair-missing = Required arguments are missing: { $arguments }.
+cli-repair-command = Unknown command at argument { $position }.
+cli-repair-option = Unknown argument at position { $position }.
+cli-repair-value = An argument requires a valid value: { $arguments }.
+cli-repair-integer = { $option } requires an integer from { $minimum } through { $maximum }.
+cli-repair-equals = If the intended value begins with a hyphen, use equals syntax, for example { $option }='--example' (replace the example text with your actual text). Quoting a separate value is insufficient.
+cli-repair-candidate = Did you mean { $candidate }?
+cli-repair-local-credential = No local Operator credential is configured. A Member seat does not supply Operator credentials. Ask the Operator to perform this operation from a terminal with their configured credentials; use configuration help to inspect local setup. Do not copy credentials into the agent conversation.
+cli-repair-remote-credential = The server rejected the supplied credential. Ask the Operator to verify its enrollment and permissions using their configured terminal.
+cli-repair-missing-command = A required command or argument is missing. See the command help.
+
+cli-repair-allowed-values = Allowed values: { $values }.
+
+cli-worker-connected = Worker connected and running.
+cli-worker-waiting = Worker is not connected yet. Retrying automatically.
+cli-worker-interrupted = Worker connection interrupted. Waiting for a stable connection.
+cli-worker-restored = Worker connection restored and running.
+cli-worker-stopping = Stopping Worker...
+cli-worker-keep-open = { " " }Keep this terminal open. Press Ctrl+C to stop.
 cli-pane-seating-stale = Current seating cannot be confirmed from this stale observation. Check the Worker connection and inspect the intended pane, then refresh the pane list.
 cli-pane-seating-unknown = Seating readiness and its reason cannot be determined from this observation. Inspect the intended pane, then refresh the pane list.
 cli-pairing-node = Node ID

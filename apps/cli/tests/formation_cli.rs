@@ -77,6 +77,11 @@ fn uses_the_enrolled_client_for_the_resolved_origin_only() {
     let failure = failure.report();
     assert_eq!(failure.code, "client_authentication_failed");
     assert!(!failure.retry_safe);
+    assert_eq!(
+        serde_json::to_value(&failure).unwrap()["diagnostic"]["reason"],
+        "missing_local_credential"
+    );
+    assert!(failure.message.contains("Member seat"));
 
     let target =
         CredentialTarget::new("https://operator.example.test", CredentialScope::Client).unwrap();

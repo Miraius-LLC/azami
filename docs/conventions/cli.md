@@ -76,6 +76,70 @@ JSON diagnostic text stays in English. Help and version remain display
 output. Server operational logs stay on standard output, followed by
 the success record when the command completes successfully.
 
+### Repairing invocation and credential mistakes
+
+Parser failures keep `invalid_arguments`, exit 2 and `retry_safe: false`.
+They identify known options by their canonical spelling and unknown inputs by
+one-based position after the executable. Submitted values and unknown spellings
+are never repeated. Suggested spellings come from clap, and the nearest command's
+help precedes generic help without duplicates. Command names come from the same
+clap metadata as parsing, rather than copies in translated messages.
+
+For example, `azami status` produces:
+
+```text
+invalid_arguments: Required arguments are missing: --run.
+retry_safe: false
+next: azami status --help
+next: azami --help
+```
+
+With `azami --lang ja status`, the first line is:
+
+```text
+invalid_arguments: 必須の引数がありません: --run。
+```
+
+The corresponding JSON diagnostic is:
+
+```json
+{
+  "code": "invalid_arguments",
+  "message": "Required arguments are missing: --run.",
+  "retry_safe": false,
+  "next_commands": ["azami status --help", "azami --help"],
+  "exit_code": 2,
+  "diagnostic": {"reason": "missing_argument", "arguments": ["--run"]}
+}
+```
+
+The optional `diagnostic` object contains only a required `reason` and either
+nonempty canonical `arguments` or a positive `input_position`, never both.
+Inapplicable fields are omitted. Reasons are `missing_argument`,
+`unknown_argument`, `unknown_command`, `invalid_value`, `missing_local_credential`,
+`remote_credential_rejected`, and `member_binding_rejected`. Unsupported failures
+omit the object. Explanations remain in `message`; actions remain in
+`next_commands`. JSON prose is always English.
+
+For a free-text value that starts with a hyphen, attach it with equals syntax,
+for example `--acceptance='--example'` (synthetic example). Quoting a separate
+hyphen-leading token does not make it a value. The diagnostic offers this as a
+possible correction without guessing intent or copying the submitted text.
+A following `--touching` or `--help` is never consumed as acceptance text.
+
+A Member seat does not supply Operator credentials. If an Operator command finds
+no local credential, ask the Operator to perform it from their configured terminal;
+`azami config explain` helps inspect local setup. Do not paste credentials into an
+agent conversation. A definitive remote rejection has a separate reason from
+local absence. Both retain `client_authentication_failed`, exit 12 and no retry.
+An unusable local credential is not labeled as a remote rejection.
+
+Member binding rejection remains opaque for unknown Runs and mismatched Members,
+retaining existing Worker recovery help and exit 15. This version does not suggest
+`member current`, which is not implemented. Diagnostic rendering performs no
+communication, identity lookup, actor switching, or automatic retry. Uncertain
+write outcomes and report page-token recovery retain their existing guidance.
+
 ### Failure codes and recovery
 
 Use `code` and `exit_code` to classify a failure. The `retry_safe` field
