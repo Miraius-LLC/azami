@@ -254,6 +254,8 @@ fn custom_codex_home_controls_rules_and_legacy_duplicates_only() {
     ));
     let legacy = c.codex_home.join("skills/azami-member");
     fs::create_dir_all(&legacy).unwrap();
+    assert_eq!(install(&c).unwrap().len(), 3);
+    fs::write(&config, settings).unwrap();
     assert!(matches!(
         install(&c),
         Err(SkillsError::Duplicate(found)) if found == legacy

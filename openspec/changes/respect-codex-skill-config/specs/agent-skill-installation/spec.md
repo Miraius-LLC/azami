@@ -31,7 +31,13 @@ not affect Azami's skill operations.
 
 - **WHEN** the user installs without selecting a provider and one or both Codex roles are disabled
 - **THEN** Azami skips each disabled Codex role and warns with the effective rule's file and line
+- **AND** a legacy Codex copy of a skipped role does not block installation of other roles
 - **AND** Azami installs or updates the other selected roles and exits successfully if those operations succeed or there is nothing eligible to install
+
+#### Scenario: The Codex config is linked to a dotfiles file
+
+- **WHEN** the active Codex config is a symbolic link to a regular file
+- **THEN** Azami reads its rules and preserves both the link and its target
 
 #### Scenario: Manage another provider or remove an owned skill
 

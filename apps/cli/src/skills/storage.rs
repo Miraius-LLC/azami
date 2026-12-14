@@ -186,9 +186,17 @@ impl Context {
         let config_path = self.codex_home.join("config.toml");
         let layout = || SkillsError::Layout(config_path.clone());
         let mut preferences = CodexPreferences::default();
-        let Some(bytes) = read_regular_optional(&config_path)? else {
-            return Ok(preferences);
-        };
+        // This file is read-only to Azami, including when a dotfiles link
+        // supplies it. Keep the stricter checks on managed files and roots.
+        match fs::metadata(&config_path) {
+            Ok(metadata) if metadata.is_file() => (),
+            Ok(_) => return Err(SkillsError::Conflict(config_path)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !exists(&config_path)? => {
+                return Ok(preferences);
+            }
+            Err(e) => return Err(io_error(&config_path, e)),
+        }
+        let bytes = fs::read(&config_path).map_err(|e| io_error(&config_path, e))?;
         let source = std::str::from_utf8(&bytes).map_err(|_| layout())?;
         let parsed: toml::Table = toml::from_str(source).map_err(|_| layout())?;
         let Some(skills) = parsed.get("skills") else {
@@ -265,10 +273,21 @@ impl Context {
                 return Err(SkillsError::Layout(path));
             }
         }
-        for bundle in &BUNDLES {
-            let legacy = self.codex_home.join("skills").join(bundle.name);
-            if exists(&legacy)? {
-                return Err(SkillsError::Duplicate(legacy));
+        Ok(preferences)
+    }
+    fn check_discovery(
+        &self,
+        selected: &[Agent],
+        skipped: CodexDisabled,
+    ) -> Result<(), SkillsError> {
+        for (bundle, disabled) in BUNDLES.iter().zip(skipped) {
+            if disabled.is_none() {
+                let legacy = self.codex_home.join("skills").join(bundle.name);
+                if exists(&legacy)? {
+                    return Err(SkillsError::Duplicate(legacy));
+                }
+            } else if !selected.contains(&Agent::Claude) {
+                continue;
             }
             // Inspect the current directory and ancestors up to the repository root.
             // Do not inspect unrelated repositories or follow linked skill entries.
@@ -284,7 +303,7 @@ impl Context {
                 }
             }
         }
-        Ok(preferences)
+        Ok(())
     }
     fn check_targets(
         &self,
@@ -293,16 +312,21 @@ impl Context {
         automatic: bool,
         disabled: CodexDisabled,
     ) -> Result<CodexDisabled, SkillsError> {
-        let mut skipped = [None; BUNDLES.len()];
-        if !uninstall && selected.contains(&Agent::Codex) {
-            if automatic {
-                skipped = disabled;
-            } else if let Some(index) = disabled.iter().position(Option::is_some) {
-                return Err(SkillsError::DisabledByCodex {
-                    skill: BUNDLES[index].name,
-                    config: self.codex_home.join("config.toml"),
-                });
-            }
+        let installing_codex = !uninstall && selected.contains(&Agent::Codex);
+        let skipped = if installing_codex && automatic {
+            disabled
+        } else {
+            [None; BUNDLES.len()]
+        };
+        self.check_discovery(selected, skipped)?;
+        if installing_codex
+            && !automatic
+            && let Some(index) = disabled.iter().position(Option::is_some)
+        {
+            return Err(SkillsError::DisabledByCodex {
+                skill: BUNDLES[index].name,
+                config: self.codex_home.join("config.toml"),
+            });
         }
         for (agent, bundle) in targets(selected, skipped) {
             self.check_destination(agent, bundle)?;
@@ -341,6 +365,7 @@ impl Context {
             _ => vec![Agent::Codex, Agent::Claude],
         };
         if status {
+            self.check_discovery(&selected, [None; BUNDLES.len()])?;
             return self.entries(&selected, preferences.disabled, [None; BUNDLES.len()]);
         }
         // Validate *all* targets before creating roots or acquiring locks.

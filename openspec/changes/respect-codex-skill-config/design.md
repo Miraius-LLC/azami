@@ -11,7 +11,9 @@ bundled role. Apply these rules to the two standard personal Codex
 destinations. Ignore sibling keys in `[skills]`. Warn and ignore an
 invalid skills section or rule array. Within a valid array, warn and
 skip entries without exactly one usable selector. Keep refusing
-unreadable config files, invalid TOML and unsafe layouts.
+unreadable config files, invalid TOML and unsafe layouts. The read-only
+Codex config may be a symlink to a regular file. Relative selectors and
+diagnostics still use the active Codex home and config path.
 
 Reject an explicit Codex install if either target is disabled.
 Recheck enablement with the
@@ -25,6 +27,7 @@ who want to install. Azami never edits the configuration.
 [Codex selector implementation](https://github.com/openai/codex/blob/main/codex-rs/config/src/skills_config.rs) ·
 [Codex home selection](https://github.com/openai/codex/blob/main/codex-rs/utils/home-dir/src/lib.rs) ·
 [Codex config path resolution](https://github.com/openai/codex/blob/main/codex-rs/config/src/loader/mod.rs) ·
+[Codex config symlink coverage](https://github.com/openai/codex/blob/main/codex-rs/core/src/config/edit_tests.rs#L464) ·
 [Codex skill discovery roots](https://github.com/openai/codex/blob/main/codex-rs/ext/skills/src/host_roots.rs)
 
 ### Automatic install behavior
@@ -37,6 +40,8 @@ successfully if they succeed or if nothing remains. Leave disabled roles
 and configuration untouched. Recheck the rules after acquiring the
 selected locks. A newly disabled target is skipped, and a target left
 out of the original plan stays out until the next invocation.
+A disabled role's legacy Codex copy is excluded from duplicate checks
+for automatic installation. Legacy copies of eligible roles still block it.
 
 ## Empty backups
 

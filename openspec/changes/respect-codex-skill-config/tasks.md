@@ -17,3 +17,8 @@
 
 - [x] 4.1 Skip disabled Codex roles on default installs and report the effective rule's location.
 - [x] 4.2 Verify one, all, and no disabled roles and document the behavior.
+
+## 5. Dotfiles and legacy roles
+
+- [x] 5.1 Read linked Codex config files and exclude disabled legacy roles from automatic install duplicate checks.
+- [x] 5.2 Verify linked config and legacy role behavior through the CLI.

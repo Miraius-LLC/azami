@@ -270,10 +270,11 @@ already loaded conversation guidance. Default removal includes owned installatio
 even if the provider executable is no longer present.
 
 Codex rules come from `$CODEX_HOME/config.toml`, or `~/.codex/config.toml` by
-default. Azami reads that file and installs in `~/.agents/skills`. The active
-Codex home's legacy skills directory is checked for duplicates.
+default. Azami reads that file, including a symlink to a regular file, and
+installs in `~/.agents/skills`.
 Automatic installation skips disabled Codex role skills, warns with the
 effective rule's file and line, and continues with the other selected skills.
+It excludes legacy Codex copies of skipped roles from duplicate checks.
 An explicit Codex install still refuses if a role is disabled.
 Custom CLAUDE_CONFIG_DIR, linked roots/files, legacy same-name entries
 and current-workspace shadowing are rejected before installation. Checks cover
