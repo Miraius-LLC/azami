@@ -81,9 +81,10 @@ parser errors and existing typo hints handle obsolete syntax.
 
 ### Common selectors and self defaults (addenda 3 and 4)
 
-There are exactly four identity/authority options: --team (target Team), --member
+There are exactly five identity/authority options: --team (target Team), --member
 (target person, including self/coordinator), --task (target Task), and --operator
-(explicit Operator authority). Remove --as-member and --as-team without aliases.
+(explicit Operator authority), and --machine (machine name or immutable Node ID).
+--machine never selects the actor or grants authority. Remove --as-member and --as-team without aliases.
 Neither a target ID nor a symbolic Member value chooses who acts.
 
 Without --operator, discover the caller's verified local seats. --team can narrow
@@ -93,7 +94,7 @@ order, repository, recency, --member or --task. If an explicit cross-Team read h
 no matching local seat, a single verified local seat may supply the caller only
 where the same-owner coordinator discovery policy permits it. Multiple source seats cannot be
 chosen with another flag: stop and ask the caller to use the intended seated pane.
-This is a deliberate limitation of the four-option design, not permission to
+This is a deliberate limitation of the five-option design, not permission to
 invent a source selector. Zero verified seats always stops Member-mode actions.
 
 Resolve omitted --team to the actor's Team; omitted --member to the actor itself.
@@ -151,31 +152,31 @@ is rejected. Member authority is default; O means --operator is also supported.
 P marks an authority policy still pending. Each row retains appropriate display
 and replay controls, not options that have no meaning for that verb.
 
-| Command | Team | Member target | Task target | Primary positional target | Authority / other inputs |
-| --- | --- | --- | --- | --- | --- |
-| team start | T (source Team in Member mode) | — | — | Team (source) | Member/O; --formation, --seat plan, optional --name; new Team returned; O rejects source |
-| team rename | T | — | — | Team | Member coordinator/O owner; --name required, --command-id |
-| team status | T | — | — | Team | Member/O; authorized overview |
-| team seat | T | — | — | Team | Member/O; --add, --seat, --vacate, --reseat plans and existing conflicts |
-| team end | T | — | — | Team | Member/O; existing closure checks |
-| team abandon-input | T, explicit | — | — | Team | O only; --delivery, reason body on stdin |
-| team list | T (authority context only) | — | — | Team (authority context) | Member/O; all active same-owner Teams regardless of T; pagination; O needs no T |
-| member self | T | self only | — | Member (self only) | Member; unique own-seat identity, no arbitrary target |
-| member show | T | M | — | Member | Member/O; shared status row |
-| member inbox | T | self only | — | Member (self only) | Member; own incoming work, existing paging |
-| member coordinator | T | coordinator only | — | Team | Member/O lookup; same-owner policy, contact writes owned separately |
-| member list | T | — | — | Team | Member/P; selected Team's Members |
-| task create | T | M | — | Member (recipient) | Member; --title, --summary, --acceptance, --touching, body stdin |
-| task report | T | — | K | Task | Member; --kind, body stdin; actor authors report |
-| task reports | T | — | K | Task | Member; pagination |
-| task wait | T | — | K, repeatable | Tasks | Member; --timeout, --progress, --after |
-| task close | T | — | K | Task | Member; existing acceptance checks |
-| task cancel | T | — | K | Task | Member/O; reason body stdin |
-| pane list | T (authority context) | — | — | Team (authority context) | Member/O; existing visible pane scope |
-| skills show | — | — | — | None (role is content, not identity) | Offline; optional coordinator/member role |
-| skills install | — | — | — | None | Local; optional --agent |
-| skills status | — | — | — | None | Local installed/bundled versions |
-| skills uninstall | — | — | — | None | Local; optional --agent |
+| Command | Team | Member target | Task target | Machine | Primary positional target | Authority / other inputs |
+| --- | --- | --- | --- | --- | --- | --- |
+| team start | T (source Team in Member mode) | — | — | — | Team (source) | Member/O; --formation, --seat plan, optional --name; new Team returned; O rejects source |
+| team rename | T | — | — | — | Team | Member coordinator/O owner; --name required, --command-id |
+| team status | T | — | — | — | Team | Member/O; authorized overview |
+| team seat | T | — | — | — | Team | Member/O; --add, --seat, --vacate, --reseat plans and existing conflicts |
+| team end | T | — | — | — | Team | Member/O; existing closure checks |
+| team abandon-input | T, explicit | — | — | — | Team | O only; --delivery, reason body on stdin |
+| team list | T (authority context only) | — | — | --machine filter | Team (authority context) | Member/O; all active same-owner Teams regardless of T; pagination; O needs no T |
+| member self | T | self only | — | — | Member (self only) | Member; unique own-seat identity, no arbitrary target |
+| member show | T | M | — | — | Member | Member/O; shared status row |
+| member inbox | T | self only | — | — | Member (self only) | Member; own incoming work, existing paging |
+| member coordinator | T | coordinator only | — | — | Team | Member/O lookup; same-owner policy, contact writes owned separately |
+| member list | T | — | — | — | Team | Member/P; selected Team's Members |
+| task create | T | M | — | — | Member (recipient) | Member; --title, --summary, --acceptance, --touching, body stdin |
+| task report | T | — | K | — | Task | Member; --kind, body stdin; actor authors report |
+| task reports | T | — | K | — | Task | Member; pagination |
+| task wait | T | — | K, repeatable | — | Tasks | Member; --timeout, --progress, --after |
+| task close | T | — | K | — | Task | Member; existing acceptance checks |
+| task cancel | T | — | K | — | Task | Member/O; reason body stdin |
+| pane list | T (authority context) | — | — | --machine filter | Team (authority context) | Member/O; existing visible pane scope |
+| skills show | — | — | — | — | None (role is content, not identity) | Offline; optional coordinator/member role |
+| skills install | — | — | — | — | None | Local; optional --agent |
+| skills status | — | — | — | — | None | Local installed/bundled versions |
+| skills uninstall | — | — | — | — | None | Local; optional --agent |
 
 For fixed-self/coordinator verbs, omission means the verb's declared target;
 explicit incompatible --member values fail rather than changing intent.
@@ -243,6 +244,86 @@ Older servers lacking title support must reject an explicit title rather than
 silently discard it; omitted titles retain existing compatibility. Coordinate the
 additive persistence and reader gates with naming, without rewriting old events.
 
+### Readable machine names and --machine
+
+A machine selector denotes one registered Node identity, not a physical host
+inventory or a new authority object. One host may run distinct Node identities;
+each registration gets its own name. Immutable Node IDs and all existing seat,
+credential, receipt and delivery bindings remain unchanged.
+
+`azami worker join SERVER --name NAME` assigns a name at enrollment. If omitted,
+use the local short hostname (the host component before the first dot), not a
+username, FQDN, interface address or repository name. Tell the user the proposed
+name before enrollment because it becomes visible to same-owner coordinators.
+Use the Team grammar and length: lowercase alphanumeric segments with single
+hyphens, 1–63 ASCII bytes. Do not silently lowercase/sanitize an invalid hostname;
+stop with --name guidance. Explicit invalid/occupied names fail generically.
+An omitted valid name uses the lowest free -2/-3 suffix with the same length
+truncation rule as Team names and reports the allocated name and Node ID.
+
+Machine names have a separate namespace from Team names, unique across all
+non-revoked registrations on the server. Disconnection does not free a name.
+Rename or revocation releases it; new enrollment may reuse it. Names and 64-digit
+Node IDs cannot collide because names are at most 63 bytes. --machine resolves
+an exact current name or full immutable ID through the authenticated server;
+filtering never reveals foreign-owner registrations. Unknown, revoked and
+unauthorized targets share unavailable guidance where disclosure is forbidden.
+
+Recommend `azami worker rename [MACHINE] --name NAME --command-id ID` rather
+than another machine command group: Worker already owns Node enrollment. MACHINE
+is shorthand for --machine and follows equal/conflicting-value rules. Omission
+selects the local saved Worker registration using its Worker credential, not a
+Member seat. That credential can rename only itself; an explicit different target
+fails. --operator allows the owning Operator to name an explicit registered Node.
+Never fall back between Worker and Operator credentials. No administrator OS
+privilege or running-process restart is needed. This is an Advanced setup action,
+not a seated-agent operation; document the local-credential exception clearly.
+
+Join allocation, pairing-token consumption, registration and its result are one
+transaction: a name conflict cannot consume a token and leave a nameless partial
+registration. Repeating an already completed join retains that registration/name;
+never suffix again on transport recovery. Rename records command intent and old/new
+names atomically. Same-command retries return the recorded result before resolving
+a mutable name again; changed intent conflicts. Existing unnamed registrations
+remain reachable by ID and can acquire a name through worker rename; no read-time
+hostname inference or historical credential rewrite.
+
+Add capability-gated name fields/resolver/rename to Worker enrollment contracts
+without altering existing wire tags or credential formats. Storage owns versioned
+name history and a rebuildable active-registration unique index, with migration
+and reader gates like Team naming. Unsupported servers reject name-dependent join
+or rename explicitly; never report an assigned name that was not stored. Old-client
+join may remain unnamed; it cannot supply a trustworthy short hostname. Name-aware
+clients display this compatibility limit and the explicit rename upgrade path.
+
+For --machine filtering, resolve once and pin the immutable Node ID. Rename/reuse
+must not redirect a paginated query or retry; bind cursors to the resolved Node,
+owner and query. No historical-name automatic redirect. A fresh invocation of a
+reused name means its current registration. Never imply a readable name is proof
+of connectivity or agent readiness.
+
+- `team list --machine mini`: same-server, same-owner directory narrowed to Teams
+  whose current coordinator seat is on that Node. Unseated Teams are excluded;
+  disconnected but still seated coordinators remain included. Match the coordinator,
+  not any Member. Omission means all authorized machines, not only the caller's.
+- `pane list --machine mini`: recommend filtering the existing authorized pane
+  result by Node after permission checks. Omission preserves the existing visible
+  scope. This adds no remote-pane access or seating permission.
+- Reject --machine on other team/member/task/skills verbs for now. Team/Task IDs
+  already identify their targets, and adding a second machine restriction there
+  would create ambiguity without a demonstrated need. Contact targets a Team,
+  not a machine; do not add --machine routing to coordinator messages.
+
+Examples use generic names: Teams with coordinators on dev and mini share one
+same-owner directory; --machine mini shows only the latter. Directory rows retain
+coordinator_node_name as the registered readable machine name; window names and
+session identifiers remain excluded. The field is not another hostname probe.
+
+| Setup command | Machine target | Name content | Authority |
+| --- | --- | --- | --- |
+| worker join SERVER | New local Node; --machine rejected | Optional --name; short-hostname default | Existing pairing enrollment |
+| worker rename [MACHINE] | --machine or positional; omitted is saved local registration | Required --name, --command-id | Own Worker credential; explicit --operator for owned target |
+
 ### Team names: authoritative contract
 
 This change owns Team name allocation, grammar, resolution, reuse and rename.
@@ -255,7 +336,7 @@ Names use 1–63 ASCII bytes: `[a-z0-9]+(?:-[a-z0-9]+)*`. No spaces, uppercase,
 Unicode, underscores, leading/trailing/repeated hyphens or colons. Exact case-
 sensitive matching; reject explicit invalid names without normalization, with
 valid examples. This compact shell-safe grammar cannot shadow opaque `run:` IDs.
-`--name` is content, not a fifth identity selector. Names are unique among active
+`--name` is content, not an identity selector. Names are unique among active
 Teams across the configured server, independent of Formation or owner.
 
 `team start --name NAME` requests that exact name. An active collision is a typed
@@ -387,7 +468,8 @@ A disconnected Node does not remove the active Team; its registered display name
 is still shown and is not a promise of connectivity or readiness. If no coordinator
 is seated or a readable Node name is unavailable, return null and display a clear
 “not seated” or “name unavailable” label as appropriate without inventing a host.
-Readable Node names need not be unique and are labels, not selectors or authority.
+Readable machine names follow the unique registration-name contract below;
+coordinator_node_name is that machine name. Names select machines, never authority.
 Coordinator replacement uses the newly committed seat's Node on the next read;
 each row must join one coherent seat/Node identity rather than mixing sessions.
 Cross-machine coordination uses the same server's immutable Team IDs and contact
@@ -512,28 +594,22 @@ by the help change and must not be advertised as available before it ships.
 No implementation, service operation, or live data conversion occurs in this
 planning change. Public current-use documentation changes with the executable.
 
-## Reconciliation with contact-team-coordinators at 26c85c2
+## Reconciliation with contact-team-coordinators at 67b65d0
 
-This comparison is against the specified commit, not a claim about later edits.
-The contracts here own names and common arguments. The other worktree remains
-unchanged; its owner applies these corrections. The same-Operator boundary is now
-aligned here and is no longer an open policy conflict.
+Compare the specified commit, not later worktree edits. Naming and the common
+selector contract here are authoritative; member-11 updates the other proposal.
 
-| Topic / reference in contact design | Required reconciliation |
+| Topic / contact design reference | Alignment or correction |
 | --- | --- |
-| Context says rename spec still has --as-member/--as-team and positional restrictions | Stale: four selectors, verified actor, and equivalent primary positional targets are now authoritative here. Remove that claim. |
-| Section 1: names start with a letter, maximum 48 characters | Use this design's 1–63 ASCII bytes, lowercase alphanumeric segments; a digit may start a name. |
-| Section 1: invalid Formation id becomes team-N | Stop and request explicit --name; do not invent another seed. |
-| Section 1 / Non-Goals: no explicit naming or rename | Adopt start --name and authorized team rename --name --command-id; this change owns both. |
-| Section 1: names never reused after end | Names are unique only among active Teams and released on end or rename. Fresh name resolution can target a successor; ongoing work/replies/retries pin immutable IDs. |
-| Section 1: allocation always resolves collisions automatically | Only omitted names get suffixes. Explicit occupied names fail without disclosure. |
-| Section 2: directory has exactly team_id/team_name | This design also retains nullable Formation display name and coordinator_node_name as authorized same-owner metadata; list every Node on the same server, not only the caller machine. Align the row contract; never include Formation body/path or other-owner metadata. |
-| Section 3: reply example uses a peer name | Use the original immutable peer Team ID in executable reply guidance, as its Section 5 already requires. Names are display labels, not stable reply targets. |
-| Sections 2–3: four selectors, positional equivalence, self defaults, coordinator-only target | Consistent; preserve these rules and the zero/multiple-seat stop. Do not revive actor flags. |
-| Section 2: same-owner directory and coordinator discovery | Adopted here: server-side owner filtering, ordinary Member own-coordinator only, opaque unavailable for foreign targets. No cross-Team roster permission follows. |
-| Section 6: owns name allocation events/index | Naming schema, migration and event contract belong here; contact consumes the resolver and pins IDs. Avoid two independent allocators or event versions. |
-| Contact has no task title | No contact Task is created. --title belongs to task create here; contact message bodies and purpose stay separate. |
+| Context / Section 3: four identity/authority selectors | Update to five, adding --machine. Contact itself rejects --machine because it targets Team identity, not a host route. --send is operation intent, not an identity selector. |
+| Section 1: Team grammar, allocation, rename, reuse and ID pinning | Aligned with this design; consume its implementation and do not duplicate allocation. |
+| Section 2: directory fields omit coordinator Node name | Add coordinator_node_name, backed by the readable machine registration name, to same-owner directory rows. Do not expose windows, sessions or route details. |
+| Section 2: directory includes all same-owner Teams | Preserve default across every Node on the same server; optional --machine filters by the coordinator's current Node, not any Member or caller Node. |
+| Sections 3–4: target resolution and actor selection | Preserve verified-seat authority and immutable Team pinning. Machine filters do not select actors or authorize cross-owner discovery. |
+| Sections 2/5: no Node identity in contact projection | Keep contact payloads restricted as designed; directory machine-name display does not authorize Node/session data in messages or inbox history. |
+| Section 6: name ownership | Team and machine naming are owned here; contact consumes resolvers. Machine names use a separate namespace and registration lifecycle. |
+| Section 3: explicit --send recommendation | Contact owns read/write intent; no change or extra implementation of it in this proposal. |
 
-The shared status proposal must additionally project nullable Task titles and
-current Team names without expanding authorization. This is a dependency update,
-not implementation of Herdr window labels or cross-Team Task visibility.
+The shared status proposal consumes nullable Task titles and current Team names
+without expanding authority. Herdr window labels remain future work. Prior
+26c85c2 naming conflicts are resolved in 67b65d0 and are not outstanding findings.

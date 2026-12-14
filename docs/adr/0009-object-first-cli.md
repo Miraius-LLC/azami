@@ -16,16 +16,17 @@ section keeps preparation visible without crowding routine work.
   such as `formation` between the executable and the object.
 - Separate preparation and administration objects in help under Advanced.
   This is presentation, not another command level or authority boundary.
-- Use four identity/authority options consistently: --team for the Team,
+- Use five identity/authority options consistently: --team for the Team,
   --member for the target person (including self/coordinator), --task for the
-  Task, and --operator for explicit Operator authority. The actor comes from
+  Task, --machine for a registered machine by name or ID, and --operator for explicit Operator authority. The actor comes from
   the verified seat, never from a target option; do not expose --as-member or
   --as-team. Omission means own context, and Task omission requires exactly one
   eligible owned Task. Zero or multiple candidates stop with selection guidance.
 - Each verb has one primary target kind that may also be positional. Named and
   positional forms resolve identically; conflicting values stop before action.
   Inspect a person with member show, and the caller with member self. Content
-  and display options are separate from identity. Offline guidance and explicit
+  and display options are separate from identity. Local Worker enrollment/rename uses its documented Worker credential rather
+  than a Member seat. Offline guidance and explicit
   global listings retain their documented scope without inventing an actor.
 - Use Team for the coordinated execution of a Formation in public and domain
   vocabulary. The CLI object is `team`: `run` does not readily suggest the

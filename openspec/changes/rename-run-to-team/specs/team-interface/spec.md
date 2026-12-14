@@ -130,8 +130,8 @@ When coordinator or member list omits --team, the CLI SHALL use verified seat se
 - **WHEN** coordinator or member list omits --team and no verified seat exists
 - **THEN** it stops with selection guidance and does not look up an arbitrary Team
 
-### Requirement: Four identity and authority options
-The CLI SHALL use --team, --member, --task and --operator for identity and authority. The actor SHALL come from a verified seat, never --member; --as-member and --as-team SHALL be rejected. Omitted Team/Member targets SHALL mean own context. Zero or multiple matching seats SHALL stop with guidance. Operator mode SHALL be explicit without credential fallback.
+### Requirement: Five identity and authority options
+The CLI SHALL use --team, --member, --task, --machine and --operator for identity and authority. The actor SHALL come from a verified seat, never --member; --as-member and --as-team SHALL be rejected. Omitted Team/Member targets SHALL mean own context. Zero or multiple matching seats SHALL stop with guidance. Operator mode SHALL be explicit without credential fallback.
 
 #### Scenario: Target cannot select actor
 - **WHEN** --member is supplied while the acting seat remains ambiguous
@@ -272,3 +272,40 @@ The same-owner Team directory SHALL include Teams across all Nodes on the config
 #### Scenario: Coordinator moves
 - **WHEN** a committed coordinator replacement moves the seat to another Node
 - **THEN** subsequent directory rows use that coordinator's Node name without mixing old and new seat identities
+
+### Requirement: Readable machine registration names
+Worker join SHALL accept --name and otherwise use a valid short hostname with Team-style suffix allocation. Machine names SHALL use the Team name grammar in a separate namespace unique among non-revoked registrations. Registration IDs and credentials SHALL remain unchanged; disconnected registrations SHALL retain their names.
+
+#### Scenario: Default machine name collision
+- **WHEN** join omits --name and its valid short hostname is already registered
+- **THEN** it atomically allocates the lowest available suffixed name and reports that name and immutable Node ID
+
+#### Scenario: Invalid hostname or failed allocation
+- **WHEN** the default hostname is invalid or an explicit name conflicts
+- **THEN** join stops with --name guidance without consuming pairing input into a partial registration
+
+### Requirement: Authorized machine rename
+Worker rename SHALL accept --machine or equivalent positional input, --name and --command-id. Local Worker authority SHALL rename only its own saved registration; explicit Operator authority SHALL rename only owned registrations. Rename SHALL preserve IDs, bindings and replay results, and release the previous name without alias redirection.
+
+#### Scenario: Local rename
+- **WHEN** worker rename omits its machine target and has a valid saved Worker credential
+- **THEN** it renames only that registration without a service restart or seat mutation
+
+#### Scenario: Reused name retry
+- **WHEN** the same machine rename command is retried after name reuse
+- **THEN** it returns the original recorded result rather than resolving a different Node
+
+### Requirement: Authorized machine filtering
+--machine SHALL accept a current readable name or immutable Node ID on team list and pane list. Filters SHALL narrow existing authorized results without selecting actor authority. Team filtering SHALL match the coordinator's Node. Omission SHALL retain all authorized machines. Resolution SHALL be pinned across pages and retries.
+
+#### Scenario: Coordinator rather than Member location
+- **WHEN** team list --machine mini filters a Team whose ordinary Member is on mini but coordinator is elsewhere
+- **THEN** that Team is excluded, while a Team with its coordinator on mini is included under the same-owner policy
+
+#### Scenario: Pane visibility stays bounded
+- **WHEN** pane list uses --machine for a foreign-owner or unauthorized Node
+- **THEN** it reveals no new panes or registration details
+
+#### Scenario: Rename during pagination
+- **WHEN** a registered machine name changes after the first directory page
+- **THEN** subsequent pages retain the resolved Node ID instead of following a reused name

@@ -23,7 +23,7 @@ specific Member without learning a second status model.
   discovery; both default to the uniquely resolved own Team and stop
   on missing or ambiguous seats. Coordinator discovery uses the same-owner policy; member list authorization
   awaits the separate investigation.
-- **BREAKING**: standardize four identity/authority options and primary-target positional
+- **BREAKING**: standardize five identity/authority options and primary-target positional
   shorthand, default seated
   agent actions to self, require explicit --operator for Operator mode, and
   infer omitted Tasks only from a unique owned Task. Remove --as-member and
@@ -33,6 +33,8 @@ specific Member without learning a second status model.
   Preserve immutable IDs; add versioned naming events and compatibility gates.
 - Add optional task create --title and nullable titles in authorized Task lists
   and team status; future Herdr labels remain outside this implementation.
+- Add --machine name-or-ID filtering to team list and pane list, readable
+  worker join --name defaults, and worker rename with immutable Node identity.
 - Amend ADR 0009 for Team, self, and the targeted Member read.
 
 ## Capabilities
