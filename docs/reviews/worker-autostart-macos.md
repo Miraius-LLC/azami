@@ -151,3 +151,35 @@ Unexecuted: daily-user reboot/login and end-to-end Formation acceptance,
 Linux/service-server stages, and PostgreSQL-specific ignored tests. The
 foreground-return procedure is in
 [Worker service](../worker-service.md#return-to-a-foreground-worker).
+
+## e6d8092 integration and review hold
+
+Merged the requested `e6d8092` as `f1462ca`, retaining both the service and
+CLI diagnostic changes. No unrelated implementation fix was made while
+member-7 reviews `77a5ec6`.
+
+The three ignored Worker service tests were missing from xtask's
+`NON_POSTGRES_IGNORED`; they are now registered using their actual
+`azami::bin/azami` nextest identities. Compared the full ignored inventory
+with the CI PostgreSQL selection after subtracting explicit exceptions:
+36 ignored cases, 11 exceptions, 25 expected/selected PostgreSQL cases,
+zero missing or unexpected cases. PostgreSQL tests themselves were not run.
+
+The existing WorkerNotices suite passed all eight tests, including the
+non-terminal/JSON gate. Managed stdout and stderr are pipes, so the notice
+constructor disables terminal output. Added assertions check every managed
+log/retained log for English and Japanese notices at actual startup and
+completed uninstall.
+
+The explicit actual-Worker test passed the startup no-notices assertion but
+then failed at restart with `StartFailed` (exit 101). Its retained fixture
+diagnostic contained no new startup record. The final uninstall assertion
+was not reached. Cleanup removed the test label; a prefix-filtered launchctl
+listing confirmed no Worker fixture labels remained. This failure is
+reported and held for the requested review, not silently retried or fixed.
+
+`mise run check` passed (exit 0; 674 passed, 36 skipped), including strict
+OpenSpec validation (42 items). The OS-mutating case above is skipped by the
+default suite, so this result does not supersede its explicit failure.
+`git diff --check` passed. No push/dry-run, daily process/configuration
+change or reboot was performed.

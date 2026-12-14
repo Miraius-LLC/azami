@@ -522,6 +522,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
         }
     }
     let before = wait_identity(&paths, &manager).await;
+    assert_no_terminal_notices(&paths);
     assert_eq!(before.running_build.as_ref().unwrap().version, "0.0.3-dev");
     assert_eq!(before.state, "running");
     assert_eq!(before.provider_availability, "unavailable");
@@ -593,6 +594,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
         render_status(value, true, Language::English).unwrap();
     }
     uninstall(&paths, &manager).await.unwrap();
+    assert_no_terminal_notices(&paths);
     let (ok, _, list) = manager.output(&["list".into()]).unwrap();
     assert!(
         ok && !list
@@ -691,4 +693,32 @@ fn restoration_never_replaces_another_file_and_reports_the_preserved_location() 
     assert_eq!(fs::read(path).unwrap(), b"first independent edit");
     assert_eq!(fs::read(&paths.plist).unwrap(), b"second independent edit");
     assert!(paths.manifest().exists());
+}
+
+fn assert_no_terminal_notices(paths: &Paths) {
+    for stream in ["stdout", "stderr"] {
+        for suffix in ["", ".1"] {
+            let log =
+                fs::read_to_string(paths.state.join(format!("{stream}.log{suffix}"))).unwrap();
+            for notice in [
+                "Worker connected and running",
+                "Worker is not connected yet",
+                "Worker connection interrupted",
+                "Worker connection restored",
+                "Stopping Worker",
+                "Keep this terminal open",
+                "Worker が接続し",
+                "Worker はまだ接続できていません",
+                "Worker の接続が途切れました",
+                "Worker の接続が復旧しました",
+                "Worker を停止しています",
+                "この端末を開いたまま",
+            ] {
+                assert!(
+                    !log.contains(notice),
+                    "terminal notice must not enter managed logs"
+                );
+            }
+        }
+    }
 }
