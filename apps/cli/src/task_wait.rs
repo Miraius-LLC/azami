@@ -130,7 +130,7 @@ impl TaskWaitState {
 
     pub fn repeat_command(&self) -> String {
         format!(
-            "azami task wait {} --run={} --as-member={} --timeout={}{}",
+            "azami task wait {} --team={} --timeout={}{}",
             self.args
                 .tasks
                 .iter()
@@ -138,7 +138,6 @@ impl TaskWaitState {
                 .collect::<Vec<_>>()
                 .join(" "),
             quote_shell_word(&self.args.actor.run),
-            quote_shell_word(&self.args.actor.as_member),
             self.args.timeout,
             if self.args.progress {
                 format!(" --progress --after={}", quote_shell_word(&self.cursor()))
@@ -190,10 +189,9 @@ impl TaskWaitState {
                     write_metadata(&mut notices, &metadata, language)?;
                     writeln!(
                         notices,
-                        "azami task reports {} --run={} --as-member={}",
+                        "azami task read {} --team={}",
                         quote_shell_word(task),
-                        quote_shell_word(&self.args.actor.run),
-                        quote_shell_word(&self.args.actor.as_member)
+                        quote_shell_word(&self.args.actor.run)
                     )
                     .map_err(Failure::OutputFailed)?;
                 }

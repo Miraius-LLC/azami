@@ -8,7 +8,9 @@ use crate::MemberArgs;
 pub enum SelectionError {
     #[error("No active Member seat matches the supplied selectors.")]
     NoMatch,
-    #[error("More than one active Member seat matches; supply both --run and --as-member.")]
+    #[error(
+        "More than one active Member seat matches; supply --team or use the intended seated pane."
+    )]
     Ambiguous,
 }
 

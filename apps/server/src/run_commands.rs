@@ -697,7 +697,7 @@ async fn apply_seating_plan(
 // still go through the same authorization and observation checks on first use.
 fn seating_intent_digest(intent: &[u8]) -> Result<[u8; 32], ConnectError> {
     if intent.len() > 64 * 1024
-        || !intent.starts_with(b"[1,")
+        || !(intent.starts_with(b"[1,") || intent.starts_with(b"[2,"))
         || std::str::from_utf8(intent).is_err()
     {
         return Err(ConnectError::invalid_argument(
@@ -1393,4 +1393,14 @@ pub(crate) mod tests {
         );
         server.abort();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn stage_one_seating_intent_is_distinct_from_legacy_replay() {
+    let legacy = seating_intent_digest(br#"[1,[],[],[]]"#).unwrap();
+    let current = seating_intent_digest(br#"[2,[],[],[]]"#).unwrap();
+    assert_ne!(legacy, current);
+    assert_eq!(current, seating_intent_digest(br#"[2,[],[],[]]"#).unwrap());
+    assert!(seating_intent_digest(br#"[3,[],[],[]]"#).is_err());
 }

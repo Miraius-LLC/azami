@@ -39,7 +39,7 @@ fn classifies_connection_failures_with_stable_cli_exit_codes() {
         (AuthenticationFailed, 12, "azami config explain"),
         (ProtocolIncompatible, 13, "azami --version"),
         (ServerErrorUnknown, 14, "azami --version"),
-        (MemberCredentialRejected, 15, "azami run status --help"),
+        (MemberCredentialRejected, 15, "azami team show --help"),
     ] {
         let failure = Failure::Client {
             error,
@@ -80,8 +80,8 @@ fn only_offers_a_retry_when_the_caller_can_preserve_the_original_operation() {
         (ClientError::Unavailable, 8),
         (ClientError::OutcomeUnknown, 9),
     ] {
-        let retry = "azami run start";
-        let inspect = "azami run status --help";
+        let retry = "azami team create";
+        let inspect = "azami team show --help";
         let failure = Failure::Client {
             error,
             retry_command: Some(retry.to_owned()),
@@ -100,11 +100,11 @@ fn only_offers_a_retry_when_the_caller_can_preserve_the_original_operation() {
     let failure = Failure::Client {
         error: ClientError::Unavailable,
         retry_command: None,
-        inspect_command: Some("azami run status --help".to_owned()),
+        inspect_command: Some("azami team show --help".to_owned()),
     };
     let report = failure.report();
     assert!(!report.retry_safe);
-    assert_eq!(report.next_commands, ["azami run status --help"]);
+    assert_eq!(report.next_commands, ["azami team show --help"]);
 }
 
 #[test]
@@ -146,11 +146,11 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
         (
             Failure::ReportRetry {
                 error: ClientError::DeadlineExceeded,
-                retry_command: "azami report --run='fixture-run' --as-member='fixture-member' --task='fixture-assignment' --kind=result --command-id='fixture-report'".into(),
+                retry_command: "azami task write --team='fixture-run' --as-member='fixture-member' --task='fixture-assignment' --kind=result --command-id='fixture-report'".into(),
             },
             "client_deadline_exceeded",
             true,
-            "azami report --run='fixture-run' --as-member='fixture-member' --task='fixture-assignment' --kind=result --command-id='fixture-report'",
+            "azami task write --team='fixture-run' --as-member='fixture-member' --task='fixture-assignment' --kind=result --command-id='fixture-report'",
             7,
             "The server call exceeded its deadline. When retrying, pass the original Report body on standard input.",
             "サーバー呼び出しが期限を超えました。 再試行するときは、元と同じ Report 本文を標準入力で渡してください。",
@@ -159,7 +159,7 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             Failure::ReportInput,
             "invalid_arguments",
             false,
-            "azami report --help",
+            "azami task write --help",
             2,
             "Provide non-empty UTF-8 report text on standard input.",
             "空でない UTF-8 の報告本文を標準入力に渡してください。",
@@ -332,18 +332,18 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             inspect_command: None,
         },
         Failure::RunEnd {
-            inspect_command: "azami run status --run=fixture".into(),
+            inspect_command: "azami team show --team=fixture".into(),
             error: ClientError::OutcomeUnknown,
-            retry_command: "azami run end".into(),
+            retry_command: "azami team close".into(),
         },
         Failure::CheckFailed {
-            next_command: "azami run status --help".into(),
+            next_command: "azami team show --help".into(),
         },
         Failure::Timeout {
-            retry_command: "azami run status --help".into(),
+            retry_command: "azami team show --help".into(),
         },
         Failure::ResourceExhausted {
-            retry_command: "azami run status --help".into(),
+            retry_command: "azami team show --help".into(),
         },
     ];
     let client_failures = [
@@ -459,7 +459,7 @@ fn task_error_mapping_covers_only_registered_assignment_codes() {
         ("assignment_not_found", "task_not_found"),
         ("assignment_already_closed", "task_already_closed"),
         ("assignment_result_required", "task_result_required"),
-        ("run_has_open_assignments", "run_has_open_tasks"),
+        ("run_has_open_assignments", "team_has_open_tasks"),
         ("member_has_open_assignments", "member_has_open_tasks"),
     ];
     for (wire, public) in mapping {
@@ -530,8 +530,8 @@ fn seated_recovery_preserves_member_mode_and_original_command() {
     };
     let failure = Failure::RunEnd {
         error: ClientError::Unavailable,
-        inspect_command: "azami run status --run='run:a'".into(),
-        retry_command: "azami run end --run='run:a' --command-id='original'".into(),
+        inspect_command: "azami team show --team='run:a'".into(),
+        retry_command: "azami team close --team='run:a' --command-id='original'".into(),
     }
     .for_member(&actor);
     let report = failure.report();
@@ -539,17 +539,17 @@ fn seated_recovery_preserves_member_mode_and_original_command() {
         report
             .next_commands
             .iter()
-            .all(|command| command.contains("--as-member='lead'"))
+            .all(|command| command.contains("--team='run:a'") && !command.contains("--as-member"))
     );
     assert!(report.next_commands[0].contains("original"));
     let selected = report.actor.as_ref().unwrap();
     assert_eq!(selected["mode"], "member");
-    assert_eq!(selected["run_id"], "run:a");
+    assert_eq!(selected["team_id"], "run:a");
     assert_eq!(selected["member_id"], "lead");
     assert_eq!(selected["selection"], "selected");
     for language in [Language::English, Language::Japanese] {
         let text = failure.terminal_report(language).to_string();
-        assert!(text.contains("Selected Run: run:a"));
+        assert!(text.contains("Selected Team: run:a"));
         assert!(text.contains("Selected Member: lead"));
         assert!(text.contains("does not imply write authorization"));
     }

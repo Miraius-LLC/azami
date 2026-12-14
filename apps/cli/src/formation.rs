@@ -134,7 +134,7 @@ pub async fn end_run(client: &Client, run: String, command_id: &str) -> Result<S
             error,
             inspect_command: status_command(&run),
             retry_command: format!(
-                "azami run end --run={} --command-id={}",
+                "azami team close --team={} --command-id={}",
                 quote_shell_word(&run),
                 quote_shell_word(command_id)
             ),
@@ -163,6 +163,7 @@ fn write_run_result(
     #[derive(Serialize)]
     struct RunResult<'a> {
         command_id: &'a str,
+        #[serde(rename = "team_id")]
         run_id: &'a str,
     }
     if json {
@@ -194,7 +195,7 @@ fn render_run_message(
 }
 
 fn status_command(run: &str) -> String {
-    format!("azami run status --run={}", quote_shell_word(run))
+    format!("azami team show --team={}", quote_shell_word(run))
 }
 
 /// Read and render the current state of one authorized Run.
@@ -388,7 +389,7 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
                     DeliveryDeferralReason::NoEligibleNativeRoute
                     | DeliveryDeferralReason::ObservationUnavailable,
                 ) => Some(["azami pane list --json"]),
-                Some(DeliveryDeferralReason::PayloadTooLarge) => Some(["azami inbox --help"]),
+                Some(DeliveryDeferralReason::PayloadTooLarge) => Some(["azami task list --help"]),
                 _ => None,
             },
             detail: None,
@@ -510,6 +511,7 @@ async fn write_status(
 ) -> Result<(), Failure> {
     #[derive(Serialize)]
     struct Status<'a> {
+        #[serde(rename = "team_id")]
         run_id: String,
         formation_id: String,
         ended: bool,
@@ -616,11 +618,7 @@ pub struct MemberArgs {
 
 impl MemberArgs {
     fn status_command(&self) -> String {
-        format!(
-            "{} --as-member={}",
-            status_command(&self.run),
-            quote_shell_word(&self.as_member)
-        )
+        status_command(&self.run)
     }
 }
 
@@ -793,9 +791,8 @@ impl ReportArgs {
             ) if !id.trim().is_empty() => Failure::ReportRetry {
                 error,
                 retry_command: format!(
-                    "azami report --run={} --as-member={} --task={} --kind={kind_arg} --command-id={}",
+                    "azami task write --team={} --task={} --kind={kind_arg} --command-id={}",
                     quote_shell_word(&self.actor.run),
-                    quote_shell_word(&self.actor.as_member),
                     quote_shell_word(&self.task),
                     quote_shell_word(&id)
                 ),
@@ -1015,10 +1012,9 @@ impl TaskReportsArgs {
         language: Language,
     ) -> Result<(), Failure> {
         let command = format!(
-            "azami task reports {} --run={} --as-member={} --page-size={} --page-token={}",
+            "azami task read {} --team={} --page-size={} --page-token={}",
             quote_shell_word(&self.task),
             quote_shell_word(&self.actor.run),
-            quote_shell_word(&self.actor.as_member),
             self.page_size,
             quote_shell_word(&self.page_token),
         );
@@ -1184,9 +1180,8 @@ impl InboxArgs {
         language: Language,
     ) -> Result<(), Failure> {
         let command = format!(
-            "azami inbox --run={} --as-member={} --after={}",
+            "azami task list --team={} --after={}",
             quote_shell_word(&self.actor.run),
-            quote_shell_word(&self.actor.as_member),
             self.after
         );
         let page = client
@@ -1819,11 +1814,7 @@ pub async fn list_member_panes(
             let mut seating =
                 Seating::from_member(pane, if json { Language::English } else { language });
             if !seating.next_commands.is_empty() {
-                seating.next_commands = vec![format!(
-                    "azami pane list --run {} --as-member {}",
-                    quote_shell_word(&actor.run),
-                    quote_shell_word(&actor.as_member)
-                )];
+                seating.next_commands = vec!["azami pane list".to_owned()];
             }
             Pane {
                 node_id: &pane.node_id,
@@ -2362,6 +2353,23 @@ fn run_write_failure(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn public_team_json_preserves_opaque_ids() {
+        let mut bytes = Vec::new();
+        super::write_run_result(
+            &mut bytes,
+            "run:unchanged",
+            "cmd",
+            true,
+            azami_i18n::Language::English,
+            "cli-run-started",
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["result"]["team_id"], "run:unchanged");
+        assert!(value["result"].get("run_id").is_none());
+    }
+
+    #[test]
     fn member_add_intent_is_ordered_scoped_and_add_only() {
         let make = |items: &[&str]| super::MemberAddArgs {
             actor: super::MemberArgs {
@@ -2414,7 +2422,7 @@ mod tests {
     fn status_guidance_quotes_the_whole_run_id() {
         assert_eq!(
             status_command("-run's\nname"),
-            "azami run status --run='-run'\\''s\nname'",
+            "azami team show --team='-run'\\''s\nname'",
         );
     }
 
@@ -2465,12 +2473,12 @@ mod tests {
             (
                 "start",
                 start_id.as_str(),
-                "azami run status --run='run:start-fixture'",
+                "azami team show --team='run:start-fixture'",
             ),
             (
                 "seat",
                 "existing'run",
-                "azami run status --run='existing'\\''run'",
+                "azami team show --team='existing'\\''run'",
             ),
         ] {
             for error in [
@@ -2521,8 +2529,8 @@ mod tests {
             ..Default::default()
         };
         for (subcommand, next) in [
-            ("start", "azami run start --help"),
-            ("seat", "azami run seat --help"),
+            ("start", "azami team create --help"),
+            ("seat", "azami member add --help"),
         ] {
             let selection: SeatSelection = "reviewer=member@Codex".parse().unwrap();
             let failure = selection.resolve(&view, subcommand).unwrap_err();

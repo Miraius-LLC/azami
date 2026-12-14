@@ -202,9 +202,8 @@ impl Failure {
     /// Preserve the selected Member in inspection and exact-retry guidance.
     pub fn for_member(mut self, actor: &crate::MemberArgs) -> Self {
         let inspect = format!(
-            "azami run status --run={} --as-member={}",
-            crate::quote_shell_word(&actor.run),
-            crate::quote_shell_word(&actor.as_member)
+            "azami team show --team={}",
+            crate::quote_shell_word(&actor.run)
         );
         match &mut self {
             Self::RunWrite {
@@ -212,15 +211,9 @@ impl Failure {
                 ..
             } => *command = inspect,
             Self::RunEnd {
-                inspect_command,
-                retry_command,
-                ..
+                inspect_command, ..
             } => {
                 *inspect_command = inspect;
-                retry_command.push_str(&format!(
-                    " --as-member={}",
-                    crate::quote_shell_word(&actor.as_member)
-                ));
             }
             _ => {}
         }
@@ -241,7 +234,7 @@ impl Failure {
         if let Self::SelectedMember { run, member, error } = self {
             let mut report = error.terminal_report(language);
             report.actor = Some(
-                serde_json::json!({"mode":"member", "selection":"selected", "run_id":run, "member_id":member}),
+                serde_json::json!({"mode":"member", "selection":"selected", "team_id":run, "member_id":member}),
             );
             return report;
         }
@@ -262,7 +255,7 @@ impl Failure {
             return report;
         }
         let (code, retry_safe, next_command, exit_code) = match self {
-            Self::MemberSelection(error) => (error.code(), false, "azami member current", 2),
+            Self::MemberSelection(error) => (error.code(), false, "azami member show", 2),
             Self::TaskWaitContext { .. }
             | Self::SelectedActor { .. }
             | Self::SelectedMember { .. } => unreachable!(),
@@ -274,22 +267,22 @@ impl Failure {
             Self::MemberAddRoleUnavailable => (
                 "member_add_role_unavailable",
                 false,
-                "azami run seat --help",
+                "azami member add --help",
                 2,
             ),
             Self::InvalidArguments | Self::ParseArguments(_) => {
                 ("invalid_arguments", false, "azami --help", 2)
             }
             Self::FormationFile(_) | Self::InvalidFormation(_) => {
-                ("invalid_arguments", false, "azami run start --help", 2)
+                ("invalid_arguments", false, "azami team create --help", 2)
             }
-            Self::ReportInput => ("invalid_arguments", false, "azami report --help", 2),
+            Self::ReportInput => ("invalid_arguments", false, "azami task write --help", 2),
             Self::InvalidTaskCommandId => {
                 ("invalid_arguments", false, "azami task create --help", 2)
             }
             Self::InboxRead { error, command } => {
                 client_classification(*error, Some(command), |action| {
-                    run_guidance(*error, action, "azami inbox --help")
+                    run_guidance(*error, action, "azami task list --help")
                 })
             }
             Self::CancellationInputUnresolved {
@@ -307,7 +300,7 @@ impl Failure {
             }
             Self::TaskReportsRead { error, command } => {
                 client_classification(*error, Some(command), |action| {
-                    run_guidance(*error, action, "azami task reports --help")
+                    run_guidance(*error, action, "azami task read --help")
                 })
             }
             Self::InvalidSeatingSelection { subcommand } => (
@@ -441,7 +434,7 @@ impl Failure {
                 let inspect = inspect_command
                     .as_deref()
                     .filter(|command| !command.trim().is_empty())
-                    .unwrap_or("azami run status --help");
+                    .unwrap_or("azami team show --help");
                 default_client_guidance(
                     action,
                     inspect,
@@ -511,7 +504,7 @@ impl Failure {
             }),
             Self::RunStatus { error, command } => {
                 client_classification(*error, Some(command), |action| {
-                    run_guidance(*error, action, "azami run status --help")
+                    run_guidance(*error, action, "azami team show --help")
                 })
             }
             Self::RunEnd {
@@ -528,7 +521,7 @@ impl Failure {
                 retry_command,
                 ..
             } => client_classification(*error, Some(retry_command), |action| {
-                run_guidance(*error, action, "azami run end --help")
+                run_guidance(*error, action, "azami team close --help")
             }),
             Self::CheckFailed { next_command } => ("check_failed", false, next_command.as_str(), 3),
             Self::Timeout { retry_command } => ("timeout", true, retry_command.as_str(), 124),
@@ -762,7 +755,10 @@ fn task_code(code: &'static str) -> &'static str {
         "assignment_not_found" => "task_not_found",
         "assignment_already_closed" => "task_already_closed",
         "assignment_result_required" => "task_result_required",
-        "run_has_open_assignments" => "run_has_open_tasks",
+        "run_has_open_assignments" => "team_has_open_tasks",
+        "run_not_found" => "team_not_found",
+        "run_actor_required" => "team_actor_required",
+        "run_ended" => "team_ended",
         "member_has_open_assignments" => "member_has_open_tasks",
         _ => code,
     }
@@ -770,14 +766,14 @@ fn task_code(code: &'static str) -> &'static str {
 
 fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
-        "member-add" => "azami run seat --help",
-        "start" => "azami run start --help",
-        "abandon-input" => "azami run abandon-input --help",
+        "member-add" => "azami member add --help",
+        "start" => "azami team create --help",
+        "abandon-input" => "azami team abandon-input --help",
         "assign" => "azami task create --help",
-        "report" => "azami report --help",
+        "report" => "azami task write --help",
         "close" => "azami task close --help",
         "cancel" => "azami task cancel --help",
-        _ => "azami run seat --help",
+        _ => "azami member add --help",
     }
 }
 
@@ -807,7 +803,7 @@ fn default_client_guidance<'a>(
         | RecoveryAction::InteractWithAgent => inspect,
         RecoveryAction::InspectConfiguration => configuration,
         RecoveryAction::RestoreEnrollment => enrollment,
-        RecoveryAction::RestoreMember => "azami run status --help",
+        RecoveryAction::RestoreMember => "azami team show --help",
         RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
     }
 }
@@ -832,11 +828,11 @@ impl fmt::Display for FailureReport<'_> {
         }
         if let Some(actor) = &self.actor
             && let (Some(run), Some(member)) =
-                (actor["run_id"].as_str(), actor["member_id"].as_str())
+                (actor["team_id"].as_str(), actor["member_id"].as_str())
         {
             write!(
                 formatter,
-                "\nSelected Run: {}\nSelected Member: {}\nSelection does not imply write authorization.",
+                "\nSelected Team: {}\nSelected Member: {}\nSelection does not imply write authorization.",
                 run.escape_debug(),
                 member.escape_debug()
             )?;

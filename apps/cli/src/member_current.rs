@@ -49,6 +49,7 @@ impl ShowArgs {
 
 #[derive(Serialize)]
 struct Seat {
+    #[serde(rename = "team_id")]
     run_id: String,
     member_id: String,
     role: String,
@@ -77,9 +78,8 @@ pub fn write_current(
         .into_iter()
         .map(|seat| Seat {
             next_commands: vec![format!(
-                "azami run status --run {} --as-member {}",
-                quote_shell_word(&seat.run_id),
-                quote_shell_word(&seat.member_id)
+                "azami team show --team {}",
+                quote_shell_word(&seat.run_id)
             )],
             run_id: seat.run_id,
             member_id: seat.member_id,
@@ -100,7 +100,7 @@ pub fn write_current(
                     seats,
                     guidance: empty.then(|| message(Language::English, "cli-member-current-empty")),
                     next_commands: if empty {
-                        vec!["azami member current"]
+                        vec!["azami member show"]
                     } else {
                         vec![]
                     },
@@ -124,7 +124,7 @@ pub fn write_current(
         .map_err(Failure::OutputFailed)?;
     }
     if empty {
-        writeln!(output, "next: azami member current").map_err(Failure::OutputFailed)?;
+        writeln!(output, "next: azami member show").map_err(Failure::OutputFailed)?;
     }
     Ok(())
 }

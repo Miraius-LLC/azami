@@ -1,7 +1,7 @@
 cli-about = Coordinate coding agents in formations.
 worker-member-guidance = Follow the instructions for your { $role } role.
 worker-task-delivery =
-    Run: { $run } | Member: { $member } | Azami Task: { $task }
+    Team: { $run } | Member: { $member } | Azami Task: { $task }
     Report (stdin): { $command }
     Scope and acceptance: { $inbox }
 
@@ -405,8 +405,8 @@ cli-skills-retained = Retained files (not loaded as skills; inspect before manua
 
 cli-skills-cross-device = Skills at { $path } are on a different filesystem from HOME backups. Cross-filesystem installation is unsupported; files were preserved. Use azami skills show.
 
-cli-error-member-selection-no-match = No active seat matches. Run azami member current, then supply --run and --as-member from the intended seat.
-cli-error-member-selection-ambiguous = Several seats match. Run azami member current and choose one Run and Member explicitly with --run and --as-member.
+cli-error-member-selection-no-match = No active seat matches. Run azami member show, then supply --team from the intended seat.
+cli-error-member-selection-ambiguous = Several seats match. Run azami member show and choose the intended Team explicitly with --team.
 
 cli-member-added = Added { $count } Members.
 cli-error-member-add-role-unavailable = Only existing vacant Roles can be filled. Inspect the selected Run and choose vacant Roles; this command never replaces seats or starts another Run.
@@ -428,3 +428,11 @@ cli-service-codex = Codex executable (saved service environment)
 cli-service-saved-path = Uses the saved PATH. To change it, run azami worker uninstall, then azami worker install from the intended terminal.
 cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Installation can continue, but delivery to Codex windows will not work. Make codex and its dependencies available on PATH, then run azami worker uninstall and azami worker install.
 cli-service-minimal-path = The saved PATH contains only system directories. To include tools installed elsewhere, run azami worker uninstall, then azami worker install from the intended terminal.
+
+cli-error-team-not-found = The Team does not exist. Verify the Team ID and server origin.
+
+cli-error-team-actor-required = Use a credential authorized for this Team operation.
+
+cli-error-team-ended = The Team has already ended.
+
+cli-error-team-has-open-tasks = Resolve the Team's open Tasks before ending it.

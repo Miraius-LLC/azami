@@ -1,7 +1,7 @@
 cli-about = コーディングエージェントのフォーメーションを調整します。
 worker-member-guidance = { $role } ロールの指示に従ってください。
 worker-task-delivery =
-    Run: { $run } | メンバー: { $member } | Azami の Task: { $task }
+    Team: { $run } | メンバー: { $member } | Azami の Task: { $task }
     報告（標準入力）: { $command }
     作業範囲と受け入れ条件: { $inbox }
 
@@ -405,8 +405,8 @@ cli-skills-retained = 保持したファイル（スキルとして読み込ま�
 
 cli-skills-cross-device = スキルの配置先は HOME の退避先とは別のファイルシステムです: { $path }。この配置への導入は非対応です。ファイルは保持しています。azami skills show で読んでください。
 
-cli-error-member-selection-no-match = 一致する有効な席がありません。azami member current で確認し、目的の席の --run と --as-member を指定してください。
-cli-error-member-selection-ambiguous = 一致する席が複数あります。azami member current で確認し、1 つの Run と Member を --run と --as-member で指定してください。
+cli-error-member-selection-no-match = 一致する有効な席がありません。azami member show で確認し、目的の席の --team を指定してください。
+cli-error-member-selection-ambiguous = 一致する席が複数あります。azami member show で確認し、目的の Team を --team で指定してください。
 
 cli-member-added = Member を { $count } 人追加しました。
 cli-error-member-add-role-unavailable = 既存の空いている Role だけに追加できます。選択した Run を確認し、空いている Role を選んでください。席の置き換えや別の Run の開始はしません。
@@ -428,3 +428,11 @@ cli-service-codex = Codex の場所（保存済みの service 環境）
 cli-service-saved-path = 保存済みの PATH を使います。変更するには azami worker uninstall の後、使いたい端末で azami worker install を実行してください。
 cli-service-codex-unavailable = 保存済み PATH に利用できる Codex queue コマンドがありません。登録は続けられますが、Codex の窓へは届きません。codex と必要な実行ファイルを PATH で使えるようにして、azami worker uninstall、azami worker install を実行してください。
 cli-service-minimal-path = 保存済み PATH はシステムのディレクトリだけです。それ以外の場所のツールを使うには、azami worker uninstall の後、使いたい端末で azami worker install を実行してください。
+
+cli-error-team-not-found = Team が見つかりません。Team ID とサーバーの接続先を確認してください。
+
+cli-error-team-actor-required = この Team の操作を許可された資格情報を使用してください。
+
+cli-error-team-ended = この Team はすでに終了しています。
+
+cli-error-team-has-open-tasks = Team を終了する前に、未完了の Task に対処してください。

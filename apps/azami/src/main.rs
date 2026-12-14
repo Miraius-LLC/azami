@@ -329,12 +329,12 @@ async fn run(
             stdout
                 .write_all(b",\"actor\":")
                 .map_err(Failure::OutputFailed)?;
-            let actor = selected.as_ref().map_or_else(|| serde_json::json!({"mode":mode}), |actor| serde_json::json!({"mode":mode, "run_id":actor.run, "member_id":actor.as_member}));
+            let actor = selected.as_ref().map_or_else(|| serde_json::json!({"mode":mode}), |actor| serde_json::json!({"mode":mode, "team_id":actor.run, "member_id":actor.as_member}));
             serde_json::to_writer(&mut stdout, &actor)
                 .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
             if let Some(source) = source_run {
                 stdout
-                    .write_all(b",\"source_run_id\":")
+                    .write_all(b",\"source_team_id\":")
                     .map_err(Failure::OutputFailed)?;
                 serde_json::to_writer(&mut stdout, &source)
                     .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
@@ -344,7 +344,7 @@ async fn run(
             if let Some(actor) = selected {
                 writeln!(
                     io::stdout().lock(),
-                    "Member: {} | Run: {}",
+                    "Member: {} | Team: {}",
                     actor.as_member.escape_debug(),
                     actor.run.escape_debug()
                 )

@@ -534,35 +534,20 @@ mod tests {
     }
 
     #[test]
-    fn run_seat_add_requires_explicit_authority_and_rejects_mixed_plans() {
+    fn member_add_rejects_other_seating_operations_in_either_order() {
         for args in [
+            vec!["azami", "member", "add", "--add", "review@pane"],
             vec![
                 "azami",
-                "run",
-                "seat",
-                "--as-member",
-                "--add",
-                "review@pane",
-            ],
-            vec![
-                "azami",
-                "run",
-                "seat",
-                "--run",
+                "member",
+                "add",
+                "--team",
                 "run:a",
                 "--add",
                 "review@pane",
             ],
             vec![
-                "azami",
-                "run",
-                "seat",
-                "--as-member",
-                "--add",
-                "one@a",
-                "two@b",
-                "--add",
-                "three@c",
+                "azami", "member", "add", "--add", "one@a", "two@b", "--add", "three@c",
             ],
         ] {
             assert!(Cli::try_parse_from(args).is_ok());
@@ -573,18 +558,11 @@ mod tests {
             vec!["--reseat", "one=two"],
             vec!["--new-role", "review"],
         ] {
-            let prefix = [
-                "azami",
-                "run",
-                "seat",
-                "--as-member",
-                "--add",
-                "review@pane",
-            ];
+            let prefix = ["azami", "member", "add", "--add", "review@pane"];
             assert!(Cli::try_parse_from(prefix.into_iter().chain(extra.iter().copied())).is_err());
             assert!(
                 Cli::try_parse_from(
-                    ["azami", "run", "seat", "--as-member"]
+                    ["azami", "member", "add"]
                         .into_iter()
                         .chain(extra)
                         .chain(["--add", "review@pane"])
@@ -593,17 +571,10 @@ mod tests {
             );
         }
         for args in [
-            vec!["azami", "member", "add", "review@pane"],
+            vec!["azami", "member", "add", "--as-member"],
             vec!["azami", "run", "seat", "--add", "review@pane"],
             vec!["azami", "run", "seat", "--as-member", "--add"],
-            vec![
-                "azami",
-                "run",
-                "seat",
-                "--as-member",
-                "--seat",
-                "review@pane",
-            ],
+            vec!["azami", "member", "add", "--seat", "review@pane"],
             vec!["azami", "run", "seat", "--as-member", "review@pane"],
         ] {
             assert!(Cli::try_parse_from(args).is_err());
@@ -613,23 +584,15 @@ mod tests {
     #[test]
     fn repeated_add_groups_preserve_role_and_label_order() {
         let parsed = Cli::try_parse_from([
-            "azami",
-            "run",
-            "seat",
-            "--as-member",
-            "--add",
-            "third@c",
-            "first@a",
-            "--add",
-            "fourth@d",
+            "azami", "member", "add", "--add", "third@c", "first@a", "--add", "fourth@d",
             "second@b",
         ])
         .unwrap();
         let Command::Run {
             action: RunSubcommand::Seat { add, .. },
-        } = parsed.command
+        } = validate_command(parsed.command).unwrap()
         else {
-            panic!("expected run seat");
+            panic!("expected normalized member add");
         };
         assert_eq!(
             serde_json::to_value(add).unwrap(),
@@ -641,40 +604,36 @@ mod tests {
     }
 
     #[test]
-    fn seated_run_modes_require_explicit_member_intent() {
+    fn team_commands_default_to_member_and_require_explicit_destructive_targets() {
         for args in [
-            vec!["azami", "pane", "list", "--as-member"],
-            vec!["azami", "run", "status", "--as-member"],
-            vec!["azami", "run", "end", "--as-member"],
+            vec!["azami", "team", "show"],
+            vec!["azami", "team", "close", "run:x"],
             vec![
                 "azami",
-                "run",
-                "start",
-                "--as-member",
+                "team",
+                "create",
                 "--formation",
                 "team.toml",
                 "--seat",
                 "lead=lead@pane",
             ],
-            vec![
-                "azami",
-                "run",
-                "seat",
-                "--as-member",
-                "--seat",
-                "review=member@pane",
-            ],
+            vec!["azami", "member", "add", "review@pane"],
         ] {
-            assert!(Cli::try_parse_from(args).is_ok());
+            assert!(
+                parse_invocation(args.into_iter().map(OsString::from).collect())
+                    .command
+                    .is_ok()
+            );
         }
         for args in [
-            vec!["azami", "pane", "list", "--run", "run:x"],
-            vec!["azami", "run", "end"],
+            vec!["azami", "team", "show", "--as-member"],
+            vec!["azami", "team", "close"],
             vec![
                 "azami",
-                "run",
-                "start",
-                "--run",
+                "team",
+                "create",
+                "--operator",
+                "--team",
                 "run:x",
                 "--formation",
                 "team.toml",
@@ -682,7 +641,11 @@ mod tests {
                 "lead=lead@pane",
             ],
         ] {
-            assert!(Cli::try_parse_from(args).is_err());
+            assert!(
+                parse_invocation(args.into_iter().map(OsString::from).collect())
+                    .command
+                    .is_err()
+            );
         }
     }
 
@@ -718,10 +681,8 @@ mod tests {
                 "task",
                 "wait",
                 "task:a",
-                "--run",
+                "--team",
                 "run:x",
-                "--as-member",
-                "lead",
                 "--progress"
             ])
             .is_ok()
@@ -733,10 +694,8 @@ mod tests {
                 "task",
                 "wait",
                 "task:a",
-                "--run",
+                "--team",
                 "run:x",
-                "--as-member",
-                "lead",
                 "--timeout",
                 "0",
             ],
@@ -753,20 +712,16 @@ mod tests {
                 "task",
                 "close",
                 "assignment-1",
-                "--run",
+                "--team",
                 "run-1",
-                "--as-member",
-                "lead",
                 "--command-id",
                 "close-1",
             ],
             &[
                 "task",
                 "create",
-                "--run",
+                "--team",
                 "run-1",
-                "--as-member",
-                "lead",
                 "--member",
                 "reviewer",
                 "--summary",
@@ -775,26 +730,17 @@ mod tests {
                 "Pass",
             ],
             &[
-                "report",
-                "--run",
+                "task",
+                "write",
+                "--team",
                 "run-1",
-                "--as-member",
-                "reviewer",
                 "--task",
                 "assignment-1",
                 "--kind",
                 "result",
             ],
-            &[
-                "inbox",
-                "--run",
-                "run-1",
-                "--as-member",
-                "reviewer",
-                "--after",
-                "7",
-            ],
-            &["run", "status", "--run", "run-1", "--as-member", "reviewer"],
+            &["task", "list", "--team", "run-1", "--after", "7"],
+            &["team", "show", "--team", "run-1"],
         ];
         for args in cases {
             let argv = std::iter::once("azami").chain(args.iter().copied());
@@ -888,18 +834,11 @@ mod tests {
 
     #[test]
     fn obsolete_assignment_commands_and_option_are_rejected() {
-        for action in ["create", "close", "cancel", "reports"] {
+        for action in ["create", "close", "cancel", "read"] {
             assert!(Cli::try_parse_from(["azami", "assign", action]).is_err());
         }
         let prefix = [
-            "azami",
-            "report",
-            "--run",
-            "run:old",
-            "--as-member",
-            "member",
-            "--kind",
-            "result",
+            "azami", "task", "write", "--team", "run:old", "--kind", "result",
         ];
         assert!(
             Cli::try_parse_from(prefix.into_iter().chain(["--assignment", "assignment:old"]))
@@ -927,7 +866,7 @@ mod tests {
 
     #[test]
     fn assignment_cli_routes_only_one_intent() {
-        for action in ["create", "close", "cancel", "reports"] {
+        for action in ["create", "close", "cancel", "read"] {
             let mut root = Cli::command();
             let task = root.find_subcommand_mut("task").unwrap();
             assert!(task.find_subcommand(action).is_some());
@@ -944,16 +883,9 @@ mod tests {
             );
         }
         for args in [
-            &[
-                "close",
-                "assignment-1",
-                "--run",
-                "run-1",
-                "--as-member",
-                "lead",
-            ][..],
-            &["task", "close", "--run", "run-1", "--as-member", "lead"][..],
-            &["task", "create", "--run", "run-1", "--as-member", "lead"][..],
+            &["close", "assignment-1", "--team", "run-1"][..],
+            &["task", "close", "--team", "run-1"][..],
+            &["task", "create", "--team", "run-1"][..],
             &[
                 "task",
                 "create",
@@ -961,14 +893,19 @@ mod tests {
                 "Review",
                 "close",
                 "assignment-1",
-                "--run",
+                "--team",
                 "run-1",
-                "--as-member",
-                "lead",
             ][..],
         ] {
             assert!(
-                Cli::try_parse_from(std::iter::once("azami").chain(args.iter().copied())).is_err(),
+                parse_invocation(
+                    std::iter::once("azami")
+                        .chain(args.iter().copied())
+                        .map(OsString::from)
+                        .collect()
+                )
+                .command
+                .is_err(),
                 "{args:?}"
             );
         }
@@ -1126,14 +1063,7 @@ mod noun_command_tests {
         Cli::command().debug_assert();
         for args in [
             vec!["pane", "list"],
-            vec![
-                "run",
-                "status",
-                "--run",
-                "run:fixture",
-                "--as-member",
-                "member:fixture",
-            ],
+            vec!["team", "show", "--team", "run:fixture"],
             vec!["server", "start", "--bind-address", "0.0.0.0"],
             vec![
                 "server",
@@ -1149,17 +1079,9 @@ mod noun_command_tests {
             vec!["worker", "join", "--", "https://example.test"],
             vec!["hooks", "install"],
             vec!["hooks", "uninstall"],
-            vec!["inbox", "--run", "fixture", "--as-member", "fixture"],
+            vec!["task", "list", "--team", "fixture"],
             vec![
-                "report",
-                "--run",
-                "fixture",
-                "--as-member",
-                "fixture",
-                "--task",
-                "fixture",
-                "--kind",
-                "result",
+                "task", "write", "--team", "fixture", "--task", "fixture", "--kind", "result",
             ],
             vec!["hook-receipt"],
         ] {
@@ -1171,7 +1093,7 @@ mod noun_command_tests {
             }
         }
         for args in [
-            vec!["status", "--run", "fixture"],
+            vec!["status", "--team", "fixture"],
             vec!["run", "panes"],
             vec!["server"],
             vec!["server", "--check-ready"],

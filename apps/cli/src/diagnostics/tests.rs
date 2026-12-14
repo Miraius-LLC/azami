@@ -12,42 +12,35 @@ fn failure(args: &[&str]) -> Failure {
 fn missing_and_unknown_arguments_have_safe_details() {
     for (args, reason, help, names) in [
         (
-            vec!["azami", "run", "status"],
+            vec!["azami", "task", "write"],
             "missing_argument",
-            "azami run status --help",
-            vec!["--run"],
+            "azami task write --help",
+            vec!["--kind"],
         ),
         (
-            vec!["azami", "report", "--kind", "result"],
+            vec!["azami", "task", "write"],
             "missing_argument",
-            "azami report --help",
-            vec!["--task"],
+            "azami task write --help",
+            vec!["--kind"],
         ),
         (
-            vec!["azami", "run", "status", "--rnu", "sentinel"],
+            vec!["azami", "team", "show", "--rnu", "sentinel"],
             "unknown_argument",
-            "azami run status --help",
+            "azami team show --help",
             vec![],
         ),
         (
-            vec!["azami", "run", "strat"],
+            vec!["azami", "team", "craete"],
             "unknown_command",
-            "azami run --help",
+            "azami team --help",
             vec![],
         ),
         (
             vec![
-                "azami",
-                "inbox",
-                "--run",
-                "fixture",
-                "--as-member",
-                "fixture",
-                "--after",
-                "secret",
+                "azami", "task", "list", "--team", "fixture", "--after", "secret",
             ],
             "invalid_value",
-            "azami inbox --help",
+            "azami task list --help",
             vec!["--after"],
         ),
     ] {
@@ -80,9 +73,7 @@ fn hyphen_values_keep_the_grammar_and_offer_equals() {
         "azami",
         "task",
         "create",
-        "--run",
-        "fixture",
-        "--as-member",
+        "--team",
         "fixture",
         "--member",
         "fixture",
@@ -123,24 +114,17 @@ fn submitted_text_never_reaches_diagnostics_or_debug_logs() {
             vec!["azami", sentinel],
             vec![
                 "azami",
-                "run",
-                "status",
-                "--run",
+                "team",
+                "show",
+                "--team",
                 sentinel,
                 "--unknown-fixture",
             ],
             vec![
-                "azami",
-                "inbox",
-                "--run",
-                "fixture",
-                "--as-member",
-                "fixture",
-                "--after",
-                sentinel,
+                "azami", "task", "list", "--team", "fixture", "--after", sentinel,
             ],
             vec![
-                "azami", "run", "status", "--run", sentinel, "--run", sentinel,
+                "azami", "team", "show", "--team", sentinel, "--team", sentinel,
             ],
         ] {
             let error = failure(&args);
@@ -172,39 +156,39 @@ fn local_and_remote_credentials_keep_classification_without_unavailable_commands
         assert!(!report.retry_safe);
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["diagnostic"], serde_json::json!({"reason": reason}));
-        assert!(!json.to_string().contains("member current"));
+        assert!(!json.to_string().contains("member show"));
     }
 }
 
 #[test]
 fn complete_reports_use_specific_help_and_localized_text() {
-    let error = failure(&["azami", "run", "status"]);
+    let error = failure(&["azami", "task", "write"]);
     assert_eq!(
         serde_json::to_value(error.report()).unwrap(),
         serde_json::json!({
             "code": "invalid_arguments",
-            "message": "Required arguments are missing: --run.",
+            "message": "Required arguments are missing: --kind. Allowed values: progress, result.",
             "retry_safe": false,
-            "next_commands": ["azami run status --help", "azami --help"],
+            "next_commands": ["azami task write --help", "azami --help"],
             "exit_code": 2,
-            "diagnostic": {"reason": "missing_argument", "arguments": ["--run"]}
+            "diagnostic": {"reason": "missing_argument", "arguments": ["--kind"]}
         })
     );
     assert_eq!(
         error.terminal_report(Language::Japanese).to_string(),
-        "invalid_arguments: 必須の引数がありません: --run。\nretry_safe: false\nnext: azami run status --help\nnext: azami --help"
+        "invalid_arguments: 必須の引数がありません: --kind。 指定できる値: progress, result。\nretry_safe: false\nnext: azami task write --help\nnext: azami --help"
     );
-    let error = failure(&["azami", "--lang", "ja", "--json", "run", "status", "--runn"]);
+    let error = failure(&["azami", "--lang", "ja", "--json", "team", "show", "--teamm"]);
     let report = error.report();
-    assert!(report.message.contains("--run"));
+    assert!(report.message.contains("--team"));
     assert_eq!(report.diagnostic.unwrap().input_position, Some(6));
-    let error = failure(&["azami", "run", "strat"]);
-    assert!(error.report().message.contains("start"));
-    let error = failure(&["azami", "run", "unrelated-fixture-word"]);
+    let error = failure(&["azami", "team", "craete"]);
+    assert!(error.report().message.contains("create"));
+    let error = failure(&["azami", "team", "unrelated-fixture-word"]);
     assert!(!error.report().message.contains("Did you mean"));
     assert_eq!(
         error.report().next_commands,
-        ["azami run --help", "azami --help"]
+        ["azami team --help", "azami --help"]
     );
     let error = failure(&["azami", "unrelated-fixture-word"]);
     assert_eq!(error.report().next_commands, ["azami --help"]);
@@ -214,14 +198,7 @@ fn complete_reports_use_specific_help_and_localized_text() {
 fn numbers_and_report_paging_keep_existing_acceptance() {
     for value in ["-1", "18446744073709551616", "private-number"] {
         let error = failure(&[
-            "azami",
-            "inbox",
-            "--run",
-            "fixture",
-            "--as-member",
-            "fixture",
-            "--after",
-            value,
+            "azami", "task", "list", "--team", "fixture", "--after", value,
         ]);
         assert!(error.report().message.contains("--after"));
         assert!(error.report().message.contains("18446744073709551615"));
@@ -229,11 +206,9 @@ fn numbers_and_report_paging_keep_existing_acceptance() {
     let args = [
         "azami",
         "task",
-        "reports",
+        "read",
         "fixture",
-        "--run",
-        "fixture",
-        "--as-member",
+        "--team",
         "fixture",
         "--page-size",
         "0",
@@ -278,34 +253,33 @@ fn opaque_member_binding_and_uncertain_outcomes_stay_separate() {
 fn positions_follow_the_parser_boundary_and_never_identify_a_value_as_a_command() {
     for (args, position) in [
         (
-            vec!["azami", "run", "status", "--run", "-", "--unrecognized"],
+            vec!["azami", "team", "show", "--team", "-", "--unrecognized"],
             5,
         ),
         (
             vec![
                 "azami",
-                "run",
-                "status",
-                "--run",
+                "team",
+                "show",
+                "--team",
                 "run",
                 "--",
                 "private-fixture",
+                "extra-fixture",
             ],
-            6,
+            7,
         ),
         (
             vec![
                 "azami",
                 "task",
-                "reports",
+                "read",
                 "fixture",
-                "--run",
-                "fixture",
-                "--as-member",
+                "--team",
                 "fixture",
                 "extra-fixture",
             ],
-            8,
+            6,
         ),
     ] {
         let error = failure(&args);
@@ -360,15 +334,15 @@ fn typed_values_do_not_receive_prose_repairs() {
             "--private-fixture",
         ],
         vec!["azami", "server", "start", "--bind-address=private-fixture"],
-        vec!["azami", "report", "--kind", "--private-fixture"],
-        vec!["azami", "report", "--kind=private-fixture"],
+        vec!["azami", "task", "write", "--kind", "--private-fixture"],
+        vec!["azami", "task", "write", "--kind=private-fixture"],
     ] {
         let error = failure(&args);
         for lang in [Language::English, Language::Japanese] {
             let text = error.terminal_report(lang).to_string();
             assert!(!text.contains("--example"), "{text}");
             assert!(!text.contains("private-fixture"), "{text}");
-            if args[1] == "report" {
+            if args[1] == "task" {
                 assert!(text.contains("progress, result"), "{text}");
             }
         }
@@ -447,39 +421,13 @@ fn corrected_typed_values_parse_without_dispatch_or_mutation() {
         vec!["azami", "server", "start", "--bind-address", "127.0.0.1"],
         vec!["azami", "server", "start", "--bind-address", "::1"],
         vec![
-            "azami",
-            "report",
-            "--run",
-            "fixture",
-            "--as-member",
-            "fixture",
-            "--task",
-            "fixture",
-            "--kind",
+            "azami", "task", "write", "--team", "fixture", "--task", "fixture", "--kind",
             "progress",
         ],
         vec![
-            "azami",
-            "report",
-            "--run",
-            "fixture",
-            "--as-member",
-            "fixture",
-            "--task",
-            "fixture",
-            "--kind",
-            "result",
+            "azami", "task", "write", "--team", "fixture", "--task", "fixture", "--kind", "result",
         ],
-        vec![
-            "azami",
-            "inbox",
-            "--run",
-            "fixture",
-            "--as-member",
-            "fixture",
-            "--after",
-            "0",
-        ],
+        vec!["azami", "task", "list", "--team", "fixture", "--after", "0"],
     ] {
         for language in ["en", "ja"] {
             let mut localized = vec!["azami", "--lang", language, "--json"];
@@ -514,11 +462,11 @@ fn repair_next_commands_parse_against_the_integrated_command_tree() {
     use clap::Parser;
 
     let failures = [
-        failure(&["azami", "run", "status"]),
-        failure(&["azami", "run", "strat"]),
+        failure(&["azami", "task", "write"]),
+        failure(&["azami", "team", "craete"]),
         failure(&["azami", "server", "start", "--bind-address=invalid-fixture"]),
-        failure(&["azami", "report", "--kind=invalid-fixture"]),
-        failure(&["azami", "inbox", "--after=invalid-fixture"]),
+        failure(&["azami", "task", "write", "--kind=invalid-fixture"]),
+        failure(&["azami", "task", "list", "--after=invalid-fixture"]),
         Failure::MissingOperatorCredential,
         Failure::MemberConnection(azami_client::ClientError::MemberCredentialRejected),
         Failure::OperatorConnection(azami_client::ClientError::RemoteAuthenticationRejected),

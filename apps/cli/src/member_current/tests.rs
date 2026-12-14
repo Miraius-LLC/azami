@@ -30,7 +30,7 @@ fn zero_one_many_and_language_independent_json() {
         if seats.is_empty() {
             assert_eq!(
                 result["next_commands"],
-                serde_json::json!(["azami member current"])
+                serde_json::json!(["azami member show"])
             );
             assert!(
                 result["guidance"]
@@ -40,7 +40,7 @@ fn zero_one_many_and_language_independent_json() {
             );
         } else {
             assert_eq!(result["next_commands"], serde_json::json!([]));
-            assert_eq!(result["seats"][0]["run_id"], "run:a");
+            assert_eq!(result["seats"][0]["team_id"], "run:a");
             assert_eq!(result["seats"][0]["member_id"], "one");
             assert_eq!(result["seats"][0]["role"], "reviewer");
             assert_eq!(result["seats"][0].as_object().unwrap().len(), 4);
@@ -63,18 +63,17 @@ fn zero_one_many_and_language_independent_json() {
     }
 }
 #[test]
-fn explicit_identity_has_no_selectors_while_member_commands_allow_omission() {
-    assert!(crate::Cli::try_parse_from(["azami", "member", "current"]).is_ok());
-    for extra in [
-        vec!["--run", "run:x"],
-        vec!["--as-member", "one"],
-        vec!["pane:x"],
+fn identity_reads_accept_targets_but_never_actor_flags() {
+    for args in [
+        vec!["azami", "member", "show"],
+        vec!["azami", "member", "show", "--team", "run:x"],
+        vec!["azami", "member", "show", "member-3"],
+        vec!["azami", "member", "show", "--member", "coordinator"],
     ] {
-        let mut args = vec!["azami", "member", "current"];
-        args.extend(extra);
-        assert!(crate::Cli::try_parse_from(args).is_err());
+        assert!(crate::Cli::try_parse_from(args).is_ok());
     }
-    assert!(crate::Cli::try_parse_from(["azami", "task", "reports", "task:x"]).is_ok());
+    assert!(crate::Cli::try_parse_from(["azami", "member", "show", "--as-member", "one"]).is_err());
+    assert!(crate::Cli::try_parse_from(["azami", "task", "read", "task:x"]).is_ok());
 }
 #[cfg(unix)]
 #[test]
@@ -97,18 +96,7 @@ fn emitted_status_commands_quote_ids_and_parse_without_dispatch() {
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     let words = text.trim_end_matches('\0').split('\0').collect::<Vec<_>>();
-    assert_eq!(
-        words,
-        [
-            "azami",
-            "run",
-            "status",
-            "--run",
-            run,
-            "--as-member",
-            member
-        ]
-    );
+    assert_eq!(words, ["azami", "team", "show", "--team", run]);
     assert!(crate::Cli::try_parse_from(words).is_ok());
     assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
 }
