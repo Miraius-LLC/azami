@@ -6,7 +6,7 @@ Enable intentional use of seated authority for Run operations and let a coordina
 
 ### Requirement: Select authority before credential lookup
 
-Dual-authority commands SHALL require explicit Member-mode intent and SHALL preserve Operator defaults. Member add SHALL request Member mode by default, with explicit Operator selection available. Omitted selectors SHALL follow verified member-current resolution; failures SHALL NOT switch actors, distribute Operator tokens, or retry with another credential.
+Dual-authority commands SHALL require explicit Member-mode intent and SHALL preserve Operator defaults. `run seat --add` SHALL use the same authority selection as normal `run seat`: explicit `--as-member` selects Member mode; otherwise Operator credentials are required. Omitted selectors SHALL follow verified member-current resolution; failures SHALL NOT switch actors, distribute Operator tokens, or retry with another credential.
 
 #### Scenario: Unique current seat
 - **WHEN** an intentionally Member-mode command omits selectors and exactly one active seat is verified
@@ -55,12 +55,12 @@ The current coordinator SHALL be able to seat Members, end its Run subject to ex
 - **THEN** the write is rejected and no mutation is recorded under an Operator identity
 
 #### Scenario: Ordinary Member attempts a write
-- **WHEN** an ordinary Member attempts start, seat, end or member add
+- **WHEN** an ordinary Member attempts start, seat, end or add-only seating
 - **THEN** authority is denied without changing Run or seating state
 
 ### Requirement: Add Members to vacant Roles in one command
 
-Member add SHALL support one atomic addition of multiple ready panes to existing vacant Roles, authorized by the current coordinator or explicit owning Operator. It SHALL return Run, command and added identities. It SHALL NOT vacate occupied seats, end or replace the Run, close/cancel Tasks, or change existing Task and Delivery ownership.
+`run seat --add` SHALL support one atomic addition of multiple ready panes to existing vacant Roles, authorized by the current coordinator or explicit owning Operator. It SHALL return Run, command and added identities. It SHALL NOT vacate occupied seats, end or replace the Run, close/cancel Tasks, or change existing Task and Delivery ownership.
 
 #### Scenario: Add four ready panes
 - **WHEN** the coordinator selects four unique ready panes and four existing vacant Roles
@@ -86,6 +86,29 @@ Member add SHALL support one atomic addition of multiple ready panes to existing
 - **WHEN** Stage A receives an unknown or occupied Role
 - **THEN** the whole command is rejected with guidance identifying the authorized selection problem and no hidden follow-on Run
 
+### Requirement: Separate automatic additions from explicit seating plans
+
+`run seat --add ROLE@LABEL ...` SHALL generate Member IDs deterministically and
+add only to existing vacant Roles. It SHALL reject combination with `--seat`,
+`--vacate` or `--reseat` before I/O. Normal `--seat ROLE=MEMBER@LABEL` SHALL
+retain its explicit-ID plan semantics and SHALL NOT infer automatic IDs.
+The public `member add` command SHALL be removed when this design is implemented;
+`member current` SHALL remain available.
+
+#### Scenario: Reject a mixed plan before dispatch
+- **WHEN** `--add` is combined with `--seat`, `--vacate` or `--reseat`
+- **THEN** parsing fails without credential lookup or a seating mutation
+- **AND** no flag ordering can turn additions into replacements
+
+#### Scenario: Keep syntax and occupied-seat rejection distinct
+- **WHEN** an auto-ID `ROLE@LABEL` is passed to `--seat`, or an occupied Role is selected with `--add`
+- **THEN** the command rejects the respective invalid syntax or occupied Role without replacement
+
+#### Scenario: Explain all three intents in one help page
+- **WHEN** a caller reads `run seat --help` in English or Japanese
+- **THEN** it distinguishes add-only automatic IDs, explicit replacement and removal, with valid examples
+- **AND** it shows four additions, vacant-Role prerequisites, `pane list --as-member`, evidence-based identity preparation and explicit Run selection
+
 ### Requirement: Preserve retry and concurrency semantics
 
 Membership additions SHALL retain one command identity and canonical selection intent. Committed retries SHALL return the original result before resolving changed labels. Changed intent SHALL conflict. Fresh binding and seating preconditions SHALL be checked atomically; no partially added batch SHALL be visible.
@@ -94,13 +117,18 @@ Membership additions SHALL retain one command identity and canonical selection i
 - **WHEN** an authorized caller retries a committed addition with its original command ID and selection intent
 - **THEN** the recorded result is returned without creating extra Members or depending on the labels' current meaning
 
+#### Scenario: Replay an addition recorded under the old command spelling
+- **WHEN** an authorized caller supplies the original command ID, actor scope and ordered additions through `run seat --add` for an operation recorded by `member add`
+- **THEN** the unchanged canonical add-only intent and ID derivation return the original Member/Node/pane identities before label resolution
+- **AND** no new seating Events or duplicate Members are created, while changed intent still conflicts
+
 #### Scenario: Concurrent selection changes
 - **WHEN** a target binding changes or another command occupies a selected Role before commit
 - **THEN** the complete addition fails under existing conflict rules without altering unrelated Tasks
 
 ### Requirement: Share actionable pane readiness guidance
 
-Pane listing and member add SHALL reuse expose-formation-cli readiness states and evidence-based remedies. Pending identity, stale observations and ambiguous labels SHALL prevent affected mutations. Terminal guidance SHALL be localized; JSON SHALL expose stable codes and English next actions without secrets.
+Pane listing and `run seat --add` SHALL reuse expose-formation-cli readiness states and evidence-based remedies. Pending identity, stale observations and ambiguous labels SHALL prevent affected mutations. Terminal guidance SHALL be localized; JSON SHALL expose stable codes and English next actions without secrets.
 
 #### Scenario: Agent has not established identity
 - **WHEN** an observed target lacks a verified agent identity
@@ -112,7 +140,7 @@ Pane listing and member add SHALL reuse expose-formation-cli readiness states an
 
 ### Requirement: Extend effective Roles in Stage B after Stage A
 
-In Stage B, after Stage A, member add SHALL accept explicit new non-coordinator Roles and their initial seats in one atomic command. It SHALL preserve original Formation start facts and existing work, record additive versioned Role facts, and replay effective Roles deterministically. Without Stage B support, this operation SHALL fail without creating Roles or seats.
+In Stage B, after Stage A, `run seat --add` SHALL accept explicit new non-coordinator Roles and their initial seats in one atomic command. It SHALL preserve original Formation start facts and existing work, record additive versioned Role facts, and replay effective Roles deterministically. Without Stage B support, this operation SHALL fail without creating Roles or seats.
 
 #### Scenario: No vacant Roles remain
 - **WHEN** Stage B is enabled and the coordinator explicitly requests four new non-coordinator Roles with ready seats

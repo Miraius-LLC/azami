@@ -4,16 +4,16 @@
 
 Proposed. The authority boundary below is the recommended design for
 [seated-run-commands](../../openspec/changes/seated-run-commands/proposal.md).
-The maintainer direction is to proceed with Stage B after Stage A. This record
-does not claim the proposed commands are implemented.
+The maintainer direction is to proceed with Stage B after Stage A. Stage A authority and addition are implemented in the current candidate;
+the fold into Run seating and Stage B remain designs.
 
 ## Context
 
 An agent pane can already hold a verified Member identity. The current
 coordinator is authorized by application and storage rules to manage seats,
-end its active Run and start a same-Formation follow-on, but CLI Run commands
-choose Operator credentials. General Members cannot inspect the minimal
-pane inventory needed to explain or select newly opened windows.
+end its active Run and start a same-Formation follow-on, and the current candidate exposes explicit Member-mode Run commands and
+minimal pane inventory. Its separate `member add` and `run seat` commands
+provide overlapping entry points for changing the same Run membership.
 
 A Role currently exists only in the immutable Formation definition captured
 at Run start. Filling vacant Roles is already a supported seating operation;
@@ -45,8 +45,12 @@ into it. Adding colleagues must not disguise a cross-Run work migration.
    transaction. A short command does not weaken binding, revision, command
    intent, retry, Delivery uncertainty or Task handover rules. Reads do not
    require new mutation Events merely to record inventory access.
-4. Stage A's member add is add-only seating into existing vacant Roles, committed
-   as one batch. Stage B records explicit additive non-coordinator
+4. Run seating owns addition, replacement and removal. Stage A's automatic-ID
+   additions use an explicit add-only mode, mutually exclusive with explicit-ID
+   seating, removal and movement. It fills existing vacant Roles in one batch,
+   never silently replaces a seat, and preserves recorded-command idempotency.
+   All modes share explicit Member opt-in and the Operator default.
+   Stage B records explicit additive non-coordinator
    Roles and their seats in that same Run as new versioned facts. It never
    rewrites the original Formation snapshot/digest, renames old Event kinds,
    modifies coordinator authority, or migrates Tasks between Runs.
@@ -73,6 +77,14 @@ complete the general capacity-expansion goal. This direction is settled;
 the detailed ADR and implementation contracts remain under review.
 
 ## Alternatives and consequences
+
+Keeping `member add` would preserve a short intrinsic-Member command and a
+separate safe-add surface, but duplicates the Run membership entry point and
+makes users choose between commands with different authority defaults. One
+`run seat` help page with explicit add/replace/remove intents removes that
+choice while keeping add-only safety as a parser and transaction boundary.
+This decision adopts that trade-off; improved usability remains to be verified.
+Detailed flags, examples and recorded-intent cutover belong in OpenSpec.
 
 - Giving every Member mutation authority removes a coordinator bottleneck but
   lets ordinary recipients change team structure, compete over seats or cause
