@@ -4,13 +4,15 @@ use std::{io, sync::Mutex, time::Duration};
 
 use azami_client::{ClientError, RecordDeliveryReceiptRequest};
 use azami_plugin::WorkerHost;
-use tokio::io::AsyncWriteExt as _;
 use tokio::time::Instant;
 
 use crate::{
     connection::{PendingHookReceipt, ReceiptSubmission, classify_receipt_submission},
-    hook_receipts::{DURABLE_ACK, Listener, MAX_PENDING_RECEIPTS, ReceiptStore},
-    native_input::{HookReceiptValidationError, validate_hook_receipt_with_budget},
+    hook_receipts::{
+        Listener, MAX_PENDING_RECEIPTS, ReceiptStore, acknowledge_intake, log_intake_failure,
+        receipt_delivery_id, validate_intake,
+    },
+    native_input::HookReceiptValidationError,
 };
 
 /// Credentials and identity supplied by the authenticated child control channel.
@@ -187,9 +189,17 @@ impl ReceiptHost {
             .receive_for_ack(budget)
             .await
             .map_err(ReceiptHostError::Listener)?;
-        let request = validate_hook_receipt_with_budget(provider, request, budget).await?;
-        self.save(request)?;
-        let _ = tokio::time::timeout(Duration::from_millis(25), peer.write_all(DURABLE_ACK)).await;
+        let request = validate_intake(provider, request, budget).await?;
+        let delivery_id = receipt_delivery_id(&request).map(str::to_owned);
+        self.save(request).inspect_err(|error| {
+            let (reason, kind) = match error {
+                ReceiptHostError::Full => ("queue_full", None),
+                ReceiptHostError::Store(error) => ("store_unavailable", Some(error.kind())),
+                _ => ("store_unavailable", None),
+            };
+            log_intake_failure("persist", reason, delivery_id.as_deref(), kind);
+        })?;
+        acknowledge_intake(&mut peer).await;
         Ok(())
     }
 

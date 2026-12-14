@@ -24,26 +24,40 @@ async fn a_full_hook_receipt_queue_pauses_intake_until_a_receipt_settles() {
     }
     let (received, mut observed) = tokio::sync::oneshot::channel();
     let mut received = Some(received);
-    let intake = slot.collect(
-        async || {
-            if let Some(received) = received.take() {
-                received.send(()).unwrap();
-                return Ok(RecordDeliveryReceiptRequest {
-                    command_id: "next".into(),
-                    ..Default::default()
+    let (diagnostic, mut diagnostics) = tokio::sync::mpsc::unbounded_channel();
+    let intake = crate::diagnostics::with_sink(
+        move |priority, line| diagnostic.send((priority, line)).unwrap(),
+        slot.collect(
+            async || {
+                if let Some(received) = received.take() {
+                    received.send(()).unwrap();
+                    return Ok(RecordDeliveryReceiptRequest {
+                        command_id: "next".into(),
+                        ..Default::default()
+                    }
+                    .into());
                 }
-                .into());
-            }
-            pending().await
-        },
-        Duration::from_millis(1),
+                pending().await
+            },
+            Duration::from_millis(1),
+        ),
     );
     tokio::pin!(intake);
-    tokio::select! {
-        biased;
-        result = &mut intake => panic!("intake stopped: {result:?}"),
-        () = std::future::ready(()) => {}
+    for _ in 0..2 {
+        tokio::select! {
+            biased;
+            result = &mut intake => panic!("intake stopped: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        slot.settled.notify_one();
     }
+    let (priority, line) = diagnostics.try_recv().unwrap();
+    assert_eq!(priority, Priority::Routine);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+        serde_json::json!({"event": "hook_receipt_intake_waiting", "reason": "queue_full"})
+    );
+    assert!(diagnostics.try_recv().is_err());
     assert_eq!(
         observed.try_recv(),
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)

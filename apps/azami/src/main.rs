@@ -1668,31 +1668,16 @@ async fn run_worker(
                         .receive_for_ack(hook_deadline)
                         .await
                         .map_err(hook_accept_error)?;
-                    let delivery_id = request
-                        .receipt
-                        .as_option()
-                        .map(|receipt| receipt.delivery_id.clone());
-                    match azami_worker::native_input::validate_hook_receipt_with_budget(
+                    if let Ok(request) = azami_worker::hook_receipts::validate_intake(
                         host.as_deref(),
                         request,
                         hook_deadline,
                     )
                     .await
                     {
-                        Ok(request) => {
-                            return Ok(azami_worker::hook_receipts::ReceiptIntake::from_peer(
-                                request, peer,
-                            ));
-                        }
-                        Err(error) => {
-                            let delivery_id = delivery_id.as_deref().unwrap_or("unknown");
-                            azami_worker::diagnostics::emit(
-                                azami_worker::diagnostics::Priority::Routine,
-                                format_args!(
-                                    "Hook receipt rejected for Delivery {delivery_id}: {error}"
-                                ),
-                            );
-                        }
+                        return Ok(azami_worker::hook_receipts::ReceiptIntake::from_peer(
+                            request, peer,
+                        ));
                     }
                 }
                 #[cfg(not(unix))]
