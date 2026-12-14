@@ -126,7 +126,12 @@ team_id/source_team_id and Team error vocabulary from frozen wire/storage names.
 Keep exit status, retry_safe, numeric values and old records. General writes
 (Task create/write/close/cancel and Team create/close) retain their existing
 content-based replay contract: the same command ID and recorded content return
-the original result; changed content conflicts. CLI spelling does not change
+the original result when the caller can still establish the original authority;
+changed content conflicts. In Stage 1 a Member retry requires a currently verified
+seat in the source Team. If the source Team has ended, stop before the write and
+direct the caller to inspect the record with team show; the owning Operator uses
+team show with explicit Operator authority. Preserve all recorded results.
+CLI spelling does not change
 that contract or require a storage/wire change. Only seating_intent, whose bytes
 encode CLI selections, uses a new version and rejects legacy seating intent.
 

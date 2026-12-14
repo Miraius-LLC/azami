@@ -3,7 +3,7 @@
 ## 1. Stage 1 contract and adapters
 
 - [ ] 1.1 Reconcile help/contact/shared-status proposals against the sole design table; verify no competing Stage 1 command or default remains, and message write/read and naming are explicitly deferred.
-- [ ] 1.2 Inventory public JSON/error mappings and rename live Run/domain vocabulary behind frozen DTOs; verify historical SQLite replay, IDs, Formation snapshots and original command receipts, including general-write replay through the new CLI after end and changed-content conflicts.
+- [ ] 1.2 Inventory public JSON/error mappings and rename live Run/domain vocabulary behind frozen DTOs; verify historical SQLite replay, IDs, Formation snapshots and original command receipts, including general-write replay with verified current authority, refusal with inspection guidance after source Team end, and changed-content conflicts.
 - [ ] 1.3 Specify reserved self/coordinator Member-ID rejection at creation and legacy-ID upgrade audit; verify no stored identity silently redirects.
 
 ## 2. Stage 1 CLI and reads

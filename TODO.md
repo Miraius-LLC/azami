@@ -77,6 +77,9 @@ under `openspec/changes/`: `rename-run-to-team` (the single command table),
   and candidate records require daily-use acceptance plus tested upgrade and
   honest rollback limits. Preserve identify-prerelease-builds' dev guard.
 
+- [ ] Design safe identity verification for retries from historical seats.
+  Stage 1 requires a current verified seat for Member writes. Determine how to
+  confirm the original actor after the source Team ends before allowing replay.
 - [ ] Finish [Member discovery acceptance and rejection guidance](openspec/changes/discover-member-identity/tasks.md).
   Explicit `member show` is implemented. Add the static Operator rejection
   hint without communication, verify unchanged uncertain/Member failures, and

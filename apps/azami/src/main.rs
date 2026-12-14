@@ -211,7 +211,15 @@ async fn resolve_member_selection(
         *actor = azami_cli::member_selection::resolve(actor, &seats).map_err(|error| {
             Failure::SelectedActor {
                 mode: "member",
-                error: Box::new(Failure::MemberSelection(error)),
+                error: Box::new(
+                    if !actor.run.is_empty()
+                        && error == azami_cli::member_selection::SelectionError::NoMatch
+                    {
+                        Failure::ExplicitTeamSeatUnavailable
+                    } else {
+                        Failure::MemberSelection(error)
+                    },
+                ),
             }
         })?;
     }

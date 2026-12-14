@@ -59,7 +59,11 @@ old work; the Stage 1 CLI does not accept or redirect them.
 
 Resolve every uncertain creation, report or membership operation with the
 original CLI, command ID, actor, input and ordered selections **before** replacing
-it. New syntax uses a new intent version and cannot replay an old CLI command ID.
+it. Membership changes use a new seating intent version. General writes still
+match the original command ID and recorded content. A seated retry in Stage 1
+requires a current verified seat in the source Team. If that Team has ended, the
+CLI refuses the retry before writing. Ask the owning Operator to inspect the
+record using `azami team show --operator --team TEAM_ID`.
 Empty reports do not prove creation failed. Never create a new ID to bypass an
 unknown outcome. Retain the old executable until all such outcomes are resolved;
 if resolution is blocked, stop the cutover.

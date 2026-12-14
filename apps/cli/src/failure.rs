@@ -12,6 +12,8 @@ use crate::output::product_message;
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    #[error("No active Member seat matches the specified Team.")]
+    ExplicitTeamSeatUnavailable,
     MemberSelection(#[from] crate::member_selection::SelectionError),
     SelectedMember {
         run: String,
@@ -298,6 +300,12 @@ impl Failure {
         let (code, retry_safe, next_command, exit_code) = match self {
             Self::TaskSelection(error) => (error.code(), false, "azami task list", 2),
             Self::MemberSelection(error) => (error.code(), false, "azami member show", 2),
+            Self::ExplicitTeamSeatUnavailable => (
+                "member_selection_no_match",
+                false,
+                "azami team show --help",
+                2,
+            ),
             Self::TaskWaitContext { .. }
             | Self::SelectedActor { .. }
             | Self::SelectedMember { .. } => unreachable!(),
@@ -672,6 +680,9 @@ impl Failure {
         }
         match self {
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
+            Self::ExplicitTeamSeatUnavailable => {
+                "cli-error-explicit-team-seat-unavailable".to_owned()
+            }
             Self::InvalidTaskCommandId => "cli-error-invalid-task-command-id".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::LedgerUnavailable { cause, .. } => {

@@ -76,12 +76,13 @@ team list SHALL include all active same-owner Teams across Nodes visible to an O
 ### Requirement: Stable data and truthful compatibility
 Stage 1 SHALL preserve immutable IDs, historical payloads, snapshots, wire tags and recorded intent. Team public output SHALL translate only defined schema vocabulary, preserving user text, exit status and retry safety. Unsupported new read capabilities SHALL report unsupported rather than fabricated empty results. Stage 2 persistence changes SHALL require separate compatibility gates.
 
-#### Scenario: Creation replay after end
-- **WHEN** the original actor retries recorded creation with its original command ID and content through the new CLI spelling after Team end
-- **THEN** the original result is returned without creating another Team
+#### Scenario: Seated creation retry after source Team end
+- **WHEN** the original seated actor retries recorded creation with its original command ID and content after the source Team ends and no current seat can establish that actor
+- **THEN** the CLI refuses the write with team show guidance, including explicit Operator inspection
+- **AND** it preserves the recorded result and creates no Team
 
 #### Scenario: General write replay across renamed syntax
-- **WHEN** Task create/write/close/cancel or Team create/close is retried through the new CLI with the original command ID and unchanged recorded content
+- **WHEN** Task create/write/close/cancel or Team create/close is retried through the new CLI with verified original authority, the original command ID and unchanged recorded content
 - **THEN** it returns the recorded result using the existing replay contract, without adding an intent version or changing the storage/wire contract
 - **AND** changing the recorded content with the same command ID produces a conflict without another write
 
@@ -173,4 +174,4 @@ Implementation SHALL align help, docs, README, both skills, delivered Task text,
 #### Scenario: Upgrade retry guidance
 - **WHEN** upgrade guidance explains in-flight command recovery
 - **THEN** it requires legacy seating retries to finish with the old CLI
-- **AND** it permits general writes through the new CLI with the original command ID and unchanged content, under the existing replay contract
+- **AND** it permits general writes through the new CLI with the original command ID and unchanged content, while the original authority can still be verified

@@ -4738,14 +4738,36 @@ mod worker_connection {
             .await
             .unwrap();
         assert!(ended.status.success(), "{ended:?}");
-        // General writes keep their content-based replay contract even after end.
-        // The source and created Team are now both ended; no active seat remains.
+        // A historical receipt does not supply an acting seat.
+        let before_replay = source_history().await;
+        let created_team = azami_formation::RunId(follow_run.into());
+        let created_history = source_ledger.read_run_events(&created_team).await.unwrap();
         let replay_after_end = invoke_seated("lead-pane", &follow_on).await.unwrap();
-        assert!(
-            replay_after_end.status.success(),
-            "recorded creation must replay after source Team end: {replay_after_end:?}"
+        assert_eq!(
+            replay_after_end.status.code(),
+            Some(2),
+            "{replay_after_end:?}"
         );
-        assert_eq!(replay_after_end.stdout, started.stdout);
+        assert!(replay_after_end.stdout.is_empty());
+        let failure: serde_json::Value = serde_json::from_slice(&replay_after_end.stderr).unwrap();
+        assert_eq!(failure["code"], "member_selection_no_match");
+        assert_eq!(failure["retry_safe"], false);
+        let message = failure["message"].as_str().unwrap();
+        assert!(message.contains("source Team has ended"), "{message}");
+        assert!(
+            message.contains("azami team show --operator --team TEAM"),
+            "{message}"
+        );
+        assert_eq!(failure["next_commands"][0], "azami team show --help");
+        assert_only_existing_notice_progress(&before_replay, &source_history().await);
+        assert_eq!(
+            source_ledger
+                .read_run_events(&created_team)
+                .await
+                .unwrap()
+                .len(),
+            created_history.len()
+        );
         let late = worker
             .record_delivery_receipt(RecordDeliveryReceiptRequest {
                 command_id: "late-input-fixture".into(),
@@ -4774,7 +4796,7 @@ mod worker_connection {
         let terminal = invoke_with_format(
             "lead-pane",
             &["--lang", "en"],
-            &["team", "show", "--team", run],
+            &["team", "show", "--operator", "--team", run],
             None,
         )
         .await
@@ -4786,7 +4808,7 @@ mod worker_connection {
         let localized = invoke_with_format(
             "lead-pane",
             &["--lang", "ja"],
-            &["team", "show", "--team", run],
+            &["team", "show", "--operator", "--team", run],
             None,
         )
         .await
@@ -4803,14 +4825,15 @@ mod worker_connection {
         assert!(other_member.stdout.is_empty(), "{other_member:?}");
         assert!(
             String::from_utf8_lossy(&other_member.stderr)
-                .contains(r#""code":"client_member_credential_rejected""#),
+                .contains(r#""code":"member_selection_no_match""#),
             "{other_member:?}"
         );
         let ended_write = invoke("lead-pane", &assign_input, None).await.unwrap();
         assert!(!ended_write.status.success(), "{ended_write:?}");
         assert!(ended_write.stdout.is_empty(), "{ended_write:?}");
         assert!(
-            String::from_utf8_lossy(&ended_write.stderr).contains(r#""code":"team_ended""#),
+            String::from_utf8_lossy(&ended_write.stderr)
+                .contains(r#""code":"member_selection_no_match""#),
             "{ended_write:?}"
         );
 

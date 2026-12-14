@@ -585,3 +585,5 @@ cli-agent-footer =
       Member: azami skills show member
       Seat unknown: azami member show
       Already loaded the relevant skill? You do not need to read it again.
+
+cli-error-explicit-team-seat-unavailable = No active seat matches this Team. If the source Team has ended, the write cannot be replayed from a seat. Inspect the record with azami team show --team TEAM from a verified seat, or azami team show --operator --team TEAM as its Operator.

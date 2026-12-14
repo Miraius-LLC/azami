@@ -585,3 +585,5 @@ cli-agent-footer =
       メンバー: azami skills show member
       席が分からないとき: azami member show
       対応するskillを読み込み済みなら、読み直す必要はありません。
+
+cli-error-explicit-team-seat-unavailable = 指定した Team に現在の席がありません。元の Team が終了している場合、席からは打ち直せません。記録は席から azami team show --team TEAM、その Team の管理者は azami team show --operator --team TEAM で確認してください。
