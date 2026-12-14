@@ -2035,9 +2035,25 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
         f.storage
             .append_task_fenced_delivery(&current, &f.worker_binding, |_, _| unreachable!())
             .await,
-        Err(LedgerError::SeatBindingChanged)
+        Err(LedgerError::CommandConflict)
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+    let mut other_actor = current.clone();
+    other_actor.actor = member_actor(&f.worker, "worker", &f.worker_binding);
+    assert_eq!(
+        f.storage
+            .append_task_fenced_delivery(&other_actor, &f.worker_binding, |_, _| unreachable!())
+            .await,
+        Err(LedgerError::CommandConflict)
+    );
+    let mut other_session = current.clone();
+    other_session.actor.session_id = Some("another-session".into());
+    assert_eq!(
+        f.storage
+            .append_task_fenced_delivery(&other_session, &f.lead_binding, |_, _| unreachable!())
+            .await,
+        Err(LedgerError::CommandConflict)
+    );
     let mut fresh = current.clone();
     fresh.command_id = Some("fresh".into());
     fresh.event_id = "fresh".into();
@@ -2065,4 +2081,60 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
             .await,
         Err(LedgerError::CommandConflict)
     );
+    for (command, id) in [
+        ("cancel-legacy", "assignment:assign"),
+        ("cancel-fresh", "task:fresh"),
+    ] {
+        let cancel = f.event(
+            command,
+            command,
+            LedgerActor::default(),
+            RunTransition::CancelTask {
+                task: TaskId(id.into()),
+                reason: "Complete the replay fixture".into(),
+            },
+        );
+        f.storage
+            .append_task_cancellation(&cancel, &f.operator, None)
+            .await
+            .unwrap();
+    }
+    let end = f.event("end", "end", LedgerActor::default(), RunTransition::End);
+    f.storage
+        .append_run_end(&end, &f.operator, None)
+        .await
+        .unwrap();
+    let ended = f.storage.read_run_events(&f.run).await.unwrap();
+    assert_eq!(
+        f.storage
+            .append_task_fenced_delivery(&current, &f.lead_binding, |_, _| unreachable!())
+            .await
+            .unwrap(),
+        original
+    );
+    for (request, binding) in [
+        (&conflict, &f.lead_binding),
+        (&other_actor, &f.worker_binding),
+        (&other_session, &f.lead_binding),
+    ] {
+        assert_eq!(
+            f.storage
+                .append_task_fenced_delivery(request, binding, |_, _| unreachable!())
+                .await,
+            Err(LedgerError::CommandConflict)
+        );
+    }
+    let mut new_after_end = current.clone();
+    new_after_end.command_id = Some("after-end".into());
+    new_after_end.event_id = "after-end".into();
+    if let RunTransition::IssueTask { task, .. } = &mut new_after_end.event.transition {
+        task.id = TaskId("task:after-end".into());
+    }
+    assert_eq!(
+        f.storage
+            .append_task_fenced_delivery(&new_after_end, &f.lead_binding, |_, _| unreachable!())
+            .await,
+        Err(LedgerError::RunEnded)
+    );
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), ended);
 }
