@@ -23,16 +23,17 @@ Automatic updates SHALL require steady-state acceptance for all supported server
 Automatic updates SHALL also require separate activation tests covering admission pause, interrupted activation recovery, intentional stops, and receipt continuity during replacement. Required platform, provider, and executable combinations SHALL run against exact artifacts. Missing coverage or unsupported continuity SHALL block the affected transition.
 
 #### Scenario: Interrupted activation and deliberate stop
-- **WHEN** the acceptance suite exercises a verified committed switch interrupted before startup and separately a user-stopped Worker
-- **THEN** install resumes only the interrupted switch, verifies the replacement identity, and leaves the user-stopped Worker stopped
+- **WHEN** the acceptance suite exercises installer loss during a committed switch on a live host and separately an intentional manager stop
+- **THEN** only the live host completes the committed switch, verifies the replacement identity, and install leaves the user-stopped service stopped
 
-#### Scenario: Eligible hook fires during replacement
-- **WHEN** a hook with verified continuity fires after the old listener is gone and before the new listener is ready
-- **THEN** acceptance verifies that the receipt is retained and delivered
+#### Scenario: Retained hook fires while no delivery child is running
+- **WHEN** the previous-release hook executable targets the preserved listener after the old delivery child exits, before the replacement is ready
+- **THEN** acceptance verifies durable acknowledgement at the original address and receipt delivery through the replacement
+- **AND** the test runs the actual previous-release executable without retargeting it or replacing it with the candidate
 
-#### Scenario: Retained hook cannot survive a socket gap
-- **WHEN** an effective previous-release hook cannot preserve receipts across the planned socket gap
-- **THEN** acceptance verifies that activation is blocked before the Worker stops
+#### Scenario: Unsupported bootstrap or listener continuity
+- **WHEN** the old registration cannot provide a live compatible listener throughout replacement
+- **THEN** acceptance verifies that install refuses activation before the Worker stops and withholds automatic-update eligibility for that baseline
 
 #### Scenario: Incomplete activation coverage
 - **WHEN** a required artifact or test is unavailable or the previous Worker cannot safely activate the candidate

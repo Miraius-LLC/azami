@@ -69,15 +69,15 @@ Worker and hook installation SHALL NOT implicitly replace skills. `skills instal
 - **AND** an explicit `skills install` retains its existing conflict behavior
 ### Requirement: Converge the installed executable identity
 
-In stage 2, repeated `worker install` SHALL activate a changed executable only at a verified safe point. It SHALL compare startup identity with the selected executable and leave an identical running build untouched. A stopped owned Worker SHALL start through convergence only when verified evidence attributes its stop to an unfinished committed activation and rules out a superseding stop.
+In stage 2, repeated `worker install` SHALL activate a changed executable only at a verified safe point. It SHALL compare startup identity with the selected executable and leave an identical running build untouched. A stopped delivery child SHALL start through convergence only under the same live managed host when verified evidence attributes its stop to an unfinished committed activation and rules out a superseding action. Convergence SHALL NOT start a stopped host.
 
 #### Scenario: Resume a verified interrupted activation
-- **WHEN** a committed activation stopped the verified old instance and the installer exited before starting a replacement
-- **THEN** a repeated install starts the replacement once if the transition still owns the stop and receipt continuity is verified
+- **WHEN** the installer exits after the live host commits an activation
+- **THEN** the host continues one bounded attempt after verifying the old child exited under that transition, and a repeated install observes or joins that attempt
 - **AND** it verifies the replacement startup identity and completes the transition
 
 #### Scenario: Deliberate or unexplained stop
-- **WHEN** an installed Worker was deliberately stopped or its stop cannot be attributed to an unfinished committed activation
+- **WHEN** an installed Worker was deliberately stopped or the live host is missing or its stop cannot be attributed to an unfinished committed activation
 - **THEN** repeated installation reports it stopped and guides the operator to explicit restart without starting it
 - **AND** a stale transition record or an operator stop superseding a committed transition does not authorize recovery
 
@@ -123,12 +123,39 @@ In stage 2, installation SHALL control only its owned user service, verify the r
 
 ### Requirement: Preserve receipts from effective hook executables during activation
 
-Stage 2 activation SHALL require verified receipt continuity for every hook executable that can run during the transition, including retained previous-release hooks. If any effective hook cannot preserve receipts during a socket gap, or the executable set is unknown, installation SHALL leave the running Worker in place and report the blocker.
+Stage 2 activation SHALL keep the existing receipt address, listener and
+wire format available from before prepare through replacement and startup
+failure. The managed host SHALL own the listener independently of the delivery
+child. Unsupported host, endpoint, or wire compatibility SHALL cause refusal
+before stopping a running Worker.
 
-#### Scenario: Retained previous-release executable
-- **WHEN** a provider can still invoke a v0.0.2 hook executable that returns immediately if the socket is absent
-- **THEN** installation refuses any activation with a socket gap unless verified continuity covers that executable throughout the transition
+#### Scenario: Retained previous-release executable during replacement
+- **WHEN** a v0.0.2 hook targeting the same supported receipt address fires after the old delivery child exits and before the replacement is ready
+- **THEN** the unchanged listener accepts the legacy request and acknowledges it after durable retention
+- **AND** the replacement submits it for the correct delivery without duplicate input
 
-#### Scenario: Supported hook during a socket gap
-- **WHEN** a receipt is emitted after the old socket disappears and before the replacement accepts connections in an eligible transition
-- **THEN** the evidence is durably retained and reaches the correct delivery through the replacement without duplicate input
+#### Scenario: Unsupported existing registration or receipt endpoint
+- **WHEN** the running Worker owns its listener directly or the transition cannot prove continuity for the hook's address and protocol
+- **THEN** install leaves the running Worker in place and reports the blocker without rewriting hook settings
+
+### Requirement: Acknowledge durable hook receipt intake
+
+The host SHALL enforce private, same-user access, bounded intake and the
+saved origin and Node scope. It SHALL acknowledge only durable evidence
+and preserve saved records until a definitive disposition.
+
+#### Scenario: Intake storage is unavailable
+- **WHEN** a receipt cannot be saved because the queue is full or its storage has failed
+- **THEN** the host does not acknowledge it as saved, retains previously accepted records and exposes the failure through existing diagnostics
+
+### Requirement: Reuse verified Codex hook routing
+
+In stage 2, `hooks install` SHALL reuse omitted routing values only from
+independent ownership evidence matching the complete saved hook entry.
+Ambiguous evidence or user edits SHALL leave both provider settings
+unchanged and return the hook settings conflict.
+
+#### Scenario: Verified saved route and a different current shell
+- **WHEN** a repeated install can verify the stored command, socket and Codex home and no override changes the saved route
+- **THEN** it preserves that route while converging the executable
+- **AND** an already matching entry does not rewrite provider settings

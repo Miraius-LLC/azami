@@ -12,15 +12,15 @@ The two stages have separate release criteria. Tasks are tracked separately for 
 
 ## 2. Stage 2: Activation and recovery
 
-- [ ] 2.1 Add executable and process identity, authenticated local control, and atomic admission pause. Test same-version rebuilds, unsupported Workers, active input, queued offers, timeout, and commit versus expiry without force-stop or replay.
-- [ ] 2.2 Add the durable receipt handoff and verify effective-hook eligibility before prepare, commit and recovery. Test paused input with ongoing receipts, invalid evidence, duplicate replay, and delayed startup.
-- [ ] 2.3 Reconcile only a proven transition-owned stop. Test interruption after committed exit and before startup, deliberate stop with and without stale evidence, superseding operator actions, ambiguous dispatch, startup failure, and concurrent installers on macOS and Linux.
-- [ ] 2.4 Verify typed busy, unknown, compatibility blocked, stopped and startup failure results. Document explicit restart, hook and provider session reconciliation, and the boundaries of interrupted recovery.
-- [ ] 2.5 Establish independent ownership evidence for the generated Codex hook and its saved socket and home. With verified evidence, reuse omitted routing values when the install environment changes. Test a valid saved route, a tampered route, and missing ownership evidence. Preserve both provider files on conflict.
+- [ ] 2.1 Introduce the managed host/child boundary under the existing registration. Retain the legacy socket, metadata and receipt protocol. Verify fresh installation, deliberate bootstrap, host and child identity, and refusal of unsupported host or target versions on macOS and Linux.
+- [ ] 2.2 Implement bounded, durable receipt intake in the host using the existing private store. Fence forwarding by origin and Node. Verify same-user checks, persistence and duplicate acknowledgement, legacy wire compatibility, capacity refusal, failure diagnostics and child-independent progress.
+- [ ] 2.3 Add authenticated private transition control and atomic admission pause. Verify queued offers, active input, deferrals, lease renewal, uncertain outcomes, abort/expiry races and recovery of unaccepted offers without replay.
+- [ ] 2.4 Reconcile only a proven transition-owned child exit. Verify installer loss, lost commit response, deliberate or external stop, stale records, host loss, ambiguous dispatch, target change, startup failure, orphans and concurrent installers. Verify readiness before reopening admission. Render typed outcomes through install/status.
+- [ ] 2.5 Bind saved Codex socket and home to independently verified generated hook entries. Test a valid saved route, a tampered route, missing ownership evidence, and a crash at publication boundaries. Preserve both provider files on conflict.
 
 ## 3. Separate acceptance suites
 
 - [ ] 3.1 Run steady-state acceptance with exact previous stable and candidate artifacts for all eight server/Worker/CLI combinations, supported platforms and both providers. Execute actual delivered commands, old and new hooks with a listening Worker, and reports, then verify task and delivery state.
-- [ ] 3.2 Run independent activation acceptance with an enforced socket gap. Exercise retained previous hook executables, previous hook commands resolving to the candidate via a stable entry, and candidate hook executables. Verify durable evidence for supported combinations and refusal before stopping for a retained v0.0.2 hook that cannot survive the gap.
+- [ ] 3.2 Test activation with a deterministic interval without a delivery child while the receipt listener remains live. Run retained v0.0.2 and candidate executables and stable paths changed by package replacement. Assert durable acknowledgement before startup, eventual receipt delivery, and refusal before stopping when continuity is unproven. Compare absent-socket behavior separately.
 - [ ] 3.3 Verify the stage 2 release evidence covers admission pause, interrupted recovery, intentional stops, and receipt continuity together. Run strict OpenSpec and workspace checks after implementation. Record each failed or unavailable test.
 - [ ] 3.4 Require both acceptance suites for automatic-update eligibility. Verify a failed command, blocked hook transition, or missing required coverage makes the affected pair ineligible.

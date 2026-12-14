@@ -41,57 +41,178 @@ Stage 2 will establish independent ownership evidence that binds the saved socke
 
 ## Stage 2: Worker activation
 
-Ship admission pause, interrupted activation recovery, and receipt continuity together after the separate activation acceptance suite passes. The stage 1 release needs none of the local activation protocol or transition records.
+Keep this stage in the existing change. Stage 1 is already integrated and its
+completed tasks remain closed. Stage 2 extends the same repeat-install contract
+and has its own acceptance gate.
 
-### 3. Compare executable content, then verify process identity
+### Lifetime of the managed service
 
-Add a versioned private startup identity with an executable SHA-256 fingerprint captured before the Worker admits deliveries, plus a process instance identifier bound to PID/start time and owned service identity. Obtain the fingerprint from the running executable image where the platform supports it; otherwise validate a stable executable file handle and metadata against the launched image, and report unknown on a replacement race. Never reconstruct the old running identity by hashing its path after replacement. Version/commit remain human-readable diagnostics, not equality proof.
+For an activation-capable registration, the existing user service runs a local
+host process. The host owns the existing hook socket, provider socket discovery
+metadata, receipt store lock, and one delivery Worker child. The child owns the
+server connection, heartbeat, observations, provider input and receipt
+forwarding. The host accepts and saves receipts independently of the child.
+There is one OS registration and one input-capable child at a time. A qualified
+repeat install switches the child while the host, socket and saved settings
+stay in place. It does not restart the job or add a public command. A host
+process can stay on an older compatible internal contract while children
+advance. A target requiring a host upgrade is ineligible for this path.
 
-The installer fingerprints the saved entry's selected target, verifies it is a usable azami executable, and compares it with the live authenticated Worker identity. Recheck the target before committing the transition and compare the replacement's startup identity afterward. A changed symlink or binary during activation produces a visible mismatch and a retryable reconciliation result, not success. No promise to lock Homebrew's independent package transaction is made.
+Retain the pathname and wire contract of the legacy hook listener. Use a
+separate same-user private control socket for install control so an older
+hook's bytes cannot be interpreted as a command. Authenticate the caller and
+bind control to the saved registration, host instance and child instance.
+Use the existing per-user service lock for installer and manager operations.
+The host serializes transitions independently of the caller's lifetime.
 
-Preserve old startup-record readability with optional identity fields; absence means unknown, not equal or idle. Keep service manifest schema unchanged where the saved plan is unchanged. New local transition records have an explicit version; reject unsupported formats without discarding them. These records are not Formation ledger events and cannot authorize delivery replay.
+First installation can start the new host. An existing running Worker that
+owns its own listener and lacks this contract remains running. An explicit
+operator restart can adopt the host through the existing service operation
+after the old managed process has exited. This bootstrap may have a socket
+gap. Existing hook files and provider sessions need no adjustment when their
+address and wire version are preserved. There is no automatic bootstrap
+for a baseline that cannot drain and keep the listener live. Keep package
+acquisition, changes to saved intent, and host replacement outside this
+activation contract.
 
-Alternative rejected: version strings miss local rebuilds; current path hashes misidentify an already-running old process.
+### Target identity and readiness
 
-### 4. Worker owns the safe-point decision
+The saved executable entry selects the target. Compare a startup content
+fingerprint with the selected executable rather than hashing the old path
+after a package replacement. Bind identity to the running image or a
+verified launch handle, registration and fresh process instance. Fail closed
+where executable identity cannot be established. Version and commit are
+diagnostics. A matching child returns without a pause. Validate target
+availability, internal host/child protocol range, receipt format compatibility
+and saved origin/Node before preparing. Recheck the target before commit and
+before spawning. Verify the child image and protocol while its admission is
+closed. A moving symlink can cause explicit refusal or failed activation.
+The installer has no lock on an independent Homebrew transaction.
 
-Extend local Worker control with typed, versioned prepare/commit/cancel/status messages, carried through the existing private socket boundary while keeping receipt messages backward compatible. This is internal IPC, not a new CLI command or server API. Authenticate the same UID, owned service/process instance, and a single-use transition identifier. Separate control dispatch from hook receipt processing so pausing offers does not pause receipts. The service adapter stays in `apps/azami`; the admission/drain state machine stays in `apps/worker`. Formation domain rules and server delivery recovery remain unchanged.
+### Close admission and finish accepted work
 
-| State | Behavior |
+| Phase | Owner and condition |
 | --- | --- |
-| Running | Admit ordinary work. Identical target returns no-op. |
-| Preparing | Atomically close admission under the same synchronization that accepts offers/input work. Finish accepted work and drain its outcome reporting while maintaining the connection lease. |
-| Prepared | No admitted input or unrecorded accepted delivery outcome remains. Return a bounded, instance-bound acknowledgement; continue receipt handling. |
-| Committed | Consume the matching acknowledgement atomically and initiate graceful self-exit. Never reopen admission after commit. |
-| Reconciled | Installer observes old process exit, starts the saved service once, and verifies replacement identity. |
+| Running | The child admits offers. The host owns the hook listener. |
+| Preparing | The child closes admission atomically with ownership of each offer. The old connection and lease remain live while accepted work drains. |
+| Prepared | All accepted input, capacity responses, and outcome writes are resolved. Receipt forwarding can stop only after outstanding evidence is safely represented in the host store. The host returns a short-lived, single-use acknowledgement bound to the child and target. |
+| Committed | The host persists the matching transition before instructing the old child to exit. The old admission gate stays closed. The host observes that exact child exit. |
+| Starting | The host dispatches one child for the transition. Its gate stays closed until identity, authenticated Node, receipt-store access, subscription and observation readiness have been verified. |
+| Complete | The host opens the new gate and reports verified activation. The receipt listener has remained available throughout. |
 
-The gate includes queued accepted offers, native provider submissions, input authorization, readiness/recovery checks, capacity responses, and receipt/report writes. An offer concurrent with prepare is either included in the drain or left unaccepted under existing recovery rules. Do not invent proof of non-input to make the drain finish. Receipt absence, timeout, cancelled input, and lost connectivity never authorize resubmission or a Herdr fallback.
+At the admission boundary count queued offers, provider submission and input
+authorization, readiness or uncertain-input recovery checks, capacity
+responses, and the corresponding report or Receipt writes. An offer read but
+not admitted creates no input or synthetic deferral. Stop taking new offers
+where possible while keeping the lease, and rely on existing reservation and
+reoffer semantics when the old stream closes. The implementation must prove
+that undrained subscriptions cannot deadlock heartbeats or reports, and that
+unaccepted offers are recoverable. A pending provider input or unresolved
+network outcome prevents preparation from succeeding. A prompt may have
+already reached the agent even though its hook has not fired. Durable
+correlation and intake preserve that later evidence without waiting for the
+agent to respond. Never infer non-input or try another delivery route from
+a missing Receipt, timeout or disconnect.
 
-Use a 30-second preparation budget consistent with existing service shutdown budgets. If preparation expires before commit, release the pause, leave the process running, and return a retryable busy result with `worker install` as the next action. An abandoned uncommitted preparation expires. The commit is checked inside the Worker against the still-valid preparation and instance; polling status followed by SIGTERM is explicitly insufficient. A timeout racing commit is resolved by the state machine: either commit was accepted and cannot reopen, or preparation expired and commit is rejected. The installer never force-kills on either path.
+Use the existing 30-second shutdown scale as a preparation budget. Before
+commit, expiry or cancellation releases the pause and returns busy with
+`worker install` as the retry. A lost connection or changed observation
+generation invalidates preparation. Commit and expiry are serialized in
+the host, with the child gate still closed and its prepared generation
+verified. Commit authority expires before any unmatched request can stop
+a process. Installation never force-kills the old child.
 
-### Recover only a stop caused by activation
+### Recover inside the same host lifetime
 
-Keep an atomic private transition record under the service lock. The Worker durably records the matching commit, bound to owned registration, process instance, and target fingerprint, before beginning graceful exit. Recovery requires attributable completion of that exit and evidence that no newer start or explicit service action superseded it. A prepared token, PID absence, or installer intent alone cannot establish that the transition stopped the Worker.
+Persist versioned private phase records at the commit and dispatch boundaries.
+Bind each record to registration, host and child instances, target fingerprint
+and a transition ID. Require the child to acknowledge the committed exit
+request and identify the controlled retirement before leaving. The host
+confirms the corresponding clean exit on its own child handle. An unexpected
+exit or external signal is not attributable to activation. An installer disappearing before commit leaves a pause that
+expires. After commit, a bounded switch attempt continues under the live host.
+A repeated install after a lost response queries or joins that transition
+rather than submitting a second switch.
 
-Explicit restart and uninstall use the same lock and invalidate pending recovery authority before performing their actions. If manager state or process evidence cannot distinguish an external stop or a replacement that ran and was later stopped, report stopped and give explicit restart guidance. Consume automatic recovery authority durably before dispatching replacement startup. If the installer dies at that boundary, inspect the manager and startup identity without dispatching a second start for an ambiguous outcome. Before that boundary, a verified unfinished switch can resume once, after rechecking the target and receipt gate. Close the transition after verified startup. A stale record cannot wake a deliberately stopped Worker.
+After an attributable child exit, only the same still-running host can
+dispatch its replacement. Record dispatch intent before spawn and associate
+its result with the actual child handle. On an observed, settled startup failure
+the listener stays up, status reports the stopped delivery child and one
+subsequent install may retry after verifying the target and queue. Ambiguous
+startup prohibits a second launch until the previous attempt is known to have
+exited. A stale record, a missing PID, a disappeared host, a deliberate stop
+or an external manager action grants no startup authority to a later install.
+Explicit restart or uninstall supersedes pending recovery. The manager stop
+must close admission and retire any child in the service lifetime. Prove on
+both platforms that an orphan or reused PID cannot become a competing Worker.
+After host loss, require explicit restart with the retained evidence. A live
+host never repairs itself by spawning another manager job or rolling back
+the selected package.
 
-### Preserve receipts from the executable the provider can actually invoke
+### Keep the receipt address live for old hook executables
 
-At v0.0.2, `apps/worker/src/delivery.rs:2982` retries a refused connection only if a socket entry exists. The test at `:3756` confirms an initially absent socket returns without waiting. A later listener cannot recover evidence that this hook already dropped. A candidate-side spool therefore covers only hooks that actually write to it.
+The reported mixed installation has a Homebrew v0.0.2 hook executable and a
+newer Worker. It demonstrates ordinary operation with a listener. The
+v0.0.2 source retries connection refusal only while a socket entry exists
+(`apps/worker/src/delivery.rs:2982` in that tag), and its missing-socket
+test returns without waiting (`:3756`). Once connected, the hook has a
+bounded durable acknowledgement wait. A candidate-side client spool,
+an empty socket pathname, or an inherited descriptor with nobody accepting
+does not provide continuity for that executable.
 
-Determine the effective hook executables before preparing a switch. A previous hook command can still run the previous binary through an absolute versioned path, a direct installation left on disk, or a provider session retaining its loaded command. A previously configured stable path can instead resolve to the candidate executable after package replacement. Treat retained and current commands separately from the binary each resolves to. A settings rewrite or successful steady-state hook invocation is insufficient evidence that running provider sessions stopped using the old executable.
+The host continues accepting the legacy JSON report and returning the same
+`saved` acknowledgement. Keep the socket address and provider metadata valid
+through pause, old child exit, slow startup, and startup failure. Gate on
+the existing listener identity, compatible wire format and writable queue
+for the saved origin/Node, before prepare, commit and recovery. A legacy or
+cached command targeting this supported endpoint qualifies without proving
+that it resolves to the candidate. A different address, unsupported format,
+or unproven continuity blocks automated activation for that combination.
+A settings rewrite alone cannot establish what a running provider invokes.
 
-For compatible hook executables, reuse the persistent receipt queue (`apps/worker/src/delivery.rs:3346`). Add a bounded, same-user durable handoff for a missing socket, staging and atomically publishing validated receipt records before acknowledging success. Import into the existing queue with origin, delivery correlation, and idempotency intact. Keep receipt handling live while draining and verify the handoff through exit and replacement startup. Do not wait for future agent responses as if they were in-flight input writes.
+Reuse the existing same-UID intake, private origin/Node-scoped receipt store,
+correlation digest and stable command ID. Only the host owns and publishes
+queue records. Accept a bounded report, validate its shape and peer, and
+acknowledge only after durable acceptance, using the existing persistence
+contract. Give a child a bounded read/submit/confirm interface matching the
+store's attribution and idempotency. Retain a record until a definitive
+server acknowledgement or existing terminal disposition. Lost acknowledgement
+allows receipt retry by stable ID and grants no authority to replay input.
+Preserve pre-existing records on bootstrap. A child cannot retag records
+for a different server or Node. The host must remain responsive without
+waiting for the child, server connection or diagnostic output.
 
-Before closing admission, require evidence that every effective hook can use the durable handoff or has another tested continuity mechanism that covers the whole interval, including stalled startup. Revalidate before commit and recovery. If a live session's hook executable is uncertain or v0.0.2 can still run across a socket gap, keep the old Worker running and report the blocker, with guidance to reconcile hooks and verify the active session before retrying. This design supplies no compatibility mechanism for a retained v0.0.2 executable during an absent socket. Such a combination stays blocked.
+Bound bytes, active peers and pending records. Queue saturation or storage
+failure is explicit and never acknowledged as saved. A known capacity or
+storage problem blocks planned switching and is visible in existing status
+and diagnostics. If it happens after the old child exits, preserve accepted
+records and report the interruption. A host crash or failing storage can
+still interrupt intake. Document that limit and verify the queue survives
+an explicit restart.
 
-Alternative rejected: merely invoking existing restart can interrupt input; a status snapshot has an admission race. A background retry daemon would add lifecycle and configuration beyond this step. Busy callers retry the existing install command.
+### Save verified hook routing when hooks are installed
 
-### 5. Failure results remain explicit and bounded
+Keep this task separate from Worker activation eligibility. Record independent
+owner-only evidence of each newly generated hook's exact command and placement
+plus its socket and Codex home, scoped to the settings file. Publish under
+the settings writer's lock with versioned records and recoverable old/new
+digests. A record authorizes reuse only when it matches the actual managed
+entry, including its routing and placement. A crash between writes or
+ambiguous evidence fails closed without overwriting either provider's
+settings. On existing installs without a record, establish it only when
+the exact generated entry can be independently verified under Stage 1's
+rules. Preserve edited entries and leave unrelated hooks and skills alone.
+The receipt listener's compatibility never depends on running hooks install.
 
-Use typed application errors whose classification supplies error code, retry safety, next commands, and exit status through the existing CLI failure conventions. Distinguish configuration conflict, busy, unsupported safe activation, unknown identity, target changed, and replacement startup failure. Status reports selected/running identity and any incomplete transition; install reports convergence only when verified.
+### Report the transition through existing commands
 
-A live older Worker without safe-point control is left running. Do not fall back to SIGTERM, Herdr input, or presumed idle. Existing explicit restart remains a deliberate operator action, not the automatic fallback advertised by installation. If the old process exited but replacement startup fails, preserve configuration and evidence and report stopped/failed state. Do not silently downgrade the package or undo a Homebrew transaction.
+Use typed failures and existing output conventions. Report no-op, busy,
+unsupported host or receipt path, target changed, replacement failed or
+ambiguous, and verified activation. Distinguish managed host PID from the
+delivery child PID and report retained receipt evidence separately from
+server-confirmed delivery. Offer retry with `worker install` only when
+the live host can reconcile safely. Offer explicit restart for a deliberate
+stop or an unsupported bootstrap, with its receipt limitation clear.
 
 ## Acceptance suites and release gate
 
@@ -103,9 +224,25 @@ With the Worker already listening, run the actual P and N hook executables again
 
 ### Stage 2 activation acceptance
 
-Use a deterministic barrier after the old socket stops accepting and before the new listener is ready. Emit receipts through each relevant effective executable, including a retained P executable from a versioned path or a cached provider command, a previous command through a replaced stable entry, and an N hook. Prove durable retention and delivery for eligible combinations, including delayed replacement startup and replay. For a retained v0.0.2 executable with an absent socket, demonstrate the loss behavior in isolation and verify the installer refuses the switch before stopping the old Worker. Do not substitute N for P in the retained-hook test.
+Hold replacement startup at a deterministic barrier after the old delivery
+child exits. Keep the live listener at the same address and assert its host
+identity and queue ownership. Fire actual retained v0.0.2 hook executables
+from a versioned address, cached provider commands, stable commands resolving
+to N, and N hooks. Require the legacy durable acknowledgement while no child
+is running, then release the barrier and verify the receipt reaches the
+correct delivery once, with no input replay. Exercise backlog, lost ack,
+late hook after startup failure, full queue and persistence failures. Test
+an actually absent listener separately and require pre-stop refusal for a
+legacy backend that cannot provide listener continuity. The provider hook's
+shell exit alone does not prove durable acceptance.
 
-Test a committed transition interrupted after verified exit and before dispatching startup. Repeat install and verify exactly one replacement. In a separate fixture, stop the Worker deliberately and repeat install, with and without stale transition evidence. Verify it remains stopped with explicit restart guidance. Also cover an operator action superseding the transition, ambiguous startup dispatch, busy timeout, admission racing prepare, commit racing expiry, and replacement startup failure on both service backends.
+Use phase barriers for pre-commit timeout, offer races, installer death after
+commit, child exit, ambiguous dispatch and startup failure. Exercise intentional
+manager stop, stale records, loss of host and external service action. Assert
+the number of admitted inputs and child launches, preserved service and
+settings bytes, hook protocol compatibility, and readiness on both backends.
+Host/child compatibility must hold across the supported later target range
+before claiming unattended activation.
 
 The matrix must not rewrite emitted commands or install compatibility aliases inside its harness. Any aliases or version-aware rendering needed to pass are product compatibility work in their owning change. Missing baseline assets, unsupported safe activation, skipped required providers/platforms, or failed commands block automatic-update eligibility. Record exact artifacts, commands, results, and explicit skips in release evidence. This gate does not prevent publishing this preparatory install feature with honest limitations; it prevents enabling automatic updates from an incompatible baseline.
 
@@ -115,7 +252,7 @@ The matrix must not rewrite emitted commands or install compatibility aliases in
 - Durable late-receipt handling is broader than a service restart → implement and test it before claiming safe activation; retain existing delivery evidence boundaries.
 - Continuous work may exhaust the bounded drain → report busy and keep working; avoid an indefinite install command or hidden scheduled restart.
 - Content identity races with package replacement → retain startup evidence, recheck the target, and fail visibly on uncertainty.
-- First-stage naming is not yet present in the inspected source → integrate candidate fixtures with that naming change and use the acceptance gate to expose incompatible old emitted commands.
+- Run the Stage 1 naming fixtures against actual release artifacts. Use the acceptance gate to expose incompatible old emitted commands.
 
 ## Migration Plan
 
