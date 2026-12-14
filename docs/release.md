@@ -176,6 +176,27 @@ See [Getting started](getting-started.md#install-azami) for installation
 options. The Homebrew formula uses the published `.tar.xz` archive and
 its SHA-256 for the selected platform.
 
+## Switch Homebrew tap authentication to a GitHub App
+
+The tap workflow mints a job-scoped installation token for `homebrew-tap`
+with Contents write access. It logs which credential path it takes.
+
+1. In the organization settings, create a private GitHub App with repository
+   Contents set to **Read and write**. Install it on **Only select
+   repositories**, selecting just `homebrew-tap`.
+2. Generate a private key for the App. In the Azami repository under
+   **Settings → Secrets and variables → Actions**, set `TAP_APP_ID` to
+   the numeric App ID and `TAP_APP_PRIVATE_KEY` to the full PEM. Keep the
+   old `HOMEBREW_TAP_TOKEN` available until verification.
+3. On the next stable release, check the bump job for the GitHub App log
+   and confirm that the formula on tap `main` points to the new release.
+   Follow the installation and upgrade checks below.
+4. After verification, revoke the old token and remove its Actions secret.
+
+Before revoking the old token, an administrator can remove either App
+secret and rerun the failed tap job to select the legacy route. With both
+App secrets present, a token mint or push failure stops the job.
+
 ## Verify Homebrew installation and upgrade
 
 Use the getting-started commands for the version being verified. The
