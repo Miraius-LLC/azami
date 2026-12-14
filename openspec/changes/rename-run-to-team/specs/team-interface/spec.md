@@ -77,7 +77,7 @@ team list SHALL include all active same-owner Teams across Nodes visible to an O
 Stage 1 SHALL preserve immutable IDs, historical payloads, snapshots, wire tags and recorded intent. Team public output SHALL translate only defined schema vocabulary, preserving user text, exit status and retry safety. Unsupported new read capabilities SHALL report unsupported rather than fabricated empty results. Stage 2 persistence changes SHALL require separate compatibility gates.
 
 #### Scenario: Creation replay after end
-- **WHEN** the original actor retries recorded creation with its original command ID and content after Team end
+- **WHEN** the original actor retries recorded creation with its original command ID and content through the original CLI/intent version after Team end
 - **THEN** the original result is returned without creating another Team
 
 #### Scenario: Legacy server and deferred names
@@ -86,23 +86,27 @@ Stage 1 SHALL preserve immutable IDs, historical payloads, snapshots, wire tags 
 - **AND** Stage 1 never invents a stored Team or machine name to fill unavailable fields
 
 ### Requirement: Atomic Member batch operations
-member add/delete/move SHALL apply one complete seating plan atomically. Repeated entries SHALL not become independent writes. Add SHALL never evict implicitly; delete SHALL retain history and existing removal guards; move SHALL retain Member/session identity. Explicit mixed --plan input SHALL preserve combined replacement without relaxing existing final-plan validation.
+member add/delete/move SHALL apply one complete seating plan atomically. Repeated entries SHALL not become independent writes. Add SHALL never evict implicitly; delete SHALL retain history and existing removal guards; move SHALL retain Member/session identity. Stage 1 SHALL reject --plan and mixed operations. Move SHALL reject Members with unfinished Tasks and use destination-first ROLE=MEMBER entries.
 
 #### Scenario: Swap two Members
 - **WHEN** member move contains two valid entries swapping occupied Roles
 - **THEN** both moves commit together with unchanged Member IDs, or neither commits
 
 #### Scenario: Failed batch addition
-- **WHEN** one entry conflicts with an occupied Role without an explicit valid removal
+- **WHEN** one entry conflicts with an occupied Role in an add batch
 - **THEN** the entire plan fails without adding any other Member
 
 #### Scenario: Legacy command retry
-- **WHEN** new membership syntax retries a recorded legacy add/seating command with the same normalized intent
-- **THEN** the original result is returned without reallocating IDs or repeating seat changes
+- **WHEN** new membership syntax attempts a recorded legacy command ID
+- **THEN** it rejects the old intent version without mutation and does not translate replay intent
 
-#### Scenario: Explicit mixed replacement
-- **WHEN** a plan explicitly removes an eligible Member and adds a new Member to that Role
-- **THEN** both changes commit atomically under existing guards, without reusing the removed Member ID
+#### Scenario: Mixed plan is unavailable
+- **WHEN** --plan is supplied in Stage 1
+- **THEN** it is rejected without any seat change
+
+#### Scenario: Unfinished work prevents moving
+- **WHEN** a Member in a move batch holds an unfinished Task
+- **THEN** the entire batch is rejected
 
 ### Requirement: Common verbs and coordinator target
 The operational CLI SHALL use the shared twelve verb meanings. team create/show/close SHALL replace start/status/end, task list SHALL replace inbox, and member show coordinator SHALL replace a coordinator verb. team seat SHALL be removed. Task list SHALL retain incoming Task and cancellation visibility under existing authorization.
@@ -138,3 +142,25 @@ help OBJECT SHALL render the same localized object help as OBJECT --help, includ
 #### Scenario: Removed command
 - **WHEN** an obsolete run command is invoked
 - **THEN** normal parser rejection applies without a custom destination hint or compatibility dispatch
+
+### Requirement: Reserved targets and explicit Task semantics
+New Member IDs SHALL NOT be self or coordinator, including IDs in team create --seat. task list SHALL expose only the caller's assigned work and cancellation notices in Stage 1. task write SHALL require --kind progress/result. task close SHALL require a Task ID, not a separately selected Result. Only add/delete/move/wait SHALL accept multiple primary positional entries.
+
+#### Scenario: Reserved Member ID
+- **WHEN** initial seating assigns coordinator as a Member ID
+- **THEN** creation fails, without rejecting a Role merely named coordinator
+
+#### Scenario: Another Member's work
+- **WHEN** task list targets another Member
+- **THEN** it rejects the target without returning that Member's work
+
+### Requirement: Complete Stage 1 surface cutover
+Implementation SHALL align help, docs, README, both skills, delivered Task text, error next commands and CONTEXT.md with the sole table. An automated Azami check SHALL reject removed syntax in current docs/skills with narrow explicit historical exceptions. Upgrade guidance SHALL require finishing in-flight retries with the old CLI. Recovery abandon-input SHALL be hidden from routine help/completion but documented in help setup.
+
+#### Scenario: Obsolete skill example
+- **WHEN** a removed command remains in a current skill example
+- **THEN** the automated check fails
+
+#### Scenario: Hidden recovery help
+- **WHEN** routine Team help is generated
+- **THEN** abandon-input is absent, while its explicit --help and help setup recovery guidance remain accessible

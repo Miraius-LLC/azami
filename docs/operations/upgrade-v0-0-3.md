@@ -323,3 +323,19 @@ If this happens, do not create a new command ID or submit replacement work.
 Inspect the recorded Run state and Task history with that version's read
 commands to confirm whether the Task already exists before taking further
 action.
+
+## Planned Team-command cutover: finish old retries first
+
+The Stage 1 Team CLI is a planned subsequent syntax cutover, governed by
+[the authoritative command table](../../openspec/changes/rename-run-to-team/design.md#stage-1-authoritative-command-table).
+Before adopting that implementation, finish every in-progress retry with the old
+CLI, original command ID and original content. New command spellings use a new
+intent version; they do not translate or replay old CLI command IDs. Do not create
+a new ID to retry an operation whose outcome is unknown. Retain access to the old
+CLI until those outcomes are resolved. Stored receipts and historical data remain
+readable, but readability is not new-CLI replay compatibility.
+
+Audit existing Member IDs self and coordinator before cutover; these become reserved
+selector words. Resolve affected active work using the old CLI rather than rewriting
+stored IDs. Follow the implementation's release notes for the actual availability
+of the new commands; this planning note does not make them available today.

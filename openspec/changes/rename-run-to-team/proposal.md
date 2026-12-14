@@ -12,7 +12,7 @@ is needed so parser, help and contact designs do not promise conflicting syntax.
   task read. Remove old aliases and --as-member.
 - Adopt shared create/list/show/add/delete/move/rename/close/cancel/write/read/wait
   meanings. Replace team seat with atomic member add/delete/move, and coordinator
-  lookup with member show coordinator. Preserve combined seating through explicit plans.
+  lookup with member show coordinator. Keep per-verb batches atomic; defer mixed plans and Transfer.
 - Use five common selectors, verified own-seat defaults and consistent primary
   positional targets. Require explicit destructive targets, task create recipients,
   and task close/wait Tasks. member show lists multiple own seats without guessing.
@@ -21,7 +21,8 @@ is needed so parser, help and contact designs do not promise conflicting syntax.
 - Accept hidden ls/plural aliases only at input; keep help, completion and
   generated references canonical. Make help OBJECT equivalent to OBJECT --help,
   and keep bare objects non-executing usage errors.
-- Preserve frozen storage/wire contracts and IDs behind Team terminology.
+- Preserve frozen stored contracts and IDs; new syntax uses new intent versions,
+  and in-flight old retries must finish with the old CLI before upgrade.
 - Defer names, rename, titles, message write/read and cross-Team contact to Stage 2.
   member show coordinator is lookup only. Retain future design constraints separately.
 

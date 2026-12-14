@@ -17,7 +17,7 @@ object-local actions provide the model; its separate preparation guidance keeps 
   Keep operational help object-first; setup guidance is not an authority boundary.
 - Use five identity/authority options consistently: --team for the Team,
   --member for the target person (including self/coordinator), --task for the
-  Task, --machine for a registered machine by name or ID, and --operator for explicit Operator authority. The actor comes from
+  Task, --machine for a registered machine by immutable ID in Stage 1 (names are Stage 2), and --operator for explicit Operator authority. The actor comes from
   the verified seat, never from a target option; do not expose --as-member or
   --as-team. Omission means own context, and Task omission requires exactly one
   eligible owned Task. Writes require one verified seat; reads can list multiple own seats with scope.
@@ -72,14 +72,14 @@ independently of directory visibility.
 | rename | Change a label without changing identity |
 | close | Complete normally |
 | cancel | Abandon without asserting normal completion |
-| write | Record or send content |
+| write | Record content on the selected object (Task progress/Result; later Message content) |
 | read | Read recorded content |
 | wait | Wait for explicit evidence |
 
 Objects implement only meaningful verbs. Do not invent start/status/end synonyms
 for create/show/close in agent workflows. Coordinator is a Member selector value,
 not a verb. Batch membership changes preserve one atomic plan and command replay;
-explicit mixed plans must disclose every removal and never infer replacement.
+Stage 1 batches contain one verb only; mixed plans and Transfer are deferred.
 Administrative setup and recovery retain their specialized operations under help
 setup; they are not competing agent workflow vocabulary.
 
@@ -103,8 +103,7 @@ setup; they are not competing agent workflow vocabulary.
   identify which object's context is being read. Object-local `member show`
   makes the Member scope explicit.
 - **Keep bare report and inbox for brevity.** Rejected: naming the object
-  consistently makes navigation predictable. Inbox belongs to Member because
-  its incoming work spans Tasks; reports belong to Task. Member inspection uses show, preserving the same object-and-verb shape.
+  consistently makes navigation predictable. Task list shows assigned work and cancellation notices; Task read reads reports. Member inspection uses show, preserving the same object-and-verb shape.
 
 Message is a separate object for questions, replies and peer communication.
 Its write/read verbs ship in a later stage; coordinator lookup never sends.

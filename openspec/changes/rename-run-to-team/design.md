@@ -13,17 +13,17 @@ than maintain a competing copy. `T`, `M`, `K`, `N` mean --team, --member, --task
 | --- | --- | --- | --- | --- | --- | --- |
 | team create | Optional source T | — | — | — | None in Stage 1; new name reserved for Stage 2 | O; --formation and explicit --seat plan; Member source defaults to own Team |
 | team show | T | — | — | — | Team | O; own Team default; ambiguous reads return authorized per-seat results |
-| member add | T | — | — | — | ROLE@LABEL entries, repeatable | O; --add ROLE@LABEL repeatable; automatic IDs, vacant Roles only; or explicit batch --plan FILE |
-| member delete | T | Required M, repeatable | — | — | Members | O; remove explicit seats, never history; or --plan FILE |
-| member move | T | Required M in MEMBER=ROLE entries | — | — | MEMBER=ROLE entries, repeatable | O; --move MEMBER=ROLE repeatable; same Member/session; or --plan FILE |
+| member add | T | — | — | — | ROLE@LABEL entries, repeatable | O; --add ROLE@LABEL repeatable; automatic IDs, vacant Roles only |
+| member delete | T | Required M, repeatable | — | — | Members | O; remove explicit seats, never history |
+| member move | T | Explicit destination entries | — | — | ROLE=MEMBER entries, repeatable | O; --move ROLE=MEMBER repeatable; same Member/session; reject unfinished Tasks |
 | team close | Required explicit T | — | — | — | Team | O; never infer target; existing closure checks |
 | team abandon-input | Required explicit T | — | — | — | Team | O only; required --delivery evidence reference, --reason, --command-id |
 | team list | — | — | — | Optional N | None | O; all active same-owner Teams across Nodes; never a Team selector disguised as a filter |
 | member show | Optional T | M, default self; coordinator is symbolic target | — | — | Member | O; no selectors returns verified own seats as a list, including zero/multiple |
-| task list | T | M, default self | — | — | Member | Own assigned work and incoming Task notices; other targets only under existing read permission; scoped multi-seat reads |
+| task list | T | self only | — | — | Member (self only) | Work assigned to self and cancellation notices; other-person targets rejected; scoped multi-seat reads |
 | member list | T | — | — | — | Team | O; authorized same-Team rows only, never a cross-Team roster |
 | task create | T | Required explicit M | — | — | Recipient Member | Exactly one acting seat; --summary, --acceptance, --touching, body stdin; no --title yet |
-| task write | T | — | K | — | Task | --kind progress/result; stdin; omitted K only for one currently held open Task |
+| task write | T | — | K | — | Task | Required --kind progress/result (no default); stdin; omitted K only for one currently held open Task |
 | task read | T | — | K | — | Task | Report bodies; omitted K only for one currently held open Task; paging |
 | task wait | T | — | Required explicit K, repeatable | — | Tasks | Always state monitored Tasks; --timeout, --progress, --after |
 | task close | T | — | Required explicit K | — | Task | Coordinator explicitly identifies the result it accepts; --command-id |
@@ -95,7 +95,7 @@ but must not advertise obsolete forms as accepted commands.
 | Cross-Team discovery/contact | Same-Operator boundary; coordinator lookup never sends; no implicit stdin write and no sending mode on member show |
 
 Stage 2 message destinations follow the common selectors: `message write
-coordinator` is shorthand for `message write --member show coordinator`;
+coordinator` is shorthand for `message write --member coordinator`;
 `message write --team ai-lab` selects the destination Team, and --member selects
 the recipient under the eventual message policy. These are planned examples,
 not Stage 1 executable commands. Detailed recipient defaults/authorization belong
@@ -105,17 +105,17 @@ A Stage 2 command is absent from Stage 1 help/completion/next_commands, not a
 visible stub. Each Stage 2 feature needs reviewed artifacts before implementation.
 `team create NAME` is specifically reserved for the new Team name; Stage 1 rejects
 that positional input rather than treating it as the source Team. --team alone
-selects the source; --operator start has no source and rejects --team.
+selects the source; --operator create has no source and rejects --team.
 
 ## Context and compatibility
 
 Run becomes Team in public/domain vocabulary; Formation remains the reusable
-definition and package boundary. Existing run: IDs, canonical recorded intent,
+definition and package boundary. Existing run: IDs, historical recorded intent,
 ledger payloads, snapshots, token claims, wire names/tags and user text remain
 unchanged. New IDs retain run: in Stage 1. Explicit adapters separate public
 team_id/source_team_id and Team error vocabulary from frozen wire/storage names.
-Keep exit status, retry_safe, numeric values and existing replay results. Recorded
-creation retries still return the original result after Team end.
+Keep exit status, retry_safe, numeric values and old records. Old CLI replay remains readable; new syntax uses
+a new intent version and does not replay old CLI command IDs.
 
 This design supersedes earlier iterations in this change. In particular there is
 no member self, task report, task reports, root report/inbox, --as-member or
@@ -151,38 +151,38 @@ Batch membership syntax:
   atomically. Targets are mandatory; never default deletion to self. Open Task
   holders cannot be removed, retired Member IDs cannot be reused, and all existing
   admission/fencing rules apply. History remains readable.
-- `member move MEMBER=ROLE MEMBER=ROLE` or repeated --move moves the same Members
+- `member move ROLE=MEMBER ROLE=MEMBER` or repeated --move moves the same Members
   and their sessions to different Roles as one plan. A swap is validated against
   the final plan, not rejected because its destination is initially occupied.
   No new Member ID, Task handover or conversation recovery is implied.
 
-For the existing combined seating replacement capability, support one explicit
-`--plan FILE` operation input on these three verbs. The versioned plan contains
-ordered add entries (either automatic IDs or explicit ROLE=MEMBER@LABEL), delete
-Member entries and move MEMBER=ROLE entries. It is mutually exclusive with inline
-membership entries. The selected verb must have at least one matching entry;
-all additional sections are explicit, never inferred. Thus member add --plan can
-atomically replace a seat only when the plan explicitly deletes the previous
-Member and adds a new ID; an add alone never evicts an occupant. This is one
-confirmed seating plan, not sequential execution of three commands. --plan is
-operation content like --formation, not a new identity selector. Show the resolved
-full plan, including removals, in the result and describe mixed-plan effects in help.
+Stage 1 has no --plan FILE and no mixed add/delete/move invocation. Each verb
+accepts any number of its own entries and commits them in one atomic operation.
+A multi-Member move can swap Roles against the final plan; it does not remove and
+recreate people. Mixed replacement is deferred until a concrete need establishes
+its interface. Do not emulate an atomic mixed plan with a CLI loop or claim that
+separate delete/add invocations are atomic.
 
-Apply the entire plan against one verified Team/binding/revision with existing
-server admission checks. Validate duplicates, Role/pane uniqueness, explicit
-removals, unfinished Tasks, retired IDs and final occupancy before any commit.
-Any error leaves every seat unchanged. Serialize with the existing seating write
-boundary; do not implement a CLI loop of per-person requests. Preserve canonical
-legacy seating intents: map the new syntax into existing ordered plan fields;
-new display verbs cannot change replay hashes. Old member-add and seating command
-IDs replay their original identities/results, including after transport failure.
-Recorded intent is checked before allocating IDs or resolving current labels again.
+All entries are validated against one Team/binding/revision before commit. Any
+invalid entry leaves all seats unchanged. Preserve final Role/pane uniqueness,
+retired Member-ID checks, admission fences and the prohibition on moving or deleting
+Members with unfinished Tasks. Move spelling is destination-first ROLE=MEMBER,
+aligned with ROLE=MEMBER@LABEL in initial seating; it preserves Member/session
+identity, not Task handover. Example:
+`azami member move reviewer=member-2 builder=member-3 --team TEAM`.
+Transfer with Task handover is not exposed by the current CLI and is not added in
+Stage 1. Domain support, if present, does not make a public Transfer command exist.
 
-Examples: `azami member add builder@pane-a reviewer@pane-b --team TEAM`;
-`azami member delete member-2 member-3 --team TEAM`;
-`azami member move member-2=reviewer member-3=builder --team TEAM`.
-Every write uses one --command-id for the complete batch. Repeating the flag or
-entry is part of one invocation, never multiple independently committed operations.
+New commands use a new versioned intent. Old CLI command IDs are replayable only
+through the old CLI's original intent, not by translating spelling to the new CLI.
+Reject an old-version intent replay through new syntax without changing records.
+New member-add intent must not retain a caller-supplied as_member selector field:
+record the verified acting Member ID and authority kind as authenticated context
+(with immutable Team ID), separately from ordered add entries. Operator mode has
+no fabricated Member. Keep the historical as_member field frozen in old receipts.
+Within the new version, alias/positional equivalence has one normalization, and
+retries retain recorded actor/targets/allocated IDs. Same ID with changed intent
+conflicts. Finish in-flight old-command recovery with the old CLI before upgrading.
 
 ## Selector and authority rules
 
@@ -235,7 +235,7 @@ Task is mandatory; never use --member or --task to choose an acting identity.
 Each verb has at most one primary positional target, as listed above. Normalize
 positional and flag inputs under the same verified context; accept identical
 identities and reject conflicts before any write. Wait compares ordered Task lists,
-not their concatenation. In Stage 2, start's positional NAME and --name must agree;
+not their concatenation. In Stage 2, create's positional NAME and --name must agree;
 neither can stand for source --team.
 
 --delivery on team abandon-input is an explicit administrative evidence reference,
@@ -249,14 +249,26 @@ Content controls retain --summary, --acceptance, --touching, --kind, stdin bodie
 and existing --reason on cancellation/abandonment. Replay uses --command-id;
 presentation uses --json/--lang. Formation/seating plans, paging and timeout controls
 remain operation data. This syntax cutover does not replace reason options or
-change fingerprints. Literal Member IDs colliding with self/coordinator must be
-inventoried and given an unambiguous representation before enabling symbolic
-resolution; never silently redirect an existing identity.
+rewrite historical fingerprints. self and coordinator are reserved Member selector
+words and cannot be newly assigned as Member IDs: team create --seat must reject
+both (including the explicit-ID seating path). Generated Member IDs must avoid them.
+Do not reject a Formation Role named coordinator; Role and Member are different.
+Existing stored IDs remain readable; new symbol resolution never silently impersonates
+such legacy IDs. Resolve or close affected active work through the old CLI before
+cutover, and include the legacy-ID audit in upgrade readiness.
+
+task close requires only the Task ID, not a separate report/result ID: the server's
+existing eligibility rules determine the result being accepted. It does not add a
+new result-selection contract. task write always requires --kind progress or result.
+The primary-target multiplicity exceptions are exactly add/delete/move/wait: each
+can take multiple ordered positional entries (or equivalent repeated flags). Other
+primary positional targets are singular. Contradicting lists fail before action.
 
 ## Read visibility and directory
 
-Reuse show-run-member-status's row projection and redaction for member show and
-team show. Same-Team coordinators/owning Operators see authorized Members;
+Use the sibling, unmerged show-run-member-status proposal as a design dependency
+for the row projection and redaction for member show and
+team show. It is not evidence of an available develop implementation. Same-Team coordinators/owning Operators see authorized Members;
 ordinary Members see themselves. A request for another Member must not reveal its
 existence to an unauthorized caller. member show coordinator reads own-Team coordinator
 metadata only in Stage 1; member list follows existing same-Team visibility, not
@@ -284,12 +296,16 @@ RPCs; do not alter existing operation wire contracts.
 ## Help and integration ownership
 
 Root help begins with “Defaults to self. With multiple seats, use --team.”
-Japanese: “省いたら自分。席が 2 つ以上なら --team”。For member show this is narrowing
+Japanese: “省いたら自分。席が 2 つ以上なら --team（team list と pane list は例外）”。
+English adds “Except team list and pane list.”For member show this is narrowing
 guidance, not a claim that its default list fails. Each verb explains mandatory
 exceptions such as explicit Task/recipient inputs. Show azami --version in root
 help. Order operational objects task, team, member, pane, skills and derive actual
 verbs/options from clap. Human setup/maintenance is reached through azami help setup,
 not a competing Advanced command hierarchy. Retain ordinary --help discoverability.
+team abandon-input is hidden from root summaries, normal Team help and completion;
+help setup owns its recovery section, and explicit team abandon-input --help still
+works. Its command reference is generated only in the setup/recovery documentation.
 
 Task Results/progress use task write --kind result/progress. task wait defaults to
 Results; --progress includes progress, and task read reads bodies. Missing-work
@@ -297,7 +313,10 @@ navigation is task list → member show → team show. Do not describe general
 peer questions as task writes: independent message write/read is Stage 2. Worker
 Task delivery may still instruct reporting bounded Task progress through task write.
 
-Help and contact designs must consume this table. In particular contact-team-
+Help and contact designs must consume this table. show-run-member-status and
+contact-team-coordinators are sibling proposals not yet on develop; do not create
+broken repository links or claim their APIs already ship. Track integration as
+a prerequisite and verify capability availability in implementation. In particular contact-team-
 coordinators at 67b65d0 must replace coordinator stdin/--send proposals with Stage 2
 message write/read. Its naming rules remain owned here. The help design must remove
 member self, task report/reports and any unshipped message/name/rename/title examples.
@@ -342,3 +361,23 @@ CLI/Worker/skills/scripts together; update JSON consumers and document obsolete
 syntax. A rollback replaces that syntax generation together without renaming stored
 IDs. Stage 2 has its own migration and rollback review. No implementation or live
 service operation is part of this design update.
+
+## Stage 1 completion gate
+
+Ship the parser with every public surface updated together: help, docs, README,
+both coordinator and Member skills, Worker-delivered Task text, error next commands,
+and CONTEXT.md. Add an automated Azami check that fails when removed command syntax
+remains in current docs or skills; cover both languages and executable snippets.
+Use an explicit path allowlist only for frozen historical/experiment records and
+labeled upgrade before/after examples, never a blanket exclusion of docs. Test the
+checker with seeded obsolete forms and valid current forms so it cannot pass by
+skipping the owning sources. Generated delivery/recovery commands must also pass
+actual parser tests. OpenSpec/ADR migration explanations are not accepted syntax.
+
+Upgrade documentation must state: finish in-progress retries with the old CLI,
+using original command IDs and content, before switching versions. New CLI syntax
+uses new intent versions; there is no old-intent compatibility bridge. Preserve old
+stored data and receipts, do not rewrite user bodies or regenerate an uncertain
+operation with a new ID. Handle reserved legacy Member IDs during that readiness
+review. The organize-cli-by-noun mapping is a historical predecessor, not a second
+current source of truth; this design's Stage 1 table alone governs implementation.

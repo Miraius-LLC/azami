@@ -417,7 +417,7 @@ id = "lead"
 id = "worker"
 TOML
 azami --json run start --formation azami-preview/formation.toml \
-  --seat 'lead=coordinator@review-pane' \
+  --seat 'lead=member-lead@review-pane' \
   --seat 'worker=assignee@work-pane'
 ```
 
@@ -438,12 +438,12 @@ and server origin as above. Give each session the returned Run ID and set
 `run_id` to that exact value there; the placeholder below must be replaced.
 No Operator token is needed in either agent session.
 
-In `review-pane` (Member `coordinator`):
+In `review-pane` (Member `member-lead`):
 
 ```sh
 export AZAMI_SERVER_URL=http://127.0.0.1:7420
 run_id='[REPLACE with result.run_id from run start]'
-azami --json task create --run "$run_id" --as-member coordinator \
+azami --json task create --run "$run_id" --as-member member-lead \
   --member assignee --summary 'Calculate 2 + 2 and report the result. Do not edit files.' \
   --acceptance 'The Result states the correct sum and no files were changed.'
 ```
@@ -474,13 +474,13 @@ read again, and if it does not meet acceptance, request progress or correction.
 
 ```sh
 task_id='[REPLACE with result.task_id from task create]'
-azami task reports "$task_id" --run "$run_id" --as-member coordinator
+azami task reports "$task_id" --run "$run_id" --as-member member-lead
 ```
 
 Only after accepting the actual Result:
 
 ```sh
-azami task close "$task_id" --run "$run_id" --as-member coordinator
+azami task close "$task_id" --run "$run_id" --as-member member-lead
 ```
 
 See [Report body availability](conventions/cli.md#report-body-availability)

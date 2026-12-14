@@ -1,5 +1,12 @@
 # Design
 
+> Historical predecessor: its mapping records the earlier cutover. The sole
+> current Stage 1 command contract is
+> [rename-run-to-team/design.md](../rename-run-to-team/design.md#stage-1-authoritative-command-table).
+> Do not implement this older table as a competing interface or rewrite completed
+> verification history to match newer spellings.
+
+
 ## Context
 
 See [proposal.md](proposal.md#command-mapping) for the complete mapping.
