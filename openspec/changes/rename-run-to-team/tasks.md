@@ -28,6 +28,13 @@
 - [ ] 3.5 Update help, all current docs, README, both installed skill sources, delivered Task text, error next commands and CONTEXT.md in the implementation candidate. Add the Azami obsolete-syntax check for docs/skills with seeded failure tests, narrow historical/upgrade exceptions and parser checks for generated commands.
 - [ ] 3.6 Document finishing in-progress legacy seating retries with the old CLI before upgrade; test legacy reserved-ID audit, seating_intent version boundaries, unchanged general-write replay and history readability. Verify organize-cli-by-noun points to the sole current table and sibling unmerged dependencies are integrated before advertising their functionality.
 
+## 4. Stage 1 maintenance update (separate implementation assignment)
+
+- [ ] 4.1 Implement skills update for installed targets using existing refresh/user-edit protection; verify no installation, unchanged content, stale content and modified files using temporary directories.
+- [ ] 4.2 Implement hooks update for owned entries pointing to the invoking stable executable; verify preserved unrelated settings, hand edits, missing installation and repeated updates without touching real agent settings.
+- [ ] 4.3 Implement worker update as an owned service transition using the invoking executable and all saved settings; verify socket/PATH/config preservation, stable executable entry, graceful stop, failed rewrite/restart recovery and repeat invocation with fake managers. Keep restart on its saved executable; do not add server update.
+- [ ] 4.4 Add working update commands to help setup and upgrade guidance only with their implementation; test parser/help availability and status reporting. Investigate automatic upgrade handling only after Stage 1.
+
 ## Stage 2 follow-up (not Stage 1 implementation tasks)
 
 - Prepare separate reviewed naming/machine rename/title migrations and compatibility gates using the retained design constraints.
