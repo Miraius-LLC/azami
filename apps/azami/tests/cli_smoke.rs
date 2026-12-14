@@ -2866,16 +2866,23 @@ mod worker_connection {
         let socket = fixture.database_directory.join("herdr.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         enum SnapshotReply {
+            Pause(
+                tokio::sync::oneshot::Sender<()>,
+                tokio::sync::oneshot::Receiver<()>,
+            ),
             Reply,
             Replaced,
             WaitForDisconnect,
         }
         let snapshot_replies = Arc::new(Mutex::new(VecDeque::<SnapshotReply>::new()));
         let fixture_replies = Arc::clone(&snapshot_replies);
+        let replacement_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fixture_replacement = Arc::clone(&replacement_active);
         let herdr = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let snapshot_replies = Arc::clone(&fixture_replies);
+                let replacement_active = Arc::clone(&fixture_replacement);
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut request = String::new();
@@ -2885,6 +2892,13 @@ mod worker_connection {
                     } else {
                         assert!(request.contains("session.snapshot"), "{request}");
                         let reply = snapshot_replies.lock().unwrap().pop_front();
+                        let reply = if let Some(SnapshotReply::Pause(reached, resume)) = reply {
+                            reached.send(()).unwrap();
+                            resume.await.unwrap();
+                            Some(SnapshotReply::Replaced)
+                        } else {
+                            reply
+                        };
                         if matches!(reply, Some(SnapshotReply::WaitForDisconnect)) {
                             request.clear();
                             let _ = stream.read_line(&mut request).await;
@@ -2895,6 +2909,11 @@ mod worker_connection {
                             return;
                         }
                         r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}},{"pane_id":"work-a-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-a-session"}},{"pane_id":"work-b-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-b-session"}},{"pane_id":"work-c-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-c-session"}},{"pane_id":"work-d-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-d-session"}}]}}}"#
+                    };
+                    let response = if replacement_active.load(std::sync::atomic::Ordering::SeqCst) {
+                        response.replace("lead-session", "replacement-session")
+                    } else {
+                        response.to_string()
                     };
                     let response = format!("{response}\n");
                     if stream
@@ -2984,6 +3003,55 @@ mod worker_connection {
             r#""latest_delivery_deferral":null"#,
         ] {
             assert!(empty.contains(field), "{empty}");
+        }
+
+        // Discovery verifies the old session. Before dispatch, move the same
+        // pane to a different session while retaining the selected Run/Member.
+        // The pending write must stop before credential preparation.
+        let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+        snapshot_replies.lock().unwrap().extend([
+            SnapshotReply::Reply,
+            SnapshotReply::Reply,
+            SnapshotReply::Reply,
+            SnapshotReply::Pause(reached_tx, resume_rx),
+        ]);
+        let mut pending_end = Some(invoke_seated(
+            "lead-pane",
+            &["run", "end", "--as-member", "--command-id", "must-not-end"],
+        ));
+        timeout(Duration::from_secs(3), reached_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut resume_tx = Some(resume_tx);
+        for (revision, replacement) in [(2, true), (3, false)] {
+            let mut observed: Vec<ObservedPane> = panes();
+            if replacement {
+                observed[0].session.as_option_mut().unwrap().session_id =
+                    r#"["fixture","claude","replacement-session"]"#.into();
+            }
+            worker
+                .report_observations(
+                    revision,
+                    WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                        panes: observed,
+                        ..Default::default()
+                    })),
+                )
+                .await
+                .unwrap();
+            if replacement {
+                replacement_active.store(true, std::sync::atomic::Ordering::SeqCst);
+                resume_tx.take().unwrap().send(()).unwrap();
+                let rejected = pending_end.take().unwrap().await.unwrap();
+                assert_eq!(rejected.status.code(), Some(15), "{rejected:?}");
+                let error: serde_json::Value = serde_json::from_slice(&rejected.stderr).unwrap();
+                assert_eq!(error["actor"]["run_id"], run);
+                assert_eq!(error["actor"]["member_id"], "leader");
+                assert_eq!(error["actor"]["selection"], "selected");
+                replacement_active.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
         }
 
         for (pane, member) in [("lead-pane", "leader"), ("review-pane", "reviewer")] {
@@ -3237,7 +3305,7 @@ mod worker_connection {
         }
         worker
             .report_observations(
-                2,
+                4,
                 WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
                     panes: renamed,
                     ..Default::default()
@@ -3269,7 +3337,7 @@ mod worker_connection {
         assert!(String::from_utf8_lossy(&occupied.stderr).contains("member_add_role_unavailable"));
         worker
             .report_observations(
-                3,
+                5,
                 WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
                     panes: panes(),
                     ..Default::default()

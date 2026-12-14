@@ -126,3 +126,15 @@ Member-mode commands SHALL allow omitted `--run` and/or `--as-member` in the req
 - **WHEN** selectors are omitted and discovery returns zero or multiple seats matching the supplied selectors, a supplied selector mismatches, or verification fails
 - **THEN** the command stops before dispatch with a typed actionable failure and member current guidance
 - **AND** it does not choose between multiple matching seats, overwrite supplied IDs, or fall back to Operator authority
+
+#### Scenario: Retain the discovered binding through dispatch
+
+- **WHEN** selector inference verifies a seat and its origin, pane and session
+- **THEN** the invocation retains that binding through credential preparation and renewal
+- **AND** a changed origin, pane or session stops the command before its write, even when Run and Member IDs are unchanged
+
+#### Scenario: Distinguish selection from authorization after a failure
+
+- **WHEN** a command fails after its Run and Member have been selected
+- **THEN** terminal and JSON diagnostics retain the selected IDs and identify them as selection rather than write authorization
+- **AND** no selected IDs are inferred or displayed when selection itself fails

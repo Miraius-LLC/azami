@@ -42,3 +42,42 @@ PostgreSQL tests were not executed: no explicitly disposable PostgreSQL service
 was available. The 36 default skips remain reported rather than counted as
 passes. Live services, user configuration, service registrations and push
 operations were not used for verification.
+
+## Selector review follow-up
+
+Selector inference now retains its locally verified origin/pane/session through
+normal commands, report recovery and Task-wait credential renewal. Observation
+changes reject before the next credential preparation; a newly valid session
+must not replace the discovered one within the same invocation. Error output
+retains selected Run/Member IDs with `selection: selected`, not an assertion of
+write authorization. Both installed skill sources and the Member/Run guides
+warn that fully omitted selectors can target the remaining Run after another
+Run ends; continuing work should supply `--run`.
+
+The existing discovery and credential-exchange capability negotiations remain
+separate. This fix does not reduce remote calls or remove local/server checks;
+sharing a negotiated exchange would require a separate client-contract change.
+No latency or throughput improvement is claimed.
+
+The focused SQLite lifecycle test synchronizes replacement after discovery and
+before dispatch, asserts rejection with selected IDs, restores observations and
+continues the original workflow. The binding comparison test independently
+rejects origin, pane and session replacements. Diagnostics are checked in both
+terminal languages and JSON. PostgreSQL remains unexecuted locally.
+
+During test construction, an initial filter matched no tests; the actual
+executable test was then selected. An attempted fixture reseating with the same
+Member ID was rejected by existing seating rules, so the fixture instead changes
+the pane observation at the synchronized boundary. A temporary syntax error was
+fixed. A later fixture run exposed a skipped observation sequence number; the
+fixture now preserves contiguous revisions. The corrected focused run passed
+(one SQLite test, one PostgreSQL skip). The first full-check attempt stopped at
+Clippy's `collapsible_if`; the diagnostic rendering was corrected.
+
+The next full check caught the coordinator skill exceeding its 550-word budget
+after the new warning. Redundant prose was shortened without changing the
+budget or removing the warning; the Member skill also remains within budget.
+
+Final follow-up verification: `mise run check` passed with 736 tests passed,
+36 skipped, all 42 OpenSpec items valid, and documentation tests passing.
+`git diff --check` also passed.

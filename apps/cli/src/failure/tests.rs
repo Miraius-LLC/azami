@@ -542,5 +542,15 @@ fn seated_recovery_preserves_member_mode_and_original_command() {
             .all(|command| command.contains("--as-member='lead'"))
     );
     assert!(report.next_commands[0].contains("original"));
-    assert_eq!(report.actor.unwrap()["mode"], "member");
+    let selected = report.actor.as_ref().unwrap();
+    assert_eq!(selected["mode"], "member");
+    assert_eq!(selected["run_id"], "run:a");
+    assert_eq!(selected["member_id"], "lead");
+    assert_eq!(selected["selection"], "selected");
+    for language in [Language::English, Language::Japanese] {
+        let text = failure.terminal_report(language).to_string();
+        assert!(text.contains("Selected Run: run:a"));
+        assert!(text.contains("Selected Member: lead"));
+        assert!(text.contains("does not imply write authorization"));
+    }
 }

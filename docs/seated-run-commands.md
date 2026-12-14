@@ -36,7 +36,7 @@ again at the write boundary, including changes after client preparation.
 
 Successful JSON includes an `actor` object (`mode`, and Member `run_id` and
 `member_id`); terminal output names the selected mode and seat. Error output
-identifies the mode without echoing unverified IDs or implying authorization.
+identifies the mode and selected Run/Member IDs; selection is not write authorization.
 Input abandonment and Worker administration retain their existing Operator
 requirements. Additive Role creation remains Stage B; these Run paths do not implement it implicitly.
 
@@ -78,3 +78,5 @@ fails normal authorization.
 From each new pane, use `azami member current` and `azami inbox` to verify its
 seat. Assign new Tasks using the returned Member IDs, and keep existing work
 in the original Run. The command does not install hooks or start agents.
+
+If you have seats in two Runs and one ends, a write with all selectors omitted targets the remaining Run; use `--run` for continuing work.

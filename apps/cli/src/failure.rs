@@ -13,6 +13,11 @@ use crate::output::product_message;
 #[error("{}", self.report().message)]
 pub enum Failure {
     MemberSelection(#[from] crate::member_selection::SelectionError),
+    SelectedMember {
+        run: String,
+        member: String,
+        error: Box<Failure>,
+    },
     SelectedActor {
         mode: &'static str,
         error: Box<Failure>,
@@ -219,8 +224,9 @@ impl Failure {
             }
             _ => {}
         }
-        Self::SelectedActor {
-            mode: "member",
+        Self::SelectedMember {
+            run: actor.run.clone(),
+            member: actor.as_member.clone(),
             error: Box::new(self),
         }
     }
@@ -232,6 +238,13 @@ impl Failure {
 
     /// Localize terminal prose without changing the machine-readable classification.
     pub fn terminal_report(&self, language: Language) -> FailureReport<'_> {
+        if let Self::SelectedMember { run, member, error } = self {
+            let mut report = error.terminal_report(language);
+            report.actor = Some(
+                serde_json::json!({"mode":"member", "selection":"selected", "run_id":run, "member_id":member}),
+            );
+            return report;
+        }
         if let Self::SelectedActor { mode, error } = self {
             let mut report = error.terminal_report(language);
             report.actor = Some(serde_json::json!({"mode": mode}));
@@ -250,7 +263,9 @@ impl Failure {
         }
         let (code, retry_safe, next_command, exit_code) = match self {
             Self::MemberSelection(error) => (error.code(), false, "azami member current", 2),
-            Self::TaskWaitContext { .. } | Self::SelectedActor { .. } => unreachable!(),
+            Self::TaskWaitContext { .. }
+            | Self::SelectedActor { .. }
+            | Self::SelectedMember { .. } => unreachable!(),
             Self::TaskWaitTimeout { command } => ("task_wait_timeout", true, command.as_str(), 7),
             Self::TaskWaitInterrupted => {
                 ("task_wait_interrupted", true, "azami task wait --help", 130)
@@ -813,6 +828,17 @@ impl fmt::Display for FailureReport<'_> {
                 } else {
                     "Member"
                 }
+            )?;
+        }
+        if let Some(actor) = &self.actor
+            && let (Some(run), Some(member)) =
+                (actor["run_id"].as_str(), actor["member_id"].as_str())
+        {
+            write!(
+                formatter,
+                "\nSelected Run: {}\nSelected Member: {}\nSelection does not imply write authorization.",
+                run.escape_debug(),
+                member.escape_debug()
             )?;
         }
         for command in &self.next_commands {

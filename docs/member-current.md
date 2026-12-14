@@ -43,9 +43,12 @@ Use `--as-member` without a value to explicitly request seat discovery, or
 provide its Member ID. Missing or rejected Operator credentials never select
 a Member instead. Success JSON includes `actor.mode`, `actor.run_id` and
 `actor.member_id`; terminal output names the selected Member and Run. Failure
-JSON identifies Member mode in `actor.mode`, without echoing unverified selectors.
+JSON includes the selected IDs and `actor.selection: "selected"`; selection does
+not imply write authorization. Before selection succeeds, only the mode is shown.
 A rejected operation does not claim that its requested seat was authorized.
 
 This is a point-in-time read. Later commands verify their own authority. Discovery trusts the existing Worker/OS-user
 boundary; selecting another real pane of the same trusted OS user is not
 process isolation. Ended Runs and raw session IDs are not displayed.
+
+If you have seats in two Runs and one ends, a write with all selectors omitted targets the remaining Run; use `--run` for continuing work.
