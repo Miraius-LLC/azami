@@ -6,7 +6,7 @@ The two stages have separate release criteria. Tasks are tracked separately for 
 
 - [x] 1.1 Derive repeated installation from the locked owned manifest. Test saved Herdr socket, PATH, configuration and working directory, explicit conflicts, and preservation of the registration bytes.
 - [x] 1.2 Verify same-build repeated install leaves the running process unchanged and intentionally stopped installation stays stopped with explicit restart guidance, including when Herdr is unavailable. Check against the repeat-registration scenarios in `autostart-services`.
-- [x] 1.3 Converge verifiably owned hooks through a stable executable entry where available. Test Homebrew symlink replacement, direct relocation, edited hooks and preserved provider arguments.
+- [x] 1.3 Converge verifiably owned hooks through a stable executable entry where available. Test Homebrew symlink replacement, direct relocation, edited hooks, matching provider arguments, and refusal on routing mismatches.
 - [x] 1.4 Verify explicit `skills install` retains its revision, ownership and edit rules, and repeating Worker or hook installation leaves skills untouched. Document the separate install operations and Homebrew ownership.
 - [x] 1.5 Verify and document the stage 1 release scope, including unchanged service process state on repeat install. Run strict OpenSpec validation and the workspace check.
 
@@ -16,6 +16,7 @@ The two stages have separate release criteria. Tasks are tracked separately for 
 - [ ] 2.2 Add the durable receipt handoff and verify effective-hook eligibility before prepare, commit and recovery. Test paused input with ongoing receipts, invalid evidence, duplicate replay, and delayed startup.
 - [ ] 2.3 Reconcile only a proven transition-owned stop. Test interruption after committed exit and before startup, deliberate stop with and without stale evidence, superseding operator actions, ambiguous dispatch, startup failure, and concurrent installers on macOS and Linux.
 - [ ] 2.4 Verify typed busy, unknown, compatibility blocked, stopped and startup failure results. Document explicit restart, hook and provider session reconciliation, and the boundaries of interrupted recovery.
+- [ ] 2.5 Establish independent ownership evidence for the generated Codex hook and its saved socket and home. With verified evidence, reuse omitted routing values when the install environment changes. Test a valid saved route, a tampered route, and missing ownership evidence. Preserve both provider files on conflict.
 
 ## 3. Separate acceptance suites
 

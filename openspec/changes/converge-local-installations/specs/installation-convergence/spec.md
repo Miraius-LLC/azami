@@ -47,6 +47,18 @@ In stage 1, `hooks install` SHALL point owned unedited hooks to the currently se
 - **WHEN** a previously owned hook entry has been edited by the user
 - **THEN** installation reports the conflict and preserves the edited entry and unrelated settings
 
+### Requirement: Verify existing Codex hook routing on repeated installation
+
+In stage 1, `hooks install` SHALL verify an existing routed Codex hook against the socket and Codex home derived from the current installation environment. A routing mismatch SHALL return `hook_settings_conflict` and leave both provider settings files unchanged.
+
+#### Scenario: Unedited hook with a different current runtime directory
+- **WHEN** the current installation environment would generate a different socket or Codex home for the existing routed Codex hook
+- **THEN** installation reports a conflict and preserves both settings files even if the hook is unedited
+
+#### Scenario: Repeat with the original installation environment
+- **WHEN** the original installation environment reproduces the saved socket and Codex home and the hook passes the other ownership checks
+- **THEN** the routed hook is eligible for convergence with the same routing arguments
+
 ### Requirement: Preserve independent skill installation
 
 Worker and hook installation SHALL NOT implicitly replace skills. `skills install` SHALL retain its existing revision comparison, ownership, conflict, and preservation behavior.
