@@ -105,3 +105,49 @@ run and passed as recorded above. It does
 not run the affected release guard/build-identity repository-fixture suites
 or any pre-push hook. Full workspace rerun remains a release/integration
 check after the coordinator's test-isolation repair is available.
+
+
+## Review revision after d383211
+
+The authorized `d383211` was merged as `addf158`. Merge conflicts retained
+both service and pairing additions; the renamed Worker language parameter
+was reconciled before testing. No push, dry run, daily-process change or Mac
+reboot was performed.
+
+- Plist creation uses no-clobber persistence. Tests place a new file during
+  an actual Herdr probe and confirm it is unchanged and unregistered.
+- Removal moves the actual file to a private recovery directory before
+  validating bytes. Tests edit the plist during manager stop, then create a
+  second file at the original path during restoration. Both independent
+  contents survive and the retained path is returned by a localized typed
+  failure. Ownership is retained on partial failure.
+- Each stream has a 1 MiB current and a 1 MiB previous file. Tests verify
+  the cap and that rotation through already-open descriptors cannot replace
+  an independent file placed at the log path.
+- A bounded-queue test holds the disk consumer blocked while the pipe drain
+  consumes the producer's output; excess diagnostic chunks are omitted.
+  This is a synchronization correctness test, not a latency benchmark.
+- `integrated_worker_identity_survives_log_retention`: exit 0 with an actual
+  disposable Worker. Its startup line was removed from both retained logs;
+  status still returned the PID-matched version from `running-build.json`.
+  Restart and uninstall succeeded. The exact test label was absent from
+  launchctl list afterward. A final prefix-filtered listing also confirmed
+  no labels from either Worker fixture remained, including failed attempts.
+- Targeted Clippy: exit 0. OpenSpec strict: exit 0, 42 passed.
+- `mise run check`: exit 0, 640 passed and 35 skipped. This supersedes the
+  earlier deferred full rerun: d383211 includes the fixture-isolation repair.
+- `git diff --check`: exit 0. OS-mutating tests remain ignored in the default
+  suite; the actual Worker retention test was run explicitly as above.
+
+The first isolated restart attempt failed because launchd can publish the
+new PID after exec reaches logging initialization. Startup now verifies the
+owned loaded definition, permits a not-yet-published PID and rejects a
+published different PID. The subsequent live test passed. Initial compilation
+also caught the merged language rename and the macOS pipe API difference;
+those were fixed before the passing checks. The version record is saved
+outside the lossy log queue, with no-clobber replacement protection.
+
+Unexecuted: daily-user reboot/login and end-to-end Formation acceptance,
+Linux/service-server stages, and PostgreSQL-specific ignored tests. The
+foreground-return procedure is in
+[Worker service](../worker-service.md#return-to-a-foreground-worker).

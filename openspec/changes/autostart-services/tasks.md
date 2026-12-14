@@ -8,6 +8,10 @@
 - [x] 1.4 Implement graceful restart/uninstall and status with separate manager/process/provider/server/build evidence. Verify no force kill or replacement after stop timeout, selected-entry binary updates, retained enrollment/receipts/logs and running-versus-selected identity.
 - [x] 1.5 Document install/repeat/status/binary-swap/restart/uninstall screens, log viewing and retention, and Fujii's manual login/reboot acceptance procedure. Verify examples against the executable and record actual disposable acceptance results and skips; never reboot this machine or touch its daily Worker.
 
+- [x] 1.6 Protect plist creation/removal against concurrent writers; verify creation during Herdr wait, edits during stop, and occupied restore destinations without losing either file.
+- [x] 1.7 Bound live macOS Worker logs and decouple disk writes; retain separate startup identity and verify saturation, retention and actual Worker status after log retirement.
+- [x] 1.8 Document returning to foreground operation and record the post-d383211 full check, isolated OS cleanup and unexecuted user reboot checks.
+
 ## 2. Linux Worker (deferred)
 
 - [ ] 2.1 Add session-scoped systemd Worker lifecycle using the established ownership and saved provider contracts; verify disposable login, late provider, restart, failures and uninstall without changing linger or daily services.
@@ -22,16 +26,16 @@
 
 ## 5. Verification
 
-- [ ] 5.1 Run focused tests and mise run check, strict OpenSpec validation and git diff --check. Record failures/skips and platform-specific closure; do not mark deferred stages complete.
+- [x] 5.1 Run focused tests and mise run check, strict OpenSpec validation and git diff --check. Record failures/skips and platform-specific closure; do not mark deferred stages complete.
 
 
 ## Current macOS acceptance boundary
 
 The implementation and disposable LaunchAgent fixture are present. See
 [the verification record](../../../docs/reviews/worker-autostart-macos.md).
-Task 1.4 passed with the actual Worker after merging the explicitly
-approved `1004a86`. Task 5.1 remains open for a full post-merge workspace
-rerun after the reported repository-mutating test bug is repaired; the
-pre-merge full check and post-merge focused checks are recorded separately.
-Daily-user reboot, actual provider login and end-to-end Formation acceptance
-remain manual release checks. Deferred platform stages remain unchecked.
+Task 1.4 passed with the actual Worker after the explicitly approved
+build-identity merge. The d383211 merge includes the repository-fixture
+isolation repair. The review revision passed the full workspace check
+(640 passed, 35 skipped), strict validation, targeted checks and the
+explicit isolated Worker log-retention test. Daily-user reboot, actual provider login and end-to-end Formation
+acceptance remain manual release checks. Deferred stages remain unchecked.

@@ -325,3 +325,5 @@ cli-error-worker-input-cancelled = Worker pairing input was cancelled. No enroll
 cli-error-worker-input-failed = Could not read hidden Worker pairing input or restore terminal settings. Check the terminal before retrying; no enrollment was attempted.
 
 cli-error-worker-enrollment-interrupted = Worker enrollment was interrupted and may have completed on the server. No new credential was saved. Verify any previously saved credential with azami worker recover SERVER; that does not confirm this attempt. If still unresolved, ask the Operator to use azami worker revoke SERVER NODE for the Node from the pairing output before issuing fresh pairing input.
+
+cli-error-service-recovery-required = A file was preserved at { $path }. Safe removal or restoration could not be completed. Inspect the retained file and the original location before retrying.

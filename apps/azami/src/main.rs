@@ -43,6 +43,17 @@ fn main() -> ExitCode {
     if matches!(invocation.command, Ok(None)) {
         return ExitCode::SUCCESS;
     }
+    #[cfg(target_os = "macos")]
+    if matches!(
+        &invocation.command,
+        Ok(Some(Command::Worker { action: None, .. }))
+    ) && let Err(error) = worker_service::logging::start_from_environment()
+    {
+        let failure = Failure::Service(error);
+        let report = failure.terminal_report(invocation.language);
+        let _ = writeln!(io::stderr().lock(), "{report}");
+        return ExitCode::from(report.exit_code);
+    }
     let mut runtime = tokio::runtime::Builder::new_multi_thread();
     if !matches!(
         invocation.command,
@@ -638,7 +649,7 @@ async fn run_worker(
         | WorkerCommand::Uninstall),
     ) = action.as_ref()
     {
-        return worker_service::run(deployment, action, json, _language).await;
+        return worker_service::run(deployment, action, json, language).await;
     }
     let ((origin_path, xdg, home), environment) = capture_config_environment(|xdg, home| {
         let origin_path = worker_origin_path(xdg.as_deref(), home.as_deref())

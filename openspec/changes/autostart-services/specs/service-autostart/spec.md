@@ -169,3 +169,44 @@ Install/uninstall SHALL reconcile verified owned file-only, registration-only an
 - **WHEN** a user explicitly restarts the owned Linux service after its start limit is hit
 - **THEN** only that unit's counter is reset before starting
 - **AND** automatic retries cannot reset the counter
+
+
+### Requirement: Preserve concurrent definition changes
+
+Creating an owned definition SHALL use an operation that cannot replace an
+existing file. Removal SHALL move the actual file into private recovery
+storage before checking its contents and SHALL delete only matching owned
+content. A mismatch SHALL be restored without overwriting a new file at the
+original path, or retained with its recovery path reported. Ownership metadata
+SHALL remain when removal is incomplete.
+
+#### Scenario: A definition appears during provider verification
+
+- **WHEN** another writer creates the plist while install waits for Herdr
+- **THEN** installation fails without replacing that file or registering it
+
+#### Scenario: A definition changes while the process stops
+
+- **WHEN** another writer edits the plist during graceful stop
+- **THEN** uninstall preserves the edited bytes and reports a conflict
+- **AND** if restoration would overwrite another file, it preserves both and reports the recovery path
+
+### Requirement: Bound managed Worker diagnostics independently of build evidence
+
+macOS Worker logs SHALL retain at most a 1 MiB current and a 1 MiB previous
+file per stdout/stderr stream without stopping the Worker. Disk writers SHALL
+be decoupled from pipe drains by bounded queues; saturation SHALL omit
+best-effort diagnostics instead of waiting on the disk writer. Running-build
+evidence SHALL be stored separately in a private startup record under 4 KiB
+and validated against the current PID and process start time.
+
+#### Scenario: Diagnostic retention removes the startup line
+
+- **WHEN** the running Worker's startup line is absent from retained logs
+- **THEN** status still reports its verified running build from the startup record
+
+#### Scenario: The disk writer cannot consume its queue
+
+- **WHEN** a managed diagnostic queue is full
+- **THEN** the pipe drain continues consuming and omits excess diagnostic chunks
+- **AND** foreground stream behavior and Worker delivery/reconnection behavior remain unchanged

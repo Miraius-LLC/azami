@@ -7,6 +7,7 @@ struct FakeManager {
     actions: RefCell<Vec<Vec<String>>>,
     fail: Cell<bool>,
     stubborn: Cell<bool>,
+    replace_on_bootout: RefCell<Option<(PathBuf, Vec<u8>)>>,
 }
 
 impl Manager for FakeManager {
@@ -24,14 +25,19 @@ impl Manager for FakeManager {
                     job.pid = None;
                 }
             }
-            "bootout" => *self.job.borrow_mut() = None,
+            "bootout" => {
+                *self.job.borrow_mut() = None;
+                if let Some((path, bytes)) = self.replace_on_bootout.borrow_mut().take() {
+                    fs::write(path, bytes).unwrap();
+                }
+            }
             _ => {}
         }
         Ok(())
     }
 }
 
-fn fixture() -> (tempfile::TempDir, Paths, Plan) {
+pub(super) fn fixture() -> (tempfile::TempDir, Paths, Plan) {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
     fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
@@ -279,6 +285,7 @@ if [ "$1" = '--version' ]; then
   exit 0
 fi
 trap 'exit 0' TERM INT
+exec 2>>"$AZAMI_WORKER_SERVICE_STATE/stderr.log"
 printf '{{"event":"build_identity","role":"worker","pid":%s,"started_at_unix_ms":%s000,"version":"{version}","commit":"fixture","source_state":"clean"}}\n' "$$" "$(/bin/date +%s)" >&2
 while :; do /bin/sleep 1; done
 "#
@@ -311,9 +318,7 @@ while :; do /bin/sleep 1; done
     let restarted = status(&paths, &manager).await.unwrap();
     assert_ne!(restarted.pid, first.pid);
     assert_eq!(restarted.running_build.unwrap().version, "0.0.3-dev-new");
-    stop(&paths, &manager, STOP_BUDGET).await.unwrap();
-    fs::remove_file(&paths.plist).unwrap();
-    fs::remove_file(paths.manifest()).unwrap();
+    uninstall(&paths, &manager).await.unwrap();
     assert!(manager.inspect(&paths).unwrap().is_none());
     assert!(paths.log("stderr").exists());
     assert!(!paths.plist.exists());
@@ -408,13 +413,27 @@ async fn restart_rejects_a_symlinked_log_before_stopping_the_process() {
 #[tokio::test]
 #[ignore = "starts a real isolated Worker under a disposable LaunchAgent label"]
 async fn integrated_worker_build_identity_after_replacement() {
+    exercise_worker_identity(true).await;
+}
+
+#[tokio::test]
+#[ignore = "starts a real isolated Worker under a disposable LaunchAgent label"]
+async fn integrated_worker_identity_survives_log_retention() {
+    exercise_worker_identity(false).await;
+}
+
+async fn exercise_worker_identity(require_replacement: bool) {
     use azami_config::{CredentialScope, CredentialStore, CredentialTarget, OsKeyring};
     let original = PathBuf::from(
         std::env::var_os("AZAMI_TEST_WORKER_BINARY").expect("supply original binary"),
     );
-    let replacement = PathBuf::from(
-        std::env::var_os("AZAMI_TEST_WORKER_REPLACEMENT").expect("supply replacement binary"),
-    );
+    let replacement = if require_replacement {
+        PathBuf::from(
+            std::env::var_os("AZAMI_TEST_WORKER_REPLACEMENT").expect("supply replacement binary"),
+        )
+    } else {
+        original.clone()
+    };
     assert!(original.is_absolute() && replacement.is_absolute());
     let temp = tempfile::Builder::new()
         .prefix("azami-worker-test-")
@@ -507,28 +526,49 @@ async fn integrated_worker_build_identity_after_replacement() {
     assert_eq!(before.state, "running");
     assert_eq!(before.provider_availability, "unavailable");
     assert_eq!(before.server_connection, "unknown");
+    assert!(
+        fs::metadata(paths.state.join("running-build.json"))
+            .unwrap()
+            .len()
+            < 4096
+    );
+    fs::write(paths.log("stderr"), b"startup log entry has been retired\n").unwrap();
+    fs::write(paths.state.join("stderr.log.1"), b"previous diagnostics\n").unwrap();
+    let retained = status(&paths, &manager).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&retained.running_build).unwrap(),
+        serde_json::to_value(&before.running_build).unwrap()
+    );
     let staged = home.join("azami.next");
     fs::copy(&replacement, &staged).unwrap();
     fs::set_permissions(&staged, fs::Permissions::from_mode(0o700)).unwrap();
     fs::rename(&staged, &executable).unwrap();
     let swapped = status(&paths, &manager).await.unwrap();
     assert_eq!(swapped.pid, before.pid);
-    assert_ne!(
-        swapped.selected_build, before.selected_build,
-        "supply distinguishable builds"
-    );
+    if require_replacement {
+        assert_ne!(
+            swapped.selected_build, before.selected_build,
+            "supply distinguishable builds"
+        );
+    }
     assert_eq!(
         serde_json::to_value(&swapped.running_build).unwrap(),
         serde_json::to_value(&before.running_build).unwrap()
     );
-    restart(&paths, &manager).await.unwrap();
+    if let Err(error) = restart(&paths, &manager).await {
+        let diagnostic = fs::read_to_string(paths.log("stderr")).unwrap_or_default();
+        assert!(!diagnostic.contains("isolated-worker-test-input"));
+        panic!("isolated restart failed: {error:?}; fixture diagnostics: {diagnostic}");
+    }
     let after = wait_identity(&paths, &manager).await;
     assert_ne!(after.pid, before.pid);
     assert_eq!(after.state, "running");
-    assert_ne!(
-        serde_json::to_value(&after.running_build).unwrap(),
-        serde_json::to_value(&before.running_build).unwrap()
-    );
+    if require_replacement {
+        assert_ne!(
+            serde_json::to_value(&after.running_build).unwrap(),
+            serde_json::to_value(&before.running_build).unwrap()
+        );
+    }
     assert_eq!(after.selected_build, swapped.selected_build);
     let running = after.running_build.as_ref().unwrap();
     assert!(
@@ -552,9 +592,7 @@ async fn integrated_worker_build_identity_after_replacement() {
     for value in [&before, &swapped, &after] {
         render_status(value, true, Language::English).unwrap();
     }
-    stop(&paths, &manager, STOP_BUDGET).await.unwrap();
-    fs::remove_file(&paths.plist).unwrap();
-    fs::remove_file(paths.manifest()).unwrap();
+    uninstall(&paths, &manager).await.unwrap();
     let (ok, _, list) = manager.output(&["list".into()]).unwrap();
     assert!(
         ok && !list
@@ -567,4 +605,90 @@ async fn integrated_worker_build_identity_after_replacement() {
     eprintln!(
         "Real isolated Worker stopped; test label absent; fixture enrollment and logs retained until temporary HOME cleanup."
     );
+}
+
+#[tokio::test]
+async fn file_created_while_waiting_for_herdr_is_not_replaced() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    let manager = FakeManager::default();
+    assert!(owned(&paths, &manager).unwrap().0.is_none());
+    let listener = tokio::net::UnixListener::bind(&plan.provider_socket).unwrap();
+    let probe = async {
+        assert!(provider_available(&plan.provider_socket).await);
+        assert!(matches!(
+            prepare_files(&paths, &plan),
+            Err(Error::DefinitionConflict)
+        ));
+    };
+    let herdr = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut subscription = BufReader::new(stream);
+        let mut request = String::new();
+        subscription.read_line(&mut request).await.unwrap();
+        // This happens after the install preflight and before Herdr replies.
+        directory(paths.plist.parent().unwrap(), paths.uid, false).unwrap();
+        create_new_file(&paths.plist, b"independently installed").unwrap();
+        subscription
+            .get_mut()
+            .write_all(
+                b"{\"id\":\"observations\",\"result\":{\"type\":\"subscription_started\"}}\n",
+            )
+            .await
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut snapshot = BufReader::new(stream);
+        request.clear();
+        snapshot.read_line(&mut request).await.unwrap();
+        snapshot.get_mut().write_all(b"{\"id\":\"snapshot\",\"result\":{\"type\":\"session_snapshot\",\"snapshot\":{\"panes\":[]}}}\n").await.unwrap();
+        subscription
+    };
+    let ((), _subscription) =
+        tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(probe, herdr) })
+            .await
+            .unwrap();
+    assert_eq!(fs::read(&paths.plist).unwrap(), b"independently installed");
+    assert!(manager.actions.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn changed_during_stop_is_restored_and_ownership_is_retained() {
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let manager = FakeManager::default();
+    register(&paths, &plan, &manager);
+    *manager.replace_on_bootout.borrow_mut() = Some((
+        paths.plist.clone(),
+        b"independent edit during stop".to_vec(),
+    ));
+    assert!(matches!(
+        uninstall(&paths, &manager).await,
+        Err(Error::DefinitionConflict)
+    ));
+    assert_eq!(
+        fs::read(&paths.plist).unwrap(),
+        b"independent edit during stop"
+    );
+    assert!(paths.manifest().exists());
+    assert!(manager.job.borrow().is_none());
+}
+
+#[test]
+fn restoration_never_replaces_another_file_and_reports_the_preserved_location() {
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    fs::write(&paths.plist, b"first independent edit").unwrap();
+    let result =
+        remove_owned_file_with(&paths, &paths.plist, &plist(&paths, &plan).unwrap(), || {
+            create_new_file(&paths.plist, b"second independent edit").unwrap();
+        });
+    let Err(Error::RecoveryRequired { path }) = result else {
+        panic!("preserved location required");
+    };
+    assert_eq!(fs::read(path).unwrap(), b"first independent edit");
+    assert_eq!(fs::read(&paths.plist).unwrap(), b"second independent edit");
+    assert!(paths.manifest().exists());
 }

@@ -142,7 +142,7 @@ JSON includes the same resolved path and source in the install plan; Worker stat
 
 Follow existing language selection and JSON envelope. Status is a successful observation even if stopped/unready; command execution failures remain typed failures. Result fields: component, manager, installed, enabled, state (running/stopped/failed/unknown), pid (nullable), readiness (ready/unready/unknown/not_applicable), connection (connected/disconnected/unknown/not_applicable), executable_entry, selected_build (nullable), running_build (nullable), log_commands, next_commands, linger, startup_mode, boot_start and login_required. Unknown is not healthy. No secret values or raw config/manager dumps are returned. Logs are local diagnostics, not copied into status JSON.
 
-Linux logs: `journalctl --user -u azami-server.service` (Worker uses its unit). macOS uses protected per-component stdout/stderr files in the user's state directory; status prints exact paths and a safe quoted tail command. Create directories 0700/files 0600 and document rotation/retention; logs remain after uninstall. Retain startup identity and stop/drain events; existing application redaction rules apply.
+Linux logs: `journalctl --user -u azami-server.service` (Worker uses its unit). macOS uses protected per-component stdout/stderr files in the user's state directory; status prints exact paths and a safe quoted tail command. Create directories 0700/files 0600. macOS Worker caps each stdout/stderr stream at 1 MiB plus one 1 MiB previous file; logs remain after uninstall. Retain startup identity and stop/drain events; existing application redaction rules apply.
 
 Example inputs for an existing protected default configuration with an absolute SQLite path:
 
@@ -176,7 +176,7 @@ Server の起動に失敗しました。ポートが使用されています。
 
 Other fixed messages: “Explicit migration is required. Back up the Ledger, run server migrate with the installed configuration and working directory, then restart.” / “Managed service file was edited. Inspect it before retrying; no files or processes were changed.” / “Service did not stop before the deadline. No replacement was started.” Localized equivalents must preserve these facts.
 
-Proposed typed service failures use `thiserror`: service_manager_unavailable, service_configuration_invalid, service_definition_conflict, service_start_failed, service_stop_timeout, service_operation_failed; exit 5 and retry_safe false for these operation failures, with specific read-only status/log guidance. Parser failures retain exit 2. Preserve the owning server cause when safely available; never infer a migration/port cause by parsing raw log text. Generic failed-start guidance is the fallback. JSON example:
+Proposed typed service failures use `thiserror`: service_manager_unavailable, service_configuration_invalid, service_definition_conflict, service_start_failed, service_stop_timeout, service_operation_failed, service_recovery_required (with the retained file path); exit 5 and retry_safe false for these operation failures, with specific read-only status/log guidance. Parser failures retain exit 2. Preserve the owning server cause when safely available; never infer a migration/port cause by parsing raw log text. Generic failed-start guidance is the fallback. JSON example:
 
 ```json
 {"code":"service_definition_conflict","message":"Managed service file was edited. No changes were made.","retry_safe":false,"next_commands":["azami server status"],"exit_code":5}
@@ -271,10 +271,37 @@ process presence is never described as connected. Provider availability is
 a read-only Herdr observation. Missing Herdr retains the existing retry loop.
 
 Selected build comes from the saved executable entry's `--version`, with a
-bounded wait. Running build comes only from `identify-prerelease-builds`
-startup JSON whose Worker PID and timestamp agree with the current process
-reported by launchd and the OS. A bounded tail of the private stderr log is
-read; missing/rotated evidence yields `unknown`, never the selected build.
+bounded wait. Running build comes from a private startup JSON record under 4 KiB, written
+by `identify-prerelease-builds` in managed context. Its Worker PID and timestamp
+must agree with the current process reported by launchd and the OS. Log
+retention cannot erase this record. A bounded stderr tail is a fallback for
+older evidence; missing/invalid evidence yields `unknown`, never the selected build.
 `sysinfo` uses the same macOS system-only dependency already used by Herdr,
 refreshing only that PID and no environment. No new startup logging format,
 RPC, migration, or auto-update supervisor is added.
+
+
+### Concurrent definition edits and bounded Worker logs
+
+Installation persists a new definition with no-clobber semantics, including
+when Herdr verification yielded to another writer. Uninstall moves the actual
+file into a unique private recovery directory, then checks its contents.
+Only matching content is deleted. Mismatched content is restored with an
+exclusive rename; if the original location is already occupied, retain both
+files and report the exact recovery path. Apply the same rule to ownership
+metadata and replaced startup identity records. Keep the manifest on a
+partial failure, so a missing manager job does not authorize deleting an
+independent definition.
+
+Managed Worker logging is initialized before its async runtime using safe
+rustix descriptor operations. Each stdout/stderr pipe has a dedicated drain
+and a disk writer with a bounded queue of 32 x 4096-byte chunks. Saturation
+omits diagnostics rather than waiting on disk; a later marker reports omitted
+bytes when capacity returns. Disk failure disables writes until restart but
+continues draining. No shutdown join can wait indefinitely on disk. Each
+stream has a 1 MiB current file and one 1 MiB previous file. Rotation copies
+between verified open descriptors and truncates them without renaming over
+independently replaced paths. This adds no child-process supervisor and does
+not alter foreground streams or Worker reconnect behavior. A separate small
+startup record preserves running-build evidence when logs rotate or chunks
+are omitted. Startup record I/O occurs before delivery begins.

@@ -465,3 +465,21 @@ fn service_failures_keep_localized_guidance_and_machine_classification_together(
         assert!(!en.message.contains("cli-error"));
     }
 }
+
+#[test]
+fn preserved_service_file_reports_its_recovery_location_in_both_languages() {
+    let failure = Failure::Service(ServiceFailure::RecoveryRequired {
+        path: "/private/example/recovery/definition".into(),
+    });
+    for language in [Language::English, Language::Japanese] {
+        let report = failure.terminal_report(language);
+        assert_eq!(report.code, "service_recovery_required");
+        assert_eq!(report.exit_code, 5);
+        assert!(!report.retry_safe);
+        assert!(
+            report
+                .message
+                .contains("/private/example/recovery/definition")
+        );
+    }
+}

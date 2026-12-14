@@ -75,8 +75,9 @@ Restart checks the executable, sends SIGTERM to the owned job, waits up to
 30 seconds for exit, then starts it once. A timeout leaves the registration
 and files intact and starts no replacement. There is no force-kill option.
 Status separates the selected executable's `--version` from the current
-Worker's startup build record. After replacing a file, the old process keeps
-its old version until restart. Missing or rotated startup evidence is
+Worker's small `running-build.json` startup record. Log retention does not
+remove this record. After replacing a file, the old process keeps
+its old version until restart. Missing or invalid startup evidence is
 `unknown`; it is never replaced with the selected executable's version.
 
 Process state, Herdr availability, and server connection are separate.
@@ -88,26 +89,75 @@ your normal Formation workflow to confirm end-to-end operation.
 ## Logs and removal
 
 Status prints an exact, shell-quoted log command. The private directory is
-`~/Library/Application Support/azami/org.azami.worker` (0700), with
-`stdout.log` and `stderr.log` (0600). Startup build identity and existing
-Worker diagnostics go to stderr. Neither service definition nor ownership
-record contains credentials. The service clears inherited application
-variables and supplies only HOME, a fixed system PATH, the selected socket,
-and configured XDG config/data/runtime paths. Enrollment stays in the
-existing protected credential store.
+`~/Library/Application Support/azami/org.azami.worker` (0700). Each stream
+has `stdout.log` or `stderr.log`, plus one `.log.1` previous file (0600).
+Each file is capped at 1 MiB, for at most 4 MiB of managed diagnostic logs.
+Retention runs inside the Worker without a stop or a separate supervisor.
+Files stay at stable paths, so use `tail -F` when following across truncation.
+The separate `running-build.json` is less than 4 KiB and is checked against
+the current PID and process start time. It survives log retention.
+
+A dedicated pipe drain feeds each disk writer through a bounded 128 KiB
+queue. When the queue is full, diagnostic chunks are omitted and a later
+marker reports omitted bytes when possible. Disk failures disable that
+writer until restart while the pipe keeps draining. Shutdown does not wait
+for a blocked writer; queued diagnostics can be lost. This is best-effort
+local diagnosis, not an audit ledger. Delivery never waits on the disk log
+writer. The startup build record is written separately before delivery.
+launchd's fallback stdout/stderr go to `/dev/null`; the managed Worker owns
+bounded logging after startup validation. Use a build supporting these
+service commands, rather than an older binary with no managed-log support.
+
+Neither service definition nor ownership record contains credentials. The
+service clears inherited application variables and supplies only HOME, a
+fixed system PATH, the selected socket, configured XDG config/data/runtime
+paths and its private service-state path. Enrollment stays in the existing
+protected credential store.
 
 ```sh
 azami worker uninstall
 ```
 
 Uninstall gracefully stops the owned Worker and removes only its verified
-LaunchAgent and ownership record. It retains enrollment, receipts,
-configuration and logs. Repeating uninstall is safe. Logs have no automatic
-rotation in this first version. To archive or remove them, uninstall first,
-handle only these two log files, then reinstall. Do not truncate an active
-log if you need its startup identity evidence. OS logout/shutdown can impose
-its own termination deadline; the CLI's no-force-kill guarantee does not
-control power loss or OS termination.
+LaunchAgent and ownership record. Before deleting a definition, it moves it
+into a private recovery directory and checks the moved bytes. A concurrent
+edit is restored without replacing a newer file at the original path. If
+restoration is impossible, the error reports the retained recovery path.
+Do not delete that file until you have compared it with the original.
+Creation also refuses to replace a file that appeared while Herdr was being
+verified. Interrupted operations retain their ownership record.
+
+Enrollment, receipts, configuration, logs and the small build record remain.
+Repeating uninstall is safe. OS logout/shutdown can impose its own deadline;
+the CLI's no-force-kill guarantee does not control power loss or OS termination.
+A service created by an earlier unreleased definition format must be
+uninstalled with that build before installing this one; edited or obsolete
+definitions are never silently adopted.
+
+## Return to a foreground Worker
+
+Record the saved socket, config and runtime context from status, then run:
+
+```sh
+azami worker uninstall
+azami worker status
+```
+
+Confirm `Installed: false`, `Worker status: not_loaded` and `pid: -` (JSON:
+`installed: false`, `loaded: false`, `pid: null`). If uninstall reports a
+stop timeout or conflict, resolve it first; do not start a second Worker.
+Once the managed process is confirmed stopped, use the same HOME and
+XDG runtime context in the intended Herdr session:
+
+```sh
+azami worker
+```
+
+Keep that terminal open and use Ctrl+C to stop it. If the service used a
+nondefault deployment file, use `azami worker --config /absolute/worker.toml`.
+If the current session does not select the saved socket, use
+`AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker`.
+No re-enrollment or hook reinstall is needed.
 
 ## Screen examples
 

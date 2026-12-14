@@ -509,6 +509,10 @@ impl Failure {
 
     fn contextual_message(&self) -> Option<(&'static str, Vec<(&'static str, MessageValue<'_>)>)> {
         match self {
+            Self::Service(ServiceFailure::RecoveryRequired { path }) => Some((
+                "cli-error-service-recovery-required",
+                vec![("path", MessageValue::Text(path))],
+            )),
             Self::RunWrite {
                 error:
                     ClientError::OutcomeUnknown
@@ -745,8 +749,10 @@ mod worker_diagnostics {
 
 /// Redacted service lifecycle failures. Manager output and configuration values
 /// never become diagnostic text.
-#[derive(Clone, Copy, Debug, Error)]
+#[derive(Clone, Debug, Error)]
 pub enum ServiceFailure {
+    #[error("a conflicting file was preserved at {path}")]
+    RecoveryRequired { path: String },
     #[error("service manager unavailable")]
     ManagerUnavailable,
     #[error("service configuration invalid")]
@@ -766,8 +772,9 @@ pub enum ServiceFailure {
 }
 
 impl ServiceFailure {
-    fn code(self) -> &'static str {
+    fn code(&self) -> &'static str {
         match self {
+            Self::RecoveryRequired { .. } => "service_recovery_required",
             Self::ManagerUnavailable => "service_manager_unavailable",
             Self::ConfigurationInvalid => "service_configuration_invalid",
             Self::DefinitionConflict => "service_definition_conflict",
