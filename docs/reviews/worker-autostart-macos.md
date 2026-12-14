@@ -3,8 +3,9 @@
 Scope: `autostart-services`, stage 1 only. Worktree base was `3698932`.
 This record distinguishes a disposable service-manager fixture from a real
 Worker connected to a server. No daily Worker, server, Herdr, user
-configuration, or existing LaunchAgent file was changed. No reboot,
-commit, or push was performed.
+configuration, or existing LaunchAgent file was changed. No reboot or push was performed. The work was committed as `fb0ed59`,
+then the explicitly authorized `1004a86` was merged as `be6374f`. No later
+integration commit was included.
 
 ## Completed checks
 
@@ -30,9 +31,12 @@ commit, or push was performed.
 - Targeted Clippy for azami, azami-cli and azami-worker: exit 0.
 - `mise exec -- .config/openspec-ci validate --all --strict`: exit 0,
   38 items passed. Existing informational archive notices were unchanged.
-- `mise run check`: exit 0 on the final code candidate; nextest reported
+- `mise run check`: exit 0 before merging `1004a86`; nextest reported
   591 passed and 32 skipped. The first pass also exited 0 (590 passed).
   The added case rejects a symlinked log before stopping a running job.
+  After integration, the full suite was not rerun: the coordinator reported
+  a repository-mutating test bug under repair and prohibited all pushes,
+  including dry runs. Only the bounded checks below were executed.
 - `git diff --check`: exit 0.
 
 Initial compile attempts exposed API/formatting mistakes, which were fixed.
@@ -43,10 +47,6 @@ attempts did not register a production service.
 
 ## Pending and unexecuted
 
-- `identify-prerelease-builds` is not in this worktree's base. The status
-  reader uses its agreed JSON schema, but an actual integrated Worker
-  startup must confirm the version after replacement/restart. Until then
-  a binary without startup identity reports running build as unknown.
 - Daily-user logout/login, reboot, Keychain/session behavior and end-to-end
   Formation work were not executed. Follow the
   [manual acceptance draft](../worker-service.md#manual-loginreboot-acceptance-draft).
@@ -67,3 +67,41 @@ No new dependency version was introduced: serde/serde_json, sha2, tempfile,
 nix and the macOS system-only sysinfo feature already exist in the workspace.
 The executable owns the macOS orchestration; Worker receipt-lock inspection
 is the only new Worker library surface. No protocol or ledger format changed.
+
+
+## Build-identity integration after the authorized merge
+
+The explicitly run ignored test
+`integrated_worker_build_identity_after_replacement` passed (exit 0).
+It launched an actual 0.0.3-dev Worker under a disposable HOME, with a
+synthetic protected enrollment and a reserved local test endpoint. No daily
+server or provider was contacted. Herdr was absent and the process stayed
+running. The test used the selected entry and private startup log, not a
+fixture-generated identity record.
+
+| Observation | Selected build | Running build | PID |
+| --- | --- | --- | --- |
+| Initial launch | `be6374f`, clean | `be6374f`, clean | 64134 |
+| Atomic executable replacement | `be6374f`, dirty | `be6374f`, clean | 64134 |
+| Graceful restart | `be6374f`, dirty | `be6374f`, dirty | 64871 |
+
+Both builds report `0.0.3-dev`; the input-state difference deliberately
+makes them distinguishable without changing the version source. The test
+also verified that its synthetic credential did not appear in plist,
+manifest or stderr, and that enrollment and logs remained after removal.
+The exact test label was absent from `launchctl list` and `print` afterward.
+The temporary HOME was then deleted. No Mac reboot was performed.
+
+This test exposed nested launchctl coalition `state` values overwriting the
+job's process state. Parsing now accepts fields only from the top-level job;
+a regression fixture covers the nested PID/state. The actual Worker rerun
+reported `running` before and after replacement/restart.
+
+Post-merge verification passed: azami binary unit suite (21 passed, two
+OS tests skipped by default), azami-cli library suite (44 passed), targeted
+Clippy (exit 0), OpenSpec strict validation (41 passed, exit 0) and
+`git diff --check` (exit 0). The integrated Worker OS test was explicitly
+run and passed as recorded above. It does
+not run the affected release guard/build-identity repository-fixture suites
+or any pre-push hook. Full workspace rerun remains a release/integration
+check after the coordinator's test-isolation repair is available.

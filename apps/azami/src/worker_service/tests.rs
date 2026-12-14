@@ -214,8 +214,9 @@ async fn manual_worker_is_detected_without_provider_metadata_or_stopping_it() {
 
 #[test]
 fn launchctl_parser_keeps_only_owned_identity_and_process_evidence() {
-    let parsed = parse_job("gui/1/test = {\n path = /test/service.plist\n state = running\n arguments = {\n /usr/bin/env\n -i\n }\n environment = {\n SECRET = do-not-forward\n }\n pid = 42\n}").unwrap();
+    let parsed = parse_job("gui/1/test = {\n path = /test/service.plist\n state = running\n arguments = {\n /usr/bin/env\n -i\n }\n environment = {\n SECRET = do-not-forward\n }\n resource coalition = {\n state = active\n pid = 99\n }\n pid = 42\n}").unwrap();
     assert_eq!(parsed.pid, Some(42));
+    assert_eq!(parsed.state, "running");
     assert_eq!(parsed.arguments, ["/usr/bin/env", "-i"]);
     assert!(!format!("{parsed:?}").contains("do-not-forward"));
 }
@@ -400,4 +401,170 @@ async fn restart_rejects_a_symlinked_log_before_stopping_the_process() {
     ));
     assert!(manager.actions.borrow().is_empty());
     assert_eq!(fs::read_to_string(foreign).unwrap(), "unchanged");
+}
+
+/// Uses explicitly supplied builds and an unreachable disposable server endpoint.
+/// Credentials are synthetic and are stored only in the disposable HOME.
+#[tokio::test]
+#[ignore = "starts a real isolated Worker under a disposable LaunchAgent label"]
+async fn integrated_worker_build_identity_after_replacement() {
+    use azami_config::{CredentialScope, CredentialStore, CredentialTarget, OsKeyring};
+    let original = PathBuf::from(
+        std::env::var_os("AZAMI_TEST_WORKER_BINARY").expect("supply original binary"),
+    );
+    let replacement = PathBuf::from(
+        std::env::var_os("AZAMI_TEST_WORKER_REPLACEMENT").expect("supply replacement binary"),
+    );
+    assert!(original.is_absolute() && replacement.is_absolute());
+    let temp = tempfile::Builder::new()
+        .prefix("azami-worker-test-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+    let paths = Paths::new(
+        home.clone(),
+        nix::unistd::Uid::effective().as_raw(),
+        format!("org.azami.test.worker-identity.{}", std::process::id()),
+    );
+    struct Cleanup(Paths);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let manager = Launchctl;
+            if manager.inspect(&self.0).ok().flatten().is_some() {
+                let _ = manager.action(&["kill".into(), "SIGTERM".into(), self.0.target()]);
+                let deadline = Instant::now() + STOP_BUDGET;
+                while manager
+                    .inspect(&self.0)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|job| job.pid.is_some())
+                    && Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                let _ = manager.action(&["bootout".into(), self.0.target()]);
+            }
+        }
+    }
+    let manager = Launchctl;
+    assert!(manager.inspect(&paths).unwrap().is_none());
+    let _cleanup = Cleanup(paths.clone());
+    let _lock = lock(&paths).unwrap();
+    // Reserve this endpoint without running a server. No request reaches a daily server.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+    let store = CredentialStore::new(
+        azami_config::credential_directory(None, Some(&home)),
+        OsKeyring,
+    );
+    store
+        .save_enrollment(&target, Ok("isolated-worker-test-input".into()))
+        .unwrap();
+    let origin_path = super::super::worker_origin_path(None, Some(&home)).unwrap();
+    azami_config::save_worker_origin(&origin_path, &origin).unwrap();
+    let executable = home.join("azami");
+    fs::copy(&original, &executable).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let plan = Plan {
+        executable: executable.clone(),
+        config: None,
+        working_directory: home.clone(),
+        provider_socket: home.join("late-herdr.sock"),
+        provider_source: "default".into(),
+        environment: BTreeMap::from([
+            ("HOME".into(), string(&home).unwrap()),
+            ("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+            (
+                "XDG_RUNTIME_DIR".into(),
+                string(&home.join("runtime")).unwrap(),
+            ),
+            (
+                WORKER_PROVIDER_SOCKET_ENV.into(),
+                string(&home.join("late-herdr.sock")).unwrap(),
+            ),
+        ]),
+    };
+    prepare_files(&paths, &plan).unwrap();
+    start(&paths, &manager).await.unwrap();
+    async fn wait_identity(paths: &Paths, manager: &Launchctl) -> Status {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let value = status(paths, manager).await.unwrap();
+            if value.running_build.is_some() {
+                return value;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "real Worker must publish its startup identity"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    let before = wait_identity(&paths, &manager).await;
+    assert_eq!(before.running_build.as_ref().unwrap().version, "0.0.3-dev");
+    assert_eq!(before.state, "running");
+    assert_eq!(before.provider_availability, "unavailable");
+    assert_eq!(before.server_connection, "unknown");
+    let staged = home.join("azami.next");
+    fs::copy(&replacement, &staged).unwrap();
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(&staged, &executable).unwrap();
+    let swapped = status(&paths, &manager).await.unwrap();
+    assert_eq!(swapped.pid, before.pid);
+    assert_ne!(
+        swapped.selected_build, before.selected_build,
+        "supply distinguishable builds"
+    );
+    assert_eq!(
+        serde_json::to_value(&swapped.running_build).unwrap(),
+        serde_json::to_value(&before.running_build).unwrap()
+    );
+    restart(&paths, &manager).await.unwrap();
+    let after = wait_identity(&paths, &manager).await;
+    assert_ne!(after.pid, before.pid);
+    assert_eq!(after.state, "running");
+    assert_ne!(
+        serde_json::to_value(&after.running_build).unwrap(),
+        serde_json::to_value(&before.running_build).unwrap()
+    );
+    assert_eq!(after.selected_build, swapped.selected_build);
+    let running = after.running_build.as_ref().unwrap();
+    assert!(
+        after
+            .selected_build
+            .as_ref()
+            .unwrap()
+            .contains(&running.commit)
+    );
+    assert!(
+        after
+            .selected_build
+            .as_ref()
+            .unwrap()
+            .contains(&running.source_state)
+    );
+    for file in [paths.manifest(), paths.plist.clone(), paths.log("stderr")] {
+        let content = fs::read_to_string(file).unwrap();
+        assert!(!content.contains("isolated-worker-test-input"));
+    }
+    for value in [&before, &swapped, &after] {
+        render_status(value, true, Language::English).unwrap();
+    }
+    stop(&paths, &manager, STOP_BUDGET).await.unwrap();
+    fs::remove_file(&paths.plist).unwrap();
+    fs::remove_file(paths.manifest()).unwrap();
+    let (ok, _, list) = manager.output(&["list".into()]).unwrap();
+    assert!(
+        ok && !list
+            .lines()
+            .any(|line| line.split_whitespace().last() == Some(paths.label.as_str()))
+    );
+    assert!(manager.inspect(&paths).unwrap().is_none());
+    assert!(store.resolve(&target, None, None, false).unwrap().is_some());
+    assert!(paths.log("stderr").exists());
+    eprintln!(
+        "Real isolated Worker stopped; test label absent; fixture enrollment and logs retained until temporary HOME cleanup."
+    );
 }

@@ -5,7 +5,7 @@
 - [x] 1.1 Add macOS-only Worker install/status/restart/uninstall and typed localized failures. Verify clap and JSON behavior while unsupported service actions remain absent.
 - [x] 1.2 Implement the minimal owned LaunchAgent adapter, private manifest/lock/log files, absolute invocation entry and config/runtime paths, safe plist rendering, and partial-state recovery. Verify repeated installs, foreign/edited files, failed manager calls, and atomic writes using disposable paths and a fake manager.
 - [x] 1.3 Resolve and verify Herdr using existing precedence before registration; persist the selection without secrets or environment snapshots. Verify late Herdr startup and same-path recovery, unavailable/non-Herdr endpoint rejection, and unchanged repeat install without a live provider. Detect an existing manual Worker without stopping it.
-- [ ] 1.4 Implement graceful restart/uninstall and status with separate manager/process/provider/server/build evidence. Verify no force kill or replacement after stop timeout, selected-entry binary updates, retained enrollment/receipts/logs and running-versus-selected identity.
+- [x] 1.4 Implement graceful restart/uninstall and status with separate manager/process/provider/server/build evidence. Verify no force kill or replacement after stop timeout, selected-entry binary updates, retained enrollment/receipts/logs and running-versus-selected identity.
 - [x] 1.5 Document install/repeat/status/binary-swap/restart/uninstall screens, log viewing and retention, and Fujii's manual login/reboot acceptance procedure. Verify examples against the executable and record actual disposable acceptance results and skips; never reboot this machine or touch its daily Worker.
 
 ## 2. Linux Worker (deferred)
@@ -29,8 +29,9 @@
 
 The implementation and disposable LaunchAgent fixture are present. See
 [the verification record](../../../docs/reviews/worker-autostart-macos.md).
-Task 1.4 remains open until the integrated build-identity startup record is
-confirmed with an actual Worker binary. Task 5.1 records the final candidate
-check after that dependency is available. Daily-user reboot, actual provider
-login and end-to-end Formation acceptance are manual release checks, not
-claims made by the fixture tests. Deferred stages remain unchecked.
+Task 1.4 passed with the actual Worker after merging the explicitly
+approved `1004a86`. Task 5.1 remains open for a full post-merge workspace
+rerun after the reported repository-mutating test bug is repaired; the
+pre-merge full check and post-merge focused checks are recorded separately.
+Daily-user reboot, actual provider login and end-to-end Formation acceptance
+remain manual release checks. Deferred platform stages remain unchecked.

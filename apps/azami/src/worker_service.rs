@@ -173,15 +173,28 @@ impl Manager for Launchctl {
 fn parse_job(text: &str) -> Result<Job, Error> {
     let mut job = Job::default();
     let mut arguments = false;
+    let mut depth = 0_u32;
     for line in text.lines().map(str::trim) {
         if arguments {
             if line == "}" {
                 arguments = false;
+                depth = depth.saturating_sub(1);
             } else {
                 job.arguments.push(line.into());
             }
-        } else if line == "arguments = {" {
-            arguments = true;
+            continue;
+        }
+        if line == "}" {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        if line.ends_with(" = {") {
+            arguments = depth == 1 && line == "arguments = {";
+            depth += 1;
+            continue;
+        }
+        if depth != 1 {
+            continue;
         } else if let Some(path) = line.strip_prefix("path = ") {
             if job.path.as_os_str().is_empty() {
                 job.path = path.into();
