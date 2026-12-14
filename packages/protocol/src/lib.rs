@@ -19,6 +19,8 @@ mod generated;
 
 pub use generated::azami;
 
+pub mod formation_entry;
+
 impl azami::v1::CreateAssignmentRequest {
     /// Check that this command can generate an ID for a single-line Delivery frame.
     #[must_use]

@@ -29,6 +29,8 @@ complexity. A later change must define where the authorized
 `ReadPickerView` lookup runs, what it may disclose and under which
 authority, and how to preserve Command ID reconciliation before
 resolving pane labels and the seating revision.
+
+
 ## Decisions
 
 ### 1. Prepare, then admit and dispatch

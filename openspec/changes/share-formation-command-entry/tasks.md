@@ -6,6 +6,8 @@ flows) retain their existing path. Their lower frequency does not
 justify expanding preparation. Revisit only with a defined position
 and authority for the picker read, preserving the authorized Command
 ID lookup before target resolution and seating revision selection.
+
+
 ## 1. Baseline and shared policy
 
 - [x] 1.1 Pin the baseline and fixtures from the PostgreSQL count record,
@@ -13,7 +15,7 @@ ID lookup before target resolution and seating revision selection.
   boundary shared by both entry RPCs and the command body. Verify that an
   extra non-history awaited query changes the real CLI invocation count
   and that phase totals reconcile without counting pooled background work.
-- [ ] 1.2 Define typed route modes, selectors and versioned normalization.
+- [x] 1.2 Define typed route modes, selectors and versioned normalization.
   Verify aliases/defaults normalize consistently, changed intent conflicts,
   and ordered inputs and exact Report bytes keep their semantics. Verify
   target selectors never select the actor and no new route silently invokes

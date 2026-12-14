@@ -1,0 +1,252 @@
+//! Shared Formation entry routes and their versioned intent encoding.
+
+use sha2::{Digest, Sha256};
+
+use crate::azami::v1::ReportKind;
+
+/// Routes admitted by shared entry v1. These numbers are part of the proof scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Route {
+    TaskCreate = 1,
+    TaskWrite = 2,
+    TaskRead = 3,
+    TaskWait = 4,
+    TaskList = 5,
+    MemberShow = 6,
+    TeamShow = 7,
+}
+
+/// How the Server resolves the caller, independently of any target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Authority {
+    SingleSeat,
+    OwnContexts,
+    ReportReader,
+    Operator,
+}
+
+impl Route {
+    /// Decode a route admitted by shared entry v1.
+    #[must_use]
+    pub fn from_code(code: u8) -> Option<Self> {
+        [
+            Self::TaskCreate,
+            Self::TaskWrite,
+            Self::TaskRead,
+            Self::TaskWait,
+            Self::TaskList,
+            Self::MemberShow,
+            Self::TeamShow,
+        ]
+        .into_iter()
+        .find(|route| *route as u8 == code)
+    }
+
+    /// Resolve the authority policy for a supported invocation.
+    #[must_use]
+    pub const fn authority(self, explicit_operator: bool) -> Option<Authority> {
+        if explicit_operator {
+            return if matches!(self, Self::TeamShow) {
+                Some(Authority::Operator)
+            } else {
+                None
+            };
+        }
+        Some(match self {
+            Self::MemberShow | Self::TeamShow => Authority::OwnContexts,
+            Self::TaskWait => Authority::ReportReader,
+            _ => Authority::SingleSeat,
+        })
+    }
+}
+
+/// CLI target selectors after option and positional spellings converge.
+/// The Server resolves omitted Task selectors before issuing a write proof.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Targets<'a> {
+    None,
+    Recipient(&'a str),
+    Task(Option<&'a str>),
+    Wait(&'a [String]),
+}
+
+/// Operation arguments after parsing, before adding Server-verified identity.
+/// Targets are kept separate from the payload fingerprint for inferred Tasks.
+#[derive(Clone, Copy)]
+pub enum Intent<'a> {
+    TaskCreate {
+        recipient: &'a str,
+        summary: &'a str,
+        editable_paths: &'a [String],
+        acceptance: &'a [String],
+    },
+    TaskWrite {
+        task: Option<&'a str>,
+        kind: ReportKind,
+        body: &'a [u8],
+    },
+    TaskRead {
+        task: Option<&'a str>,
+    },
+    TaskWait {
+        tasks: &'a [String],
+    },
+    TaskList,
+    MemberShow,
+    TeamShow,
+}
+
+impl<'a> Intent<'a> {
+    /// Identify the only route on which this intent can be used.
+    #[must_use]
+    pub const fn route(self) -> Route {
+        match self {
+            Self::TaskCreate { .. } => Route::TaskCreate,
+            Self::TaskWrite { .. } => Route::TaskWrite,
+            Self::TaskRead { .. } => Route::TaskRead,
+            Self::TaskWait { .. } => Route::TaskWait,
+            Self::TaskList => Route::TaskList,
+            Self::MemberShow => Route::MemberShow,
+            Self::TeamShow => Route::TeamShow,
+        }
+    }
+
+    /// Return selectors for validation against the prepared scope.
+    #[must_use]
+    pub fn targets(self) -> Targets<'a> {
+        match self {
+            Self::TaskCreate { recipient, .. } => Targets::Recipient(recipient),
+            Self::TaskWrite { task, .. } | Self::TaskRead { task } => {
+                Targets::Task(task.filter(|task| !task.is_empty()))
+            }
+            Self::TaskWait { tasks } => Targets::Wait(tasks),
+            _ => Targets::None,
+        }
+    }
+
+    /// Compute the v1 payload fingerprint, independent of transient proof state.
+    ///
+    /// Route, verified identity, selected Team, resolved targets and Command ID
+    /// are compared separately when consuming proof. This digest is independent
+    /// of the Ledger's command replay encoding.
+    #[must_use]
+    pub fn payload_digest(self) -> [u8; 32] {
+        let mut digest = Sha256::new();
+        digest.update(b"azami:formation-entry:payload:v1\0");
+        digest.update([self.route() as u8]);
+        match self {
+            Self::TaskCreate {
+                summary,
+                editable_paths,
+                acceptance,
+                ..
+            } => {
+                hash_field(&mut digest, summary.as_bytes());
+                hash_list(&mut digest, editable_paths);
+                hash_list(&mut digest, acceptance);
+            }
+            Self::TaskWrite { kind, body, .. } => {
+                digest.update((kind as i32).to_be_bytes());
+                hash_field(&mut digest, body);
+            }
+            _ => {}
+        }
+        digest.finalize().into()
+    }
+}
+
+fn hash_list(digest: &mut Sha256, values: &[String]) {
+    digest.update((values.len() as u64).to_be_bytes());
+    for value in values {
+        hash_field(digest, value.as_bytes());
+    }
+}
+
+fn hash_field(digest: &mut Sha256, bytes: &[u8]) {
+    digest.update((bytes.len() as u64).to_be_bytes());
+    digest.update(bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recipient_is_a_target_not_an_actor() {
+        let intent = Intent::TaskCreate {
+            recipient: "other",
+            summary: "summary",
+            editable_paths: &[],
+            acceptance: &[],
+        };
+        assert_eq!(intent.targets(), Targets::Recipient("other"));
+        assert_eq!(intent.route().authority(false), Some(Authority::SingleSeat));
+        assert_eq!(intent.route().authority(true), None);
+        assert_eq!(Route::from_code(1), Some(Route::TaskCreate));
+        assert_eq!(Route::from_code(0), None);
+        assert_eq!(Route::from_code(8), None);
+        assert_eq!(Route::TeamShow.authority(true), Some(Authority::Operator));
+        assert_eq!(
+            Route::MemberShow.authority(false),
+            Some(Authority::OwnContexts)
+        );
+        assert_eq!(
+            Route::TaskWait.authority(false),
+            Some(Authority::ReportReader)
+        );
+    }
+
+    #[test]
+    fn omitted_task_spellings_are_equivalent_but_a_pinned_target_is_separate() {
+        let report = |task| Intent::TaskWrite {
+            task,
+            kind: ReportKind::Result,
+            body: b"line\n",
+        };
+        assert_eq!(report(None).targets(), report(Some("")).targets());
+        assert_ne!(
+            report(None).targets(),
+            report(Some("task:resolved")).targets()
+        );
+        assert_eq!(
+            report(None).payload_digest(),
+            report(Some("task:resolved")).payload_digest()
+        );
+    }
+
+    #[test]
+    fn payload_digest_preserves_body_bytes_and_ordered_field_boundaries() {
+        let report = |kind, body| Intent::TaskWrite {
+            task: None,
+            kind,
+            body,
+        };
+        assert_ne!(
+            report(ReportKind::Result, b"line").payload_digest(),
+            report(ReportKind::Result, b"line\n").payload_digest()
+        );
+        assert_ne!(
+            report(ReportKind::Result, b"line").payload_digest(),
+            report(ReportKind::Progress, b"line").payload_digest()
+        );
+
+        fn create(paths: &[String], acceptance: &[String]) -> [u8; 32] {
+            Intent::TaskCreate {
+                recipient: "recipient",
+                summary: "summary",
+                editable_paths: paths,
+                acceptance,
+            }
+            .payload_digest()
+        }
+
+        let a = "a".to_owned();
+        let b = "b".to_owned();
+        assert_ne!(
+            create(&[a.clone(), b.clone()], &[]),
+            create(&[b.clone(), a.clone()], &[])
+        );
+        assert_ne!(create(&[a.clone(), b.clone()], &[]), create(&[a], &[b]));
+    }
+}

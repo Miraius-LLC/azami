@@ -507,6 +507,7 @@ dependencies = [
  "connectrpc",
  "connectrpc-build",
  "protoc-bin-vendored",
+ "sha2 0.11.3",
  "tempfile",
 ]
 
