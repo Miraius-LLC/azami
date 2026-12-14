@@ -2874,6 +2874,7 @@ mod worker_connection {
         let listener = UnixListener::bind(&socket).unwrap();
         enum SnapshotReply {
             Reply,
+            Replaced,
             WaitForDisconnect,
         }
         let snapshot_replies = Arc::new(Mutex::new(VecDeque::<SnapshotReply>::new()));
@@ -2894,6 +2895,10 @@ mod worker_connection {
                         if matches!(reply, Some(SnapshotReply::WaitForDisconnect)) {
                             request.clear();
                             let _ = stream.read_line(&mut request).await;
+                            return;
+                        }
+                        if matches!(reply, Some(SnapshotReply::Replaced)) {
+                            stream.get_mut().write_all(b"{\"id\":\"snapshot\",\"result\":{\"type\":\"session_snapshot\",\"snapshot\":{\"panes\":[{\"pane_id\":\"lead-pane\",\"agent_session\":{\"source\":\"fixture\",\"agent\":\"claude\",\"kind\":\"id\",\"value\":\"replacement-session\"}}]}}}\n").await.unwrap();
                             return;
                         }
                         r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}}]}}}"#
@@ -3321,6 +3326,34 @@ mod worker_connection {
         .unwrap();
         assert!(progress.status.success(), "{progress:?}");
 
+        let wait = [
+            "task",
+            "wait",
+            "assignment:assign-fixture",
+            "--run",
+            run,
+            "--as-member",
+            "leader",
+            "--timeout",
+            "1",
+        ];
+        let expired = invoke("lead-pane", &wait, None).await.unwrap();
+        assert_eq!(expired.status.code(), Some(7), "{expired:?}");
+        assert!(expired.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&expired.stderr).contains("task_wait_timeout"));
+        snapshot_replies.lock().unwrap().extend([
+            SnapshotReply::Reply,
+            SnapshotReply::Reply,
+            SnapshotReply::Replaced,
+        ]);
+        let replaced = invoke("lead-pane", &wait, None).await.unwrap();
+        assert_eq!(replaced.status.code(), Some(15), "{replaced:?}");
+        assert!(replaced.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&replaced.stderr).contains("client_member_credential_rejected")
+        );
+        assert!(snapshot_replies.lock().unwrap().is_empty());
+
         // Route only the report invocation through a loopback proxy that loses
         // the committed response, then returns Unavailable until the replacement
         // Server starts. The replacement accepts RPCs before the Worker reconnects.
@@ -3608,6 +3641,41 @@ mod worker_connection {
             "1",
         ];
         let before_read = operator_status().await;
+        // The new Task noun composes the existing authorized Report read.
+        // A second target remains unconfirmed when the first already matches.
+        let wait_args = [
+            "task",
+            "wait",
+            "assignment:assign-fixture",
+            "task:unconfirmed",
+            "--run",
+            run,
+            "--as-member",
+            "leader",
+            "--timeout",
+            "5",
+        ];
+        let waited = invoke("lead-pane", &wait_args, None).await.unwrap();
+        assert!(waited.status.success(), "{waited:?}");
+        let text = String::from_utf8(waited.stdout).unwrap();
+        assert!(text.contains(r#""kind":"result""#), "{text}");
+        assert!(
+            text.contains(r#""unconfirmed_task_ids":["task:unconfirmed"]"#),
+            "{text}"
+        );
+        assert!(text.contains("observed_progress"), "{text}");
+        assert!(!text.contains("Review complete"), "{text}");
+        let mut progress_args = wait_args.to_vec();
+        progress_args.push("--progress");
+        let progress = invoke("lead-pane", &progress_args, None).await.unwrap();
+        assert!(progress.status.success(), "{progress:?}");
+        let text = String::from_utf8(progress.stdout).unwrap();
+        assert!(
+            text.contains(r#""report_id":"report:progress-fixture""#),
+            "{text}"
+        );
+        assert!(text.contains(r#""kind":"progress""#), "{text}");
+        assert_eq!(before_read, operator_status().await);
         let first = invoke("lead-pane", &history, None).await.unwrap();
         assert!(first.status.success(), "{first:?}");
         let first = String::from_utf8(first.stdout).unwrap();

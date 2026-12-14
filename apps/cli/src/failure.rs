@@ -12,6 +12,19 @@ use crate::output::product_message;
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    TaskWaitTimeout {
+        command: String,
+    },
+    TaskWaitInterrupted,
+    TaskReportsRead {
+        error: ClientError,
+        command: String,
+    },
+    TaskWaitContext {
+        error: Box<Failure>,
+        observed_progress: Vec<crate::task_wait::TaskProgress>,
+        next_cursor: String,
+    },
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
@@ -132,6 +145,10 @@ pub enum Failure {
 /// The shared diagnostic record for terminal output and serialization.
 #[derive(Debug, Serialize)]
 pub struct FailureReport<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_progress: Option<&'a [crate::task_wait::TaskProgress]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<&'a str>,
     pub code: &'static str,
     pub message: String,
     /// A redacted reason within the public failure code, when available.
@@ -174,7 +191,23 @@ impl Failure {
 
     /// Localize terminal prose without changing the machine-readable classification.
     pub fn terminal_report(&self, language: Language) -> FailureReport<'_> {
+        if let Self::TaskWaitContext {
+            error,
+            observed_progress,
+            next_cursor,
+        } = self
+        {
+            let mut report = error.terminal_report(language);
+            report.observed_progress = Some(observed_progress);
+            report.next_cursor = Some(next_cursor);
+            return report;
+        }
         let (code, retry_safe, next_command, exit_code) = match self {
+            Self::TaskWaitContext { .. } => unreachable!(),
+            Self::TaskWaitTimeout { command } => ("task_wait_timeout", true, command.as_str(), 7),
+            Self::TaskWaitInterrupted => {
+                ("task_wait_interrupted", true, "azami task wait --help", 130)
+            }
             Self::InvalidArguments | Self::ParseArguments(_) | Self::InvalidMigrationOptions => {
                 let next = if matches!(self, Self::InvalidMigrationOptions) {
                     "azami server migrate --help"
@@ -201,6 +234,11 @@ impl Failure {
                 inspect_command.as_str(),
                 5,
             ),
+            Self::TaskReportsRead { error, command } => {
+                client_classification(*error, Some(command), |action| {
+                    run_guidance(*error, action, "azami task wait --help")
+                })
+            }
             Self::AssignmentReportsRead { error, command } => {
                 client_classification(*error, Some(command), |action| {
                     run_guidance(*error, action, "azami assign reports --help")
@@ -446,6 +484,8 @@ impl Failure {
             _ => code,
         };
         FailureReport {
+            observed_progress: None,
+            next_cursor: None,
             code,
             log_code,
             message: self.message(code, language),
@@ -689,6 +729,18 @@ impl fmt::Display for FailureReport<'_> {
         }
         if let Some(delivery) = self.unresolved_delivery_id {
             write!(formatter, "\nDelivery: {}", delivery.escape_debug())?;
+        }
+        if let Some(progress) = self.observed_progress {
+            for report in progress {
+                write!(
+                    formatter,
+                    "\nprogress: {:?} / {:?} / {:?}",
+                    report.task_id, report.member_id, report.report_id
+                )?;
+            }
+        }
+        if let Some(cursor) = self.next_cursor {
+            write!(formatter, "\n--after={}", crate::quote_shell_word(cursor))?;
         }
         if let Some(note) = &self.next_note {
             write!(formatter, "\n{note}")?;

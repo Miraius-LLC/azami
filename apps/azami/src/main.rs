@@ -119,6 +119,7 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
                 | Command::Run { .. }
                 | Command::Status { .. }
                 | Command::Assign(_)
+                | Command::Task(_)
                 | Command::Report(_)
                 | Command::Inbox(_)
                 | Command::Install { .. }
@@ -170,6 +171,9 @@ async fn run(
     language_option: Option<OsString>,
 ) -> Result<(), Failure> {
     match command {
+        Command::Task(azami_cli::task_wait::TaskCommand::Wait(args)) => {
+            run_task_wait(args, json, language).await
+        }
         Command::Server {
             config,
             listen,
@@ -507,6 +511,24 @@ async fn configured_member_binding(
     verified_binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<(Box<dyn WorkerHost>, MemberConnectionBinding), Failure> {
     let no_binding = || Failure::MemberConnection(ClientError::MemberCredentialRejected);
+    let (host, binding) = observe_member_connection(pane, settings).await?;
+    if verified_binding
+        .as_ref()
+        .is_some_and(|expected| expected != &binding)
+    {
+        return Err(no_binding());
+    }
+    // Pin the first locally verified binding before making any Server calls.
+    let binding = verified_binding.get_or_insert(binding).clone();
+    Ok((host, binding))
+}
+
+#[cfg(unix)]
+async fn observe_member_connection(
+    pane: &TargetId,
+    settings: &ResolvedSettings<'_>,
+) -> Result<(Box<dyn azami_plugin::WorkerHost>, MemberConnectionBinding), Failure> {
+    let no_binding = || Failure::MemberConnection(ClientError::MemberCredentialRejected);
     let provider = if settings.worker_provider_socket.is_none() {
         let socket = azami_worker::hook_receipts::socket_path()
             .and_then(|path| azami_worker::hook_receipts::active_provider_socket(&path))
@@ -546,14 +568,6 @@ async fn configured_member_binding(
         pane: pane.clone(),
         session: session.id.clone(),
     };
-    if verified_binding
-        .as_ref()
-        .is_some_and(|expected| expected != &binding)
-    {
-        return Err(no_binding());
-    }
-    // Pin the first locally verified binding before making any Server calls.
-    let binding = verified_binding.get_or_insert(binding).clone();
     Ok((host, binding))
 }
 
@@ -1467,5 +1481,473 @@ mod formation_tests {
         .unwrap();
 
         assert_eq!(failure.report().code, "invalid_configuration");
+    }
+}
+
+/// Wait using renewed Member credentials while retaining the initial binding.
+async fn run_task_wait(
+    args: azami_cli::task_wait::TaskWaitArgs,
+    json: bool,
+    language: azami_cli::Language,
+) -> Result<(), Failure> {
+    let duration = std::time::Duration::from_secs(args.timeout);
+    let deadline = tokio::time::Instant::now()
+        .checked_add(duration)
+        .ok_or(Failure::InvalidArguments)?;
+    let mut state = azami_cli::task_wait::TaskWaitState::new(args)?;
+    #[cfg(unix)]
+    let mut binding = None;
+    #[cfg(unix)]
+    let configuration = MemberConfiguration::capture().map_err(|error| state.failure(error))?;
+    let mut reader = None;
+    let mut polling = TaskWaitPolling::new(state.args.tasks.len());
+    loop {
+        let request = state.request();
+        let command = state.repeat_command();
+        let read = task_wait_read(
+            &mut reader,
+            async || {
+                #[cfg(unix)]
+                let client = {
+                    configured_member_connection(
+                        &state.args.actor,
+                        &configuration.pane,
+                        &configuration.resolve()?,
+                        &mut binding,
+                    )
+                    .await?
+                };
+                #[cfg(not(unix))]
+                let client = configured_member_client(&state.args.actor).await?;
+                let reader = client
+                    .into_report_reader()
+                    .await
+                    .map_err(Failure::MemberConnection)?;
+                Ok(TaskWaitReader {
+                    reader,
+                    #[cfg(unix)]
+                    binding: binding.clone().expect("verified binding"),
+                })
+            },
+            async |reader: &TaskWaitReader| {
+                #[cfg(unix)]
+                {
+                    let (_, observed) =
+                        observe_member_connection(&configuration.pane, &configuration.resolve()?)
+                            .await?;
+                    if observed != reader.binding {
+                        return Err(Failure::MemberConnection(
+                            ClientError::MemberCredentialRejected,
+                        ));
+                    }
+                }
+                reader.reader.read(request.clone()).await.map_err(|error| {
+                    Failure::TaskReportsRead {
+                        error,
+                        command: command.clone(),
+                    }
+                })
+            },
+        );
+        let page = task_wait_step(
+            deadline,
+            read,
+            tokio::signal::ctrl_c(),
+            state.repeat_command(),
+        )
+        .await
+        .map_err(|error| state.failure(error))?;
+        let previous = state.cursor();
+        if let Some(matched) = state.consume(page, io::stderr().lock(), json, language)? {
+            return state.write_match(&matched, io::stdout().lock(), json, language);
+        }
+        let delay = polling.delay(state.has_unread_pages() || state.cursor() != previous);
+        task_wait_step(
+            deadline,
+            async {
+                tokio::time::sleep(delay).await;
+                Ok(())
+            },
+            tokio::signal::ctrl_c(),
+            state.repeat_command(),
+        )
+        .await
+        .map_err(|error| state.failure(error))?;
+    }
+}
+
+struct TaskWaitReader {
+    reader: azami_client::ReportReader,
+    #[cfg(unix)]
+    binding: MemberConnectionBinding,
+}
+
+/// Distribute the idle delay over targets so one sweep takes at most five
+/// seconds (excluding RPC time). Fresh observations resume fast polling.
+struct TaskWaitPolling {
+    delay: std::time::Duration,
+    maximum: std::time::Duration,
+}
+
+impl TaskWaitPolling {
+    fn new(targets: usize) -> Self {
+        Self {
+            delay: std::time::Duration::ZERO,
+            maximum: std::time::Duration::from_secs(5).div_f64(targets.max(1) as f64),
+        }
+    }
+
+    fn delay(&mut self, active: bool) -> std::time::Duration {
+        self.delay = if active {
+            std::time::Duration::ZERO
+        } else {
+            (self.delay * 2)
+                .max(std::time::Duration::from_millis(250))
+                .min(self.maximum)
+        };
+        self.delay
+    }
+}
+
+/// Retry only transient preparation/read failures. A stale cached token gets
+/// one verified renewal; a newly issued token or binding rejection is final.
+async fn task_wait_read<C, T>(
+    cached: &mut Option<C>,
+    mut prepare: impl AsyncFnMut() -> Result<C, Failure>,
+    read: impl AsyncFn(&C) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let mut may_renew = cached.is_some();
+    let mut retry = TaskWaitPolling::new(1);
+    loop {
+        let result = if let Some(client) = cached.as_ref() {
+            read(client).await
+        } else {
+            match prepare().await {
+                Ok(client) => {
+                    *cached = Some(client);
+                    continue;
+                }
+                Err(error) => Err(error),
+            }
+        };
+        match result {
+            Ok(value) => return Ok(value),
+            Err(Failure::TaskReportsRead {
+                error: ClientError::MemberCredentialRejected,
+                ..
+            }) if may_renew => {
+                may_renew = false;
+                *cached = None;
+            }
+            Err(Failure::MemberPreparationTimedOut)
+            | Err(Failure::MemberConnection(
+                ClientError::Unavailable | ClientError::DeadlineExceeded,
+            ))
+            | Err(Failure::TaskReportsRead {
+                error: ClientError::Unavailable | ClientError::DeadlineExceeded,
+                ..
+            }) => {
+                *cached = None;
+                may_renew = false;
+                tokio::time::sleep(retry.delay(false)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+async fn task_wait_step<T>(
+    deadline: tokio::time::Instant,
+    work: impl std::future::Future<Output = Result<T, Failure>>,
+    interrupt: impl std::future::Future<Output = std::io::Result<()>>,
+    command: String,
+) -> Result<T, Failure> {
+    tokio::select! {
+        biased;
+        _ = interrupt => Err(Failure::TaskWaitInterrupted),
+        () = tokio::time::sleep_until(deadline) => Err(Failure::TaskWaitTimeout { command }),
+        result = work => result,
+    }
+}
+
+#[cfg(test)]
+mod task_wait_deadline_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_eight_target_wait_reuses_credentials_and_bounds_calls() {
+        let started = tokio::time::Instant::now();
+        let deadline = started + Duration::from_secs(300);
+        let preparations = Cell::new(0);
+        let reads = Cell::new(0);
+        let mut cached = None;
+        let mut polling = TaskWaitPolling::new(8);
+        let mut visits = [started; 8];
+        let mut target = 0;
+        while tokio::time::Instant::now() < deadline {
+            task_wait_read(
+                &mut cached,
+                async || {
+                    preparations.set(preparations.get() + 1);
+                    Ok(())
+                },
+                async |_: &()| {
+                    reads.set(reads.get() + 1);
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+            let now = tokio::time::Instant::now();
+            assert!(now.duration_since(visits[target]) <= Duration::from_secs(5));
+            visits[target] = now;
+            target = (target + 1) % 8;
+            tokio::time::sleep(polling.delay(false)).await;
+        }
+        assert_eq!(preparations.get(), 1);
+        assert_eq!(reads.get(), 481);
+        // One Worker handshake, prepare, exchange, report handshake; one RPC
+        // per page thereafter. There is no per-poll credential exchange.
+        assert_eq!(reads.get() + 4 * preparations.get(), 485);
+        assert_eq!(polling.delay(true), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn long_history_with_empty_targets_observes_result_within_five_seconds() {
+        use azami_cli::task_wait::{TaskWaitArgs, TaskWaitState};
+        use azami_client::{AssignmentReport, ListAssignmentReportsResponse, ReportKind};
+
+        let mut state = TaskWaitState::new(TaskWaitArgs {
+            actor: azami_cli::MemberArgs {
+                run: "run:test".into(),
+                as_member: "lead".into(),
+            },
+            tasks: (0..8).map(|i| format!("task:{i}")).collect(),
+            timeout: 30,
+            progress: false,
+            after: Some(
+                r#"{"version":1,"run":"run:test","member":"lead","consumed":{"task:0":150}}"#
+                    .into(),
+            ),
+        })
+        .unwrap();
+        let mut polling = TaskWaitPolling::new(8);
+        let started = tokio::time::Instant::now();
+        let arrival = started + Duration::from_secs(1);
+        loop {
+            let request = state.request();
+            // A bounded RPC cost advances virtual time even during fast draining.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            let now = tokio::time::Instant::now();
+            assert!(now - started < Duration::from_secs(30));
+            let mut page = ListAssignmentReportsResponse::default();
+            if request.assignment_id == "task:0" {
+                let offset = request.page_token.parse::<u64>().unwrap_or(0);
+                let length = if now >= arrival { 151 } else { 150 };
+                let end = (offset + 50).min(length);
+                page.reports = (offset..end)
+                    .map(|index| AssignmentReport {
+                        assignment_id: "task:0".into(),
+                        member_id: "member:one".into(),
+                        report_id: format!("report:{index}"),
+                        sequence: index + 1,
+                        kind: if index == 150 {
+                            ReportKind::Result
+                        } else {
+                            ReportKind::Progress
+                        }
+                        .into(),
+                        ..Default::default()
+                    })
+                    .collect();
+                if end < length {
+                    page.next_page_token = end.to_string();
+                }
+            }
+            let previous = state.cursor();
+            if let Some(matched) = state
+                .consume(page, io::sink(), true, Language::Japanese)
+                .unwrap()
+            {
+                assert_eq!(matched.report_id, "report:150");
+                eprintln!("virtual detection delay: {:?}", now - arrival);
+                assert!(
+                    now - arrival <= Duration::from_secs(5),
+                    "detection delay: {:?}",
+                    now - arrival
+                );
+                break;
+            }
+            tokio::time::sleep(
+                polling.delay(state.has_unread_pages() || state.cursor() != previous),
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn transient_preparation_and_server_replacement_retry_within_deadline() {
+        let attempts = Cell::new(0);
+        let reads = Cell::new(0);
+        let mut cached = None;
+        let started = tokio::time::Instant::now();
+        let value = task_wait_step(
+            started + Duration::from_secs(30),
+            task_wait_read(
+                &mut cached,
+                async || {
+                    attempts.set(attempts.get() + 1);
+                    match attempts.get() {
+                        1 | 3 => Err(Failure::MemberConnection(ClientError::Unavailable)),
+                        2 => Err(Failure::MemberPreparationTimedOut),
+                        _ => Ok(()),
+                    }
+                },
+                async |_: &()| {
+                    reads.set(reads.get() + 1);
+                    if reads.get() == 1 {
+                        Err(Failure::TaskReportsRead {
+                            error: ClientError::Unavailable,
+                            command: "retry".into(),
+                        })
+                    } else {
+                        Ok(42)
+                    }
+                },
+            ),
+            std::future::pending(),
+            "retry".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(value, 42);
+        assert_eq!(attempts.get(), 5);
+        assert_eq!(reads.get(), 2);
+        assert_eq!(started.elapsed(), Duration::from_millis(3750));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn server_replacement_renews_stale_cached_token_and_continues() {
+        let mut cached = Some(0);
+        let preparations = Cell::new(0);
+        let result = task_wait_read(
+            &mut cached,
+            async || {
+                preparations.set(preparations.get() + 1);
+                Ok(1)
+            },
+            async |generation: &u8| {
+                if *generation == 0 {
+                    Err(Failure::TaskReportsRead {
+                        error: ClientError::MemberCredentialRejected,
+                        command: "retry".into(),
+                    })
+                } else {
+                    Ok(42)
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, 42);
+        assert_eq!(preparations.get(), 1);
+        assert_eq!(cached, Some(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cached_token_renews_once_but_binding_or_new_token_rejection_stops() {
+        for binding_rejected in [false, true] {
+            let attempts = Cell::new(0);
+            let reads = Cell::new(0);
+            let mut cached = Some(());
+            let result = task_wait_read(
+                &mut cached,
+                async || {
+                    attempts.set(attempts.get() + 1);
+                    if binding_rejected {
+                        Err(Failure::MemberConnection(
+                            ClientError::MemberCredentialRejected,
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                },
+                async |_: &()| {
+                    reads.set(reads.get() + 1);
+                    Err::<(), _>(Failure::TaskReportsRead {
+                        error: ClientError::MemberCredentialRejected,
+                        command: "retry".into(),
+                    })
+                },
+            )
+            .await;
+            assert!(result.is_err());
+            assert_eq!(attempts.get(), 1);
+            assert_eq!(reads.get(), if binding_rejected { 1 } else { 2 });
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unavailable_preparation_expires_at_original_deadline() {
+        let started = tokio::time::Instant::now();
+        let mut cached: Option<()> = None;
+        let calls = Cell::new(0);
+        let result = task_wait_step(
+            started + Duration::from_secs(10),
+            task_wait_read(
+                &mut cached,
+                async || {
+                    calls.set(calls.get() + 1);
+                    Err(Failure::MemberConnection(ClientError::Unavailable))
+                },
+                async |_: &()| Ok(()),
+            ),
+            std::future::pending(),
+            "retry".into(),
+        )
+        .await;
+        assert!(matches!(result, Err(Failure::TaskWaitTimeout { .. })));
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+        assert_eq!(calls.get(), 6);
+    }
+
+    #[tokio::test]
+    async fn expiry_and_interruption_cancel_pending_reads() {
+        let result = task_wait_step::<()>(
+            tokio::time::Instant::now(),
+            std::future::pending(),
+            std::future::pending(),
+            "retry".into(),
+        )
+        .await;
+        assert!(matches!(result, Err(Failure::TaskWaitTimeout { .. })));
+        let result = task_wait_step::<()>(
+            tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+            std::future::pending(),
+            std::future::ready(Ok(())),
+            "retry".into(),
+        )
+        .await;
+        assert!(matches!(result, Err(Failure::TaskWaitInterrupted)));
+    }
+    #[tokio::test]
+    async fn read_failure_is_not_a_timeout() {
+        let result = task_wait_step::<()>(
+            tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+            std::future::ready(Err(Failure::MemberConnection(
+                ClientError::MemberCredentialRejected,
+            ))),
+            std::future::pending(),
+            "retry".into(),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(Failure::MemberConnection(
+                ClientError::MemberCredentialRejected
+            ))
+        ));
     }
 }

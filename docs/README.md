@@ -17,6 +17,7 @@
 | Look up an Azami term | [Context glossary](../CONTEXT.md) |
 | Understand a design decision and its trade-offs | [Architecture decision records](adr/README.md) |
 | Look up the contracts for Runs, Delivery, and Integration | [Run lifecycle](../openspec/changes/establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md) · [Message Delivery](../openspec/changes/add-message-delivery/specs/message-delivery/spec.md) · [Formation and Integration](adr/0008-separate-formation-from-integration.md) |
+| Wait for Task reports (Task CLI cutover) | [Task wait](task-wait.md) |
 | Set up development tools and run checks | [Development](development.md) |
 | Publish a release as a maintainer | [Releasing](release.md) |
 | Find prior research and its sources | [Research](research/) |

@@ -285,3 +285,7 @@ cli-error-worker-input-cancelled = Worker pairing input was cancelled. No enroll
 cli-error-worker-input-failed = Could not read hidden Worker pairing input or restore terminal settings. Check the terminal before retrying; no enrollment was attempted.
 
 cli-error-worker-enrollment-interrupted = Worker enrollment was interrupted and may have completed on the server. No new credential was saved. Verify any previously saved credential with azami worker recover SERVER; that does not confirm this attempt. If still unresolved, ask the Operator to use azami worker revoke SERVER NODE for the Node from the pairing output before issuing fresh pairing input.
+cli-error-task-wait-timeout = No matching report was observed before the deadline.
+cli-error-task-wait-interrupted = Task report waiting was interrupted.
+cli-task-wait-progress = progress (not completion)
+cli-task-wait-result = result
