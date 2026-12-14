@@ -6,8 +6,8 @@ The Worker SHALL record a deferral when a native route probe reaches its
 deadline before input admission. It SHALL use the existing deadline
 non-submission reason when the Ledger accepts that Event and the existing
 observation-unavailable reason when that Event is gated. Recovery checks
-SHALL distinguish temporary foreground changes from a verified change of
-destination.
+SHALL distinguish temporary foreground changes and inconsistent pane
+observations from a verified change of destination.
 
 #### Scenario: Route probe expires before input
 
