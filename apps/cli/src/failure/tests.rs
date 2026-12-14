@@ -478,3 +478,46 @@ fn task_error_mapping_covers_only_registered_assignment_codes() {
     );
     assert_eq!(task_code("invalid_arguments"), "invalid_arguments");
 }
+
+#[test]
+fn service_failures_keep_localized_guidance_and_machine_classification_together() {
+    for error in [
+        ServiceFailure::ManagerUnavailable,
+        ServiceFailure::ConfigurationInvalid,
+        ServiceFailure::DefinitionConflict,
+        ServiceFailure::StartFailed,
+        ServiceFailure::StopTimeout,
+        ServiceFailure::OperationFailed,
+        ServiceFailure::ForegroundWorker,
+        ServiceFailure::ProviderUnavailable,
+    ] {
+        let failure = Failure::Service(error);
+        let en = failure.report();
+        let ja = failure.terminal_report(Language::Japanese);
+        assert!(en.code.starts_with("service_"));
+        assert_eq!(en.code, ja.code);
+        assert_eq!(en.exit_code, 5);
+        assert!(!en.retry_safe);
+        assert_eq!(en.next_commands, ["azami worker status"]);
+        assert_ne!(en.message, ja.message);
+        assert!(!en.message.contains("cli-error"));
+    }
+}
+
+#[test]
+fn preserved_service_file_reports_its_recovery_location_in_both_languages() {
+    let failure = Failure::Service(ServiceFailure::RecoveryRequired {
+        path: "/private/example/recovery/definition".into(),
+    });
+    for language in [Language::English, Language::Japanese] {
+        let report = failure.terminal_report(language);
+        assert_eq!(report.code, "service_recovery_required");
+        assert_eq!(report.exit_code, 5);
+        assert!(!report.retry_safe);
+        assert!(
+            report
+                .message
+                .contains("/private/example/recovery/definition")
+        );
+    }
+}

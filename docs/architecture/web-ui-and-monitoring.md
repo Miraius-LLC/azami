@@ -4,7 +4,7 @@ The planned Phase 1 Web UI gives the coordinator, Members, reviewers,
 and Operators a way to inspect a Run and act on its work without installing
 a monitoring stack. v0.0.2 uses the CLI for Run operations and reads.
 The screens and drill-down links below describe the design. The overview starts with counts of
-lost Members, overdue Assignment acknowledgments, and stuck Deliveries.
+lost Members, overdue Task acknowledgments, and stuck Deliveries.
 Each count opens the affected list. Stuck Deliveries show how long they
 have been waiting.
 
@@ -25,19 +25,19 @@ when it helps explain an observation.
 
 | Screen | Who uses it and what they need to know | Ledger facts and read model |
 | --- | --- | --- |
-| Formation list and overview | A coordinator wants to see available Formations, active Runs, and what needs attention. | Formation definitions and Run-start facts feed the Run list. Member loss, Assignment transitions, and Delivery receipt projections supply the attention counts. |
-| Run timeline and progress | A coordinator or reviewer wants to see what happened in order, what moved forward, and where work is waiting. | Order the Run's events by ledger sequence. Include the Formation definition digest, Azami version, and policy version recorded at Run start. The Run projection shows Assignment progress and wait queues. |
-| Members and Assignments | A coordinator wants each Member's Role, Node, current Assignment, time since the last Receipt and heartbeat, and any loss that needs attention. A Member wants their own scope, acceptance criteria, and history. | Seating, loss, and reseating events establish placement. Receipt and liveness observations supply the latest timestamps. Assignment transitions from creation through closure feed current status and the per-Assignment timeline. |
+| Formation list and overview | A coordinator wants to see available Formations, active Runs, and what needs attention. | Formation definitions and Run-start facts feed the Run list. Member loss, Task transitions, and Delivery receipt projections supply the attention counts. |
+| Run timeline and progress | A coordinator or reviewer wants to see what happened in order, what moved forward, and where work is waiting. | Order the Run's events by ledger sequence. Include the Formation definition digest, Azami version, and policy version recorded at Run start. The Run projection shows Task progress and wait queues. |
+| Members and Tasks | A coordinator wants each Member's Role, Node, current Task, time since the last Receipt and heartbeat, and any loss that needs attention. A Member wants their own scope, acceptance criteria, and history. | Seating, loss, and reseating events establish placement. Receipt and liveness observations supply the latest timestamps. Task transitions from creation through closure feed current status and the per-Task timeline. |
 | Delivery receipts | A coordinator wants to see where a Message stopped, how long it has waited, and what confirms each stage. | Read the recorded stages and their sources. The pending Delivery projection shows its latest evidenced stage and wait age. The history includes supporting observations when available. |
 | Nodes and resources | An operator wants to see connected Nodes, available capacity, and the age of the resource information before placing work. | The Node projection uses connection and lease state. The planned resource history would supply samples from Worker handshakes. Show its timestamp and distinguish missing data from a measured zero. |
-| Failures and retries | A Member or coordinator wants to understand what failed, whether it can be retried, and what can be retried on the same candidate or work item. | Failure events supply the result code, class, retryability, and the resource snapshot at failure. The Assignment projection shows current retry eligibility. Authorized, retained failure text is available from the content record. |
-| Candidates and reviews | A reviewer or coordinator wants the exact change under review, the verdict, and the checks and evidence behind it. | Candidate and review events expose repository, base and head commits, reviewer, verdict, typed evidence references, and selected checks with their rationale. The candidate view links to the relevant Assignment history. |
+| Failures and retries | A Member or coordinator wants to understand what failed, whether it can be retried, and what can be retried on the same candidate or work item. | Failure events supply the result code, class, retryability, and the resource snapshot at failure. The Task projection shows current retry eligibility. Authorized, retained failure text is available from the content record. |
+| Candidates and reviews | A reviewer or coordinator wants the exact change under review, the verdict, and the checks and evidence behind it. | Candidate and review events expose repository, base and head commits, reviewer, verdict, typed evidence references, and selected checks with their rationale. The candidate view links to the relevant Task history. |
 
 Delivery details preserve the difference between `sent` (server acceptance
 for dispatch), `received` (worker handoff to the pane), and `turn_started`
 (agent acceptance observed by an agent-side hook). Screen observations can
 help explain a delay. An agent-side Receipt establishes that the agent
-accepted the input. Assignment acknowledgment has its own event.
+accepted the input. Task acknowledgment has its own event.
 
 The proposed UI continues to show retained Event metadata when a Message or report
 body has expired. Separate the age of a pending item from completed wait times
@@ -63,8 +63,8 @@ logs to standard output and redacts secrets before writing logs or Ledger data.
 
 ## Open questions
 
-- Which ages should mark an Assignment acknowledgment as overdue or a Delivery
+- Which ages should mark a Task acknowledgment as overdue or a Delivery
   as stuck?
 - Which Node resource measurements are shown initially, and how does the UI
   distinguish a stale sample from an unavailable one?
-- Which latency buckets best describe completed Assignment acknowledgment waits?
+- Which latency buckets best describe completed Task acknowledgment waits?

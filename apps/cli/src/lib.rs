@@ -13,6 +13,8 @@ mod output;
 mod pane_readiness;
 mod presentation;
 mod seating_target;
+pub mod skills;
+pub mod task_wait;
 mod worker_pairing;
 mod worker_running;
 
@@ -27,14 +29,14 @@ pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
-pub use failure::{Failure, FailureReport};
+pub use failure::{Failure, FailureReport, ServiceFailure};
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand,
     TaskReportsArgs, end_run, list_panes, member_client, operator_client, write_member_status,
     write_run_end_result, write_run_status,
 };
 pub use hook_settings::HookSettingsResult;
-pub use output::{SuccessReport, write_json};
+pub use output::{SuccessReport, service_message, write_json};
 pub use worker_pairing::{worker_join_prompt, write_worker_pairing};
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
@@ -78,6 +80,12 @@ pub enum Command {
     /// Create Tasks, read reports, cancel work, or accept results.
     #[command(subcommand)]
     Task(TaskCommand),
+    /// Install, inspect, remove, or read bundled agent skills.
+    #[command(display_order = 105)]
+    Skills {
+        #[command(subcommand)]
+        action: skills::SkillsCommand,
+    },
     /// Record progress or a result for a Task.
     Report(ReportArgs),
     /// Read a page of incoming Task notices.
@@ -128,6 +136,8 @@ pub enum Command {
 
 #[derive(Subcommand)]
 pub enum TaskCommand {
+    /// Wait for reports from one or more Tasks.
+    Wait(task_wait::TaskWaitArgs),
     /// Give a Member a bounded Task.
     Create(CreateTaskArgs),
     /// Accept the result and close a Task.
@@ -173,6 +183,25 @@ pub enum ServerCommand {
 pub enum WorkerCommand {
     /// Run the enrolled Node Worker.
     Start,
+    /// Start the enrolled Worker at login on this Mac.
+    #[cfg(target_os = "macos")]
+    Install {
+        /// Preserve this executable entry for future restarts.
+        #[arg(long)]
+        executable: Option<PathBuf>,
+        /// Use this absolute directory for the service process.
+        #[arg(long)]
+        working_directory: Option<PathBuf>,
+    },
+    /// Inspect the owned login service, its process, and logs.
+    #[cfg(target_os = "macos")]
+    Status,
+    /// Gracefully stop and restart the owned login service.
+    #[cfg(target_os = "macos")]
+    Restart,
+    /// Remove the owned login service, retaining enrollment and logs.
+    #[cfg(target_os = "macos")]
+    Uninstall,
     /// Join a server using a one-time pairing input read from standard input.
     Join { server: String },
     /// Restore the server origin using the saved Worker credential.
@@ -316,6 +345,67 @@ fn validate_command(command: Command) -> Result<Command, Failure> {
 mod tests {
     use super::*;
     use clap::{Args, CommandFactory};
+
+    #[test]
+    fn worker_service_actions_are_platform_scoped_and_keep_enrollment_separate() {
+        assert!(
+            Cli::try_parse_from([
+                "azami",
+                "worker",
+                "start",
+                "--config",
+                "/absolute/worker.toml"
+            ])
+            .is_ok()
+        );
+        for action in ["install", "status", "restart", "uninstall"] {
+            assert_eq!(
+                Cli::try_parse_from(["azami", "worker", action]).is_ok(),
+                cfg!(target_os = "macos")
+            );
+        }
+        assert!(
+            Cli::try_parse_from(["azami", "worker", "join", "https://example.invalid"]).is_ok()
+        );
+        assert!(Cli::try_parse_from(["azami", "worker", "install", "--token", "example"]).is_err());
+    }
+
+    #[test]
+    fn task_wait_requires_explicit_actor_and_rejects_invalid_timeout() {
+        assert!(
+            Cli::try_parse_from([
+                "azami",
+                "task",
+                "wait",
+                "task:a",
+                "--run",
+                "run:x",
+                "--as-member",
+                "lead",
+                "--progress"
+            ])
+            .is_ok()
+        );
+        for args in [
+            vec!["azami", "task", "wait"],
+            vec!["azami", "task", "wait", "task:a"],
+            vec![
+                "azami",
+                "task",
+                "wait",
+                "task:a",
+                "--run",
+                "run:x",
+                "--as-member",
+                "lead",
+                "--timeout",
+                "0",
+            ],
+            vec!["azami", "assign", "wait", "task:a"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+    }
 
     #[test]
     fn formation_assignment_commands_keep_raw_binding_out_of_arguments() {

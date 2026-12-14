@@ -2803,10 +2803,36 @@ async fn replay_result(
                     && row.entry.actor.role == entry.actor.role))
     };
     if write.reserves_delivery() && recorded.len() > 1 {
-        if !matching_entry(&recorded[0], &entries[0]) {
+        // Only the current creation policy may recover an older generated ID.
+        // Compare the recorded actor, intent and historical binding before returning
+        // any result; current Run state must not invalidate a committed command.
+        let mut candidate = entries[0].clone();
+        if let (
+            RunTransition::IssueTask {
+                task: requested, ..
+            },
+            RunTransition::IssueTask { task: original, .. },
+        ) = (
+            &mut candidate.event.transition,
+            &recorded[0].entry.event.transition,
+        ) && requested.id.0 == format!("task:{command}")
+        {
+            requested.id = original.id.clone();
+        }
+        if !matching_entry(&recorded[0], &candidate) {
             return Err(LedgerError::CommandConflict);
         }
-        let registration = task_delivery(&entries[0], command, &projection)?;
+        if let CommandWrite::BoundMember { expected, .. } = write {
+            require_member_binding(
+                &projection,
+                candidate.actor.member.as_ref(),
+                candidate.actor.role.as_ref(),
+                candidate.actor.session_id.as_deref(),
+                expected,
+            )
+            .map_err(|_| LedgerError::CommandConflict)?;
+        }
+        let registration = task_delivery(&candidate, command, &projection)?;
         let delivery = DeliveryId(registration.event_id.clone());
         let valid_outcome = match recorded.get(2).map(|row| &row.entry.event.transition) {
             Some(

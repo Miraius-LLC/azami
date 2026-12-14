@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+azami-formation = { path = "../../domain/formation" }
 azami-client = { path = "../../packages/client" }
 azami-config = { path = "../../packages/config" }
 azami-i18n = { path = "../../packages/i18n" }
@@ -15,6 +16,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
+sha2.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 
 [build-dependencies]
 thiserror = "2"

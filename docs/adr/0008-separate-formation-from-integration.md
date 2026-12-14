@@ -19,7 +19,7 @@ for implementation scope.
 
 ### Domain boundaries
 
-Formation owns Roles, Members, Runs, Assignments, reports, and the acceptance
+Formation owns Roles, Members, Runs, Tasks, reports, and the acceptance
 or rejection of a Candidate. The coordinator talks with people, directs
 implementation, monitors progress, and manages Members.
 
@@ -29,7 +29,7 @@ queue and stop states. A future implementation belongs in a separate
 domain such as `domain/integration`. Integration can decide what to do
 from the authorized change and repository policy. Formation keeps the
 work and its rationale. It uses the integration outcome to track the
-Assignment.
+Task.
 
 ### Handoff
 
@@ -39,11 +39,14 @@ The handoff keeps three kinds of Ledger records distinct.
 | --- | --- |
 | Candidate acceptance | Formation publishes `candidate_accepted` to authorize Integration. It identifies the Candidate, its fixed revisions, the repository, the target ref, and the authorization. |
 | Integration outcome | The integration side records `integration_landed` with the verified target revision or `integration_stopped` with a reason code when intervention is needed. In the first manual workflow the server records the outcome from its verification. |
-| Assignment closure | Formation records the `assignment_closed` fact for a verified landing. The Ledger kind is `assignment_closed_after_landing`, whose `causation_id` references the `integration_landed` Event. The existing `assignment_closed` Ledger kind retains its Member-attributed v1 payload. |
+| Task closure | Formation records the `assignment_closed` fact for a verified landing. The Ledger kind is `assignment_closed_after_landing`, whose `causation_id` references the `integration_landed` Event. The existing `assignment_closed` Ledger kind retains its Member-attributed v1 payload. |
 
-Formation tracks the Assignment from the outcome. Integration uses the
+The stored `assignment_closed` and `assignment_closed_after_landing` names
+refer to Task closure and retain their existing Event contracts.
+
+Formation tracks the Task from the outcome. Integration uses the
 authorized change and target to track its attempts. Formation retains
-the identity of the Member and the rationale for the Assignment.
+the identity of the Member and the rationale for the Task.
 
 ### Candidate acceptance and roles
 
@@ -110,7 +113,7 @@ changes.
 ## Alternatives
 
 - **Keep integration inside Formation.** A single workflow would expose a
-  common status view, but Assignment progress would then depend on details
+  common status view, but Task progress would then depend on details
   such as ref movement, retries, and CI. Exchange outcome Events to retain
   the common view while each domain owns its lifecycle.
 - **Require a coordinator acknowledgment for every Candidate.** A manual

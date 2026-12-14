@@ -1,5 +1,8 @@
 # Configuration files
 
+Command examples use v0.0.3. For v0.0.2, use the
+[versioned configuration guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/configuration.md).
+
 Use the user file for personal settings and the repository file for
 settings shared with contributors. Run `azami config explain` to see
 which settings the CLI resolved and where they came from.
@@ -106,7 +109,7 @@ The explanation omits the token, storage path, and credential identifier.
 
 ### Share the local Herdr endpoint
 
-Start the Worker with `azami worker --config worker.toml` to use an
+Start the Worker with `azami worker start --config worker.toml` to use an
 explicit deployment file. Set `provider_socket` in its `[worker]` table
 to select a Herdr socket. Relative paths in the file start from its
 directory. Relative environment paths start from the process's working
@@ -120,7 +123,7 @@ uses it.
 
 - **Worker** — Check `AZAMI_WORKER_PROVIDER_SOCKET` in the Worker's launch
   environment, then `[worker].provider_socket` in the file passed to
-  `azami worker --config`.
+  `azami worker start --config`.
 - **Member command** — Check `AZAMI_WORKER_PROVIDER_SOCKET` in the Member
   session. Otherwise, the command looks for a path published by the
   running Worker in `$XDG_RUNTIME_DIR/azami-hooks/provider-socket` when

@@ -17,11 +17,15 @@ pub(super) fn command(language: Language) -> Command {
 fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Command {
     let name = command.get_name().to_owned();
     let key = match (parent, name.as_str()) {
+        (Some("skills"), _) => format!("cli-command-skills-{name}"),
         (None, "azami") => "cli-about".to_owned(),
         (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
         (Some("hooks"), "uninstall") => "cli-command-uninstall-hooks".to_owned(),
         (Some("server"), "start") => "cli-command-server-start".to_owned(),
         (Some("worker"), "start") => "cli-command-worker-start".to_owned(),
+        (Some("worker"), "install" | "status" | "restart" | "uninstall") => {
+            format!("cli-command-worker-{name}")
+        }
         _ => format!("cli-command-{name}"),
     };
     if let Ok(about) = catalog.render(&key, &[]) {

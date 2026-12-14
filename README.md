@@ -78,7 +78,7 @@ in with your project so the team can review and reuse the definition.
 
 This file defines one role and names it as the coordinator. See the
 [Formation file guide](docs/formation-file.md) for additional Roles,
-suggested Assignment settings, and validation rules.
+suggested Task settings, and validation rules.
 
 ```toml
 version = 1
@@ -92,6 +92,10 @@ id = "lead"
 <a id="try-it"></a>
 
 ## Quick start
+
+These instructions use the v0.0.3 command forms, which replace the old
+forms without aliases. For an installed v0.0.2 release, follow the
+[v0.0.2 guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/getting-started.md).
 
 1. [Check the prerequisites](docs/getting-started.md#before-you-start),
    then [install Azami](docs/getting-started.md#install-azami) from a release

@@ -8,7 +8,7 @@ Read `docs/operations/server.md` and `docs/getting-started.md` before designing 
 
 ## Goals / Non-Goals
 
-Goals: install once, inspect the actual running service, deliberately restart after a binary update, and remove only Azami-owned registration. Server must ship independently of Worker.
+Goals: install once, inspect the actual running service, deliberately restart after a binary update, and remove only Azami-owned registration. Worker macOS ships first; each later platform/component remains independently testable.
 
 Non-goals: running the server as root, changing another user's linger, multiple named deployments per user, package installation/upgrading, automatic migration, automatic takeover of containers/custom units, or a general service orchestrator.
 
@@ -24,9 +24,9 @@ Recommend `status`, not `current` or `check`: this inspects a managed service, n
 | `azami server status` | Read registration, PID/process state, readiness, configured executable entry and running build evidence without changing anything. |
 | `azami server restart` | Gracefully stop the owned process, verify exit, then start once using installed settings and check readiness. |
 | `azami server uninstall` | Gracefully stop and unregister the owned service; preserve all deployment data. |
-| `azami worker install/status/restart/uninstall` | Stage 3 counterparts; install accepts the same three optional path overrides and uses existing enrollment/provider settings. |
+| `azami worker install/status/restart/uninstall` | Worker macOS stage 1; install accepts the same three optional path overrides and uses existing enrollment/provider settings. |
 
-Do not add a daemonizing flag to foreground `start`. Stage 1 ships shared foundations and Linux server actions/docs/tests. Stage 2 adds macOS server actions/docs/tests. Stage 3 adds Worker support on both platforms. Unsupported platform actions must report unavailable until their stage ships; Worker actions remain absent before stage 3. Identical install is a no-op (no restart); report current status and offer restart if stopped. Changed inputs require uninstall then install, not an implicit restart or overwrite.
+Do not add a daemonizing flag to foreground `start`. Stage 1 ships macOS Worker and only its required shared foundations. Stage 2 adds Linux Worker, stage 3 Linux server, and stage 4 macOS server. Unsupported platform actions remain absent until their stage ships. Identical install is a no-op (no restart); report current status and offer restart if stopped. Changed inputs require uninstall then install, not an implicit restart or overwrite.
 
 ### Ownership, platform and failure boundaries
 
@@ -38,7 +38,7 @@ Preflight all files before writing. On registration/start failure, retain only t
 
 ### Boot startup, privileges and session fallback
 
-Each server platform defaults to startup after OS boot without an SSH or GUI login: stage 1 uses a Linux user unit plus linger; stage 2 uses a macOS LaunchDaemon with the installing account's non-root UserName. `azami server install --at-login` explicitly chooses session-scoped installation. It never silently substitutes this weaker scope after an authorization failure. Worker remains session-scoped because Herdr and agent windows, provider login and user keychain context are session resources; starting it before login cannot create those resources. Worker stage 3 must not enable linger or install a LaunchDaemon.
+Each server platform defaults to startup after OS boot without an SSH or GUI login: stage 3 uses a Linux user unit plus linger; stage 4 uses a macOS LaunchDaemon with the installing account's non-root UserName. `azami server install --at-login` explicitly chooses session-scoped installation. It never silently substitutes this weaker scope after an authorization failure. Worker remains session-scoped because Herdr and agent windows, provider login and user keychain context are session resources; starting it before login cannot create those resources. Worker stages 1 and 2 must not enable linger or install a LaunchDaemon.
 
 Linux recommendation: retain the user unit, enable it with `systemctl --user enable --now`, and enable the invoking user's linger if absent. Show this account-wide effect in the pre-install preview. Attempt logind SetUserLinger for the caller UID with interactive authorization disabled (equivalent to loginctl --no-ask-password enable-linger for that user). On authorization-required/denied, stop without claiming boot installation and show the user-run command; do not run sudo or change policy. Verify linger afterward. Never disable linger on uninstall: other user services may depend on it. If enable succeeds but registration later fails, report that lingering remains enabled and provide inspection/reversal guidance instead of rolling back another service's persistence.
 
@@ -98,11 +98,11 @@ Linux recommendation: use Restart=on-failure, RestartSec=5s, StartLimitIntervalS
 
 Current `apps/cli/src/failure.rs:214–247` uses 78 for invalid configuration but 1 for listener failures, migration-required, migration timeout/failure and generic server/Ledger errors. Exit 1 cannot safely distinguish permanent startup problems. Add typed, service-specific exit classification for managed launches: port/listener configuration = 80, migration required/failed/timeout = 81, configuration = 78 (parser = 2); RestartPreventExitStatus=2 78 80 81. Preserve public failure codes and ordinary foreground exit contracts by using a hidden managed-launch context on server start, emitted only by generated service definitions. Never classify by log text. Other transient/fatal failures retain nonzero codes and receive the bounded Linux retry policy. Document the internal context, and test it cannot skip authorization or migration rules.
 
-macOS stage 2: native KeepAlive SuccessfulExit=false cannot exclude selected nonzero codes; Crashed=true covers crash signals only; ThrottleInterval spaces starts but does not bound their count. Recommend KeepAlive=false in stage 2 rather than an unbounded or incorrectly classified restart loop. LaunchDaemon still starts at boot; unexpected exit is visible and requires explicit restart. A finite policy equivalent to Linux needs an additional supervisor/budget mechanism and is deferred, not silently advertised. No readiness gate is retained on either OS. Container users do not need this installer: use Docker's restart policy and existing container lifecycle, not a second host manager.
+macOS server stage 4: native KeepAlive SuccessfulExit=false cannot exclude selected nonzero codes; Crashed=true covers crash signals only; ThrottleInterval spaces starts but does not bound their count. Recommend KeepAlive=false in stage 4 rather than an unbounded or incorrectly classified restart loop. LaunchDaemon still starts at boot; unexpected exit is visible and requires explicit restart. A finite policy equivalent to Linux needs an additional supervisor/budget mechanism and is deferred, not silently advertised. No readiness gate is retained on either OS. Container users do not need this installer: use Docker's restart policy and existing container lifecycle, not a second host manager.
 
 Uninstall/restart request SIGTERM through the manager and allow at least 30 seconds, exceeding the current application shutdown plus retirement budget. Verify exit before unregistering or starting a replacement. Do not request force-kill escalation on command timeout; return a stop-timeout diagnostic and retain registration/state for inspection. Use systemd SendSIGKILL=no for CLI-managed stops. On macOS, use the authorized system-domain action for a daemon (or user-domain action for an agent) to send TERM with launchctl kill to the verified job and wait for exit before bootout; do not bootout a live job as the first stop action. KeepAlive=false prevents macOS respawn during that wait. Linux uses a deliberate manager stop to suppress its restart policy. Set ExitTimeOut=30 for OS-initiated stops; do not set zero (the local manual warns that infinite wait can stall shutdown). CLI timeout leaves the job registered instead of escalating. OS logout/shutdown may impose its own final termination, and crashes/power loss are outside graceful-stop guarantees; transaction atomicity and backups remain necessary. Validate these distinctions on supported macOS.
 
-Worker stage 3 shares ownership, config, executable and lifecycle behavior. It additionally verifies a usable existing enrollment, the intended Herdr socket/runtime directory, provider integration and keyring access in the service context. It does not install hooks, log in to providers, start Herdr or seat agents. Worker network reconnection stays inside the existing Worker loop; use no unconditional manager respawn loop. Missing Herdr/server is shown as disconnected, not ready. User startup and an explicit restart launch it again after process exit. Stage 3 acceptance must exercise starting before Herdr and later connection without manual environment exports.
+Worker stages 1 and 2 share ownership, config, executable and lifecycle behavior. It additionally verifies a usable existing enrollment, the intended Herdr socket/runtime directory, provider integration and keyring access in the service context. It does not install hooks, log in to providers, start Herdr or seat agents. Worker network reconnection stays inside the existing Worker loop; use no unconditional manager respawn loop. Missing Herdr/server is shown as disconnected, not ready. User startup and an explicit restart launch it again after process exit. Worker acceptance must exercise starting before Herdr and later connection without manual environment exports.
 
 ### Stable executable entry and daily builds
 
@@ -114,7 +114,7 @@ Daily update procedure: inspect status and preserve current build identity; foll
 
 Status distinguishes configured entry, currently selected file version, and the running process. Reuse identify-prerelease-builds startup logs tied to PID/start instance for running version/commit/source state; a new file's `--version` does not prove the old process changed. If correlation is unavailable, say running build unknown and provide the log location; never substitute the selected file version. Do not add RPCs solely for build identity.
 
-### Worker provider socket selection and persistence (stage 3)
+### Worker provider socket selection and persistence (stages 1 and 2)
 
 `azami worker install` needs no new socket flag. Reuse the existing resolver in this order: `AZAMI_WORKER_PROVIDER_SOCKET`, configuration file `worker.provider_socket`, `HERDR_SOCKET_PATH`, then the existing default location. Preserve config-relative path semantics and resolve to an absolute path before registration. The first applicable source selects the endpoint; lower-priority alternatives do not create ambiguity and an unavailable explicit selection must not silently fall back. Do not choose the first of multiple sessions when the resolver cannot identify one, or scan unrelated sessions to invent a default.
 
@@ -136,13 +136,13 @@ Worker service installed and connected.
 Next: azami worker status
 ```
 
-JSON includes the same resolved path and source in the install plan; Worker status adds `provider_socket` and `provider_availability` (available/unavailable/unknown). Neither output includes credentials. Stage 3 acceptance uses a named Herdr session, installs from its selected endpoint, then logs out/in with both socket environment variables absent and verifies the Worker connects to that same session. Also verify late provider startup, same-path restart, changed-path guidance, missing/ambiguous selection and a non-Herdr socket without modifying unrelated sessions.
+JSON includes the same resolved path and source in the install plan; Worker status adds `provider_socket` and `provider_availability` (available/unavailable/unknown). Neither output includes credentials. Worker acceptance uses a named Herdr session, installs from its selected endpoint, then logs out/in with both socket environment variables absent and verifies the Worker connects to that same session. Also verify late provider startup, same-path restart, changed-path guidance, missing/ambiguous selection and a non-Herdr socket without modifying unrelated sessions.
 
 ### Output, logs and error examples
 
 Follow existing language selection and JSON envelope. Status is a successful observation even if stopped/unready; command execution failures remain typed failures. Result fields: component, manager, installed, enabled, state (running/stopped/failed/unknown), pid (nullable), readiness (ready/unready/unknown/not_applicable), connection (connected/disconnected/unknown/not_applicable), executable_entry, selected_build (nullable), running_build (nullable), log_commands, next_commands, linger, startup_mode, boot_start and login_required. Unknown is not healthy. No secret values or raw config/manager dumps are returned. Logs are local diagnostics, not copied into status JSON.
 
-Linux logs: `journalctl --user -u azami-server.service` (Worker uses its unit). macOS uses protected per-component stdout/stderr files in the user's state directory; status prints exact paths and a safe quoted tail command. Create directories 0700/files 0600 and document rotation/retention; logs remain after uninstall. Retain startup identity and stop/drain events; existing application redaction rules apply.
+Linux logs: `journalctl --user -u azami-server.service` (Worker uses its unit). macOS uses protected per-component stdout/stderr files in the user's state directory; status prints exact paths and a safe quoted tail command. Create directories 0700/files 0600. macOS Worker caps each stdout/stderr stream at 1 MiB plus one 1 MiB previous file; logs remain after uninstall. Retain startup identity and stop/drain events; existing application redaction rules apply.
 
 Example inputs for an existing protected default configuration with an absolute SQLite path:
 
@@ -176,7 +176,7 @@ Server の起動に失敗しました。ポートが使用されています。
 
 Other fixed messages: “Explicit migration is required. Back up the Ledger, run server migrate with the installed configuration and working directory, then restart.” / “Managed service file was edited. Inspect it before retrying; no files or processes were changed.” / “Service did not stop before the deadline. No replacement was started.” Localized equivalents must preserve these facts.
 
-Proposed typed service failures use `thiserror`: service_manager_unavailable, service_configuration_invalid, service_definition_conflict, service_start_failed, service_stop_timeout, service_operation_failed; exit 5 and retry_safe false for these operation failures, with specific read-only status/log guidance. Parser failures retain exit 2. Preserve the owning server cause when safely available; never infer a migration/port cause by parsing raw log text. Generic failed-start guidance is the fallback. JSON example:
+Proposed typed service failures use `thiserror`: service_manager_unavailable, service_configuration_invalid, service_definition_conflict, service_start_failed, service_stop_timeout, service_operation_failed, service_recovery_required (with the retained file path); exit 5 and retry_safe false for these operation failures, with specific read-only status/log guidance. Parser failures retain exit 2. Preserve the owning server cause when safely available; never infer a migration/port cause by parsing raw log text. Generic failed-start guidance is the fallback. JSON example:
 
 ```json
 {"code":"service_definition_conflict","message":"Managed service file was edited. No changes were made.","retry_safe":false,"next_commands":["azami server status"],"exit_code":5}
@@ -193,7 +193,7 @@ Uninstall success says registration removed and configuration, Ledger, credentia
 
 ## Migration Plan
 
-No automatic adoption. Existing containers, custom units and foreground processes keep their current instructions. Users stop their own deployment before opting into this managed identity. The installer never disables another service or enables a second server on an occupied port. Publish explicit path/workdir/config and daily-update instructions with the server stage, then Worker setup separately. Rollback removes only managed registration and restores a compatible binary using the same data/backup policy.
+No automatic adoption. Existing containers, custom units and foreground processes keep their current instructions. Users stop their own deployment before opting into this managed identity. The installer never disables another service or enables a second server on an occupied port. Publish Worker setup with stage 1, then the independent server path/workdir/config and daily-update instructions with each server stage. Rollback removes only managed registration and restores a compatible binary using the same data/backup policy.
 
 ## References
 
@@ -236,3 +236,83 @@ After verifying ownership and successfully stopping any old process, `azami serv
 ### ADR alignment
 
 ADR 0010 matches this design: non-root boot server, explicit session fallback, unprivileged Azami, displayed narrow administrative actions, ownership-only cleanup and independent Worker delivery. Self-linger is attempted only when host policy authorizes it without elevation. No ADR edit is needed. Each platform stage must pass its own disposable boot/recovery tests before advertised support; Linux server delivery does not claim macOS or Worker support.
+
+
+### macOS Worker implementation boundary
+
+Stage 1 uses label `org.azami.worker` in the current GUI user's domain and
+`~/Library/LaunchAgents/org.azami.worker.plist`. The private state and logs
+are under `~/Library/Application Support/azami/org.azami.worker`. A manifest
+records schema, label, input plan and SHA-256 of the generated plist. The
+label is component-specific; no multi-instance user option is introduced.
+Only tests construct a separate label and HOME.
+
+The existing CLI uses `azami worker --config FILE install`; install also
+accepts `--executable PATH` and `--working-directory DIR`. No socket flag or
+new foreground spelling is needed. It preserves existing saved enrollment
+and configuration, and rejects configuration that cannot work without shell
+credentials. Socket selection uses the existing resolver. The generated
+argv uses `/usr/bin/env -i` without a shell, with only HOME, a fixed system
+PATH, explicit provider socket, and configured XDG_CONFIG_HOME,
+XDG_DATA_HOME and XDG_RUNTIME_DIR. This prevents arbitrary launchd environment
+values from overriding application settings. No server URL or secret is
+copied into the plist or manifest.
+
+The receipt listener's existing exclusive lock is checked before starting a
+job. A manual Worker is reported with Ctrl+C guidance, never stopped.
+A simultaneous competing launch is still rejected by the listener before
+opening a server connection generation. The installed runtime directory is
+preserved; operators must use the same runtime context for Member commands.
+
+Status reports manager state, provider availability and server connection
+separately. The first macOS Worker release has no authenticated local
+connection-health RPC, so server connection and readiness remain `unknown`;
+process presence is never described as connected. Provider availability is
+a read-only Herdr observation. Missing Herdr retains the existing retry loop.
+
+Selected build comes from the saved executable entry's `--version`, with a
+bounded wait. Running build comes from a private startup JSON record under 4 KiB, written
+by `identify-prerelease-builds` in managed context. Its Worker PID and timestamp
+must agree with the current process reported by launchd and the OS. Log
+retention cannot erase this record. A bounded stderr tail is a fallback for
+older evidence; missing/invalid evidence yields `unknown`, never the selected build.
+`sysinfo` uses the same macOS system-only dependency already used by Herdr,
+refreshing only that PID and no environment. No new startup logging format,
+RPC, migration, or auto-update supervisor is added.
+
+
+### Concurrent definition edits and bounded Worker logs
+
+Installation persists a new definition with no-clobber semantics, including
+when Herdr verification yielded to another writer. Uninstall moves the actual
+file into a unique private recovery directory and permanently retains it.
+The result reports retained paths; edits through still-open descriptors are
+preserved too. No inspect-then-delete or restoration step remains. Ownership
+metadata is retained the same way. A partial failure reports the recovery
+directory. The generated running-build snapshot is separate replaceable
+metadata, updated atomically without accumulating retired snapshots.
+
+Managed Worker logging is initialized before its async runtime using safe
+rustix descriptor operations. Each stdout/stderr pipe has a dedicated drain
+and a disk writer with a bounded queue of 32 x 4096-byte chunks. Saturation
+omits diagnostics rather than waiting on disk; a later marker reports omitted
+bytes when capacity returns. Disk failure disables writes until restart but
+continues draining. Shutdown closes pipe writers and allows a shared 500 ms
+deadline for drain completion, without joining blocked threads. Each
+stream has a 1 MiB current file and one 1 MiB previous file. Rotation copies
+between verified open descriptors and truncates them without renaming over
+independently replaced paths. This adds no child-process supervisor and does
+not alter foreground streams or Worker reconnect behavior. A separate small
+startup record preserves running-build evidence when logs rotate or chunks
+are omitted. Startup record I/O occurs before delivery begins.
+
+launchd directs early stderr to private startup.log, which is truncated at
+startup when larger than 64 KiB. Status includes its viewing command. Normal
+logging begins after ownership validation; initialization failures remain in
+the startup file. Capturing the existing foreground socket before Ctrl+C and
+passing that exact value to install (and back to foreground execution) is the
+primary documented transition.
+
+Startup manager requests allow 20 seconds for launchd's default ten-second
+spawn throttle; read-only manager inspection retains its ten-second limit.
+This changes no respawn policy and adds no force-kill of the Worker.

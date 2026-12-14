@@ -1,7 +1,7 @@
 cli-about = Coordinate coding agents in formations.
 worker-member-guidance = Follow the instructions for your { $role } role.
-worker-assignment-delivery =
-    Run: { $run } | Member: { $member } | Assignment: { $assignment }
+worker-task-delivery =
+    Run: { $run } | Member: { $member } | Azami Task: { $task }
     Report (stdin): { $command }
     Scope and acceptance: { $inbox }
 
@@ -155,6 +155,7 @@ cli-example =
       azami pane list --help
       azami run start --help
       azami task create --help
+    For Herdr and hooks preparation, see docs/getting-started.md.
 cli-example-task-create =
     Examples:
       azami task create --run run-1 --as-member lead --member reviewer \
@@ -256,6 +257,65 @@ cli-error-member-has-open-tasks = Resolve the Member's open Tasks before vacatin
 cli-error-handover-set-changed = The Tasks to hand over changed. Refresh and confirm the seating plan.
 cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the seating plan.
 
+cli-error-service-manager-unavailable = The login service manager is unavailable. Run this command in your logged-in macOS user session.
+
+cli-error-service-configuration-invalid = The service configuration is invalid. Check absolute executable, configuration, and runtime paths.
+
+cli-error-service-definition-conflict = The service files or loaded job do not match the owned definition. Inspect them before making changes. If this service was installed before the worker start command cutover, use the previous binary to run azami worker uninstall, then use this binary to run azami worker install. Do not edit the owned files to bypass this check.
+
+cli-error-service-start-failed = The service did not start. Inspect its status and retained logs before retrying.
+
+cli-error-service-stop-timeout = The Worker has not stopped within 30 seconds. No replacement was started and no force kill was sent.
+
+cli-error-service-operation-failed = The service operation failed. Inspect its status and retained files before retrying.
+
+cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
+
+cli-error-service-provider-unavailable = The selected Herdr socket is unavailable or did not answer as Herdr. Start Herdr at that path before installing.
+
+cli-command-worker-install = Start the enrolled Worker at login on this Mac.
+
+cli-command-worker-status = Inspect the owned login service, process, and logs.
+
+cli-command-worker-restart = Gracefully stop and restart the owned login service.
+
+cli-command-worker-uninstall = Remove the owned login service, retaining enrollment and logs.
+
+cli-service-plan = Worker login service plan:
+
+cli-service-verified = Herdr verified. This socket will be saved.
+
+cli-service-selected = Selected build
+
+cli-service-running = Running build
+
+cli-service-status = Worker status
+
+cli-service-login = Starts after login. Does not respawn after a crash.
+
+cli-service-absent = No login service is installed. Enrollment and logs are retained.
+
+cli-service-unknown = unknown
+
+cli-service-provider-wait = Herdr is unavailable. Start Herdr at the saved socket. If its location changed, uninstall and install with the intended socket; enrollment and receipts remain.
+
+cli-service-connection-unknown = Server connection is not observed by this command; inspect Worker diagnostics. A running process alone does not prove it is connected.
+
+cli-service-next = Next
+
+cli-service-logs = Logs
+
+cli-service-executable = Executable
+
+cli-service-config = Configuration
+
+cli-service-workdir = Working directory
+
+cli-service-default = default sources
+
+cli-service-installed = Installed
+
+cli-service-enabled = Enabled at login
 cli-repair-missing = Required arguments are missing: { $arguments }.
 cli-repair-command = Unknown command at argument { $position }.
 cli-repair-option = Unknown argument at position { $position }.
@@ -303,3 +363,40 @@ cli-command-current = Discover active seats for the current local pane.
 cli-member-current-empty = No active seat was found. Ask the Operator or coordinator to seat this agent, then run azami member current again. Do not obtain an Operator token.
 cli-member-current-one = One active seat was found. Use its status command; later operations verify the seat again.
 cli-member-current-many = Multiple active seats were found. Select Run and Member explicitly for the next operation; no seat was selected automatically.
+cli-error-service-recovery-required = A file was preserved at { $path }. Safe removal or restoration could not be completed. Inspect the retained file and the original location before retrying.
+
+cli-service-retained = Retained file
+cli-error-task-wait-timeout = No matching report was observed before the deadline.
+cli-error-task-wait-interrupted = Task report waiting was interrupted.
+cli-task-wait-progress = progress (not completion)
+cli-task-wait-result = result
+cli-command-skills = Manage bundled agent skills (Advanced).
+cli-command-skills-install = Install or update both role skills.
+cli-command-skills-status = Inspect skill ownership and revisions.
+cli-command-skills-uninstall = Remove unchanged owned skills.
+cli-command-skills-show = Read bundled role guidance offline.
+cli-option-agent = Select codex or claude; both role skills are included.
+
+cli-skills-agent-required = No supported agent detected; select --agent codex or --agent claude.
+cli-skills-home = HOME must be an absolute existing directory.
+cli-skills-layout = Unsupported skills layout at { $path }. Use separate standard folders or azami skills show. No layout was repaired.
+cli-skills-linked = The skills parent is a symbolic link: { $path }. Its target was not changed. Use separate standard folders, or read azami skills show.
+cli-skills-recovery = Preserved interrupted or changed files at { $path }. Retry azami skills install. If still refused, save and move the indicated files aside before retrying.
+cli-skills-duplicate = Duplicate skill discovery at { $path }; nothing was changed. Use separate standard folders or azami skills show.
+cli-skills-conflict = Preserved foreign, edited or linked skill files at { $path }. To update, save and move the local files aside first.
+cli-skills-busy = Another skills operation owns the lock at { $path }.
+cli-skills-io = Could not complete the operation at { $path }; earlier destinations may have completed. Inspect skills status and retry skills install.
+cli-skills-choose-role = Choose coordinator for coordination or member for bounded recipient work.
+cli-skills-scope = Inspected standard personal folders and the current workspace, not future workspaces.
+cli-skills-next = Update: azami skills install. Use a fresh session and explicitly invoke the role skill; uninstall does not clear loaded conversation context.
+cli-skills-target = Install target
+cli-skills-state-current = current
+cli-skills-state-outdated = outdated
+cli-skills-state-modified = modified
+cli-skills-state-foreign = foreign
+cli-skills-state-absent = absent
+cli-skills-state-incomplete = incomplete
+
+cli-skills-retained = Retained files (not loaded as skills; inspect before manual removal):
+
+cli-skills-cross-device = Skills at { $path } are on a different filesystem from HOME backups. Cross-filesystem installation is unsupported; files were preserved. Use azami skills show.

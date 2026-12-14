@@ -35,7 +35,7 @@ release process generates the Homebrew formula for a separate tap repository.
 
 ### One executable
 
-Install one `azami` executable. The `azami server` and `azami worker`
+Install one `azami` executable. The `azami server start` and `azami worker start`
 subcommands start the central server and the Worker, respectively.
 The same executable will serve the Web UI through the server and
 provide an MCP endpoint over standard input and output when those surfaces

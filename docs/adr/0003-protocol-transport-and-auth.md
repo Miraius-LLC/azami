@@ -5,7 +5,7 @@
 A central Azami server serves clients and Workers across multiple computers.
 Each Worker runs on a Node.
 Remote access over a private network is a first-class use case. The server
-and workers can be replaced while assignments and deliveries are in flight.
+and workers can be replaced while tasks and deliveries are in flight.
 
 ## Decision
 

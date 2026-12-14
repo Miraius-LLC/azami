@@ -371,7 +371,7 @@ fn executable_localizes_nested_assignment_close_help() {
         } else {
             "Record why the Task is canceled"
         };
-        for item in ["azami task cancel", "<ASSIGNMENT>", "--reason", reason_help] {
+        for item in ["azami task cancel", "<TASK>", "--reason", reason_help] {
             assert!(cancel.contains(item), "{cancel}");
         }
 
@@ -384,7 +384,7 @@ fn executable_localizes_nested_assignment_close_help() {
         for item in [
             close,
             "azami task close",
-            "<ASSIGNMENT>",
+            "<TASK>",
             "--run",
             "--as-member",
             "--command-id <COMMAND_ID>",
@@ -2861,6 +2861,7 @@ mod worker_connection {
         let listener = UnixListener::bind(&socket).unwrap();
         enum SnapshotReply {
             Reply,
+            Replaced,
             WaitForDisconnect,
         }
         let snapshot_replies = Arc::new(Mutex::new(VecDeque::<SnapshotReply>::new()));
@@ -2881,6 +2882,10 @@ mod worker_connection {
                         if matches!(reply, Some(SnapshotReply::WaitForDisconnect)) {
                             request.clear();
                             let _ = stream.read_line(&mut request).await;
+                            return;
+                        }
+                        if matches!(reply, Some(SnapshotReply::Replaced)) {
+                            stream.get_mut().write_all(b"{\"id\":\"snapshot\",\"result\":{\"type\":\"session_snapshot\",\"snapshot\":{\"panes\":[{\"pane_id\":\"lead-pane\",\"agent_session\":{\"source\":\"fixture\",\"agent\":\"claude\",\"kind\":\"id\",\"value\":\"replacement-session\"}}]}}}\n").await.unwrap();
                             return;
                         }
                         r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}}]}}}"#
@@ -3138,7 +3143,7 @@ mod worker_connection {
 
         let assigned = invoke("lead-pane", &assign, None).await.unwrap();
         assert!(assigned.status.success(), "{assigned:?}");
-        assert!(String::from_utf8_lossy(&assigned.stdout).contains("assignment:assign-fixture"));
+        assert!(String::from_utf8_lossy(&assigned.stdout).contains("task:assign-fixture"));
 
         let offer = timeout(Duration::from_secs(2), offers.receive())
             .await
@@ -3151,7 +3156,7 @@ mod worker_connection {
         let delivered =
             azami_worker::native_input::render_delivery_text(&offer, &token, &catalog).unwrap();
         let expected_header = format!(
-            "Run: {run} | Member: reviewer | Assignment: assignment:assign-fixture\nReport (stdin): azami report --run='{run}' --as-member='reviewer' --assignment='assignment:assign-fixture' --kind result\nScope and acceptance: azami inbox --run='{run}' --as-member='reviewer'"
+            "Run: {run} | Member: reviewer | Azami Task: task:assign-fixture\nReport (stdin): azami report --run='{run}' --as-member='reviewer' --task='task:assign-fixture' --kind result\nScope and acceptance: azami inbox --run='{run}' --as-member='reviewer'"
         );
         let expected_delivery = format!(
             "{expected_header}\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"
@@ -3169,7 +3174,7 @@ mod worker_connection {
         for field in [
             r#""pending_deliveries":1"#,
             r#""deferred_deliveries":0"#,
-            r#""latest_pending_delivery":{"delivery_id":"delivery:assign-fixture","task_id":"assignment:assign-fixture","reason_code":"handoff_outcome_unknown""#,
+            r#""latest_pending_delivery":{"delivery_id":"delivery:assign-fixture","task_id":"task:assign-fixture","reason_code":"handoff_outcome_unknown""#,
         ] {
             assert!(pending.contains(field), "{pending}");
         }
@@ -3186,7 +3191,7 @@ mod worker_connection {
             .unwrap();
         let deferred = operator_status().await;
         let latest_deferral = format!(
-            r#""latest_delivery_deferral":{{"delivery_id":"delivery:assign-fixture","task_id":"assignment:assign-fixture","reason":{},"reason_code":"no_eligible_native_route","next_commands":["azami pane list --json"]}}"#,
+            r#""latest_delivery_deferral":{{"delivery_id":"delivery:assign-fixture","task_id":"task:assign-fixture","reason":{},"reason_code":"no_eligible_native_route","next_commands":["azami pane list --json"]}}"#,
             reason as i32
         );
         for field in [
@@ -3265,7 +3270,7 @@ mod worker_connection {
                 &[
                     "task",
                     "close",
-                    "assignment:assign-fixture",
+                    "task:assign-fixture",
                     "--run",
                     run,
                     "--as-member",
@@ -3294,7 +3299,7 @@ mod worker_connection {
                 "--as-member",
                 "reviewer",
                 "--task",
-                "assignment:assign-fixture",
+                "task:assign-fixture",
                 "--kind",
                 "progress",
                 "--command-id",
@@ -3305,6 +3310,34 @@ mod worker_connection {
         .await
         .unwrap();
         assert!(progress.status.success(), "{progress:?}");
+
+        let wait = [
+            "task",
+            "wait",
+            "task:assign-fixture",
+            "--run",
+            run,
+            "--as-member",
+            "leader",
+            "--timeout",
+            "1",
+        ];
+        let expired = invoke("lead-pane", &wait, None).await.unwrap();
+        assert_eq!(expired.status.code(), Some(7), "{expired:?}");
+        assert!(expired.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&expired.stderr).contains("task_wait_timeout"));
+        snapshot_replies.lock().unwrap().extend([
+            SnapshotReply::Reply,
+            SnapshotReply::Reply,
+            SnapshotReply::Replaced,
+        ]);
+        let replaced = invoke("lead-pane", &wait, None).await.unwrap();
+        assert_eq!(replaced.status.code(), Some(15), "{replaced:?}");
+        assert!(replaced.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&replaced.stderr).contains("client_member_credential_rejected")
+        );
+        assert!(snapshot_replies.lock().unwrap().is_empty());
 
         // Route only the report invocation through a loopback proxy that loses
         // the committed response, then returns Unavailable until the replacement
@@ -3461,7 +3494,7 @@ mod worker_connection {
             "--as-member",
             "reviewer",
             "--task",
-            "assignment:assign-fixture",
+            "task:assign-fixture",
             "--kind",
             "result",
             "--command-id",
@@ -3526,7 +3559,7 @@ mod worker_connection {
             ),
         );
         let next = format!(
-            r#""next_commands":["azami report --run='{run}' --as-member='reviewer' --task='assignment:assign-fixture' --kind=result --command-id='report-fixture'"]"#
+            r#""next_commands":["azami report --run='{run}' --as-member='reviewer' --task='task:assign-fixture' --kind=result --command-id='report-fixture'"]"#
         );
         for server_deadline in [true, false] {
             let (observed, terminal_fault) = tokio::sync::oneshot::channel();
@@ -3584,7 +3617,7 @@ mod worker_connection {
         let history = [
             "task",
             "reports",
-            "assignment:assign-fixture",
+            "task:assign-fixture",
             "--run",
             run,
             "--as-member",
@@ -3593,6 +3626,41 @@ mod worker_connection {
             "1",
         ];
         let before_read = operator_status().await;
+        // The new Task noun composes the existing authorized Report read.
+        // A second target remains unconfirmed when the first already matches.
+        let wait_args = [
+            "task",
+            "wait",
+            "task:assign-fixture",
+            "task:unconfirmed",
+            "--run",
+            run,
+            "--as-member",
+            "leader",
+            "--timeout",
+            "5",
+        ];
+        let waited = invoke("lead-pane", &wait_args, None).await.unwrap();
+        assert!(waited.status.success(), "{waited:?}");
+        let text = String::from_utf8(waited.stdout).unwrap();
+        assert!(text.contains(r#""kind":"result""#), "{text}");
+        assert!(
+            text.contains(r#""unconfirmed_task_ids":["task:unconfirmed"]"#),
+            "{text}"
+        );
+        assert!(text.contains("observed_progress"), "{text}");
+        assert!(!text.contains("Review complete"), "{text}");
+        let mut progress_args = wait_args.to_vec();
+        progress_args.push("--progress");
+        let progress = invoke("lead-pane", &progress_args, None).await.unwrap();
+        assert!(progress.status.success(), "{progress:?}");
+        let text = String::from_utf8(progress.stdout).unwrap();
+        assert!(
+            text.contains(r#""report_id":"report:progress-fixture""#),
+            "{text}"
+        );
+        assert!(text.contains(r#""kind":"progress""#), "{text}");
+        assert_eq!(before_read, operator_status().await);
         let first = invoke("lead-pane", &history, None).await.unwrap();
         assert!(first.status.success(), "{first:?}");
         let first = String::from_utf8(first.stdout).unwrap();
@@ -3639,6 +3707,60 @@ mod worker_connection {
         assert!(wrong_pane.stdout.is_empty(), "{wrong_pane:?}");
         assert_eq!(before_read, operator_status().await);
 
+        // Execute the exact command delivered by the Worker, including its quoting.
+        // A shell function routes the public executable name to this test binary.
+        let delivery_report = delivered
+            .lines()
+            .find_map(|line| line.strip_prefix("Report (stdin): "))
+            .unwrap();
+        let script = format!("azami() {{ \"$AZAMI_TEST_BINARY\" \"$@\"; }}\n{delivery_report}");
+        let mut shell = std::process::Command::new("/bin/sh");
+        shell
+            .env_clear()
+            .current_dir(&fixture.directory.0)
+            .env("AZAMI_TEST_BINARY", env!("CARGO_BIN_EXE_azami"))
+            .env("XDG_CONFIG_HOME", fixture.directory.0.join("xdg"))
+            .env("XDG_DATA_HOME", fixture.directory.0.join("data"))
+            .env("HERDR_PANE_ID", "review-pane")
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+            .args(["-c", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let sent = tokio::task::spawn_blocking(move || {
+            let mut child = shell.spawn().unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"Verified the delivered report command")
+                .unwrap();
+            child.wait_with_output().unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(sent.status.success(), "{sent:?}");
+        let recorded = invoke(
+            "lead-pane",
+            &[
+                "task",
+                "reports",
+                "task:assign-fixture",
+                "--run",
+                run,
+                "--as-member",
+                "leader",
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(recorded.status.success(), "{recorded:?}");
+        assert!(
+            String::from_utf8_lossy(&recorded.stdout)
+                .contains("Verified the delivered report command")
+        );
+
         let unauthorized = close("review-pane", "reviewer").await.unwrap();
         assert!(!unauthorized.status.success(), "{unauthorized:?}");
         assert!(unauthorized.stdout.is_empty(), "{unauthorized:?}");
@@ -3646,7 +3768,7 @@ mod worker_connection {
         assert!(closed.status.success(), "{closed:?}");
         let result = String::from_utf8_lossy(&closed.stdout);
         assert!(
-            result.contains(r#""task_id":"assignment:assign-fixture""#),
+            result.contains(r#""task_id":"task:assign-fixture""#),
             "{result}"
         );
         assert!(
@@ -3687,7 +3809,7 @@ mod worker_connection {
                 "--as-member",
                 "reviewer",
                 "--task",
-                "assignment:assign-input-fixture",
+                "task:assign-input-fixture",
                 "--kind",
                 "progress",
             ],
@@ -3776,7 +3898,7 @@ mod worker_connection {
             };
             for field in [
                 r#""delivery_id":"delivery:assign-input-fixture""#,
-                r#""task_id":"assignment:assign-input-fixture""#,
+                r#""task_id":"task:assign-input-fixture""#,
                 r#""reason_code":"handoff_outcome_unknown""#,
                 r#""guidance":"If the target is a Claude Code pane"#,
                 "approve the original message once",
@@ -3794,7 +3916,7 @@ mod worker_connection {
             &[
                 "task",
                 "cancel",
-                "assignment:assign-input-fixture",
+                "task:assign-input-fixture",
                 "--run",
                 run,
                 "--reason",
@@ -3939,7 +4061,7 @@ mod worker_connection {
             &[
                 "task",
                 "close",
-                "assignment:assign-input-fixture",
+                "task:assign-input-fixture",
                 "--run",
                 run,
                 "--as-member",
@@ -3959,7 +4081,7 @@ mod worker_connection {
             &[
                 "task",
                 "cancel",
-                "assignment:assign-input-fixture",
+                "task:assign-input-fixture",
                 "--run",
                 run,
                 "--as-member",
@@ -4000,7 +4122,7 @@ mod worker_connection {
 
         let status = operator_status().await;
         assert!(
-            status.contains(r#""latest_delivery_deferral":{"delivery_id":"delivery:assign-observation-fixture","task_id":"assignment:assign-observation-fixture","reason":4,"reason_code":"observation_unavailable","next_commands":["azami pane list --json"]}"#),
+            status.contains(r#""latest_delivery_deferral":{"delivery_id":"delivery:assign-observation-fixture","task_id":"task:assign-observation-fixture","reason":4,"reason_code":"observation_unavailable","next_commands":["azami pane list --json"]}"#),
             "{status}"
         );
         let inbox = invoke("lead-pane", &coordinator_inbox, None).await.unwrap();
@@ -4024,7 +4146,7 @@ mod worker_connection {
             assert!(output.contains("azami pane list --json"), "{output}");
         }
 
-        let observation_assignment = "assignment:assign-observation-fixture";
+        let observation_assignment = "task:assign-observation-fixture";
         let reported = invoke(
             "review-pane",
             &[
@@ -4067,7 +4189,7 @@ mod worker_connection {
         let cancel_args = [
             "task",
             "cancel",
-            "assignment:assign-cancel-fixture",
+            "task:assign-cancel-fixture",
             "--run",
             run,
             "--reason",
@@ -4098,7 +4220,8 @@ mod worker_connection {
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(replay.stdout, canceled.stdout);
         let status = operator_status().await;
-        let cancellation = r#"{"task_id":"assignment:assign-cancel-fixture","reason":"No further work is needed"}"#;
+        let cancellation =
+            r#"{"task_id":"task:assign-cancel-fixture","reason":"No further work is needed"}"#;
         assert!(status.contains(r#""canceled_tasks":2"#), "{status}");
         assert!(
             status.contains(&format!(r#""latest_task_cancellation":{cancellation}"#)),
@@ -4116,7 +4239,7 @@ mod worker_connection {
         let terminal_status = String::from_utf8(terminal_status.stdout).unwrap();
         assert!(
             terminal_status.contains(
-                "Task assignment:assign-cancel-fixture canceled. Reason: No further work is needed"
+                "Task task:assign-cancel-fixture canceled. Reason: No further work is needed"
             ),
             "{terminal_status}"
         );
@@ -4160,7 +4283,7 @@ mod worker_connection {
         let terminal = String::from_utf8(terminal.stdout).unwrap();
         assert!(
             terminal.lines().any(|line| line == format!(
-                "{cancellation_sequence} Task assignment:assign-cancel-fixture は取り消されました。理由は「No further work is needed」です。"
+                "{cancellation_sequence} Task task:assign-cancel-fixture は取り消されました。理由は「No further work is needed」です。"
             )),
             "{terminal}"
         );
@@ -4174,7 +4297,7 @@ mod worker_connection {
                 "--as-member",
                 "reviewer",
                 "--task",
-                "assignment:assign-cancel-fixture",
+                "task:assign-cancel-fixture",
                 "--kind",
                 "result",
             ],
@@ -5750,5 +5873,55 @@ fn cli_mistakes_ip_and_enum_repairs_use_help_and_allowed_values() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn legacy_formation_defaults_are_rejected_before_network_dispatch() {
+    let fixture = ServerConfigFixture::new("legacy-formation-defaults");
+    fixture.write("formation.toml", "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[assignment_defaults]\nacceptance = ['private fixture content']\n");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    for json in [false, true] {
+        let mut command = fixture.azami();
+        command
+            .env(
+                "AZAMI_SERVER_URL",
+                format!("http://{}", listener.local_addr().unwrap()),
+            )
+            .env("AZAMI_TOKEN", "local-fixture-credential")
+            .args([
+                "--lang",
+                "en",
+                "run",
+                "start",
+                "--formation",
+                "formation.toml",
+                "--command-id",
+                "legacy-start",
+                "--seat",
+                "lead=member@fixture",
+            ]);
+        if json {
+            command.arg("--json");
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert!(diagnostic.contains("line 6, column 2"), "{diagnostic}");
+        assert!(
+            diagnostic.contains("Rename assignment_defaults to task_defaults; keep version = 1"),
+            "{diagnostic}"
+        );
+        assert!(!diagnostic.contains("private fixture content"));
+        if json {
+            let value: serde_json::Value = serde_json::from_str(&diagnostic).unwrap();
+            assert_eq!(value["code"], "invalid_arguments");
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 }

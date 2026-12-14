@@ -239,6 +239,18 @@ const POSTGRES_TEST_ARGS: &[&str] = &[
 ];
 // Every other ignored case must be accounted for by its exact nextest identity.
 const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
+    (
+        "azami::bin/azami",
+        "worker_service::tests::disposable_launchd_lifecycle_and_binary_replacement",
+    ),
+    (
+        "azami::bin/azami",
+        "worker_service::tests::integrated_worker_build_identity_after_replacement",
+    ),
+    (
+        "azami::bin/azami",
+        "worker_service::tests::integrated_worker_identity_survives_log_retention",
+    ),
     ("azami-storage", POSTGRES_PREFLIGHT),
     (
         "azami::cli_smoke",

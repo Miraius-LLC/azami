@@ -1,7 +1,7 @@
 cli-about = コーディングエージェントのフォーメーションを調整します。
 worker-member-guidance = { $role } ロールの指示に従ってください。
-worker-assignment-delivery =
-    Run: { $run } | メンバー: { $member } | 割り当て: { $assignment }
+worker-task-delivery =
+    Run: { $run } | メンバー: { $member } | Azami の Task: { $task }
     報告（標準入力）: { $command }
     作業範囲と受け入れ条件: { $inbox }
 
@@ -155,6 +155,7 @@ cli-example =
       azami pane list --help
       azami run start --help
       azami task create --help
+    Herdr と hooks の準備は docs/getting-started.md を参照してください。
 cli-example-task-create =
     使用例:
       azami task create --run run-1 --as-member lead --member reviewer \
@@ -256,6 +257,65 @@ cli-error-member-has-open-tasks = 席を空ける前に、Member の未完了の
 cli-error-handover-set-changed = 引き継ぐ Task が変わりました。配席案を更新して確認してください。
 cli-error-coordinator-role-required = 配席案では Coordinator Role に担当者を置いてください。
 
+cli-error-service-manager-unavailable = ログイン用のサービス管理機能を利用できません。macOS にログインした本人のセッションで実行してください。
+
+cli-error-service-configuration-invalid = サービスの設定が正しくありません。実行ファイル、設定、実行時ファイルの絶対パスを確認してください。
+
+cli-error-service-definition-conflict = サービスのファイルまたは登録内容が所有記録と一致しません。変更する前に確認してください。 worker start への切り替え前に登録した場合は、以前の binary で azami worker uninstall を実行し、今の binary で azami worker install を実行してください。この確認を避けるために登録ファイルを編集しないでください。
+
+cli-error-service-start-failed = サービスが起動しませんでした。再実行する前に状態と保存されたログを確認してください。
+
+cli-error-service-stop-timeout = Worker が 30 秒以内に停止しませんでした。代わりの起動も強制終了も行っていません。
+
+cli-error-service-operation-failed = サービスの操作に失敗しました。再実行する前に状態と残ったファイルを確認してください。
+
+cli-error-service-foreground-worker = 手動で起動した Worker が動いています。その端末で Ctrl+C を押して停止してから、登録または再起動してください。
+
+cli-error-service-provider-unavailable = 選んだ Herdr socket が利用できないか、Herdr として応答しませんでした。その場所で Herdr を起動してから登録してください。
+
+cli-command-worker-install = この Mac へのログイン時に登録済みの Worker を起動します。
+
+cli-command-worker-status = 登録したサービス、プロセス、ログを確認します。
+
+cli-command-worker-restart = 登録したサービスを正常に停止して起動し直します。
+
+cli-command-worker-uninstall = 登録したサービスを削除します。登録情報とログは残します。
+
+cli-service-plan = ログイン時に起動する Worker の設定:
+
+cli-service-verified = Herdr の応答を確認しました。この socket を保存します。
+
+cli-service-selected = 選択中の版
+
+cli-service-running = 稼働中の版
+
+cli-service-status = Worker の状態
+
+cli-service-login = ログイン後に起動します。異常終了後の自動再起動はしません。
+
+cli-service-absent = ログイン用サービスは未登録です。登録情報とログは残しています。
+
+cli-service-unknown = 不明
+
+cli-service-provider-wait = Herdr を利用できません。保存した socket で Herdr を起動してください。場所を変えた場合は uninstall してから目的の socket で install してください。登録情報と receipt は残ります。
+
+cli-service-connection-unknown = このコマンドでは server への接続状態は確認できません。Worker のログを確認してください。プロセスの稼働だけでは接続済みとは判断できません。
+
+cli-service-next = 次の操作
+
+cli-service-logs = ログ
+
+cli-service-executable = 実行ファイル
+
+cli-service-config = 設定
+
+cli-service-workdir = 作業ディレクトリ
+
+cli-service-default = 既定の設定元
+
+cli-service-installed = 登録済み
+
+cli-service-enabled = ログイン時に起動
 cli-repair-missing = 必須の引数がありません: { $arguments }。
 cli-repair-command = 引数{ $position }のコマンドを認識できません。
 cli-repair-option = 引数{ $position }の指定を認識できません。
@@ -303,3 +363,40 @@ cli-command-current = 現在のローカルペインの有効な席を調べま�
 cli-member-current-empty = 有効な席がありません。Operatorまたは司令塔にこのagentの配席を依頼し、azami member current で再確認してください。Operatorのtokenを取得しないでください。
 cli-member-current-one = 有効な席が1つあります。表示されたstatusコマンドで確認してください。後続の操作では席を再検証します。
 cli-member-current-many = 有効な席が複数あります。次の操作ではRunとMemberを明示して選んでください。席は自動選択していません。
+cli-error-service-recovery-required = ファイルを { $path } に残しました。安全な削除または復元を完了できませんでした。残したファイルと元の場所を確認してからやり直してください。
+
+cli-service-retained = 退避して残したファイル
+cli-error-task-wait-timeout = 制限時間までに条件に合う報告を確認できませんでした。
+cli-error-task-wait-interrupted = Task の報告待機を中断しました。
+cli-task-wait-progress = 進捗（完了ではありません）
+cli-task-wait-result = 結果
+cli-command-skills = agent 用 skills を管理します（Advanced）。
+cli-command-skills-install = 両方の役割の skill を導入・更新します。
+cli-command-skills-status = skill の所有状態と版を確認します。
+cli-command-skills-uninstall = 変更されていない所有 skill を削除します。
+cli-command-skills-show = 同梱の役割別ガイドをオフラインで読みます。
+cli-option-agent = codex または claude を選びます。両方の役割を含みます。
+
+cli-skills-agent-required = 対応 agent が見つかりません。--agent codex または --agent claude を指定してください。
+cli-skills-home = HOME に既存の絶対ディレクトリを指定してください。
+cli-skills-layout = 対応していない skills の配置です: { $path }。独立した標準フォルダーか azami skills show を使ってください。配置は変更していません。
+cli-skills-linked = skills の親がシンボリックリンクです: { $path }。リンク先は変更していません。独立した標準フォルダーか azami skills show を使ってください。
+cli-skills-recovery = 中断した操作または変更されたファイルを保持しました: { $path }。azami skills install を再実行してください。再び拒否された場合は、示されたファイルを保存して退避してから再実行してください。
+cli-skills-duplicate = 同じ名前の skill が重複しています: { $path }。変更していません。標準フォルダーを分けるか azami skills show を使ってください。
+cli-skills-conflict = 手元の変更・外部ファイル・リンクを保持しました: { $path }。更新する場合は先に保存して退避してください。
+cli-skills-busy = 別の skills 操作が実行中です: { $path }。
+cli-skills-io = 操作を完了できませんでした: { $path }。先の対象は完了している可能性があります。skills status で確認し、skills install を再実行してください。
+cli-skills-choose-role = 司令塔は coordinator、受け手は member を選んでください。
+cli-skills-scope = 標準の個人フォルダーと現在の workspace を確認しました。将来の workspace は対象外です。
+cli-skills-next = 更新: azami skills install。会話の本文を切り替えるには新しい session で役割を明示して呼び出してください。
+cli-skills-target = インストール先
+cli-skills-state-current = 最新
+cli-skills-state-outdated = 更新あり
+cli-skills-state-modified = 手元の変更あり
+cli-skills-state-foreign = 管理対象外
+cli-skills-state-absent = 未導入
+cli-skills-state-incomplete = 前回の操作が未完了
+
+cli-skills-retained = 保持したファイル（スキルとして読み込まれません。手動で削除する前に確認してください）:
+
+cli-skills-cross-device = スキルの配置先は HOME の退避先とは別のファイルシステムです: { $path }。この配置への導入は非対応です。ファイルは保持しています。azami skills show で読んでください。

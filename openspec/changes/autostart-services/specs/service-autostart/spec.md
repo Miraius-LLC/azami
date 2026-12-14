@@ -6,12 +6,12 @@ Provide an explicit owned boot/session service lifecycle for Azami server and Wo
 
 ### Requirement: Expose independently shippable service actions
 
-The CLI SHALL expose server install, status, restart and uninstall under Advanced, on Linux first, macOS second, then Worker actions as stage three. Existing foreground start and server check-ready SHALL retain their contracts. Help SHALL NOT advertise unsupported platform or Worker actions.
+The CLI SHALL expose install, status, restart and uninstall under Advanced in this order: macOS Worker, Linux Worker, Linux server, macOS server. Existing foreground start and server check-ready SHALL retain their contracts. Help SHALL NOT advertise unsupported platform or Worker actions.
 
-#### Scenario: Install only the server stage
+#### Scenario: Install only the first Worker stage
 
-- **WHEN** only the server stage is shipped
-- **THEN** all server lifecycle actions work without Worker service support
+- **WHEN** only the macOS Worker stage is shipped
+- **THEN** macOS Worker lifecycle actions work without server service support
 - **AND** hooks installation remains a separate operation
 
 ### Requirement: Own only explicit service registration
@@ -40,7 +40,7 @@ Install SHALL resolve config, executable and working-directory defaults with opt
 
 ### Requirement: Bound recovery and distinguish readiness
 
-Linux managed server launches SHALL exclude typed port, migration and configuration exit codes from restart and bound other failure restarts to four starts per 300 seconds with a five-second delay. No prior-readiness gate SHALL apply. macOS SHALL start at boot without automatic respawn in stage two. Status SHALL distinguish registration, process, readiness and platform recovery limits. Explicit migration SHALL remain a user action.
+Linux managed server launches SHALL exclude typed port, migration and configuration exit codes from restart and bound other failure restarts to four starts per 300 seconds with a five-second delay. No prior-readiness gate SHALL apply. macOS server SHALL start at boot and macOS Worker at login, both without automatic respawn. Status SHALL distinguish registration, process, readiness and platform recovery limits. Explicit migration SHALL remain a user action.
 
 #### Scenario: Port collision or migration requirement
 
@@ -169,3 +169,61 @@ Install/uninstall SHALL reconcile verified owned file-only, registration-only an
 - **WHEN** a user explicitly restarts the owned Linux service after its start limit is hit
 - **THEN** only that unit's counter is reset before starting
 - **AND** automatic retries cannot reset the counter
+
+
+### Requirement: Preserve concurrent definition changes
+
+Creating an owned definition SHALL use an operation that cannot replace an
+existing file. Removal SHALL move the actual file into private recovery
+storage and retain it permanently, without deleting after inspection.
+The result SHALL report the retained paths, including ownership metadata.
+Partial failures SHALL identify the recovery directory.
+
+#### Scenario: A definition appears during provider verification
+
+- **WHEN** another writer creates the plist while install waits for Herdr
+- **THEN** installation fails without replacing that file or registering it
+
+#### Scenario: A definition changes while the process stops
+
+- **WHEN** another writer edits the plist during graceful stop
+- **THEN** uninstall retains the moved file and reports its recovery path
+- **AND** edits through an open descriptor after the move also remain intact
+
+### Requirement: Bound managed Worker diagnostics independently of build evidence
+
+macOS Worker logs SHALL retain at most a 1 MiB current and a 1 MiB previous
+file per stdout/stderr stream without stopping the Worker. Disk writers SHALL
+be decoupled from pipe drains by bounded queues; saturation SHALL omit
+best-effort diagnostics instead of waiting on the disk writer. Running-build
+evidence SHALL be stored separately in a private startup record under 4 KiB
+and validated against the current PID and process start time.
+
+#### Scenario: Diagnostic retention removes the startup line
+
+- **WHEN** the running Worker's startup line is absent from retained logs
+- **THEN** status still reports its verified running build from the startup record
+
+#### Scenario: The disk writer cannot consume its queue
+
+- **WHEN** a managed diagnostic queue is full
+- **THEN** the pipe drain continues consuming and omits excess diagnostic chunks
+- **AND** foreground stream behavior and Worker delivery/reconnection behavior remain unchanged
+
+#### Scenario: Logging initialization fails
+
+- **WHEN** a managed Worker fails before its normal log pipes are ready
+- **THEN** launchd stderr preserves the failure in a private startup log
+- **AND** status reports its path and startup truncates it when larger than 64 KiB
+
+#### Scenario: A Worker exits with queued diagnostics
+
+- **WHEN** a managed Worker exits after a quick failure or graceful shutdown
+- **THEN** it closes log pipes and waits up to 500 ms total for final lines
+- **AND** a blocked writer or inherited pipe cannot extend that deadline
+
+#### Scenario: Herdr starts more than ten minutes after the Worker
+
+- **WHEN** Herdr is absent for over ten minutes and then appears at the saved socket
+- **THEN** the same Worker continues its existing retry loop and observes Herdr
+- **AND** no supervisor restart or new Worker process is needed

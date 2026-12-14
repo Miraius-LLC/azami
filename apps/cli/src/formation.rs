@@ -811,7 +811,7 @@ pub struct CloseArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
     /// Select the Task by its ID.
-    #[arg(value_name = "ASSIGNMENT")]
+    #[arg(value_name = "TASK")]
     task: String,
     /// Use a caller-chosen command ID. Use the original ID to repeat the same closure.
     #[arg(
@@ -865,7 +865,7 @@ impl CloseArgs {
 #[derive(Args)]
 pub struct CancelArgs {
     /// Select the Task by its ID.
-    #[arg(value_name = "ASSIGNMENT")]
+    #[arg(value_name = "TASK")]
     task: String,
     /// Select the Run by its ID.
     #[arg(long)]
@@ -945,7 +945,7 @@ pub struct TaskReportsArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
     /// Select the Task by its ID.
-    #[arg(value_name = "ASSIGNMENT")]
+    #[arg(value_name = "TASK")]
     task: String,
     /// Continue with a token returned by the previous page.
     #[arg(long, default_value = "")]
@@ -1669,6 +1669,8 @@ async fn start_run(
     formation_toml: String,
     seats: Vec<SeatSelection>,
 ) -> Result<String, Failure> {
+    azami_formation::FormationDefinition::from_toml(&formation_toml)
+        .map_err(Failure::InvalidFormation)?;
     let subcommand = "start";
     let view = picker_view(client, subcommand, None).await?;
     let initial_seats = seats
