@@ -389,7 +389,7 @@ pub(crate) fn managed_start() -> Result<Option<()>, Error> {
         nix::unistd::Uid::effective().as_raw(),
         LABEL.into(),
     );
-    if paths.state != PathBuf::from(state) {
+    if paths.state != state {
         return Err(Error::ConfigurationInvalid);
     }
     validate_managed_start(&paths)?;
