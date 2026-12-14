@@ -32,3 +32,91 @@ pub async fn expire_reader_and_reject_retirement(storage: &Storage) -> Result<()
     .await;
     tx.finish(outcome).await
 }
+
+/// Create a persistent SQLite fixture that allows readers to proceed during writes.
+///
+/// # Errors
+/// Returns a storage error if the fixture cannot enter WAL journal mode or close
+/// its setup connection.
+pub async fn create_concurrent_sqlite_fixture(path: &std::path::Path) -> Result<(), LedgerError> {
+    use sqlx::{
+        Connection as _, SqliteConnection,
+        sqlite::{SqliteConnectOptions, SqliteJournalMode},
+    };
+
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal);
+    let mut connection = SqliteConnection::connect_with(&options)
+        .await
+        .map_err(|_| LedgerError::Write)?;
+    let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(&mut connection)
+        .await
+        .map_err(|_| LedgerError::Read)?;
+    connection.close().await.map_err(|_| LedgerError::Write)?;
+    if mode != "wal" {
+        return Err(LedgerError::Write);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn sqlite_fixture_reader_observes_committed_state_during_a_write() {
+    use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
+    use std::time::Duration;
+
+    let scratch = tempfile::tempdir().unwrap();
+    for concurrent in [false, true] {
+        let path = scratch.path().join(format!("ledger-{concurrent}.sqlite"));
+        if concurrent {
+            create_concurrent_sqlite_fixture(&path).await.unwrap();
+        }
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .busy_timeout(Duration::ZERO);
+        let mut writer = SqliteConnection::connect_with(&options).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("PRAGMA synchronous")
+                .fetch_one(&mut writer)
+                .await
+                .unwrap(),
+            2,
+            "the fixture keeps SQLite's FULL synchronous setting",
+        );
+        sqlx::query("CREATE TABLE fixture (id INTEGER PRIMARY KEY)")
+            .execute(&mut writer)
+            .await
+            .unwrap();
+        let mut reader = SqliteConnection::connect_with(&options).await.unwrap();
+        // Hold the exclusive phase that a rollback-journal writer needs to commit.
+        let mut transaction = writer.begin_with("BEGIN EXCLUSIVE").await.unwrap();
+        sqlx::query("INSERT INTO fixture VALUES (1)")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM fixture")
+            .fetch_one(&mut reader)
+            .await;
+        if concurrent {
+            assert_eq!(count.unwrap(), 0, "the reader sees the last commit");
+        } else {
+            let error = count.unwrap_err();
+            assert_eq!(
+                error.as_database_error().unwrap().code().as_deref(),
+                Some("5")
+            );
+        }
+        transaction.commit().await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM fixture")
+                .fetch_one(&mut reader)
+                .await
+                .unwrap(),
+            1,
+        );
+    }
+}

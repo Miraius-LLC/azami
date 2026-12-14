@@ -2354,6 +2354,7 @@ mod worker_connection {
         "b600507d535ff776997e063a1dc17b00d723dd8e963bf466d96f5e96dc22972f";
 
     struct ServerFixture {
+        sqlite_fixture: Option<PathBuf>,
         directory: super::ServerConfigFixture,
         config: PathBuf,
         database_url: String,
@@ -2386,10 +2387,11 @@ mod worker_connection {
                 listeners.api_address().port(),
             ));
             std::fs::create_dir(&database_directory).unwrap();
-            let database_url = database_url.map(str::to_owned).unwrap_or_else(|| {
-                let sqlite = database_directory.join("test.db");
-                format!("sqlite://{}?mode=rwc", sqlite.display())
-            });
+            let sqlite = database_directory.join("test.db");
+            let sqlite_fixture = database_url.is_none().then(|| sqlite.clone());
+            let database_url = database_url
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("sqlite://{}?mode=rwc", sqlite.display()));
             let config = database_directory.join("server.toml");
             let mut options = std::fs::OpenOptions::new();
             options.write(true).create_new(true);
@@ -2411,6 +2413,7 @@ mod worker_connection {
                 origin: format!("http://{listen}"),
                 listeners,
                 database_directory,
+                sqlite_fixture,
             }
         }
 
@@ -2431,6 +2434,13 @@ mod worker_connection {
         }
 
         async fn start(&self) -> JoinHandle<std::io::Result<()>> {
+            if let Some(path) = self.sqlite_fixture.as_deref()
+                && !path.try_exists().unwrap()
+            {
+                azami_storage::test_fixtures::create_concurrent_sqlite_fixture(path)
+                    .await
+                    .unwrap();
+            }
             self.listeners.start(&self.config).await
         }
     }
