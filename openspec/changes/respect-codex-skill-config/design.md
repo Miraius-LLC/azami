@@ -1,25 +1,40 @@
 ## Decision
 
-Read `[[skills.config]]` from the standard personal Codex config. A rule
-uses exactly one `path` or `name` selector and a boolean `enabled`. The
-last matching rule determines enablement. An absolute path or a
-`~/` path selects the individual `SKILL.md` file, including a planned
-destination that does not exist yet. A name selects the corresponding
+Read `[[skills.config]]` from `$CODEX_HOME/config.toml`, defaulting to
+`~/.codex/config.toml`. Inspect the active Codex home's legacy skill root
+for duplicates. Continue installing into `$HOME/.agents/skills`.
+A rule uses exactly one `path` or `name` selector and a boolean `enabled`. The
+last matching rule determines enablement. Paths select an individual
+`SKILL.md` file, including a planned destination. Resolve relative paths
+against the config directory and `~/` against the user's home. A name selects the corresponding
 bundled role. Apply these rules to the two standard personal Codex
-destinations. Keep the existing refusal for unsupported settings and
-layouts, including custom provider roots and duplicate skills.
+destinations. Ignore sibling keys in `[skills]`. Warn and ignore an
+invalid skills section or rule array. Within a valid array, warn and
+skip entries without exactly one usable selector. Keep refusing
+unreadable config files, invalid TOML and unsafe layouts.
 
 Reject an install that includes Codex if either target is disabled
 before changing any selected provider. Recheck enablement with the
 existing locked preflight. Status keeps its existing file state and
 reports a separate disable indication. Explicit Claude-only install
 and verified uninstall are still available. The diagnostic offers
-offline skill guidance and asks users to review their Codex setting
-if they want to install. Azami never edits the configuration.
+offline skill guidance and identifies the active config file for users
+who want to install. Azami never edits the configuration.
 
 [Official skill configuration guide](https://learn.chatgpt.com/docs/build-skills#enable-or-disable-local-codex-skills) ·
 [Codex selector implementation](https://github.com/openai/codex/blob/main/codex-rs/config/src/skills_config.rs) ·
-[Codex home path expansion](https://github.com/openai/codex/blob/main/codex-rs/utils/absolute-path/src/lib.rs)
+[Codex home selection](https://github.com/openai/codex/blob/main/codex-rs/utils/home-dir/src/lib.rs) ·
+[Codex config path resolution](https://github.com/openai/codex/blob/main/codex-rs/config/src/loader/mod.rs) ·
+[Codex skill discovery roots](https://github.com/openai/codex/blob/main/codex-rs/ext/skills/src/host_roots.rs)
+
+### Proposed automatic install behavior
+
+Pending approval. With an omitted `--agent`, warn for each disabled Codex
+role and omit only those roles from the install plan. Apply the ordinary
+ownership checks to the remaining targets, including Claude, and exit
+successfully if they succeed or if nothing remains. Leave the disabled
+roles and configuration untouched. An explicit Codex install would keep
+its current refusal and guidance.
 
 ## Empty backups
 

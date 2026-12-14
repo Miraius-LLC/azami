@@ -7,3 +7,8 @@
 
 - [x] 2.1 Remove empty workspaces created by the current operation and omit old empty directories from retained paths.
 - [x] 2.2 Verify fresh and repeated installs, old empty records and interrupted staging.
+
+## 3. Codex configuration compatibility
+
+- [x] 3.1 Match the Codex rule shapes and path resolution, and read from the active Codex home.
+- [x] 3.2 Verify unrelated keys, invalid shapes and selectors, relative paths, and custom Codex home handling.

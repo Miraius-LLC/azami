@@ -1,6 +1,6 @@
 use super::*;
 use std::fs;
-use storage::Context;
+use storage::{Context, Notice};
 fn fixture() -> (tempfile::TempDir, Context) {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
@@ -9,10 +9,11 @@ fn fixture() -> (tempfile::TempDir, Context) {
     fs::create_dir(&cwd).unwrap();
     fs::create_dir(cwd.join(".git")).unwrap();
     let c = Context {
+        codex_home: home.join(".codex"),
         home,
         cwd,
         detected: vec![Agent::Codex, Agent::Claude],
-        overrides: vec![],
+        claude_config_override: false,
     };
     (temp, c)
 }
@@ -44,7 +45,10 @@ fn codex_config_blocks_install_and_reports_config_separately_from_file_state() {
 
     assert!(matches!(
         install(&c),
-        Err(SkillsError::DisabledByCodex("azami-member"))
+        Err(SkillsError::DisabledByCodex {
+            skill: "azami-member",
+            ..
+        })
     ));
     assert!(!c.home.join(".agents").exists());
     assert!(!c.home.join(".claude").exists());
@@ -86,7 +90,10 @@ fn codex_config_uses_last_match_and_preserves_disabled_installed_skills() {
     fs::write(&config, &settings).unwrap();
     assert!(matches!(
         install(&c),
-        Err(SkillsError::DisabledByCodex("azami-coordinator"))
+        Err(SkillsError::DisabledByCodex {
+            skill: "azami-coordinator",
+            ..
+        })
     ));
     let status = c.run(SkillsCommand::Status, |_, _, _| {}).unwrap();
     assert!(
@@ -104,6 +111,145 @@ fn codex_config_uses_last_match_and_preserves_disabled_installed_skills() {
     .unwrap();
     assert!(!manifest.exists());
     assert_eq!(fs::read_to_string(config).unwrap(), settings);
+}
+
+#[test]
+fn codex_config_ignores_other_skills_keys() {
+    let (_temp, c) = fixture();
+    let config = c.codex_home.join("config.toml");
+    fs::create_dir(&c.codex_home).unwrap();
+    let settings = "[skills]\ninclude_instructions = false\nmax_context_tokens = 256\nbundled = { enabled = false }\nfuture_key = true\n";
+    fs::write(&config, settings).unwrap();
+    c.run(SkillsCommand::Status, |_, _, _| {
+        panic!("unexpected warning")
+    })
+    .unwrap();
+    assert_eq!(install(&c).unwrap().len(), 4);
+    assert_eq!(fs::read_to_string(config).unwrap(), settings);
+}
+
+#[test]
+fn codex_config_warns_and_ignores_malformed_rules() {
+    for settings in [
+        "skills = []\n",
+        "[skills]\nconfig = 'not an array'\n",
+        "[[skills.config]]\nname = 'azami-member'\nenabled = 'not a boolean'\n",
+    ] {
+        let (_temp, c) = fixture();
+        let config = c.codex_home.join("config.toml");
+        fs::create_dir(&c.codex_home).unwrap();
+        fs::write(&config, settings).unwrap();
+        for command in [
+            SkillsCommand::Status,
+            SkillsCommand::Install { agent: None },
+        ] {
+            let mut warnings = 0;
+            let entries = c
+                .run(command, |agent, path, notice| {
+                    if notice == Notice::IgnoredCodexConfig {
+                        assert_eq!(agent, Agent::Codex);
+                        assert_eq!(path, config);
+                        warnings += 1;
+                    }
+                })
+                .unwrap();
+            assert_eq!(warnings, 1, "{settings}");
+            assert!(entries.iter().all(|entry| !entry.disabled_by_codex));
+        }
+        assert_eq!(fs::read_to_string(config).unwrap(), settings);
+    }
+}
+
+#[test]
+fn codex_config_skips_rules_with_both_or_neither_selector() {
+    let (_temp, c) = fixture();
+    let config = c.codex_home.join("config.toml");
+    fs::create_dir(&c.codex_home).unwrap();
+    fs::write(
+        &config,
+        concat!(
+            "[[skills.config]]\nname = 'azami-member'\nenabled = false\n",
+            "[[skills.config]]\nname = 'azami-member'\n",
+            "path = '~/.agents/skills/azami-member/SKILL.md'\nenabled = true\n",
+            "[[skills.config]]\nenabled = true\n",
+        ),
+    )
+    .unwrap();
+    let mut warnings = 0;
+    let entries = c
+        .run(SkillsCommand::Status, |_, _, notice| {
+            if notice == Notice::IgnoredCodexConfig {
+                warnings += 1;
+            }
+        })
+        .unwrap();
+    assert_eq!(warnings, 1);
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.disabled_by_codex)
+            .count(),
+        1
+    );
+    assert!(matches!(
+        install(&c),
+        Err(SkillsError::DisabledByCodex {
+            skill: "azami-member",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn codex_config_resolves_relative_selectors_from_the_config_directory() {
+    let (_temp, c) = fixture();
+    fs::create_dir(&c.codex_home).unwrap();
+    fs::write(
+        c.codex_home.join("config.toml"),
+        "[[skills.config]]\npath = '../.agents/skills/azami-coordinator/SKILL.md'\nenabled = false\n",
+    ).unwrap();
+    assert!(matches!(
+        install(&c),
+        Err(SkillsError::DisabledByCodex {
+            skill: "azami-coordinator",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn custom_codex_home_controls_rules_and_legacy_duplicates_only() {
+    let (temp, mut c) = fixture();
+    fs::create_dir(&c.codex_home).unwrap();
+    fs::write(
+        c.codex_home.join("config.toml"),
+        "[[skills.config]]\nname = 'azami-coordinator'\nenabled = false\n",
+    )
+    .unwrap();
+    c.codex_home = temp.path().join("custom-codex");
+    fs::create_dir(&c.codex_home).unwrap();
+    let config = c.codex_home.join("config.toml");
+    let settings = "[[skills.config]]\npath = '../home/.agents/skills/azami-member/SKILL.md'\nenabled = true\n";
+    fs::write(&config, settings).unwrap();
+    assert_eq!(install(&c).unwrap().len(), 4);
+    assert!(
+        c.home
+            .join(".agents/skills/azami-coordinator/SKILL.md")
+            .is_file()
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), settings);
+
+    fs::write(&config, settings.replace("true", "false")).unwrap();
+    assert!(matches!(
+        install(&c),
+        Err(SkillsError::DisabledByCodex { skill: "azami-member", config: found }) if found == config
+    ));
+    let legacy = c.codex_home.join("skills/azami-member");
+    fs::create_dir_all(&legacy).unwrap();
+    assert!(matches!(
+        install(&c),
+        Err(SkillsError::Duplicate(found)) if found == legacy
+    ));
 }
 
 #[test]
@@ -156,7 +302,7 @@ fn install_repeat_status_uninstall_preserves_other_skills() {
             .run(
                 SkillsCommand::Install { agent: None },
                 |_, path, retained| {
-                    if retained {
+                    if retained == Notice::Retained {
                         notices.push(path.to_owned());
                     }
                 },
@@ -186,7 +332,7 @@ fn older_empty_skill_backups_are_ignored_without_deleting_them() {
 
     let mut notices = Vec::new();
     c.run(SkillsCommand::Install { agent: None }, |_, path, saved| {
-        if saved {
+        if saved == Notice::Retained {
             notices.push(path.to_owned());
         }
     })
@@ -233,7 +379,7 @@ fn none_detected_explicit_selection_and_overrides() {
     )
     .unwrap();
     assert!(!c.home.join(".claude").exists());
-    c.overrides.push("CODEX_HOME".into());
+    c.claude_config_override = true;
     assert!(install(&c).is_err());
 }
 #[test]

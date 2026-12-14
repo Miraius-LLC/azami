@@ -6,10 +6,19 @@ Azami SHALL read standard personal Codex per-skill enablement rules without
 writing provider configuration. It SHALL apply the last matching path or
 name rule to each standard personal Codex role skill.
 
+Azami SHALL read rules from the active Codex home and resolve relative
+selectors against that directory. Other keys in the skills table do
+not affect Azami's skill operations.
+
 #### Scenario: An unrelated skill is disabled
 
 - **WHEN** a valid rule selects a different skill
 - **THEN** status and installation continue using the standard layout
+
+#### Scenario: The Codex skills configuration has an invalid shape
+
+- **WHEN** the skills section or its rule array cannot be decoded, or a decoded rule has both selectors or no usable selector
+- **THEN** Azami warns and ignores the malformed section or rule as appropriate and continues with the usable settings
 
 #### Scenario: A targeted Azami skill is disabled
 

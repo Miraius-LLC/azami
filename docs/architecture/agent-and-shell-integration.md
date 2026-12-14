@@ -269,7 +269,10 @@ entries to retained backups and preserves foreign or edited files. A fresh sessi
 already loaded conversation guidance. Default removal includes owned installations
 even if the provider executable is no longer present.
 
-Custom CODEX_HOME/CLAUDE_CONFIG_DIR, linked roots/files, legacy same-name entries
+Codex rules come from `$CODEX_HOME/config.toml`, or `~/.codex/config.toml` by
+default. Azami reads that file and installs in `~/.agents/skills`. The active
+Codex home's legacy skills directory is checked for duplicates.
+Custom CLAUDE_CONFIG_DIR, linked roots/files, legacy same-name entries
 and current-workspace shadowing are rejected before installation. Checks cover
 standard personal roots and the current directory's ancestors through the repository
 root, not every future workspace or cloud distribution. Use separate standard

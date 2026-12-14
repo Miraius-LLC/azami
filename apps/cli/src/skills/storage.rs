@@ -9,19 +9,24 @@ use std::{
 const MANIFEST: &str = ".azami-owned.json";
 type CodexDisabled = [bool; BUNDLES.len()];
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CodexSkills {
-    #[serde(default)]
-    config: Vec<CodexSkillRule>,
+#[derive(Default)]
+struct CodexPreferences {
+    disabled: CodexDisabled,
+    ignored: bool,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct CodexSkillRule {
     path: Option<PathBuf>,
     name: Option<String>,
     enabled: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Notice {
+    Target,
+    Retained,
+    IgnoredCodexConfig,
 }
 
 fn skill_document_path(path: &Path) -> PathBuf {
@@ -69,9 +74,10 @@ pub(super) struct Entry {
 }
 pub(super) struct Context {
     pub home: PathBuf,
+    pub codex_home: PathBuf,
     pub cwd: PathBuf,
     pub detected: Vec<Agent>,
-    pub overrides: Vec<PathBuf>,
+    pub claude_config_override: bool,
 }
 impl Context {
     pub fn environment() -> Result<Self, SkillsError> {
@@ -83,13 +89,20 @@ impl Context {
         let cwd = env::current_dir()
             .and_then(fs::canonicalize)
             .map_err(|e| io_error(&home, e))?;
+        let codex_home = if let Some(value) = env::var("CODEX_HOME")
+            .ok()
+            .filter(|value| !value.is_empty())
+        {
+            fs::canonicalize(value)
+                .ok()
+                .filter(|path| path.is_dir())
+                .ok_or_else(|| SkillsError::Layout("CODEX_HOME".into()))?
+        } else {
+            home.join(".codex")
+        };
         let mut detected = Vec::new();
-        for agent in [Agent::Codex, Agent::Claude] {
-            let config = home.join(if agent == Agent::Codex {
-                ".codex"
-            } else {
-                ".claude"
-            });
+        let claude_home = home.join(".claude");
+        for (agent, config) in [(Agent::Codex, &codex_home), (Agent::Claude, &claude_home)] {
             let executable = env::var_os("PATH").is_some_and(|paths| {
                 env::split_paths(&paths).any(|p| {
                     let p = p.join(agent.name());
@@ -110,16 +123,12 @@ impl Context {
                 detected.push(agent);
             }
         }
-        let overrides = ["CODEX_HOME", "CLAUDE_CONFIG_DIR"]
-            .into_iter()
-            .filter(|key| env::var_os(key).is_some())
-            .map(PathBuf::from)
-            .collect();
         Ok(Self {
             home,
+            codex_home,
             cwd,
             detected,
-            overrides,
+            claude_config_override: env::var_os("CLAUDE_CONFIG_DIR").is_some(),
         })
     }
     fn root(&self, agent: Agent) -> PathBuf {
@@ -148,54 +157,74 @@ impl Context {
         }
         Ok(())
     }
-    fn codex_disabled(&self) -> Result<CodexDisabled, SkillsError> {
-        let config_path = self.home.join(".codex/config.toml");
+    fn codex_preferences(&self) -> Result<CodexPreferences, SkillsError> {
+        let config_path = self.codex_home.join("config.toml");
         let layout = || SkillsError::Layout(config_path.clone());
-        let mut disabled = [false; BUNDLES.len()];
+        let mut preferences = CodexPreferences::default();
         let Some(bytes) = read_regular_optional(&config_path)? else {
-            return Ok(disabled);
+            return Ok(preferences);
         };
         let parsed: toml::Table =
             toml::from_str(std::str::from_utf8(&bytes).map_err(|_| layout())?)
                 .map_err(|_| layout())?;
         let Some(skills) = parsed.get("skills") else {
-            return Ok(disabled);
+            return Ok(preferences);
         };
-        let skills: CodexSkills = skills.clone().try_into().map_err(|_| layout())?;
+        let rules = match skills.as_table().map(|table| table.get("config")) {
+            Some(None) => return Ok(preferences),
+            Some(Some(rules))
+                if rules
+                    .as_array()
+                    .is_some_and(|array| array.iter().all(toml::Value::is_table)) =>
+            {
+                rules
+            }
+            _ => {
+                preferences.ignored = true;
+                return Ok(preferences);
+            }
+        };
+        let Ok(rules) = rules.clone().try_into::<Vec<CodexSkillRule>>() else {
+            preferences.ignored = true;
+            return Ok(preferences);
+        };
         let documents = BUNDLES
             .map(|bundle| skill_document_path(&self.path(Agent::Codex, &bundle).join("SKILL.md")));
-        for rule in skills.config {
-            match (rule.path, rule.name.as_deref().map(str::trim)) {
+        for rule in rules {
+            let index = match (rule.path, rule.name.as_deref().map(str::trim)) {
                 (Some(path), None) => {
                     let path = match path.strip_prefix("~") {
                         Ok(relative) => self.home.join(relative),
-                        Err(_) if path.is_absolute() => path,
-                        Err(_) => return Err(layout()),
+                        Err(_) => self.codex_home.join(path),
                     };
                     let path = skill_document_path(&path);
-                    if let Some(index) = documents.iter().position(|document| *document == path) {
-                        disabled[index] = !rule.enabled;
-                    }
+                    documents.iter().position(|document| *document == path)
                 }
                 (None, Some(name)) if !name.is_empty() => {
-                    if let Some(index) = BUNDLES.iter().position(|bundle| bundle.name == name) {
-                        disabled[index] = !rule.enabled;
-                    }
+                    BUNDLES.iter().position(|bundle| bundle.name == name)
                 }
-                _ => return Err(layout()),
+                _ => {
+                    preferences.ignored = true;
+                    None
+                }
+            };
+            if let Some(index) = index {
+                preferences.disabled[index] = !rule.enabled;
             }
         }
-        Ok(disabled)
+        Ok(preferences)
     }
-    fn preflight(&self) -> Result<CodexDisabled, SkillsError> {
-        if let Some(path) = self.overrides.first() {
-            return Err(SkillsError::Layout(path.clone()));
+    fn preflight(&self) -> Result<CodexPreferences, SkillsError> {
+        if self.claude_config_override {
+            return Err(SkillsError::Layout("CLAUDE_CONFIG_DIR".into()));
         }
         for agent in [Agent::Codex, Agent::Claude] {
             self.validate_path(&self.root(agent))?;
         }
-        self.validate_path(&self.home.join(".codex"))?;
-        let disabled = self.codex_disabled()?;
+        if self.codex_home == self.home.join(".codex") {
+            self.validate_path(&self.codex_home)?;
+        }
+        let preferences = self.codex_preferences()?;
         let path = self.home.join(".claude/settings.json");
         if let Some(bytes) = read_regular_optional(&path)? {
             let parsed: serde_json::Value =
@@ -205,7 +234,7 @@ impl Context {
             }
         }
         for bundle in &BUNDLES {
-            let legacy = self.home.join(".codex/skills").join(bundle.name);
+            let legacy = self.codex_home.join("skills").join(bundle.name);
             if exists(&legacy)? {
                 return Err(SkillsError::Duplicate(legacy));
             }
@@ -223,7 +252,7 @@ impl Context {
                 }
             }
         }
-        Ok(disabled)
+        Ok(preferences)
     }
     fn check_targets(
         &self,
@@ -235,7 +264,10 @@ impl Context {
             && selected.contains(&Agent::Codex)
             && let Some(index) = disabled.iter().position(|disabled| *disabled)
         {
-            return Err(SkillsError::DisabledByCodex(BUNDLES[index].name));
+            return Err(SkillsError::DisabledByCodex {
+                skill: BUNDLES[index].name,
+                config: self.codex_home.join("config.toml"),
+            });
         }
         for agent in selected {
             for b in &BUNDLES {
@@ -247,9 +279,16 @@ impl Context {
     pub fn run(
         &self,
         command: SkillsCommand,
-        mut preview: impl FnMut(Agent, &Path, bool),
+        mut preview: impl FnMut(Agent, &Path, Notice),
     ) -> Result<Vec<Entry>, SkillsError> {
-        let disabled = self.preflight()?;
+        let preferences = self.preflight()?;
+        if preferences.ignored {
+            preview(
+                Agent::Codex,
+                &self.codex_home.join("config.toml"),
+                Notice::IgnoredCodexConfig,
+            );
+        }
         let status = matches!(command, SkillsCommand::Status);
         let uninstall = matches!(command, SkillsCommand::Uninstall { .. });
         let selected = match command {
@@ -268,15 +307,15 @@ impl Context {
             _ => vec![Agent::Codex, Agent::Claude],
         };
         if status {
-            return self.entries(&selected, disabled);
+            return self.entries(&selected, preferences.disabled);
         }
         // Validate *all* targets before creating roots or acquiring locks.
-        self.check_targets(&selected, uninstall, disabled)?;
+        self.check_targets(&selected, uninstall, preferences.disabled)?;
         for agent in &selected {
             for b in &BUNDLES {
                 let dest = self.path(*agent, b);
                 if !uninstall {
-                    preview(*agent, &dest, false);
+                    preview(*agent, &dest, Notice::Target);
                 }
             }
         }
@@ -303,17 +342,24 @@ impl Context {
             file.try_lock().map_err(|_| SkillsError::Busy(lock))?;
             locks.push(InstallationLock(file));
         }
-        let disabled = self.preflight()?;
-        self.check_targets(&selected, uninstall, disabled)?;
+        let rechecked = self.preflight()?;
+        if rechecked.ignored && !preferences.ignored {
+            preview(
+                Agent::Codex,
+                &self.codex_home.join("config.toml"),
+                Notice::IgnoredCodexConfig,
+            );
+        }
+        self.check_targets(&selected, uninstall, rechecked.disabled)?;
         for agent in &selected {
             for b in &BUNDLES {
                 for retained in self.retained(*agent, b)? {
-                    preview(*agent, &retained, true);
+                    preview(*agent, &retained, Notice::Retained);
                 }
                 self.change(*agent, b, !uninstall, &mut preview)?;
             }
         }
-        let entries = self.entries(&selected, disabled)?;
+        let entries = self.entries(&selected, rechecked.disabled)?;
         drop(locks);
         Ok(entries)
     }
@@ -427,7 +473,7 @@ impl Context {
         agent: Agent,
         b: &Bundle,
         install: bool,
-        notice: &mut impl FnMut(Agent, &Path, bool),
+        notice: &mut impl FnMut(Agent, &Path, Notice),
     ) -> Result<(), SkillsError> {
         let dest = self.path(agent, b);
         let old = if exists(&dest)? {
@@ -515,7 +561,7 @@ impl Context {
             .and_then(|()| match fs::remove_dir(&work) {
                 Ok(()) => Ok(()),
                 Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {
-                    notice(agent, &work, true);
+                    notice(agent, &work, Notice::Retained);
                     Ok(())
                 }
                 Err(e) => Err(io_error(&work, e)),
