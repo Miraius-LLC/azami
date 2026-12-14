@@ -5,6 +5,9 @@ use thiserror::Error;
 
 use crate::{FormationDefinition, MemberId, RoleId, Task, TaskId};
 
+mod cancellation;
+use cancellation::CancellationNotice;
+pub use cancellation::CancellationNoticeSummary;
 mod recovery;
 mod seating;
 pub use recovery::{DeliveryRecoveryOutcome, DeliveryRecoveryProof, DeliveryRecoverySummary};
@@ -89,6 +92,7 @@ pub enum DeliveryDeferralReason {
     WorkerAtCapacity,
     ObservationUnavailable,
     PayloadTooLarge,
+    WorkerCancellationUnsupported,
 }
 
 /// A verified native route selected before the sole input attempt.
@@ -164,6 +168,24 @@ struct DeliveryState {
 }
 
 impl DeliveryState {
+    fn new(task: TaskId, task_generation: usize, destination: SeatBinding) -> Self {
+        Self {
+            task,
+            task_generation,
+            deferred: None,
+            predecessor: None,
+            successor: None,
+            non_submission: None,
+            recovery_outcome: None,
+            offered_generation: None,
+            fenced_generations: HashSet::new(),
+            destination,
+            hook: None,
+            input: None,
+            input_abandoned: false,
+            receipts: Vec::new(),
+        }
+    }
     fn input_unresolved(&self) -> bool {
         self.input.is_some()
             && self.deferred.is_none()
@@ -221,6 +243,12 @@ pub enum RunTransition {
     RecordReport {
         task: TaskId,
         report: Report,
+    },
+    RegisterCancellationNotice {
+        delivery: DeliveryId,
+        task: TaskId,
+        member: MemberId,
+        destination: Option<SeatBinding>,
     },
     RegisterDelivery {
         delivery: DeliveryId,
@@ -302,6 +330,7 @@ impl RunTransition {
             | Self::End
             | Self::ChangeSeat(_)
             | Self::SeatMember { .. }
+            | Self::RegisterCancellationNotice { .. }
             | Self::RegisterDeliverySuccessor { .. }
             | Self::RecordDeliveryRecovery { .. }
             | Self::RegisterDelivery { .. }
@@ -456,6 +485,7 @@ pub struct Run {
     tasks: HashMap<TaskId, TaskState>,
     report_ids: HashSet<ReportId>,
     deliveries: HashMap<DeliveryId, DeliveryState>,
+    cancellation_notices: HashMap<DeliveryId, CancellationNotice>,
     event_count: usize,
     last_seating_change: usize,
     last_open_work_change: HashMap<MemberId, usize>,
@@ -479,6 +509,7 @@ impl Run {
             tasks: HashMap::new(),
             report_ids: HashSet::new(),
             deliveries: HashMap::new(),
+            cancellation_notices: HashMap::new(),
             event_count: 1,
             last_seating_change: 0,
             last_open_work_change: HashMap::new(),
@@ -658,6 +689,12 @@ impl Run {
                 Ok(())
             }
             RunTransition::RecordReport { task, report } => self.record_report(task, report),
+            RunTransition::RegisterCancellationNotice {
+                delivery,
+                task,
+                member,
+                destination,
+            } => self.register_cancellation_notice(delivery, task, member, destination),
             RunTransition::RegisterDelivery {
                 delivery,
                 task,
@@ -767,22 +804,7 @@ impl Run {
         }
         self.deliveries.insert(
             delivery.clone(),
-            DeliveryState {
-                task: task.clone(),
-                task_generation: state.generation,
-                deferred: None,
-                predecessor: None,
-                successor: None,
-                non_submission: None,
-                recovery_outcome: None,
-                offered_generation: None,
-                fenced_generations: HashSet::new(),
-                destination: destination.clone(),
-                hook: None,
-                input: None,
-                input_abandoned: false,
-                receipts: Vec::new(),
-            },
+            DeliveryState::new(task.clone(), state.generation, destination.clone()),
         );
         Ok(())
     }
@@ -800,10 +822,9 @@ impl Run {
     pub fn delivery_is_pending(&self, delivery: &DeliveryId) -> bool {
         self.deliveries.get(delivery).is_some_and(|state| {
             state.offered_generation.is_some()
-                && self
-                    .tasks
-                    .get(&state.task)
-                    .is_some_and(|task| task.cancellation_reason.is_none())
+                && self.tasks.get(&state.task).is_some_and(|task| {
+                    task.cancellation_reason.is_none() || self.is_cancellation_delivery(delivery)
+                })
                 && state.deferred.is_none()
                 && !state.input_abandoned
                 && state.receipts.is_empty()
@@ -823,7 +844,7 @@ impl Run {
     pub fn delivery_reoffer_target(&self, delivery: &DeliveryId) -> Option<(&SeatBinding, &str)> {
         let generation = self.fenced_delivery_generation(delivery)?;
         let state = self.deliveries.get(delivery)?;
-        let task = self.open_task(&state.task).ok()?;
+        let task = self.eligible_delivery_task(delivery).ok()?;
         if state.predecessor.is_some() && self.require_recovery_admission(delivery).is_err() {
             return None;
         }
@@ -892,21 +913,14 @@ impl Run {
         delivery: &DeliveryId,
         generation: &str,
     ) -> Result<(), TransitionError> {
+        self.eligible_delivery_task(delivery)?;
+        if generation.trim().is_empty() {
+            return Err(TransitionError::InvalidDeliveryDestination);
+        }
         let state = self
             .deliveries
             .get_mut(delivery)
             .ok_or(TransitionError::UnknownDelivery)?;
-        let open_member = self
-            .tasks
-            .get(&state.task)
-            .filter(|task| !task.is_closed())
-            .map(|task| &task.task.member);
-        if generation.trim().is_empty()
-            || open_member.and_then(|member| self.seat_bindings.get(member))
-                != Some(&state.destination)
-        {
-            return Err(TransitionError::InvalidDeliveryDestination);
-        }
         if state.offered_generation.is_some() || state.deferred.is_some() {
             return Err(TransitionError::DeliveryOutcomeRecorded);
         }
@@ -967,7 +981,7 @@ impl Run {
             .deliveries
             .get(delivery)
             .ok_or(TransitionError::UnknownDelivery)?;
-        let task = self.open_task(&state.task)?;
+        let task = self.eligible_delivery_task(delivery)?;
         if state.input.is_some() {
             return Err(TransitionError::DeliveryInputAlreadyAdmitted);
         }
@@ -1064,6 +1078,9 @@ impl Run {
         evidence: &DeliveryHookEvidence,
         native_session_id: Option<&str>,
     ) -> Result<(), TransitionError> {
+        if self.is_cancellation_delivery(delivery) {
+            self.eligible_delivery_task(delivery)?;
+        }
         let state = self
             .deliveries
             .get_mut(delivery)

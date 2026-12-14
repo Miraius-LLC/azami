@@ -468,6 +468,7 @@ fn worker_peer(
         capabilities.push(WORKER_DELIVERY_INPUT_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_REOFFER_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY.to_owned());
+        capabilities.push(azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY.to_owned());
     }
     PeerCompatibility {

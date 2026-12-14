@@ -81,3 +81,6 @@ pub const MEMBER_PANE_LIST_CAPABILITY: &str = "formation.member-pane-list";
 pub const RUN_MEMBER_STATUS_CAPABILITY: &str = "formation.run-member-status";
 /// Read-only native readiness checks and linked deferred Delivery successors.
 pub const WORKER_DELIVERY_RECOVERY_CAPABILITY: &str = "worker.delivery_recovery";
+
+/// Worker can render a cancellation notice without requesting a Report.
+pub const WORKER_CANCELLATION_NOTICE_CAPABILITY: &str = "worker.cancellation-notice";

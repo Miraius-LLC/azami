@@ -37,6 +37,32 @@ The agent-side receipt is authoritative for agent acceptance. Screen
 observations can help diagnose delivery and cannot establish that the
 agent accepted the input.
 
+### Cancellation notice eligibility
+
+Cancellation commits its terminal Task event and a versioned notice registration
+in one storage transaction. The notice carries a distinct Delivery purpose;
+ordinary work remains ineligible after Task closure. A notice is bound to the
+current assignee and captured session, and has its own Message, admission and
+Receipts. Neither notice acceptance nor cancellation establishes stopped tools.
+
+The first fenced reservation commits before stream dispatch. Durable scans
+recover registrations left before that boundary; conditional writes permit one
+initial reservation. Once reserved, reconnect uses the same Delivery ID under
+the existing replacement-generation fence. No admission or uncertain input is
+retried. Notice input uses the existing hook and lease contracts. Seating checks
+notice admissions independently of open Task counts. A withdrawal that commits
+first invalidates unadmitted notices even when a reseat reuses the same session.
+
+The new registration kind is gated by live ledger readers; no migration rewrites
+historical cancellations or manufactures notices for them. Worker capability
+negotiation prevents older Workers from treating notices as new work. A separate
+reader-gated `cancellation_notice_unsupported` v1 event preserves the unsupported
+reason without changing historical generic deferrals. Deferred notices remain
+excluded from automatic redelivery even after a Worker upgrade or route repair;
+connecting notice deferrals to recovery is deferred to a separate change. Actual
+attention during native question/permission waits remains unverified pending
+disposable provider trials; failed required states return to design review.
+
 ### Updates and leases
 
 The registry design stores Repositories, Nodes, plugins, and allowlists

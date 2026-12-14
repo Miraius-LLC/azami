@@ -21,5 +21,5 @@ and distinct source/occurrence seconds and nanoseconds. The ended case also
 requires `after_run_end: true`. The original seven captured cases remain intact.
 
 After merging delivery recovery from develop, the compatibility test separately
-asserts its five additive fields before removing them for the frozen baseline
+asserts its five additive fields and the later cancellation-notice field before removing them for the frozen baseline
 comparison. No baseline fields are removed or rewritten.

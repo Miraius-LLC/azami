@@ -17,6 +17,7 @@ const INBOX_PAGE_SIZE: usize = 50;
 #[derive(Debug, PartialEq, Eq)]
 pub struct RunStatus {
     pub member_overview: crate::MemberOverview,
+    pub cancellation_notices: Vec<azami_formation::CancellationNoticeSummary>,
     pub delivery_recovery: Vec<azami_formation::DeliveryRecoverySummary>,
     pub run: RunId,
     pub formation_id: String,
@@ -69,6 +70,7 @@ pub struct DeliveryAbandonmentNotice {
 /// The recorded lifecycle fact that placed work in a Member's inbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InboxKind {
+    CancellationNotice,
     DeliveryRecovery,
     TaskIssued,
     TaskHandedOver,
@@ -88,6 +90,7 @@ pub struct TaskCancellation {
 /// A fact in a recipient's inbox, identified by its original ledger sequence.
 #[derive(Debug, PartialEq, Eq)]
 pub struct InboxEntry {
+    pub cancellation_notices: Vec<azami_formation::CancellationNoticeSummary>,
     pub delivery_recovery: Vec<azami_formation::DeliveryRecoverySummary>,
     pub sequence: i64,
     pub task: TaskId,
@@ -176,11 +179,12 @@ impl RunLifecycle {
         let latest_delivery_abandonment = abandoned.next_back();
         let abandoned_deliveries =
             usize::from(latest_delivery_abandonment.is_some()) + abandoned.count();
-        let delivery_receipts = if can_see_deliveries {
+        let mut delivery_receipts: Vec<_> = if can_see_deliveries {
             events
                 .iter()
                 .filter_map(|event| match &event.entry.event.transition {
                     RunTransition::RegisterDelivery { delivery, .. }
+                    | RunTransition::RegisterCancellationNotice { delivery, .. }
                     | RunTransition::RegisterDeliverySuccessor { delivery, .. } => Some(delivery),
                     _ => None,
                 })
@@ -209,8 +213,20 @@ impl RunLifecycle {
                 });
         let canceled_tasks =
             usize::from(latest_task_cancellation.is_some()) + cancellations.count();
+        let cancellation_notices: Vec<_> = run.cancellation_notice_summaries().into_iter().filter(|notice| {
+            can_see_delivery_state || (!ended_coordinator && matches!(principal, RunPrincipal::Member { member, .. } if member.0 == notice.member_id))
+        }).collect();
+        if !can_see_deliveries {
+            for notice in &cancellation_notices {
+                delivery_receipts.extend(receipts_for_delivery(
+                    &run,
+                    &DeliveryId(notice.delivery_id.clone()),
+                ));
+            }
+        }
         Ok(RunStatus {
             member_overview: crate::member_status::member_overview(&run, &events, principal),
+            cancellation_notices,
             delivery_recovery: if can_see_delivery_state {
                 run.delivery_recovery_summaries()
             } else {
@@ -276,7 +292,18 @@ impl RunLifecycle {
             .and_then(|_| page.last().map(|entry| entry.sequence));
         let receipts = inbox_receipts(&run, &events, &page);
         let recovery = run.delivery_recovery_summaries();
+        let notices = run.cancellation_notice_summaries();
         for entry in &mut page {
+            entry.cancellation_notices = notices
+                .iter()
+                .filter(|n| {
+                    n.task_id == entry.task.0
+                        && (n.member_id == recipient.0
+                            || run.occupant(&run.start_facts().definition.coordinator)
+                                == Some(recipient))
+                })
+                .cloned()
+                .collect();
             entry.delivery_recovery = recovery
                 .iter()
                 .filter(|summary| summary.task_id == entry.task.0)
@@ -287,6 +314,12 @@ impl RunLifecycle {
                     .iter()
                     .flat_map(|id| receipts_for_delivery(&run, id))
                     .collect();
+            }
+            for notice in &entry.cancellation_notices {
+                entry.delivery_receipts.extend(receipts_for_delivery(
+                    &run,
+                    &DeliveryId(notice.delivery_id.clone()),
+                ));
             }
         }
         Ok(InboxPage {
@@ -513,10 +546,45 @@ fn inbox_receipts<'a>(
 fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<InboxEntry> {
     let is_coordinator = run.occupant(&run.start_facts().definition.coordinator) == Some(recipient);
     let transition = &event.entry.event.transition;
+    let notice_delivery = match transition {
+        RunTransition::RegisterCancellationNotice { delivery, .. }
+        | RunTransition::ReserveFencedDeliveryOffer { delivery, .. }
+        | RunTransition::DeferDelivery { delivery, .. }
+        | RunTransition::AdmitDeliveryInput { delivery, .. }
+        | RunTransition::RecordDeliveryReceipt { delivery, .. }
+        | RunTransition::AbandonDeliveryInput { delivery, .. }
+        | RunTransition::ConfirmDeliveryNoInput { delivery, .. } => Some(delivery),
+        _ => None,
+    };
+    if let Some(id) = notice_delivery
+        && let Some(notice) = run
+            .cancellation_notice_summaries()
+            .into_iter()
+            .find(|n| n.delivery_id == id.0)
+        && (is_coordinator || notice.member_id == recipient.0)
+    {
+        return Some(InboxEntry {
+            cancellation_notices: Vec::new(),
+            delivery_recovery: Vec::new(),
+            sequence: event.sequence,
+            task: TaskId(notice.task_id),
+            kind: InboxKind::CancellationNotice,
+            command_id: event.entry.command_id.clone(),
+            summary: String::new(),
+            touching: Vec::new(),
+            acceptance: Vec::new(),
+            delivery_deferral: delivery_deferral(run, transition),
+            pending_delivery: None,
+            delivery_abandonment: None,
+            task_cancellation: None,
+            delivery_receipts: Vec::new(),
+        });
+    }
     if let RunTransition::CancelTask { task, reason } = transition {
         let work = run.task(task)?;
         if is_coordinator || &work.task().member == recipient {
             return Some(InboxEntry {
+                cancellation_notices: Vec::new(),
                 delivery_recovery: Vec::new(),
                 sequence: event.sequence,
                 task: task.clone(),
@@ -552,6 +620,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
         if let Some(delivery) = recovery_delivery {
             let (task, _) = run.delivery_binding(delivery)?;
             return Some(InboxEntry {
+                cancellation_notices: Vec::new(),
                 delivery_recovery: Vec::new(),
                 sequence: event.sequence,
                 task: task.clone(),
@@ -585,6 +654,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
             });
         if let Some((task, kind)) = entry {
             return Some(InboxEntry {
+                cancellation_notices: Vec::new(),
                 delivery_recovery: Vec::new(),
                 sequence: event.sequence,
                 task: task.clone(),
@@ -624,6 +694,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
         None
     };
     Some(InboxEntry {
+        cancellation_notices: Vec::new(),
         delivery_recovery: Vec::new(),
         sequence: event.sequence,
         task: task.clone(),

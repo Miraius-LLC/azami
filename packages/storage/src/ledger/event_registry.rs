@@ -30,6 +30,8 @@ pub(super) enum GatedEventKind {
     // Old readers can keep serving before activation. Their live leases block
     // new writes, and admission rejects them once the new kinds are active.
     DeliveryRegistered,
+    CancellationNoticeRegistered,
+    CancellationNoticeUnsupported,
     DeliverySuccessorRegistered,
     DeliveryRecoveryObserved,
     DeliverySessionBound,
@@ -44,7 +46,7 @@ pub(super) enum GatedEventKind {
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 23] = [
         Self::RunStartedWithCommunication,
         Self::RunEnded,
         Self::SeatingPlanApplied,
@@ -55,6 +57,8 @@ impl GatedEventKind {
         Self::AssignmentHandedOverByOperator,
         Self::AssignmentCanceled,
         Self::DeliveryRegistered,
+        Self::CancellationNoticeRegistered,
+        Self::CancellationNoticeUnsupported,
         Self::DeliverySuccessorRegistered,
         Self::DeliveryRecoveryObserved,
         Self::DeliverySessionBound,
@@ -81,6 +85,8 @@ impl GatedEventKind {
             Self::AssignmentCanceled => "assignment_canceled",
             Self::DeliverySuccessorRegistered => "delivery_successor_registered",
             Self::DeliveryRecoveryObserved => "delivery_recovery_observed",
+            Self::CancellationNoticeUnsupported => "cancellation_notice_unsupported",
+            Self::CancellationNoticeRegistered => "cancellation_notice_registered",
             Self::DeliveryRegistered => "delivery_registered",
             Self::DeliverySessionBound => "delivery_session_bound",
             Self::DeliveryReceiptRecorded => "delivery_receipt_recorded",

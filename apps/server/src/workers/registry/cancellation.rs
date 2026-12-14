@@ -1,0 +1,92 @@
+//! Discover cancellation intent even when no first reservation survived a crash.
+use super::*;
+use azami_protocol::{
+    WORKER_CANCELLATION_NOTICE_CAPABILITY,
+    azami::v1::{DeliveryAction, DeliveryPurpose, Message},
+};
+
+impl DeliveryRecovery {
+    pub(super) async fn next_cancellation_offer(
+        &mut self,
+    ) -> Result<Option<Delivery>, ConnectError> {
+        if Instant::now() < self.next_cancellation_scan {
+            return Ok(None);
+        }
+        let (cursor, candidates) = self
+            .storage
+            .cancellation_offer_candidates(&self.node, &self.generation, self.cancellation_cursor)
+            .await
+            .map_err(recovery_error)?;
+        // Revisit skipped/unavailable candidates on the next bounded sweep.
+        self.cancellation_cursor = cursor;
+        self.next_cancellation_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
+        let supported = self
+            .connections
+            .capabilities(&self.node, &self.generation)?
+            .iter()
+            .any(|c| c == WORKER_CANCELLATION_NOTICE_CAPABILITY);
+        for candidate in candidates {
+            let Some(revision) = self
+                .connections
+                .recovery_binding(&candidate.destination, &self.generation)
+            else {
+                continue;
+            };
+            let confirm = || {
+                (self
+                    .connections
+                    .recovery_binding(&candidate.destination, &self.generation)
+                    .as_ref()
+                    == Some(&revision))
+                .then_some(())
+                .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
+            };
+            let reserved = match self
+                .storage
+                .reserve_cancellation_offer(
+                    &candidate,
+                    &self.generation,
+                    (&self.credential.0, &self.credential.1),
+                    supported,
+                    confirm,
+                )
+                .await
+            {
+                Ok(value) => value,
+                Err(LedgerError::EventKindUnavailable) => continue,
+                Err(error) => return Err(recovery_error(error)),
+            };
+            if !reserved {
+                continue;
+            }
+            confirm().map_err(recovery_error)?;
+            // Start a new sweep after emitting an offer: later candidates in
+            // this page have not been consumed by this call.
+            self.cancellation_cursor = 0;
+            self.in_flight = Some(InFlightReoffer {
+                run: candidate.run.clone(),
+                delivery: candidate.delivery.clone(),
+                deadline: self.connections.recovery_now() + self.admission_wait,
+                retry: RECOVERY_RETRY_INITIAL,
+            });
+            return Ok(Some(Delivery {
+                delivery_id: candidate.delivery.0.clone(),
+                run_id: candidate.run.0,
+                assignment_id: candidate.task.0,
+                member_id: candidate.member.0,
+                pane_id: candidate.destination.pane_id,
+                expected_session_id: candidate.destination.session_id,
+                action: DeliveryAction::HandOff.into(),
+                purpose: DeliveryPurpose::TaskCancellation.into(),
+                message: Message {
+                    message_id: format!("message:{}", candidate.delivery.0),
+                    body: candidate.reason,
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }));
+        }
+        Ok(None)
+    }
+}

@@ -103,3 +103,16 @@ Protocol regeneration and its checked-in-bindings equality test passed. A full
 `mise run check` exited 0: 782 nextest tests passed, 37 were skipped, and doc tests
 completed. No skipped PostgreSQL/environment-dependent checks were run. A second
 fetch after verification still resolved origin/develop to the same merge parent.
+
+## Integration with cancellation notices
+
+Merged origin/develop at `294989e`. Its cancellation-notice field retains tag 29;
+Member overview moves to tag 30. Regenerated protocol bindings are committed.
+The CLI, application and server retain both projections. Smoke-test comparisons
+retain develop's ledger assertions, which permit only progress of existing
+notices while rejecting unrelated mutations. The legacy JSON test explicitly
+checks the additive cancellation-notice array before comparing baseline fields.
+
+A full `mise run check` exited 0: 793 nextest tests passed, 37 were skipped,
+including successful generated-binding verification; doc tests also completed.
+Skipped environment-dependent checks were not run. No push was performed.

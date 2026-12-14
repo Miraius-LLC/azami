@@ -358,6 +358,9 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             Some(DeliveryDeferralReason::ObservationUnavailable) => "observation_unavailable",
             Some(DeliveryDeferralReason::WorkerAtCapacity) => "worker_at_capacity",
             Some(DeliveryDeferralReason::PayloadTooLarge) => "payload_too_large",
+            Some(DeliveryDeferralReason::WorkerCancellationUnsupported) => {
+                "worker_cancellation_unsupported"
+            }
             Some(DeliveryDeferralReason::Unspecified) => "unspecified",
             None => "unknown",
         };
@@ -387,7 +390,13 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             task_id: &notice.assignment_id,
             reason: Some(notice.reason.to_i32()),
             reason_code,
-            guidance: if reason_code == "payload_too_large" {
+            guidance: if reason_code == "worker_cancellation_unsupported" {
+                render_run_message(
+                    Language::English,
+                    "cli-cancellation-worker-unsupported",
+                    &[],
+                )
+            } else if reason_code == "payload_too_large" {
                 render_run_message(Language::English, PAYLOAD_SIZE_GUIDANCE, &[])
             } else {
                 None
@@ -447,7 +456,9 @@ impl DeliveryNoticeOutput<'_> {
             .unwrap_or_else(|| format!("{}: {}", self.delivery_id, self.reason_code));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         if let Some(english) = &self.guidance {
-            let key = if self.reason_code == "payload_too_large" {
+            let key = if self.reason_code == "worker_cancellation_unsupported" {
+                "cli-cancellation-worker-unsupported"
+            } else if self.reason_code == "payload_too_large" {
                 PAYLOAD_SIZE_GUIDANCE
             } else {
                 PENDING_DELIVERY_GUIDANCE
@@ -560,6 +571,43 @@ impl RecoveryOutput<'_> {
     }
 }
 
+#[derive(Serialize)]
+struct NoticeOutput<'a> {
+    task_id: &'a str,
+    member_id: &'a str,
+    delivery_id: &'a str,
+    message_id: &'a str,
+    state: &'a str,
+}
+
+impl<'a> From<&'a azami_client::CancellationNotice> for NoticeOutput<'a> {
+    fn from(n: &'a azami_client::CancellationNotice) -> Self {
+        Self {
+            task_id: &n.task_id,
+            member_id: &n.member_id,
+            delivery_id: &n.delivery_id,
+            message_id: &n.message_id,
+            state: &n.state,
+        }
+    }
+}
+
+impl NoticeOutput<'_> {
+    fn write(&self, mut output: impl Write, language: Language) -> Result<(), Failure> {
+        let task = escape_terminal_text(self.task_id, false);
+        let delivery = escape_terminal_text(self.delivery_id, false);
+        let state = escape_terminal_text(self.state, false);
+        let values = [
+            ("task", MessageValue::Text(&task)),
+            ("delivery", MessageValue::Text(&delivery)),
+            ("state", MessageValue::Text(&state)),
+        ];
+        let text = render_run_message(language, "cli-cancellation-notice", &values)
+            .unwrap_or_else(|| format!("Cancellation notice {delivery} for {task}: {state}. This does not confirm stopped work."));
+        writeln!(output, "{text}").map_err(Failure::OutputFailed)
+    }
+}
+
 async fn write_status(
     client: &Client,
     run: String,
@@ -595,6 +643,7 @@ fn render_status(
     #[derive(Serialize)]
     struct Status<'a> {
         member_overview: serde_json::Value,
+        cancellation_notices: Vec<NoticeOutput<'a>>,
         delivery_recovery: Vec<RecoveryOutput<'a>>,
         waiting_recoveries: u64,
         blocked_recoveries: u64,
@@ -621,6 +670,11 @@ fn render_status(
             result.member_overview.as_option(),
             context,
         ),
+        cancellation_notices: result
+            .cancellation_notices
+            .iter()
+            .map(NoticeOutput::from)
+            .collect(),
         delivery_recovery: result
             .delivery_recovery
             .iter()
@@ -692,6 +746,9 @@ fn render_status(
     }
     if let Some(cancellation) = &status.latest_task_cancellation {
         cancellation.write(&mut output, language)?;
+    }
+    for notice in &status.cancellation_notices {
+        notice.write(&mut output, language)?;
     }
     for recovery in &status.delivery_recovery {
         recovery.write(&mut output, language)?;
@@ -899,7 +956,9 @@ impl ReportArgs {
                 error,
                 subcommand: "report",
                 command_id: Some(id.clone()),
-                inspect_command: Some(self.actor.status_command()),
+                inspect_command: Some(if error.code() == "assignment_already_closed" {
+                    format!("azami inbox --run={} --as-member={}", quote_shell_word(&self.actor.run), quote_shell_word(&self.actor.as_member))
+                } else { self.actor.status_command() }),
             },
             failure => failure,
         })?;
@@ -1014,7 +1073,7 @@ impl CancelArgs {
     pub async fn execute(
         self,
         client: &Client,
-        output: impl Write,
+        mut output: impl Write,
         json: bool,
         language: Language,
     ) -> Result<(), Failure> {
@@ -1045,14 +1104,30 @@ impl CancelArgs {
                     inspect_command: Some(inspect),
                 },
             })?;
+        if json {
+            return write_json(
+                output,
+                &SuccessReport {
+                    result: serde_json::json!({
+                        "task_id": result.assignment_id, "command_id": id,
+                        "notice": result.notice.as_option().map(NoticeOutput::from)
+                    }),
+                },
+            )
+            .map_err(Failure::OutputFailed);
+        }
         write_recorded_command_result(
-            output,
+            &mut output,
             ("task_id", "cli-task-canceled"),
             result.assignment_id,
             id,
-            json,
+            false,
             language,
-        )
+        )?;
+        if let Some(notice) = result.notice.as_option() {
+            NoticeOutput::from(notice).write(&mut output, language)?;
+        }
+        Ok(())
     }
 }
 
@@ -1285,6 +1360,7 @@ impl InboxArgs {
                     "touching": entry.touching,
                     "acceptance": entry.acceptance,
                     "delivery_receipts": receipts,
+                    "cancellation_notices": entry.cancellation_notices.iter().map(NoticeOutput::from).collect::<Vec<_>>(),
                     "delivery_recovery": entry.delivery_recovery.iter().map(RecoveryOutput::from).collect::<Vec<_>>(),
                     "delivery_deferral": entry.delivery_deferral.as_option().map(DeliveryNoticeOutput::from),
                     "pending_delivery": entry.pending_delivery.as_option().map(DeliveryNoticeOutput::from),
@@ -1297,6 +1373,9 @@ impl InboxArgs {
             }).map_err(Failure::OutputFailed);
         }
         for entry in page.entries {
+            for notice in &entry.cancellation_notices {
+                NoticeOutput::from(notice).write(&mut output, language)?;
+            }
             for recovery in &entry.delivery_recovery {
                 RecoveryOutput::from(recovery).write(&mut output, language)?;
             }
@@ -2429,6 +2508,47 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_cancellation_guidance_is_distinct_from_native_route_failure() {
+        let notice = DeliveryDeferralNotice {
+            delivery_id: "notice".into(),
+            assignment_id: "task".into(),
+            reason: DeliveryDeferralReason::WorkerCancellationUnsupported.into(),
+            ..Default::default()
+        };
+        let output = DeliveryNoticeOutput::from(&notice);
+        let json = serde_json::to_value(&output).unwrap();
+        assert_eq!(json["reason_code"], "worker_cancellation_unsupported");
+        assert!(
+            json["guidance"]
+                .as_str()
+                .unwrap()
+                .contains("Update the Worker")
+        );
+        for (language, update, no_retry) in [
+            (
+                Language::English,
+                "Update the Worker",
+                "will not be resent automatically",
+            ),
+            (Language::Japanese, "Worker の更新", "自動再送されません"),
+        ] {
+            let mut text = Vec::new();
+            output.write(&mut text, language).unwrap();
+            let text = String::from_utf8(text).unwrap();
+            assert!(text.contains(update) && text.contains(no_retry), "{text}");
+            assert!(!text.contains("azami pane list"), "{text}");
+        }
+        let route = DeliveryDeferralNotice {
+            reason: DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+            ..notice
+        };
+        assert_eq!(
+            DeliveryNoticeOutput::from(&route).reason_code,
+            "no_eligible_native_route"
+        );
+    }
+
+    #[test]
     fn deferral_notice_reports_the_native_route_and_non_submission_reason() {
         let notice = DeliveryDeferralNotice {
             delivery_id: "delivery-1".into(),
@@ -3039,6 +3159,7 @@ mod legacy_status_compatibility {
             // Check them explicitly before comparing all pre-overview fields.
             for (field, expected) in [
                 ("delivery_recovery", serde_json::json!([])),
+                ("cancellation_notices", serde_json::json!([])),
                 ("waiting_recoveries", serde_json::json!(0)),
                 ("blocked_recoveries", serde_json::json!(0)),
                 ("uncertain_recoveries", serde_json::json!(0)),

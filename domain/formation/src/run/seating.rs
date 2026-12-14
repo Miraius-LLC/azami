@@ -295,6 +295,13 @@ impl Run {
                 if !withdrawn.insert(role) {
                     return Err(reject(role, SeatingError::Conflict, None));
                 }
+                if let Some(task) = self.unresolved_notice_task(member) {
+                    return Err(reject(
+                        role,
+                        SeatingError::DeliveryInputUnresolved,
+                        Some(task),
+                    ));
+                }
                 let open = self.open_tasks_for(member);
                 if let SeatingChange::Transfer { tasks, .. } = change {
                     let supplied: HashSet<_> = tasks.iter().collect();
@@ -383,6 +390,7 @@ impl Run {
 
         for change in changes {
             if let Some((role, member)) = change.withdrawal() {
+                self.withdraw_notices(member);
                 self.occupants.remove(role);
                 self.seat_bindings.remove(member);
             }

@@ -208,9 +208,20 @@ impl Failure {
         );
         match &mut self {
             Self::RunWrite {
+                error,
                 inspect_command: Some(command),
                 ..
-            } => *command = inspect,
+            } => {
+                *command = if error.code() == "assignment_already_closed" {
+                    format!(
+                        "azami inbox --run={} --as-member={}",
+                        crate::quote_shell_word(&actor.run),
+                        crate::quote_shell_word(&actor.as_member)
+                    )
+                } else {
+                    inspect
+                };
+            }
             Self::RunEnd {
                 inspect_command,
                 retry_command,
@@ -499,7 +510,9 @@ impl Failure {
                     | ClientError::Unavailable
             ) || matches!(
                 error.code(),
-                "ledger_command_conflict" | "delivery_input_lease_active"
+                "ledger_command_conflict"
+                    | "delivery_input_lease_active"
+                    | "assignment_already_closed"
             ) =>
             {
                 client_classification(*error, None, |_| command)

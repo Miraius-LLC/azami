@@ -1,0 +1,461 @@
+//! Cancellation notice eligibility, independent of the closed work it describes.
+use super::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CancellationNotice {
+    task: TaskId,
+    member: MemberId,
+    destination: Option<SeatBinding>,
+    withdrawn: bool,
+}
+
+/// Public evidence about a notice, never proof that earlier tools stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CancellationNoticeSummary {
+    pub task_id: String,
+    pub member_id: String,
+    pub delivery_id: String,
+    pub message_id: String,
+    pub state: String,
+}
+
+impl Run {
+    pub fn is_cancellation_delivery(&self, delivery: &DeliveryId) -> bool {
+        self.cancellation_notices.contains_key(delivery)
+    }
+
+    pub fn cancellation_notice_summaries(&self) -> Vec<CancellationNoticeSummary> {
+        let mut result: Vec<_> = self
+            .cancellation_notices
+            .iter()
+            .map(|(id, notice)| {
+                let state = match self.deliveries.get(id) {
+                    Some(state)
+                        if state
+                            .receipts
+                            .iter()
+                            .any(|r| r.stage == DeliveryReceiptStage::TurnStarted) =>
+                    {
+                        "turn_started"
+                    }
+                    Some(state) if !state.receipts.is_empty() => "received",
+                    Some(state) if state.input_abandoned => "abandoned",
+                    Some(state) if state.input_unresolved() => "input_unknown",
+                    _ if notice.withdrawn => "binding_changed",
+                    _ if notice.destination.is_none() => "no_destination",
+                    Some(state)
+                        if state.deferred
+                            == Some(DeliveryDeferralReason::WorkerCancellationUnsupported) =>
+                    {
+                        "worker_cancellation_unsupported"
+                    }
+                    Some(state) if state.deferred.is_some() => "deferred",
+                    _ if self.ended => "run_ended_not_sent",
+                    _ => "pending",
+                };
+                CancellationNoticeSummary {
+                    task_id: notice.task.0.clone(),
+                    member_id: notice.member.0.clone(),
+                    delivery_id: id.0.clone(),
+                    message_id: format!("message:{}", id.0),
+                    state: state.into(),
+                }
+            })
+            .collect();
+        result.sort_by(|a, b| a.delivery_id.cmp(&b.delivery_id));
+        result
+    }
+
+    pub(super) fn register_cancellation_notice(
+        &mut self,
+        delivery: &DeliveryId,
+        task: &TaskId,
+        member: &MemberId,
+        destination: &Option<SeatBinding>,
+    ) -> Result<(), TransitionError> {
+        let work = self.tasks.get(task).ok_or(TransitionError::UnknownTask)?;
+        if work.cancellation_reason.is_none()
+            || &work.task.member != member
+            || self.seat_bindings.get(member) != destination.as_ref()
+        {
+            return Err(TransitionError::InvalidDeliveryDestination);
+        }
+        if delivery.0.trim().is_empty()
+            || self.deliveries.contains_key(delivery)
+            || self.cancellation_notices.contains_key(delivery)
+            || self
+                .cancellation_notices
+                .values()
+                .any(|notice| &notice.task == task)
+        {
+            return Err(TransitionError::DuplicateDelivery);
+        }
+        let generation = work.generation;
+        if let Some(destination) = destination {
+            self.deliveries.insert(
+                delivery.clone(),
+                DeliveryState::new(task.clone(), generation, destination.clone()),
+            );
+        }
+        self.cancellation_notices.insert(
+            delivery.clone(),
+            CancellationNotice {
+                task: task.clone(),
+                member: member.clone(),
+                destination: destination.clone(),
+                withdrawn: false,
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn eligible_delivery_task(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Result<&TaskState, TransitionError> {
+        let state = self
+            .deliveries
+            .get(delivery)
+            .ok_or(TransitionError::UnknownDelivery)?;
+        let task = match self.cancellation_notices.get(delivery) {
+            Some(notice) => {
+                if notice.withdrawn
+                    || self.ended
+                    || notice.destination.as_ref() != Some(&state.destination)
+                {
+                    return Err(TransitionError::InvalidDeliveryDestination);
+                }
+                self.tasks
+                    .get(&state.task)
+                    .filter(|task| {
+                        task.cancellation_reason.is_some() && task.task.member == notice.member
+                    })
+                    .ok_or(TransitionError::InvalidDeliveryDestination)?
+            }
+            None => self.open_task(&state.task)?,
+        };
+        if task.generation != state.task_generation
+            || self.seat_bindings.get(&task.task.member) != Some(&state.destination)
+        {
+            return Err(TransitionError::InvalidDeliveryDestination);
+        }
+        Ok(task)
+    }
+
+    /// Some(None) is an eligible first reservation; Some(Some(generation)) is a reoffer.
+    pub fn cancellation_offer_target(
+        &self,
+        delivery: &DeliveryId,
+        generation: &str,
+    ) -> Option<Option<String>> {
+        if !self.is_cancellation_delivery(delivery) || self.ended {
+            return None;
+        }
+        self.eligible_delivery_task(delivery).ok()?;
+        let state = self.deliveries.get(delivery)?;
+        if state.input.is_some()
+            || state.deferred.is_some()
+            || state.input_abandoned
+            || !state.receipts.is_empty()
+        {
+            return None;
+        }
+        if state.offered_generation.is_none() {
+            return state.hook.is_none().then_some(None);
+        }
+        self.delivery_reoffer_target_for(delivery, generation)
+            .map(|(_, prior)| Some(prior.to_owned()))
+    }
+
+    pub(super) fn unresolved_notice_task(&self, member: &MemberId) -> Option<TaskId> {
+        self.cancellation_notices
+            .iter()
+            .filter(|(_, notice)| &notice.member == member)
+            .filter(|(id, _)| {
+                self.deliveries
+                    .get(*id)
+                    .is_some_and(DeliveryState::input_unresolved)
+            })
+            .map(|(_, notice)| notice.task.clone())
+            .min_by(|a, b| a.0.cmp(&b.0))
+    }
+
+    pub(super) fn withdraw_notices(&mut self, member: &MemberId) {
+        for notice in self
+            .cancellation_notices
+            .values_mut()
+            .filter(|notice| &notice.member == member)
+        {
+            notice.withdrawn = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn apply(run: &mut Run, transition: RunTransition) -> Result<(), TransitionError> {
+        run.apply(&RunEvent {
+            run: run.id().clone(),
+            transition,
+        })
+    }
+
+    fn fixture() -> (Run, DeliveryId, SeatBinding) {
+        let definition = FormationDefinition::from_toml("version = 1\nid = 'notice'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'worker'\n[[roles]]\nid = 'spare'\n").unwrap();
+        let mut run = Run::start(
+            RunId("run".into()),
+            RunStart {
+                definition,
+                definition_digest: "fixture".into(),
+                azami_version: "test".into(),
+                policy_version: "1".into(),
+            },
+        )
+        .unwrap();
+        for role in ["lead", "worker"] {
+            apply(
+                &mut run,
+                RunTransition::SeatMember {
+                    member: MemberId(role.into()),
+                    role: RoleId(role.into()),
+                },
+            )
+            .unwrap();
+            run.seat_bindings.insert(
+                MemberId(role.into()),
+                SeatBinding {
+                    node_id: "node".into(),
+                    pane_id: role.into(),
+                    session_id: role.into(),
+                },
+            );
+        }
+        let binding = run
+            .seat_binding(&MemberId("worker".into()))
+            .unwrap()
+            .clone();
+        apply(
+            &mut run,
+            RunTransition::IssueTask {
+                by: MemberId("lead".into()),
+                task: Task {
+                    id: TaskId("task".into()),
+                    member: MemberId("worker".into()),
+                    summary: "work".into(),
+                    touching: vec![],
+                    acceptance: vec!["done".into()],
+                },
+            },
+        )
+        .unwrap();
+        apply(
+            &mut run,
+            RunTransition::CancelTask {
+                task: TaskId("task".into()),
+                reason: "obsolete".into(),
+            },
+        )
+        .unwrap();
+        let id = DeliveryId("delivery:notice".into());
+        apply(
+            &mut run,
+            RunTransition::RegisterCancellationNotice {
+                delivery: id.clone(),
+                task: TaskId("task".into()),
+                member: MemberId("worker".into()),
+                destination: Some(binding.clone()),
+            },
+        )
+        .unwrap();
+        (run, id, binding)
+    }
+
+    fn reserve(run: &mut Run, id: &DeliveryId) {
+        apply(
+            run,
+            RunTransition::ReserveFencedDeliveryOffer {
+                delivery: id.clone(),
+                generation: "g".into(),
+                previous_generation: None,
+            },
+        )
+        .unwrap();
+    }
+    fn bind(run: &mut Run, id: &DeliveryId) {
+        apply(
+            run,
+            RunTransition::BindDeliverySession {
+                delivery: id.clone(),
+                evidence: DeliveryHookEvidence {
+                    session_id: "worker".into(),
+                    token_digest: [7; 32],
+                },
+                native_session_id: Some("native".into()),
+            },
+        )
+        .unwrap();
+    }
+    fn admit(run: &mut Run, id: &DeliveryId) -> Result<(), TransitionError> {
+        apply(
+            run,
+            RunTransition::AdmitDeliveryInput {
+                delivery: id.clone(),
+                admission: DeliveryInputAdmission {
+                    generation: "g".into(),
+                    expected_session_id: "worker".into(),
+                    bind_event_id: "bind".into(),
+                    abandon_after_ms: 100,
+                },
+            },
+        )
+    }
+    fn changes(binding: &SeatBinding) -> Vec<SeatingChange> {
+        vec![
+            SeatingChange::Vacate {
+                role: RoleId("worker".into()),
+                member: MemberId("worker".into()),
+            },
+            SeatingChange::Reseat {
+                source: RoleId("worker".into()),
+                destination: RoleId("spare".into()),
+                member: MemberId("worker".into()),
+                binding: binding.clone(),
+            },
+            SeatingChange::Transfer {
+                role: RoleId("worker".into()),
+                outgoing: MemberId("worker".into()),
+                successor: MemberId("next".into()),
+                binding: SeatBinding {
+                    node_id: binding.node_id.clone(),
+                    pane_id: "next".into(),
+                    session_id: "next".into(),
+                },
+                tasks: vec![],
+            },
+        ]
+    }
+
+    #[test]
+    fn cancellation_does_not_reopen_work_and_registers_only_one_notice() {
+        let (mut run, id, binding) = fixture();
+        assert!(run.task(&TaskId("task".into())).unwrap().is_closed());
+        assert!(
+            apply(
+                &mut run,
+                RunTransition::RegisterDelivery {
+                    delivery: DeliveryId("work-again".into()),
+                    task: TaskId("task".into()),
+                    destination: binding.clone()
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(run.cancellation_offer_target(&id, "g"), Some(None));
+        assert!(
+            apply(
+                &mut run,
+                RunTransition::RegisterCancellationNotice {
+                    delivery: DeliveryId("duplicate".into()),
+                    task: TaskId("task".into()),
+                    member: MemberId("worker".into()),
+                    destination: Some(binding)
+                }
+            )
+            .is_err()
+        );
+        reserve(&mut run, &id);
+        bind(&mut run, &id);
+        admit(&mut run, &id).unwrap();
+        assert_eq!(run.cancellation_offer_target(&id, "replacement"), None);
+        assert_eq!(
+            run.cancellation_notice_summaries()[0].state,
+            "input_unknown"
+        );
+        assert!(matches!(
+            apply(&mut run, RunTransition::End),
+            Err(TransitionError::DeliveryInputUnresolved { .. })
+        ));
+    }
+
+    #[test]
+    fn notice_admission_fences_all_withdrawals_with_zero_open_tasks() {
+        let (base, id, binding) = fixture();
+        for change in changes(&binding) {
+            let mut run = base.clone();
+            reserve(&mut run, &id);
+            bind(&mut run, &id);
+            admit(&mut run, &id).unwrap();
+            let before = run.clone();
+            let error = run
+                .apply_seating_plan(std::slice::from_ref(&change))
+                .unwrap_err();
+            assert_eq!(error.reason, SeatingError::DeliveryInputUnresolved);
+            assert_eq!(run, before);
+            // Expiry alone cannot release the fence; explicit abandonment can.
+            apply(
+                &mut run,
+                RunTransition::AbandonDeliveryInput {
+                    delivery: id.clone(),
+                    reason: "unknown".into(),
+                    checked_at_ms: 100,
+                },
+            )
+            .unwrap();
+            run.apply_seating_plan(&[change]).unwrap();
+        }
+    }
+
+    #[test]
+    fn seating_first_invalidates_even_same_session_notice() {
+        let (base, id, binding) = fixture();
+        for reserved in [false, true] {
+            for change in changes(&binding) {
+                let mut run = base.clone();
+                if reserved {
+                    reserve(&mut run, &id);
+                    bind(&mut run, &id);
+                }
+                run.apply_seating_plan(&[change]).unwrap();
+                assert_eq!(run.cancellation_offer_target(&id, "new"), None);
+                assert!(admit(&mut run, &id).is_err());
+                assert_eq!(
+                    run.cancellation_notice_summaries()[0].state,
+                    "binding_changed"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn notice_receipt_is_distinct_and_allows_seating_without_claiming_stopped_work() {
+        let (mut run, id, binding) = fixture();
+        reserve(&mut run, &id);
+        bind(&mut run, &id);
+        admit(&mut run, &id).unwrap();
+        apply(
+            &mut run,
+            RunTransition::RecordDeliveryReceipt {
+                delivery: id.clone(),
+                receipt: DeliveryReceiptRecord {
+                    event_id: "receipt".into(),
+                    occurred_at: 1,
+                    source_at: None,
+                    stage: DeliveryReceiptStage::TurnStarted,
+                    source: DeliveryReceiptSource::AgentHook,
+                    after_run_end: false,
+                },
+                hook_evidence: Some(DeliveryHookEvidence {
+                    session_id: "native".into(),
+                    token_digest: [7; 32],
+                }),
+            },
+        )
+        .unwrap();
+        assert_eq!(run.cancellation_notice_summaries()[0].state, "turn_started");
+        run.apply_seating_plan(&[changes(&binding).remove(0)])
+            .unwrap();
+        assert_eq!(run.delivery_receipts(&id).len(), 1);
+    }
+}
