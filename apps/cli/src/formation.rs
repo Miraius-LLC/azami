@@ -1669,6 +1669,8 @@ async fn start_run(
     formation_toml: String,
     seats: Vec<SeatSelection>,
 ) -> Result<String, Failure> {
+    azami_formation::FormationDefinition::from_toml(&formation_toml)
+        .map_err(Failure::InvalidFormation)?;
     let subcommand = "start";
     let view = picker_view(client, subcommand, None).await?;
     let initial_seats = seats

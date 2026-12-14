@@ -450,7 +450,7 @@ async fn create_task(
     }
     let run = RunId(request.run_id);
     let task = Task {
-        id: TaskId(format!("assignment:{}", request.command_id)),
+        id: TaskId(format!("task:{}", request.command_id)),
         member: MemberId(request.member_id),
         summary: request.summary,
         touching: request.editable_paths,
@@ -459,7 +459,6 @@ async fn create_task(
     if !task.is_well_formed() {
         return Err(ConnectError::invalid_argument("invalid_arguments"));
     }
-    let id = task.id.0.clone();
     let occurred_at = now()?;
     let summary = task.summary.clone();
     let member = task.member.0.clone();
@@ -483,6 +482,13 @@ async fn create_task(
         .await
         .map_err(command_error)?;
     let delivery = DeliveryId(format!("delivery:{}", request.command_id));
+    let id = result
+        .projection
+        .delivery_binding(&delivery)
+        .ok_or_else(|| ledger_error(LedgerError::InvalidEvent))?
+        .0
+        .0
+        .clone();
     if let Some((reserved, destination)) = reservation
         && result.projection.delivery_is_pending(&delivery)
     {
@@ -1031,6 +1037,7 @@ pub(crate) mod tests {
         assert_eq!(already_assigned.status(), StatusCode::OK);
         let already_assigned: CreateAssignmentResponse =
             connectrpc::codec::decode_proto(&already_assigned.bytes().await.unwrap()).unwrap();
+        assert_eq!(assigned.assignment_id, "task:assign-fixture");
         assert_eq!(assigned.assignment_id, already_assigned.assignment_id);
 
         let close_procedure = "FormationService/CloseAssignment";

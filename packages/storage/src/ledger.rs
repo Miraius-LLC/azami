@@ -2169,7 +2169,8 @@ async fn append_in_transaction(
     };
     if let Some(range) = recorded_range(transaction.connection(), command).await? {
         if let CommandWrite::BoundMember { expected, .. } = &write
-            && matches!(first.event.transition, RunTransition::CloseTask { .. })
+            && (matches!(first.event.transition, RunTransition::CloseTask { .. })
+                || write.reserves_delivery())
         {
             let history = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
             let projection = Run::replay(
@@ -2803,10 +2804,26 @@ async fn replay_result(
                     && row.entry.actor.role == entry.actor.role))
     };
     if write.reserves_delivery() && recorded.len() > 1 {
-        if !matching_entry(&recorded[0], &entries[0]) {
+        // Only the current creation policy may recover an older generated ID.
+        // Authority was rechecked under this transaction before this lookup;
+        // all remaining intent and actor fields still undergo exact comparison.
+        let mut candidate = entries[0].clone();
+        if let (
+            RunTransition::IssueTask {
+                task: requested, ..
+            },
+            RunTransition::IssueTask { task: original, .. },
+        ) = (
+            &mut candidate.event.transition,
+            &recorded[0].entry.event.transition,
+        ) && requested.id.0 == format!("task:{command}")
+        {
+            requested.id = original.id.clone();
+        }
+        if !matching_entry(&recorded[0], &candidate) {
             return Err(LedgerError::CommandConflict);
         }
-        let registration = task_delivery(&entries[0], command, &projection)?;
+        let registration = task_delivery(&candidate, command, &projection)?;
         let delivery = DeliveryId(registration.event_id.clone());
         let valid_outcome = match recorded.get(2).map(|row| &row.entry.event.transition) {
             Some(

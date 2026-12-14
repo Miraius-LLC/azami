@@ -17,6 +17,7 @@ pub enum Failure {
     MissingOperatorCredential,
     InvalidTaskCommandId,
     FormationFile(#[source] std::io::Error),
+    InvalidFormation(#[source] azami_formation::FormationParseError),
     ReportInput,
     InboxRead {
         error: ClientError,
@@ -177,7 +178,9 @@ impl Failure {
             Self::InvalidArguments | Self::ParseArguments(_) => {
                 ("invalid_arguments", false, "azami --help", 2)
             }
-            Self::FormationFile(_) => ("invalid_arguments", false, "azami run start --help", 2),
+            Self::FormationFile(_) | Self::InvalidFormation(_) => {
+                ("invalid_arguments", false, "azami run start --help", 2)
+            }
             Self::ReportInput => ("invalid_arguments", false, "azami report --help", 2),
             Self::InvalidTaskCommandId => {
                 ("invalid_arguments", false, "azami task create --help", 2)
@@ -584,6 +587,9 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if let Self::InvalidFormation(error) = self {
+            return error.to_string();
+        }
         if let Self::ParseArguments(detail) = self {
             return detail.message(language);
         }

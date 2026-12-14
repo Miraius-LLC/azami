@@ -3138,7 +3138,7 @@ mod worker_connection {
 
         let assigned = invoke("lead-pane", &assign, None).await.unwrap();
         assert!(assigned.status.success(), "{assigned:?}");
-        assert!(String::from_utf8_lossy(&assigned.stdout).contains("assignment:assign-fixture"));
+        assert!(String::from_utf8_lossy(&assigned.stdout).contains("task:assign-fixture"));
 
         let offer = timeout(Duration::from_secs(2), offers.receive())
             .await
@@ -3151,7 +3151,7 @@ mod worker_connection {
         let delivered =
             azami_worker::native_input::render_delivery_text(&offer, &token, &catalog).unwrap();
         let expected_header = format!(
-            "Run: {run} | Member: reviewer | Assignment: assignment:assign-fixture\nReport (stdin): azami report --run='{run}' --as-member='reviewer' --assignment='assignment:assign-fixture' --kind result\nScope and acceptance: azami inbox --run='{run}' --as-member='reviewer'"
+            "Run: {run} | Member: reviewer | Azami Task: task:assign-fixture\nReport (stdin): azami report --run='{run}' --as-member='reviewer' --task='task:assign-fixture' --kind result\nScope and acceptance: azami inbox --run='{run}' --as-member='reviewer'"
         );
         let expected_delivery = format!(
             "{expected_header}\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"
@@ -3169,7 +3169,7 @@ mod worker_connection {
         for field in [
             r#""pending_deliveries":1"#,
             r#""deferred_deliveries":0"#,
-            r#""latest_pending_delivery":{"delivery_id":"delivery:assign-fixture","task_id":"assignment:assign-fixture","reason_code":"handoff_outcome_unknown""#,
+            r#""latest_pending_delivery":{"delivery_id":"delivery:assign-fixture","task_id":"task:assign-fixture","reason_code":"handoff_outcome_unknown""#,
         ] {
             assert!(pending.contains(field), "{pending}");
         }
@@ -3186,7 +3186,7 @@ mod worker_connection {
             .unwrap();
         let deferred = operator_status().await;
         let latest_deferral = format!(
-            r#""latest_delivery_deferral":{{"delivery_id":"delivery:assign-fixture","task_id":"assignment:assign-fixture","reason":{},"reason_code":"no_eligible_native_route","next_commands":["azami pane list --json"]}}"#,
+            r#""latest_delivery_deferral":{{"delivery_id":"delivery:assign-fixture","task_id":"task:assign-fixture","reason":{},"reason_code":"no_eligible_native_route","next_commands":["azami pane list --json"]}}"#,
             reason as i32
         );
         for field in [
@@ -3265,7 +3265,7 @@ mod worker_connection {
                 &[
                     "task",
                     "close",
-                    "assignment:assign-fixture",
+                    "task:assign-fixture",
                     "--run",
                     run,
                     "--as-member",
@@ -3294,7 +3294,7 @@ mod worker_connection {
                 "--as-member",
                 "reviewer",
                 "--task",
-                "assignment:assign-fixture",
+                "task:assign-fixture",
                 "--kind",
                 "progress",
                 "--command-id",
@@ -3461,7 +3461,7 @@ mod worker_connection {
             "--as-member",
             "reviewer",
             "--task",
-            "assignment:assign-fixture",
+            "task:assign-fixture",
             "--kind",
             "result",
             "--command-id",
@@ -3526,7 +3526,7 @@ mod worker_connection {
             ),
         );
         let next = format!(
-            r#""next_commands":["azami report --run='{run}' --as-member='reviewer' --task='assignment:assign-fixture' --kind=result --command-id='report-fixture'"]"#
+            r#""next_commands":["azami report --run='{run}' --as-member='reviewer' --task='task:assign-fixture' --kind=result --command-id='report-fixture'"]"#
         );
         for server_deadline in [true, false] {
             let (observed, terminal_fault) = tokio::sync::oneshot::channel();
@@ -3584,7 +3584,7 @@ mod worker_connection {
         let history = [
             "task",
             "reports",
-            "assignment:assign-fixture",
+            "task:assign-fixture",
             "--run",
             run,
             "--as-member",
@@ -3646,7 +3646,7 @@ mod worker_connection {
         assert!(closed.status.success(), "{closed:?}");
         let result = String::from_utf8_lossy(&closed.stdout);
         assert!(
-            result.contains(r#""task_id":"assignment:assign-fixture""#),
+            result.contains(r#""task_id":"task:assign-fixture""#),
             "{result}"
         );
         assert!(
@@ -5750,5 +5750,55 @@ fn cli_mistakes_ip_and_enum_repairs_use_help_and_allowed_values() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn legacy_formation_defaults_are_rejected_before_network_dispatch() {
+    let fixture = ServerConfigFixture::new("legacy-formation-defaults");
+    fixture.write("formation.toml", "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[assignment_defaults]\nacceptance = ['private fixture content']\n");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    for json in [false, true] {
+        let mut command = fixture.azami();
+        command
+            .env(
+                "AZAMI_SERVER_URL",
+                format!("http://{}", listener.local_addr().unwrap()),
+            )
+            .env("AZAMI_TOKEN", "local-fixture-credential")
+            .args([
+                "--lang",
+                "en",
+                "run",
+                "start",
+                "--formation",
+                "formation.toml",
+                "--command-id",
+                "legacy-start",
+                "--seat",
+                "lead=member@fixture",
+            ]);
+        if json {
+            command.arg("--json");
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert!(diagnostic.contains("line 6, column 2"), "{diagnostic}");
+        assert!(
+            diagnostic.contains("Rename assignment_defaults to task_defaults; keep version = 1"),
+            "{diagnostic}"
+        );
+        assert!(!diagnostic.contains("private fixture content"));
+        if json {
+            let value: serde_json::Value = serde_json::from_str(&diagnostic).unwrap();
+            assert_eq!(value["code"], "invalid_arguments");
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 }
