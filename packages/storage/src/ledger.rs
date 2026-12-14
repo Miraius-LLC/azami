@@ -12,6 +12,8 @@ use sqlx::{postgres::PgRow, sqlite::SqliteRow};
 use crate::{Backend, Pool, Storage};
 
 pub(super) mod event_registry;
+// Frozen persistence codecs own serialized vocabulary; domain names are not
+// storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
 mod report_content;
 mod seating;
 mod v1;
@@ -2810,6 +2812,7 @@ async fn replay_result(
     })
 }
 
+#[cfg_attr(test, derive(Clone, Debug, PartialEq, serde::Deserialize))]
 struct EventRow {
     sequence: i64,
     event_id: String,
@@ -4243,3 +4246,6 @@ async fn replays_a_version_one_end_with_tagged_actor() {
         .collect();
     assert!(Run::replay(&events).unwrap().is_ended());
 }
+
+#[cfg(test)]
+mod release_contract;

@@ -2,13 +2,18 @@
 
 ## A. Freeze compatibility with no visible behavior change
 
-- [ ] A.1 Capture v0.0.2 Ledger/payload/wire and retry fixtures. Verify all
+- [x] A.1 Capture v0.0.2 Ledger/payload/wire and retry fixtures. Verify all
   supported Event versions, run-start snapshots, separated report bodies,
   seating intent, actor checks and existing ID values before renaming.
-- [ ] A.2 Make frozen storage/protocol conversion boundaries explicit where
+- [x] A.2 Make frozen storage/protocol conversion boundaries explicit where
   needed without adding a TOML translation layer. Verify old/new encodings,
   routes and generated bindings remain identical and the current executable
   workflow still works. Record mixed Run start as outside cutover support.
+
+Evidence: [release fixture provenance and coverage](../../../packages/storage/tests/fixtures/v0.0.2/README.md).
+SQLite codec/replay/retry, protocol fixtures and regeneration, focused Clippy,
+and one workspace check passed. PostgreSQL was not run: no disposable service
+was configured. No public workflow or stored/wire vocabulary changed.
 
 ## B. Rename internals while retaining the current public workflow
 

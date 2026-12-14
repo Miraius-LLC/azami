@@ -6,6 +6,10 @@
 //! includes the Protobuf well-known types it ships with, so regeneration
 //! also works without a system compiler.
 //!
+//! Protocol v1 names are compatibility contracts, independent of internal
+//! domain vocabulary. Release fixtures in `tests/fixtures/v0.0.2` pin existing
+//! declarations and wire messages while allowing additive protocol work.
+//!
 //! Run `cargo run --locked -p azami-protocol --example regenerate` after
 //! editing the schema or updating code generation dependencies. The
 //! workspace check compares a fresh generation with the checked-in files.
