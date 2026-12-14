@@ -1751,3 +1751,75 @@ async fn discovery_reads_complete_results_and_rejects_missing_revision() {
         }
     }
 }
+
+#[tokio::test]
+async fn member_pane_inventory_is_capability_gated_without_actor_fallback() {
+    use azami_protocol::{
+        MEMBER_PANE_LIST_CAPABILITY, azami::v1::FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC,
+    };
+    for supported in [false, true] {
+        let router = Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(move |headers: HeaderMap, body: Bytes| async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
+                    let request = HandshakeRequest::decode_from_slice(&body).unwrap();
+                    assert_eq!(request.peer.capabilities, [MEMBER_PANE_LIST_CAPABILITY]);
+                    protobuf(&HandshakeResponse {
+                        peer: PeerCompatibility {
+                            version: 1,
+                            minimum_supported_version: 1,
+                            capabilities: if supported {
+                                vec![MEMBER_PANE_LIST_CAPABILITY.into()]
+                            } else {
+                                vec![]
+                            },
+                            ..Default::default()
+                        }
+                        .into(),
+                        outcome: Some(Outcome::NegotiatedVersion(1)),
+                        ..Default::default()
+                    })
+                }),
+            )
+            .route(
+                FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC.procedure,
+                post(move |headers: HeaderMap, body: Bytes| async move {
+                    assert!(supported, "an old server must not receive an inventory RPC");
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
+                    let request = super::ListMemberPanesRequest::decode_from_slice(&body).unwrap();
+                    assert_eq!(request.run_id, "source");
+                    protobuf(&super::ListMemberPanesResponse {
+                        panes: vec![super::MemberPane {
+                            node_id: "node".into(),
+                            pane_id: "pane".into(),
+                            eligible: true,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    })
+                }),
+            );
+        let server = TestServer::start(router).await;
+        let result = Client::new(
+            &server.origin,
+            5_000,
+            Credential::Member(SecretString::from("fixture-credential")),
+        )
+        .unwrap()
+        .list_member_panes(super::ListMemberPanesRequest {
+            run_id: "source".into(),
+            ..Default::default()
+        })
+        .await;
+        if supported {
+            assert_eq!(result.unwrap().panes[0].pane_id, "pane");
+        } else {
+            assert_eq!(result, Err(ClientError::ProtocolIncompatible));
+            assert_eq!(
+                ClientError::ProtocolIncompatible.code(),
+                "client_protocol_incompatible"
+            );
+        }
+    }
+}

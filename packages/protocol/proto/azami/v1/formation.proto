@@ -139,6 +139,10 @@ service FormationService {
   // Read reports for an Assignment from the server's ledger.
   rpc ListAssignmentReports(ListAssignmentReportsRequest) returns (ListAssignmentReportsResponse);
 
+  // Minimal deployment inventory for a verified active Member.
+  // Requires formation.member-pane-list.
+  rpc ListMemberPanes(ListMemberPanesRequest) returns (ListMemberPanesResponse);
+
   // Read visible pane observations and optional Run seating for a picker.
   // Requires formation.picker-view.
   rpc ReadPickerView(ReadPickerViewRequest) returns (ReadPickerViewResponse);
@@ -1019,4 +1023,23 @@ message DiscoverMemberSeatsResponse {
   repeated DiscoveredMemberSeat seats = 1;
   string connection_generation = 2;
   string binding_revision = 3;
+}
+
+// Deliberately separate from the coordinator's full picker projection.
+message ListMemberPanesRequest {
+  string run_id = 1;
+}
+
+message ListMemberPanesResponse {
+  repeated MemberPane panes = 1;
+}
+
+message MemberPane {
+  string node_id = 1;
+  string pane_id = 2;
+  optional string label = 3;
+  ObservationFreshness freshness = 4;
+  // Observation readiness only; this does not grant seating authority.
+  bool eligible = 5;
+  SeatingIssue seating_issue = 6;
 }

@@ -32,3 +32,13 @@ Both stages require review before implementation.
 - [ ] 5.2 Add the capability-gated atomic Role-plus-seat command and regenerate bindings; verify commit-time coordinator authority, duplicate/existing/coordinator Role rejection, changed bindings, concurrent additions and recorded-intent retries on SQLite and PostgreSQL fixtures.
 - [ ] 5.3 Enable explicit --new-role in member add and effective-Role presentation; document immutable original definition/digest versus added Roles and verify old servers reject safely without a multi-command or Operator fallback.
 - [ ] 5.4 Exercise the four-window walkthrough when every original Role is occupied and Tasks are active; verify new Roles and Members commit together, no cross-Run Task migration or Delivery duplication occurs, and restart/replay preserves the result. Run relevant integration checks and update the final TODO acceptance evidence.
+
+## Stage A server preparation
+
+The server/protocol/client portion of 1.3 adds the capability-gated minimal
+Member inventory. Existing source-scoped picker, StartRun, seating and end
+paths for 1.2/1.4 remain in place and have additional rejection/retry coverage.
+Storage tests prepare all three coordinator mutations, replace the coordinator,
+and verify the write boundary rejects every stale command without new Events.
+The PostgreSQL counterpart uses a disposable schema and the `postgres_` CI filter.
+CLI dispatch and presentation are intentionally pending, so 1.2–1.4 remain open.

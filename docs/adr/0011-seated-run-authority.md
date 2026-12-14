@@ -28,7 +28,10 @@ into it. Adding colleagues must not disguise a cross-Run work migration.
    to change seats, create a follow-on Run, or end the Run. Expose no Task
    contents, other Run seating details, raw sessions or credentials in this
    read. Deployment inventory labels are intentionally visible to its active
-   Members; this is not a cross-tenant inventory model.
+   Members; this is not a cross-tenant inventory model. Treat pane labels
+   (window names) as visible to everyone in the deployment. Do not put secrets
+   or names of work that should remain private in labels. Azami does not
+   automatically hide or redact them.
 2. Actor mode is chosen before credential lookup. Explicit Member mode uses
    verified seats, not an Operator token copied into agent panes. Missing or
    rejected credentials never change the actor. Commands with an intrinsic

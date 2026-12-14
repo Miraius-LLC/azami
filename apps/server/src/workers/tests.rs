@@ -856,18 +856,27 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         response.outcome.unwrap()
     };
     let observe = async |generation: &str, sequence, session: &str| {
-        let panes = [("pane", session), ("other-pane", "other-session")]
-            .into_iter()
-            .map(|(pane, session)| ObservedPane {
-                pane_id: pane.into(),
-                session: ObservedSession {
-                    session_id: session.into(),
-                    ..Default::default()
-                }
-                .into(),
+        let mut panes: Vec<_> = [
+            ("pane", session),
+            ("other-pane", "other-session"),
+            ("unseated-pane", "unseated-session"),
+        ]
+        .into_iter()
+        .map(|(pane, session)| ObservedPane {
+            pane_id: pane.into(),
+            session: ObservedSession {
+                session_id: session.into(),
                 ..Default::default()
-            })
-            .collect();
+            }
+            .into(),
+            ..Default::default()
+        })
+        .collect();
+        panes.push(ObservedPane {
+            pane_id: "pending-pane".into(),
+            label: Some("New window".into()),
+            ..Default::default()
+        });
         let report = report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot {
             panes,
             ..Default::default()
@@ -1585,6 +1594,94 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         );
     }
 
+    // Ordinary Members get only the closed inventory, never the full picker.
+    use azami_protocol::azami::v1::{
+        ListMemberPanesRequest, ListMemberPanesResponse, ReadPickerViewRequest,
+        ReadPickerViewResponse,
+    };
+    let inventory_request = |run_id: &str| {
+        connectrpc::codec::encode_proto(&ListMemberPanesRequest {
+            run_id: run_id.into(),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let inventory = unary("FormationService/ListMemberPanes", reviewer)
+        .body(inventory_request(&run.0))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(inventory.status(), StatusCode::OK);
+    let bytes = inventory.bytes().await.unwrap();
+    let inventory: ListMemberPanesResponse = connectrpc::codec::decode_proto(&bytes).unwrap();
+    assert_eq!(inventory.panes.len(), 4);
+    assert_eq!(
+        inventory.panes.iter().filter(|pane| pane.eligible).count(),
+        3
+    );
+    let pending = inventory
+        .panes
+        .iter()
+        .find(|pane| pane.pane_id == "pending-pane")
+        .unwrap();
+    assert!(!pending.eligible);
+    assert_eq!(pending.label.as_deref(), Some("New window"));
+    assert_eq!(
+        pending.seating_issue.reason,
+        azami_protocol::azami::v1::SeatingIssueReason::IdentityPending
+    );
+    assert!(
+        inventory
+            .panes
+            .iter()
+            .any(|pane| pane.pane_id == "unseated-pane" && pane.eligible)
+    );
+    // Session IDs and unrelated Run names exist in the fixture but not on this wire.
+    for hidden in ["session", "other-session", "operator-run"] {
+        assert!(
+            !bytes
+                .windows(hidden.len())
+                .any(|window| window == hidden.as_bytes())
+        );
+    }
+    for (credential, scope, expected) in [
+        (reviewer, "operator-run", StatusCode::FORBIDDEN),
+        (operator_credential, "run", StatusCode::FORBIDDEN),
+        (worker, "run", StatusCode::UNAUTHORIZED),
+    ] {
+        let denied = unary("FormationService/ListMemberPanes", credential)
+            .body(inventory_request(scope))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), expected);
+    }
+    let picker_request = connectrpc::codec::encode_proto(&ReadPickerViewRequest {
+        run_id: Some(run.0.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        unary("FormationService/ReadPickerView", reviewer)
+            .body(picker_request.clone())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let preparation = unary("FormationService/ReadPickerView", coordinator)
+        .body(picker_request)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let preparation: ReadPickerViewResponse =
+        connectrpc::codec::decode_proto(&preparation.bytes().await.unwrap()).unwrap();
+    assert_eq!(preparation.seating.run_id, run.0);
+    assert!(!preparation.panes.is_empty());
+
     let source_events = transport.storage.read_run_events(&run).await.unwrap();
     let seat_target = transport
         .connections
@@ -1627,7 +1724,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     );
 
     let accepted = unary(start_procedure, coordinator)
-        .body(body)
+        .body(body.clone())
         .send()
         .await
         .unwrap()
@@ -1636,6 +1733,17 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let accepted: StartRunResponse =
         connectrpc::codec::decode_proto(&accepted.bytes().await.unwrap()).unwrap();
     assert_eq!(accepted.run_id, follow_on.0);
+    let retried = unary(start_procedure, coordinator)
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let retried: StartRunResponse =
+        connectrpc::codec::decode_proto(&retried.bytes().await.unwrap()).unwrap();
+    assert_eq!(retried, accepted);
+
     let events = transport.storage.read_run_events(&follow_on).await.unwrap();
     assert_eq!(events.len(), 2);
     assert!(matches!(
@@ -1737,6 +1845,32 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             session_id: binding.session_id,
         })
     );
+    let ended_inventory = unary("FormationService/ListMemberPanes", coordinator)
+        .body(inventory_request(&run_id.0))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ended_inventory.status(), StatusCode::UNAUTHORIZED);
+    let ended_start = unary(start_procedure, coordinator)
+        .body(start_request(
+            "ended-follow-on",
+            "team",
+            Some(run_id.0.clone()),
+            vec![],
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ended_start.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        transport
+            .storage
+            .read_run_events(&RunId("run:ended-follow-on".into()))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
     let stale_seat: Result<(), _> = transport
         .with_current_member_seat((&origin, digest(worker)), snapshot.clone(), |_, _, _| {
             panic!("an expired seat must never reach credential issuance")

@@ -196,3 +196,23 @@ before importing the additional changes. No test was removed to resolve the
 merge. Separate PostgreSQL service checks, Linux execution, and real Herdr/tmux
 sessions were not run. All runtime fixtures were disposable. No push, including
 dry-run, or change to an existing service or user configuration was performed.
+
+## Integration with seated Member inventory
+
+Reviewed the connection-display delta `d383211..2a1dea2` before merging
+`8acf8f2` from worktree-seated-run-impl. No blocking correction was identified.
+The accepted terminal-only partial-write trade-off remains: optional prose
+can be truncated, while JSON/nonterminal invocations suppress it. Existing
+synchronous diagnostics remain outside the new notice path.
+
+The merge completed without conflicts and retains both lifecycle notices and
+the capability-gated Member inventory API and its authorization tests.
+The agent integration guide and ADR 0011 now explicitly say to treat window
+names as visible to everyone in the deployment, exclude secrets and private
+work names, and expect no automatic hiding or redaction.
+
+Merged `mise run check` exited 0: 639 Nextest tests passed, 33 skipped;
+formatting, Clippy, protocol binding regeneration comparison and doc tests
+passed. PostgreSQL/default-ignored checks, Linux execution, and live
+server/Worker/Herdr operation were not exercised. No existing service or user
+configuration was changed; no push, including dry-run, was performed.
