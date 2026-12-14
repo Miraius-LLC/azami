@@ -118,7 +118,7 @@ pub fn write_current(
     for seat in seats {
         writeln!(
             output,
-            "Run: {} | Member: {} | Role: {}\nnext: {}",
+            "Team: {} | Member: {} | Role: {}\nnext: {}",
             seat.run_id, seat.member_id, seat.role, seat.next_commands[0]
         )
         .map_err(Failure::OutputFailed)?;

@@ -1493,7 +1493,7 @@ impl MemberAddArgs {
             }
         }
         if json {
-            return write_json(output, &SuccessReport { result: serde_json::json!({"run_id":self.actor.run,"command_id":id,"added":added}) }).map_err(Failure::OutputFailed);
+            return write_json(output, &SuccessReport { result: serde_json::json!({"team_id":self.actor.run,"command_id":id,"added":added}) }).map_err(Failure::OutputFailed);
         }
         let message = render_run_message(
             language,
@@ -1503,7 +1503,7 @@ impl MemberAddArgs {
         .unwrap_or_else(|| format!("Added {} Members", added.len()));
         writeln!(
             output,
-            "{message}\nRun: {}\nCommand: {}\nrole_id\tmember_id\tnode_id\tpane_id",
+            "{message}\nTeam: {}\nCommand: {}\nrole_id\tmember_id\tnode_id\tpane_id",
             self.actor.run.escape_debug(),
             id.escape_debug()
         )
