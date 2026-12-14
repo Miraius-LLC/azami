@@ -126,6 +126,11 @@ async fn read_status(
     let (waiting, blocked, uncertain) = (count("waiting"), count("blocked"), count("uncertain"));
     let more = recovery.len() > 50;
     Response::ok(ReadRunStatusResponse {
+        cancellation_notices: status
+            .cancellation_notices
+            .into_iter()
+            .map(wire_cancellation_notice)
+            .collect(),
         waiting_recoveries: waiting,
         blocked_recoveries: blocked,
         uncertain_recoveries: uncertain,
@@ -286,6 +291,9 @@ async fn read_inbox(
         .into_iter()
         .map(|entry| {
             let kind = match entry.kind {
+                azami_application::InboxKind::CancellationNotice => {
+                    InboxEntryKind::CancellationNotice
+                }
                 azami_application::InboxKind::DeliveryRecovery => InboxEntryKind::DeliveryRecovery,
                 azami_application::InboxKind::TaskIssued => InboxEntryKind::AssignmentIssued,
                 azami_application::InboxKind::TaskHandedOver => {
@@ -299,6 +307,11 @@ async fn read_inbox(
                 }
             };
             Ok(InboxEntry {
+                cancellation_notices: entry
+                    .cancellation_notices
+                    .into_iter()
+                    .map(wire_cancellation_notice)
+                    .collect(),
                 delivery_recovery: entry
                     .delivery_recovery
                     .into_iter()
@@ -417,6 +430,19 @@ fn wire_recovery(
         state: summary.state,
         reason_code: summary.reason_code,
         proof_kind: summary.proof_kind,
+        ..Default::default()
+    }
+}
+
+pub(crate) fn wire_cancellation_notice(
+    notice: azami_formation::CancellationNoticeSummary,
+) -> azami_protocol::azami::v1::CancellationNotice {
+    azami_protocol::azami::v1::CancellationNotice {
+        task_id: notice.task_id,
+        member_id: notice.member_id,
+        delivery_id: notice.delivery_id,
+        message_id: notice.message_id,
+        state: notice.state,
         ..Default::default()
     }
 }

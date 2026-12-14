@@ -551,6 +551,43 @@ impl RecoveryOutput<'_> {
     }
 }
 
+#[derive(Serialize)]
+struct NoticeOutput<'a> {
+    task_id: &'a str,
+    member_id: &'a str,
+    delivery_id: &'a str,
+    message_id: &'a str,
+    state: &'a str,
+}
+
+impl<'a> From<&'a azami_client::CancellationNotice> for NoticeOutput<'a> {
+    fn from(n: &'a azami_client::CancellationNotice) -> Self {
+        Self {
+            task_id: &n.task_id,
+            member_id: &n.member_id,
+            delivery_id: &n.delivery_id,
+            message_id: &n.message_id,
+            state: &n.state,
+        }
+    }
+}
+
+impl NoticeOutput<'_> {
+    fn write(&self, mut output: impl Write, language: Language) -> Result<(), Failure> {
+        let task = escape_terminal_text(self.task_id, false);
+        let delivery = escape_terminal_text(self.delivery_id, false);
+        let state = escape_terminal_text(self.state, false);
+        let values = [
+            ("task", MessageValue::Text(&task)),
+            ("delivery", MessageValue::Text(&delivery)),
+            ("state", MessageValue::Text(&state)),
+        ];
+        let text = render_run_message(language, "cli-cancellation-notice", &values)
+            .unwrap_or_else(|| format!("Cancellation notice {delivery} for {task}: {state}. This does not confirm stopped work."));
+        writeln!(output, "{text}").map_err(Failure::OutputFailed)
+    }
+}
+
 async fn write_status(
     client: &Client,
     run: String,
@@ -561,6 +598,7 @@ async fn write_status(
 ) -> Result<(), Failure> {
     #[derive(Serialize)]
     struct Status<'a> {
+        cancellation_notices: Vec<NoticeOutput<'a>>,
         delivery_recovery: Vec<RecoveryOutput<'a>>,
         waiting_recoveries: u64,
         blocked_recoveries: u64,
@@ -590,6 +628,11 @@ async fn write_status(
         .await
         .map_err(|error| Failure::RunStatus { error, command })?;
     let status = Status {
+        cancellation_notices: result
+            .cancellation_notices
+            .iter()
+            .map(NoticeOutput::from)
+            .collect(),
         delivery_recovery: result
             .delivery_recovery
             .iter()
@@ -661,6 +704,9 @@ async fn write_status(
     }
     if let Some(cancellation) = &status.latest_task_cancellation {
         cancellation.write(&mut output, language)?;
+    }
+    for notice in &status.cancellation_notices {
+        notice.write(&mut output, language)?;
     }
     for recovery in &status.delivery_recovery {
         recovery.write(&mut output, language)?;
@@ -863,7 +909,9 @@ impl ReportArgs {
                 error,
                 subcommand: "report",
                 command_id: Some(id.clone()),
-                inspect_command: Some(self.actor.status_command()),
+                inspect_command: Some(if error.code() == "assignment_already_closed" {
+                    format!("azami inbox --run={} --as-member={}", quote_shell_word(&self.actor.run), quote_shell_word(&self.actor.as_member))
+                } else { self.actor.status_command() }),
             },
             failure => failure,
         })?;
@@ -978,7 +1026,7 @@ impl CancelArgs {
     pub async fn execute(
         self,
         client: &Client,
-        output: impl Write,
+        mut output: impl Write,
         json: bool,
         language: Language,
     ) -> Result<(), Failure> {
@@ -1009,14 +1057,30 @@ impl CancelArgs {
                     inspect_command: Some(inspect),
                 },
             })?;
+        if json {
+            return write_json(
+                output,
+                &SuccessReport {
+                    result: serde_json::json!({
+                        "task_id": result.assignment_id, "command_id": id,
+                        "notice": result.notice.as_option().map(NoticeOutput::from)
+                    }),
+                },
+            )
+            .map_err(Failure::OutputFailed);
+        }
         write_recorded_command_result(
-            output,
+            &mut output,
             ("task_id", "cli-task-canceled"),
             result.assignment_id,
             id,
-            json,
+            false,
             language,
-        )
+        )?;
+        if let Some(notice) = result.notice.as_option() {
+            NoticeOutput::from(notice).write(&mut output, language)?;
+        }
+        Ok(())
     }
 }
 
@@ -1249,6 +1313,7 @@ impl InboxArgs {
                     "touching": entry.touching,
                     "acceptance": entry.acceptance,
                     "delivery_receipts": receipts,
+                    "cancellation_notices": entry.cancellation_notices.iter().map(NoticeOutput::from).collect::<Vec<_>>(),
                     "delivery_recovery": entry.delivery_recovery.iter().map(RecoveryOutput::from).collect::<Vec<_>>(),
                     "delivery_deferral": entry.delivery_deferral.as_option().map(DeliveryNoticeOutput::from),
                     "pending_delivery": entry.pending_delivery.as_option().map(DeliveryNoticeOutput::from),
@@ -1261,6 +1326,9 @@ impl InboxArgs {
             }).map_err(Failure::OutputFailed);
         }
         for entry in page.entries {
+            for notice in &entry.cancellation_notices {
+                NoticeOutput::from(notice).write(&mut output, language)?;
+            }
             for recovery in &entry.delivery_recovery {
                 RecoveryOutput::from(recovery).write(&mut output, language)?;
             }

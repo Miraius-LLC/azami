@@ -3660,3 +3660,254 @@ async fn postgres_deferred_capacity_burst_recovers_once() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
     deferred_capacity_burst(&url, false, 7).await;
 }
+
+#[tokio::test]
+async fn replacement_server_discovers_unreserved_cancellation_notice() {
+    cancellation_notice_worker(true).await;
+}
+
+#[tokio::test]
+async fn cancellation_notice_is_deferred_for_an_older_worker() {
+    cancellation_notice_worker(false).await;
+}
+
+async fn cancellation_notice_worker(supported: bool) {
+    let database_url = "sqlite://:memory:";
+    use azami_application::{InitialSeating, RunCommand, SeatingCommand};
+    use azami_formation::{
+        FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor, SeatingChange, Task,
+        TaskId,
+    };
+    use futures_util::StreamExt as _;
+
+    let storage = Arc::new(Storage::connect(database_url).await.unwrap());
+    storage
+        .migrate(azami_storage::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
+    let make_transport = || {
+        WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: None,
+                worker: None,
+            },
+        )
+    };
+    let node = "upgrade-redelivery-node";
+    let origin = "https://upgrade-redelivery.example";
+    let credential = digest("upgrade-redelivery-fixture");
+    assert!(
+        storage
+            .create_worker_pairing(node, origin, &[31; 32], Duration::from_secs(60))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        storage
+            .redeem_worker_pairing(origin, &[31; 32], &credential)
+            .await
+            .unwrap(),
+        WorkerPairingOutcome::Enrolled(node.into())
+    );
+
+    let before = make_transport();
+    let run = RunId("upgrade-redelivery-run".into());
+    let member = MemberId("coordinator-member".into());
+    let role = RoleId("lead".into());
+    let binding = SeatBinding {
+        node_id: node.into(),
+        pane_id: "pane".into(),
+        session_id: "session".into(),
+    };
+    let operator = SeatingActor::Operator {
+        operator_id: "operator".into(),
+    };
+    before
+        .lifecycle
+        .start_with_seating(
+            &SeatingCommand {
+                run: &run,
+                command_id: "upgrade-redelivery-start",
+                occurred_at: 1,
+                actor: &operator,
+            },
+            InitialSeating {
+                start: RunStart {
+                    definition: FormationDefinition::from_toml(
+                        "version = 1
+id = 'team'
+coordinator = 'lead'
+[[roles]]
+id = 'lead'
+",
+                    )
+                    .unwrap(),
+                    definition_digest: "fixture".into(),
+                    azami_version: "0.0.2".into(),
+                    policy_version: "1".into(),
+                },
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: vec![SeatingChange::Add {
+                    role: role.clone(),
+                    member: member.clone(),
+                    binding: binding.clone(),
+                }],
+            },
+            |_| true,
+        )
+        .await
+        .unwrap();
+
+    let principal = RunPrincipal::Member {
+        run: run.clone(),
+        member: member.clone(),
+        role: role.clone(),
+        binding: binding.clone(),
+    };
+    before
+        .lifecycle
+        .create_task_with_fenced_delivery(
+            &RunCommand {
+                run: &run,
+                command_id: "work",
+                occurred_at: 2,
+            },
+            &principal,
+            Task {
+                id: TaskId("task:work".into()),
+                member: member.clone(),
+                summary: "work".into(),
+                touching: vec![],
+                acceptance: vec!["Delivered once".into()],
+            },
+            |_, _| Ok(("old".into(), true)),
+        )
+        .await
+        .unwrap();
+    before
+        .lifecycle
+        .cancel_task(
+            &RunCommand {
+                run: &run,
+                command_id: "cancel",
+                occurred_at: 3,
+            },
+            &principal,
+            TaskId("task:work".into()),
+            "replacement authorized".into(),
+        )
+        .await
+        .unwrap();
+    drop(before);
+    reader.retire().await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let after = make_transport();
+    after.connections.connect(
+        node,
+        "new-generation",
+        WorkerResources::default(),
+        [
+            azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY,
+            WORKER_OBSERVATIONS_CAPABILITY,
+            WORKER_DELIVERY_REOFFER_CAPABILITY,
+            WORKER_DELIVERY_OFFERS_CAPABILITY,
+            WORKER_DELIVERY_INPUT_CAPABILITY,
+        ]
+        .into_iter()
+        .filter(|capability| {
+            supported || *capability != azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY
+        })
+        .map(str::to_owned)
+        .collect(),
+    );
+    // Keep the normal subscription open while observing the recovery
+    // stream separately, so EOF proves that recovery is exhausted.
+    let _subscription = after.connections.subscribe(node, "new-generation").unwrap();
+    let clock = Instant::now();
+    let admission_wait = Duration::from_millis(500);
+    *after.connections.recovery_clock.lock().unwrap() = Some(clock);
+    let mut recovery = after.connections.recover_deliveries(
+        Arc::clone(&storage),
+        Arc::clone(&after.lifecycle),
+        node.to_owned(),
+        "new-generation".to_owned(),
+        (origin.to_owned(), credential),
+        admission_wait,
+    );
+    after
+        .connections
+        .report_observations(
+            node,
+            ReportObservationsRequest {
+                connection_generation: "new-generation".into(),
+                sequence: 1,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    azami_protocol::azami::v1::ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: "pane".into(),
+                            session: ObservedSession {
+                                session_id: "session".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    if !supported {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), recovery.next())
+                .await
+                .is_err()
+        );
+        let projection = after.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert_eq!(
+            projection.cancellation_notice_summaries()[0].state,
+            "deferred"
+        );
+        assert_eq!(
+            projection.fenced_delivery_generation(&DeliveryId("delivery:cancel:cancel".into())),
+            None
+        );
+        return;
+    }
+    let offer = tokio::time::timeout(Duration::from_secs(2), recovery.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(offer.delivery_id, "delivery:cancel:cancel");
+    assert_eq!(
+        offer.purpose.as_known(),
+        Some(azami_protocol::azami::v1::DeliveryPurpose::TaskCancellation)
+    );
+    assert_eq!(
+        offer.message.as_option().unwrap().body,
+        "replacement authorized"
+    );
+    let projection = after.lifecycle.load_run(&run).await.unwrap().unwrap();
+    assert_eq!(
+        projection.fenced_delivery_generation(&DeliveryId(offer.delivery_id)),
+        Some("new-generation")
+    );
+    assert!(
+        projection
+            .cancellation_offer_target(
+                &DeliveryId("delivery:cancel:cancel".into()),
+                "new-generation"
+            )
+            .is_none()
+    );
+}

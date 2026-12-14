@@ -4561,8 +4561,9 @@ mod worker_connection {
         let inbox = invoke("review-pane", &inbox_args, None).await.unwrap();
         assert!(inbox.status.success(), "{inbox:?}");
         let inbox = String::from_utf8(inbox.stdout).unwrap();
-        assert_eq!(inbox.matches(r#""sequence":"#).count(), 1, "{inbox}");
+        assert_eq!(inbox.matches(r#""sequence":"#).count(), 2, "{inbox}");
         assert!(inbox.contains(r#""kind":21"#), "{inbox}");
+        assert!(inbox.contains(r#""kind":23"#), "{inbox}");
         let cancellation_sequence = inbox
             .split_once(r#""sequence":"#)
             .unwrap()
@@ -4616,6 +4617,11 @@ mod worker_connection {
             String::from_utf8_lossy(&late_report.stderr)
                 .contains(r#""code":"task_already_closed""#),
             "{late_report:?}"
+        );
+        let failure = String::from_utf8_lossy(&late_report.stderr);
+        assert!(
+            failure.contains("inbox") && failure.contains("reviewer") && failure.contains(run),
+            "{failure}"
         );
         let status = operator_status().await;
         assert!(status.contains(r#""open_tasks":0"#), "{status}");

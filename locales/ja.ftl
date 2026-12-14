@@ -31,7 +31,7 @@ cli-option-subcommand = ヘルプを表示するコマンド。
 cli-command-task = Member に作業を割り当て、Report を読み、Task を閉じます。取り消しもできます。
 cli-command-report = Task の進捗または結果を記録します。
 cli-command-close = 結果を受理して Task を閉じます。
-cli-command-cancel = 開いている Task を理由付きで取り消します。
+cli-command-cancel = Task を取り消し、通知を登録します。ツールの停止や即時の確認を保証しません。
 cli-command-reports = Task の報告を 1 ページ読み取ります。
 cli-option-page-token = 前のページが返したトークンで続きを読み取ります。
 cli-option-page-size = 1 ページの報告の上限を指定します。0 はサーバーの既定値です。
@@ -448,3 +448,9 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attem
    *[stopped] 自動復旧を停止しました
     }。理由: { cli-delivery-reason }（{ $reason }）。次回確認（Unix ms、— は予定なし）: { $next }。
 cli-recovery-more-in-inbox = 続きの復旧状況は、ページ分割された inbox で確認できます。
+
+worker-task-cancellation = Run: { $run } | メンバー: { $member } | 取り消した Azami の Task: { $task }
+    この Task は取り消されました。この Task の作業や Report は不要です。許可済みの後続の仕事はそのままです。現在の仕事を確認: { $inbox }
+    この通知は実行中のツールを停止したり変更を巻き戻したりしません。理由:
+
+cli-cancellation-notice = Task { $task } の取消通知 { $delivery }: { $state }。前の作業が停止したことを示すものではありません。

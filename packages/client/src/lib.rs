@@ -17,12 +17,12 @@ use std::{
 pub use azami_protocol::azami::v1::{
     AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ApplySeatingPlanRequest,
     ApplySeatingPlanResponse, AssignmentCancellation, AssignmentReport, BindDeliverySessionRequest,
-    CancelAssignmentRequest, CancelAssignmentResponse, CloseAssignmentRequest,
+    CancelAssignmentRequest, CancelAssignmentResponse, CancellationNotice, CloseAssignmentRequest,
     CloseAssignmentResponse, CreateAssignmentRequest, CreateAssignmentResponse, Delivery,
     DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryAction, DeliveryDeferralNotice,
     DeliveryDeferralReason, DeliveryHookEvidence, DeliveryInputLeaseActive, DeliveryNativeRoute,
-    DeliveryNonSubmission, DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt,
-    DeliveryRecoveryOutcome, DeliveryRecoverySummary, DiscoverMemberSeatsRequest,
+    DeliveryNonSubmission, DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryPurpose,
+    DeliveryReceipt, DeliveryRecoveryOutcome, DeliveryRecoverySummary, DiscoverMemberSeatsRequest,
     DiscoverMemberSeatsResponse, DiscoveredMemberSeat, EndRunRequest, EndRunResponse, InboxEntry,
     InboxEntryKind, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
     ListMemberPanesRequest, ListMemberPanesResponse, MemberCredentialBinding,
@@ -1302,6 +1302,7 @@ impl Client {
             optional.push(WORKER_DELIVERY_INPUT_CAPABILITY);
             optional.push(WORKER_DELIVERY_REOFFER_CAPABILITY);
             optional.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY);
+            optional.push(azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY);
             optional.push(WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY);
         }
         self.connect_worker_with_capabilities(report, &optional)

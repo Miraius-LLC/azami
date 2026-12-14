@@ -226,6 +226,22 @@ Operator uses the Delivery ID in the diagnostic to record the unknown input
 outcome through `azami run abandon-input` after the lease and grace period
 expire. Then the Operator or coordinator can cancel the Task.
 
+Cancellation also atomically registers one Message and Delivery for the current
+assignee. The command returns their identities without waiting for attention.
+The Worker sends a cancellation-specific notice through the verified native
+route; it does not request a Report on closed work. `cancellation_notices` in
+status and inbox associates each notice with its own Delivery evidence. A late
+Report keeps `task_already_closed` and directs the Member to inbox.
+
+Cancellation, notice handoff, and `turn_started` do not prove that earlier tools
+stopped or that effects were rolled back. Actual native consumption while an
+agent waits on a question or permission is **unverified**. Those provider trials
+are deferred; a failure in a required waiting state still requires design review.
+No interrupt keys, permission approval, user-setting changes, or unguarded host
+typing are used. A changed/removed seat invalidates an unadmitted notice, and an
+unresolved notice admission protects the recipient's seat even with no open
+Tasks. Unsupported Workers defer notices rather than receiving ordinary work.
+
 The recipient and current coordinator can read the cancellation and its reason
 with `azami inbox`. A standalone cancellation notice starts with its ledger
 sequence. Use that sequence with `--after` to read later notices.

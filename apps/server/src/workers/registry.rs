@@ -1,5 +1,6 @@
 //! Worker generations, observation projections, and Delivery subscriptions.
 
+mod cancellation;
 mod recovery;
 use recovery::{DeferredRecovery, RecoveryCheck};
 
@@ -220,6 +221,8 @@ impl WorkerConnections {
             next_scan: Instant::now(),
             in_flight: None,
             deferred: DeferredRecovery::default(),
+            cancellation_cursor: 0,
+            next_cancellation_scan: Instant::now(),
         };
         Box::pin(futures_util::stream::try_unfold(
             recovery,
@@ -801,6 +804,8 @@ struct DeliveryRecovery {
     next_scan: Instant,
     in_flight: Option<InFlightReoffer>,
     deferred: DeferredRecovery,
+    cancellation_cursor: i64,
+    next_cancellation_scan: Instant,
 }
 
 impl DeliveryRecovery {
@@ -866,6 +871,9 @@ impl DeliveryRecovery {
                 }
             }
             self.in_flight = None;
+            if let Some(offer) = self.next_cancellation_offer().await? {
+                return Ok(Some(offer));
+            }
             if let Some(offer) = self.next_deferred_offer().await? {
                 return Ok(Some(offer));
             }

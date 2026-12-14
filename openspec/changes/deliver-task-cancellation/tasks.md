@@ -1,6 +1,6 @@
 # Tasks
 
-These are future implementation tasks, not completed work. Implementation starts only after design review. Provider trials use disposable sessions and private configuration; never alter an existing user's services or settings.
+Implementation follows the reviewed design. Checkboxes track full acceptance, not just code completion. Provider trials use disposable sessions and private configuration; never alter an existing user's services or settings.
 
 ## 1. Verify native attention behavior before implementation claims
 
@@ -18,7 +18,7 @@ These are future implementation tasks, not completed work. Implementation starts
 
 ## 3. Protocol, dispatch and Worker
 
-- [ ] 3.1 Add purpose/context and Worker capability negotiation without interpreting unknown purpose as work. Regenerate bindings with `cargo run --locked -p azami-protocol --example regenerate` and pass the generated-binding test; test old Worker deferral and old work traffic. Document the wire compatibility contract alongside the source.
+- [x] 3.1 Add purpose/context and Worker capability negotiation without interpreting unknown purpose as work. Regenerate bindings with `cargo run --locked -p azami-protocol --example regenerate` and pass the generated-binding test; test old Worker deferral and old work traffic. Document the wire compatibility contract alongside the source.
 - [ ] 3.2 Route cancellation notices through existing post-commit scheduling, reservation, binding and admission. Verify server tests for Worker reconnect/server replacement, same-ID recovery, changed session, no destination, Run end before admission, and late Receipt after end; assert no recovery resubmits uncertain input.
 - [ ] 3.3 Render cancellation-specific guidance in English and Japanese with verbatim reason, correct Run/Member/Task and inbox command, no result-report instruction, and original frame. Verify Worker tests for framing, control characters, oversized reasons, native route priority, one adapter attempt, missing Receipt and no interrupt/approval/unguarded typing; document the new envelope and limitations.
 - [ ] 3.4 Verify notice input uses existing leases, unresolved-input fences, explicit abandonment and hook durability. Test lost responses, repeated hook evidence, mismatched token/session, reseating, cancellation already committed and Run end blocked by notice uncertainty; preserve original work Receipt records in assertions.
@@ -33,9 +33,24 @@ These are future implementation tasks, not completed work. Implementation starts
 ## 5. End-to-end acceptance and review
 
 - [ ] 5.1 Repeat the disposable provider matrix through actual `task cancel` after implementation, including a replacement Task and a reused pane. Verify one cancellation notice, correct conversation, distinct Receipt evidence and no forced tool stop; update experiment records/index and publish limitations for all failed or unmeasurable states before release.
-- [ ] 5.2 Run `mise exec -- .config/openspec-ci validate --all --strict`, focused regressions and `mise run check`; report actual passes/failures/skips and separate SQLite/PostgreSQL results. Review current documentation, frozen history compatibility and generated bindings with the implementation diff.
+- [x] 5.2 Run `mise exec -- .config/openspec-ci validate --all --strict`, focused regressions and `mise run check`; report actual passes/failures/skips and separate SQLite/PostgreSQL results. Review current documentation, frozen history compatibility and generated bindings with the implementation diff.
 
 ## Workflow follow-up
 
-- Have the coordinator arrange independent design review before implementation. This planning task performs no provider trial or implementation.
+- Independent design review was accepted before implementation. The coordinator authorized code and fixture work before real-provider acceptance; do not archive with that acceptance incomplete.
 - Before archive, consolidate the dependent baseline changes (`cancel-formation-assignments` and `add-message-delivery`) so MODIFIED requirement targets exist; strict delta validation alone does not establish archive eligibility.
+
+## Current prerequisite evidence
+
+The preregistered matrix and generated index are recorded in
+`docs/experiments/worker/cancellation-notice-attention.md`. Private Codex and
+Claude authentication status both exited 1 (unauthenticated). No attention
+sample or native session was run in that preflight. Tasks 1.1–1.3 retain their outstanding real-provider acceptance. On 2026-12-14,
+the coordinator explicitly authorized code and fixture implementation first.
+Actual native consumption during question/permission waits remains unverified.
+The requirement to return failed required waiting states for design review is
+unchanged; fixture checks cannot mark provider acceptance complete.
+
+## Implementation evidence
+
+See [the verification record](../../../docs/reviews/cancellation-notice-verification.md) for implemented paths, executed fixtures and unexecuted acceptance. Remaining unchecked implementation tasks include broader PostgreSQL, process-termination and race-matrix acceptance; they do not mean the documented code paths are absent.

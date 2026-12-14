@@ -539,8 +539,8 @@ async fn cancellation_waits_for_compatible_readers_and_records_the_verified_acto
         .await
         .unwrap();
     let events = f.storage.read_run_events(&f.run).await.unwrap();
-    let recorded = events.last().unwrap();
-    assert_eq!(events.len(), before.len() + 1);
+    let recorded = &events[events.len() - 2];
+    assert_eq!(events.len(), before.len() + 2);
     assert_eq!(recorded.schema_version, 1);
     assert_eq!(recorded.seating_actor.as_ref(), Some(&f.operator));
     assert_eq!(recorded.entry.event, cancel.event);
@@ -2137,4 +2137,155 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
         Err(LedgerError::RunEnded)
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), ended);
+}
+
+#[tokio::test]
+async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
+    use azami_formation::DeliveryId;
+    let f = Fixture::new().await;
+    f.storage
+        .append_bound_member_command(&f.create_task(), &f.lead_binding)
+        .await
+        .unwrap();
+    let cancel = f.event(
+        "cancel-notice",
+        "cancel-notice",
+        LedgerActor::default(),
+        RunTransition::CancelTask {
+            task: TaskId("assignment".into()),
+            reason: "Withdraw fixture work".into(),
+        },
+    );
+    let first = f
+        .storage
+        .append_task_cancellation(&cancel, &f.operator, None)
+        .await
+        .unwrap();
+    assert_eq!(first.sequences.len(), 2);
+    assert_eq!(
+        f.storage
+            .append_task_cancellation(&cancel, &f.operator, None)
+            .await
+            .unwrap(),
+        first
+    );
+    let events = f.storage.read_run_events(&f.run).await.unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(
+                e.entry.event.transition,
+                RunTransition::RegisterCancellationNotice { .. }
+            ))
+            .count(),
+        1
+    );
+    let origin = "https://fixture.invalid";
+    f.storage
+        .create_worker_pairing("node", origin, &[1; 32], std::time::Duration::from_secs(60))
+        .await
+        .unwrap();
+    f.storage
+        .redeem_worker_pairing(origin, &[1; 32], &[2; 32])
+        .await
+        .unwrap();
+    // Discard all in-memory scheduling state at boundary 1. Reopen the same
+    // ledger as a replacement server would, without repeating cancellation.
+    let url = format!(
+        "sqlite://{}",
+        f._directory.path().join("ledger.sqlite").display()
+    );
+    let replacement = Storage::connect(&url).await.unwrap();
+    let _reader = replacement.register_ledger_reader().await.unwrap();
+    let (_, candidates) = replacement
+        .cancellation_offer_candidates("node", "g1", 0)
+        .await
+        .unwrap();
+    assert_eq!(candidates.len(), 1);
+    let notice = &candidates[0];
+    assert_eq!(
+        notice.delivery,
+        DeliveryId("delivery:cancel:cancel-notice".into())
+    );
+    let (left, right) = tokio::join!(
+        replacement.reserve_cancellation_offer(notice, "g1", (origin, &[2; 32]), true, || Ok(())),
+        replacement.reserve_cancellation_offer(notice, "g1", (origin, &[2; 32]), true, || Ok(()))
+    );
+    assert_ne!(left.unwrap(), right.unwrap());
+    // Boundary 2: reservation persisted, no stream write/admission happened.
+    drop(replacement);
+    let restarted = Storage::connect(&url).await.unwrap();
+    let _reader = restarted.register_ledger_reader().await.unwrap();
+    let (_, candidates) = restarted
+        .cancellation_offer_candidates("node", "g2", 0)
+        .await
+        .unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert!(
+        restarted
+            .reserve_cancellation_offer(&candidates[0], "g2", (origin, &[2; 32]), true, || Ok(()))
+            .await
+            .unwrap()
+    );
+    let events = restarted.read_run_events(&f.run).await.unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(
+                e.entry.event.transition,
+                RunTransition::ReserveFencedDeliveryOffer {
+                    previous_generation: None,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(
+                e.entry.event.transition,
+                RunTransition::ReserveFencedDeliveryOffer {
+                    previous_generation: Some(_),
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    assert!(
+        restarted
+            .cancellation_offer_candidates("node", "g2", 0)
+            .await
+            .unwrap()
+            .1
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn cancellation_notice_reader_gate_rolls_back_the_whole_command() {
+    let f = Fixture::with_reader_support(Some(&[("assignment_canceled", 1)])).await;
+    f.storage
+        .append_bound_member_command(&f.create_task(), &f.lead_binding)
+        .await
+        .unwrap();
+    let before = f.storage.read_run_events(&f.run).await.unwrap();
+    let cancel = f.event(
+        "cancel",
+        "cancel",
+        LedgerActor::default(),
+        RunTransition::CancelTask {
+            task: TaskId("assignment".into()),
+            reason: "withdraw".into(),
+        },
+    );
+    assert_eq!(
+        f.storage
+            .append_task_cancellation(&cancel, &f.operator, None)
+            .await,
+        Err(LedgerError::EventKindUnavailable)
+    );
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
 }

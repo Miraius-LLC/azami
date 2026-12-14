@@ -407,6 +407,21 @@ message Delivery {
   string expected_session_id = 8;
 
   string recovery_check_id = 9;
+  DeliveryPurpose purpose = 10;
+}
+
+// Historical offers default to work. Unknown purposes never authorize input.
+enum DeliveryPurpose {
+  DELIVERY_PURPOSE_WORK = 0;
+  DELIVERY_PURPOSE_TASK_CANCELLATION = 1;
+}
+
+message CancellationNotice {
+  string task_id = 1;
+  string member_id = 2;
+  string delivery_id = 3;
+  string message_id = 4;
+  string state = 5;
 }
 
 // A unit of communication sent to a recipient in a Run.
@@ -708,6 +723,7 @@ message CancelAssignmentRequest {
 message CancelAssignmentResponse {
   string run_id = 1;
   string assignment_id = 2;
+  CancellationNotice notice = 3;
 }
 
 // Applies a complete confirmed seating plan under the caller's current authority.
@@ -843,6 +859,7 @@ message ReadRunStatusResponse {
   uint64 waiting_recoveries = 25;
   uint64 blocked_recoveries = 26;
   uint64 uncertain_recoveries = 27;
+  repeated CancellationNotice cancellation_notices = 29;
   bool recovery_details_in_inbox = 28;
 }
 
@@ -862,6 +879,7 @@ enum InboxEntryKind {
   INBOX_ENTRY_KIND_DELIVERY_ABANDONED = 20;
   INBOX_ENTRY_KIND_ASSIGNMENT_CANCELED = 21;
   INBOX_ENTRY_KIND_DELIVERY_RECOVERY = 22;
+  INBOX_ENTRY_KIND_CANCELLATION_NOTICE = 23;
 }
 
 message InboxEntry {
@@ -880,6 +898,7 @@ message InboxEntry {
   // Current cancellation on a work entry, or the cancellation at this cursor.
   AssignmentCancellation assignment_cancellation = 21;
   repeated DeliveryRecoverySummary delivery_recovery = 22;
+  repeated CancellationNotice cancellation_notices = 23;
 }
 
 message ReadInboxResponse {

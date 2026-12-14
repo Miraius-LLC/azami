@@ -31,7 +31,7 @@ cli-option-subcommand = Command to show help for.
 cli-command-task = Give a Member work, read reports, close a Task, or cancel it.
 cli-command-report = Record progress or a result for a Task.
 cli-command-close = Accept the result and close a Task.
-cli-command-cancel = Cancel an open Task and record the reason.
+cli-command-cancel = Cancel an open Task and schedule a notice. This does not stop tools or guarantee immediate attention.
 cli-command-reports = Read one page of reports for a Task.
 cli-option-page-token = Continue with a token returned by the previous page.
 cli-option-page-size = Set the maximum reports per page. Zero uses the server default.
@@ -448,3 +448,9 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attem
    *[stopped] automatic recovery stopped
     }. Reason: { cli-delivery-reason } ({ $reason }). Next check (Unix ms; — means unscheduled): { $next }.
 cli-recovery-more-in-inbox = More recovery details are available in the paginated inbox.
+
+worker-task-cancellation = Run: { $run } | Member: { $member } | Canceled Azami Task: { $task }
+    This Task is canceled. No further work or Report is requested for it. Authorized replacement work is unaffected. Read current work: { $inbox }
+    This notice does not stop running tools or roll back their effects. Reason:
+
+cli-cancellation-notice = Cancellation notice { $delivery } for { $task }: { $state }. This does not confirm that prior work stopped.

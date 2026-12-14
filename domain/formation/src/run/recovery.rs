@@ -213,7 +213,8 @@ impl Run {
     pub fn delivery_recovery_summaries(&self) -> Vec<DeliveryRecoverySummary> {
         let mut summaries = Vec::new();
         for (root, original) in &self.deliveries {
-            if original.predecessor.is_some()
+            if self.is_cancellation_delivery(root)
+                || original.predecessor.is_some()
                 || (original.deferred.is_none() && original.successor.is_none())
             {
                 continue;
