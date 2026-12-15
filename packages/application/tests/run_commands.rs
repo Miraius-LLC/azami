@@ -847,7 +847,7 @@ async fn only_the_reserved_worker_generation_can_defer_an_offer() {
         status.latest_pending_delivery.unwrap().delivery.0,
         "delivery:assign"
     );
-    let inbox = fixture
+    let history = fixture
         .lifecycle
         .read_inbox(
             &fixture.leader,
@@ -857,11 +857,15 @@ async fn only_the_reserved_worker_generation_can_defer_an_offer() {
         )
         .await
         .unwrap();
-    assert_eq!(inbox.entries.len(), 1);
-    assert_eq!(
-        inbox.entries[0].kind,
-        azami_application::InboxKind::DeliveryPending
-    );
+    let [issued, pending] = history.entries.as_slice() else {
+        panic!("expected the Task issuance and pending Delivery in history");
+    };
+    assert_eq!(issued.kind, azami_application::InboxKind::TaskIssued);
+    assert_eq!(issued.task.0, "task");
+    assert_eq!(pending.kind, azami_application::InboxKind::DeliveryPending);
+    let pending_delivery = pending.pending_delivery.as_ref().unwrap();
+    assert_eq!(pending_delivery.delivery.0, "delivery:assign");
+    assert_eq!(pending_delivery.task, issued.task);
 
     // A caller already used this request ID for unrelated work.
     let colliding_command = RunCommand {
