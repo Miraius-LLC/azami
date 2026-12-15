@@ -2,47 +2,45 @@
 
 ## Why
 
-Starting a Formation in Herdr and changing its active Run both require a
-clear view of the available panes and the people or agents already using them.
-A keyboard-first picker makes those decisions visible and gives destructive
-Run actions their own confirmation.
+Starting a Team from Herdr requires matching Formation Roles to ready agent
+panes. A keyboard-driven popup lets the Operator review the whole initial
+seating before submitting it and inspect the resulting Team in the same place.
 
 ## What Changes
 
-- Add a Formation picker to the bundled Herdr plugin for starting a Run
-  and for adding, removing, or changing the seating of panes in a running Run.
-- Use arrow keys to select panes and roles and Enter to apply the draft.
-- Read Worker observations from the server client and show pane activity
-  and observation freshness. Submit the revision of each affected
-  observation binding with the confirmed seating draft.
-- Use Herdr pane labels and the Formation name and Run start time for
-  operator-facing context.
-- Defer the separate, explicitly confirmed disband action until after
-  v0.0.2.
-- Use the shared localization from `add-localized-messages` for English
-  and Japanese picker text.
+- Open one centered Herdr popup with three internal tabs. Picker reads one
+  local Formation TOML file, takes the required Team name and confirms one
+  atomic creation with the initial seats. Teams lists authorized active
+  Teams by name and inspects one selected Team. Settings shows effective
+  public settings and where to fix them.
+- Publish one first-install path through keyless launch and the first
+  Team. Users can choose a launch key. Document Auto Title coexistence
+  separately.
+- Require one protected pending record with complete, credential-free
+  retry input before dispatch. Inspect it under the original authority
+  after a popup closes or the outcome is uncertain.
+- Reuse the shared client, authorized Team reads, `ReadPickerView` and
+  the shared localization and configuration APIs. The server continues to
+  own authority, binding verification and committed outcomes.
+- Defer changes to existing Teams, Settings edits and code authentication,
+  and automatic pane naming.
 
 ## Dependencies
 
-Implement this picker after `establish-formation-run-lifecycle` provides a command
-that starts a Run with its initial seating and a command that applies a
-confirmed seating draft including explicit moves within the same Run.
-Each command commits its Events and saved outcome in one transaction
-and supports retries with the same command ID and intent. The initial
-picker reads the Worker observation projection defined by
-`connect-workers-to-server` through `add-server-client` and uses the
-public localization API from `add-localized-messages`. The separate
-disband action uses the Run end contract from `establish-formation-run-lifecycle`.
-Delivery outcome display follows `add-message-delivery` as later work.
-The picker uses the Operator and coordinator authorization rules from the
-Run lifecycle contract and applies the user's local configuration locks.
+Ship Team naming before this popup so creation can require a name and
+the directory supplies names with immutable IDs. The
+[Stage 2 command table](../rename-run-to-team/design.md#stage-2-explicitly-deferred)
+owns its CLI placement. Use the existing
+[Team lifecycle](../establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md),
+[Worker observation](../connect-workers-to-server/specs/worker-connection/spec.md),
+authorized directory and Team status reads.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `herdr-formation-picker` provides the keyboard-driven Herdr interface for
-  starting a Run and managing the seating of an active Run.
+- `herdr-formation-picker` provides initial seating for a named Team, an
+  authorized Team directory and detail view, and setup inspection in Herdr.
 
 ### Modified Capabilities
 
@@ -50,10 +48,6 @@ None.
 
 ## Impact
 
-The bundled plugin declares Herdr workspace and pane actions that open
-a Herdr-managed terminal popup for the Formation picker.
-The picker uses the shared localization API and the server client for
-observation reads and confirmed Run operations. The server remains responsible for validating permissions,
-seating, and Run transitions. See
-[Agent and shell integration](../../../docs/architecture/agent-and-shell-integration.md)
-and the [Run lifecycle specification](../establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md).
+The Herdr host manages the popup lifecycle. Azami supplies the launcher and
+the three views, with English and Japanese controls and recovery guidance.
+The bundled Worker provider retains its existing observation boundary.
