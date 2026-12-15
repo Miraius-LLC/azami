@@ -340,6 +340,7 @@ dependencies = [
  "azami-server",
  "azami-storage",
  "azami-worker",
+ "connectrpc",
  "crossterm",
  "nix 0.32.0",
  "rustix",
