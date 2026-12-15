@@ -3818,6 +3818,8 @@ mod worker_connection {
                     };
                     stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
                     stream.get_mut().write_all(b"\n").await.unwrap();
+                    request.clear();
+                    let _ = stream.read_line(&mut request).await;
                 });
             }
         });
@@ -3884,7 +3886,7 @@ mod worker_connection {
             })
             .await
             .unwrap_err();
-        assert_eq!(denied_ledger_write.code(), "run_actor_required");
+        assert_eq!(denied_ledger_write.code(), "client_authentication_failed");
         let status = operator
             .read_run_status(azami_client::ReadRunStatusRequest {
                 run_id: run,

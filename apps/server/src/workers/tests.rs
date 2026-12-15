@@ -352,7 +352,7 @@ id = 'worker'
 }
 
 #[tokio::test]
-async fn enrolled_create_rolls_back_when_remote_generation_or_session_changes_before_commit() {
+async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
     use azami_application::{InitialSeating, SeatingCommand};
     use azami_formation::{
         EnrolledCreate, FormationDefinition, RoleId, RunStart, SeatingActor, SeatingChange,
@@ -429,7 +429,23 @@ async fn enrolled_create_rolls_back_when_remote_generation_or_session_changes_be
     for (id, generation) in [
         ("generation-race", "replacement-generation"),
         ("session-race", "replacement-generation"),
+        ("revoked-target", "replacement-generation"),
     ] {
+        if id == "revoked-target" {
+            assert!(storage.revoke_worker_registration("remote").await.unwrap());
+            assert_eq!(
+                lifecycle
+                    .enrolled_vacancies(
+                        "source",
+                        (origin, &source_digest),
+                        &[("remote".into(), "pane".into())],
+                    )
+                    .await
+                    .unwrap()
+                    .len(),
+                0,
+            );
+        }
         let targets = workers
             .picker_observations()
             .into_iter()
@@ -475,6 +491,10 @@ async fn enrolled_create_rolls_back_when_remote_generation_or_session_changes_be
                 TeamName::parse(id).unwrap(),
                 (origin, &source_digest),
                 async {
+                    assert_ne!(
+                        id, "revoked-target",
+                        "revocation must fail before observation checks"
+                    );
                     // This callback runs after writing the draft in the open transaction.
                     if id == "generation-race" {
                         connect("remote", generation);

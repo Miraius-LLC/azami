@@ -1655,7 +1655,10 @@ impl Client {
         let has_command_id = !request.command_id.trim().is_empty();
         self.formation_unary(
             ReplayPolicy::IdempotentCommand { has_command_id },
-            None,
+            request
+                .worker_create
+                .as_option()
+                .map(|_| azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY),
             |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| {
                 client
@@ -2121,7 +2124,11 @@ impl Client {
         let view = self
             .formation_unary(
                 ReplayPolicy::ReadOnly,
-                role_add_capability(request.seating_intent.as_deref())
+                request
+                    .worker_create
+                    .as_option()
+                    .map(|_| azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY)
+                    .or_else(|| role_add_capability(request.seating_intent.as_deref()))
                     .or(Some(PICKER_VIEW_CAPABILITY)),
                 |error| self.classify_run_rpc_error(error),
                 async |client, options| {
