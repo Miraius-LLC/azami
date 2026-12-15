@@ -41,7 +41,10 @@ Ledger view, verify the original seat and placement Event and the applicable
 operation authority (including Coordinator-only create and Task ownership
 for write). Give any known session or binding mismatch precedence.
 Only an otherwise authorized operation whose observation alone is missing
-or stale receives the typed transient pre-execution result. A changed seat,
+or stale receives the typed transient pre-execution result. On a legacy
+fallback, seat discovery may wait on that same typed result after verifying
+the Worker and a matching active seat. A known mismatch or an unverified
+seat remains a refusal. A changed seat,
 revoked Worker, denied operation or opaque proof remains an immediate refusal.
 
 Keep the original issuer identity from this invocation's authenticated
@@ -55,6 +58,20 @@ generic `client_member_credential_rejected` alone is insufficient.
 The issuer marker grants no authority and stays out of diagnostics. If
 dispatch is uncertain, use reconcile-only. Test a genuine issuer change
 and rejection with forged, missing and unknown proof evidence.
+
+### Close admission before ending Worker streams
+
+On intentional shutdown, the API returns the existing typed
+Ledger-reader-unavailable response to new commands and Worker
+connections before authentication or command dispatch. Already admitted
+unary requests finish against their current Worker observation, within
+the existing drain deadline. Heartbeat, observation and delivery
+completion on existing Worker generations remain available during
+that interval. End Worker streams after admitted requests finish or
+the original budget expires. An outstanding Task wait is a client
+poll loop. Each page is a bounded request, and a later page can wait
+on the typed refusal with its cursor intact. Preserve uncertainty for
+any possibly dispatched write when the grace expires.
 
 ### Keep ordinary recovery quiet
 

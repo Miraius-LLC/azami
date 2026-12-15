@@ -20,7 +20,7 @@ use azami_protocol::{
     },
 };
 use connectrpc::{ConnectError, ErrorDetail, ServiceStream};
-use tokio::time::Instant;
+use tokio::{sync::watch, time::Instant};
 
 use axum::{
     Router,
@@ -63,6 +63,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 
 use crate::{
+    ServerPhase,
     observations::ObservationProjection,
     worker_access::{
         MemberBinding, MemberCredentials, PendingMemberCredential, PreparationRejection,
@@ -176,6 +177,17 @@ impl WorkerTransport {
         self
     }
 
+    fn worker_connection_phase(&self) -> Result<Option<watch::Ref<'_, ServerPhase>>, ConnectError> {
+        // Keep the guard through publication so Quiescing cannot race it.
+        let phase = self.server_phase.as_ref().map(watch::Receiver::borrow);
+        match phase.as_deref() {
+            None | Some(ServerPhase::Ready) => Ok(phase),
+            _ => Err(ConnectError::unavailable(
+                azami_protocol::LEDGER_READER_UNAVAILABLE,
+            )),
+        }
+    }
+
     fn subscribe_node_deliveries(
         &self,
         node: &str,
@@ -183,7 +195,10 @@ impl WorkerTransport {
         credential: (&str, [u8; 32]),
         admission_wait: Duration,
     ) -> Result<ServiceStream<Delivery>, ConnectError> {
-        let subscription = self.connections.subscribe(node, generation)?;
+        let subscription = {
+            let _ready = self.worker_connection_phase()?;
+            self.connections.subscribe(node, generation)?
+        };
         let recovery = self.connections.recover_deliveries(
             Arc::clone(&self.storage),
             Arc::clone(&self.lifecycle),
@@ -587,6 +602,7 @@ impl HandshakeService for WorkerTransport {
             }
             let generation = random_identifier()?;
             let _observations = self.connections.create_observations.write().await;
+            let _ready = self.worker_connection_phase()?;
             self.connections.connect(
                 &node_id,
                 &generation,
@@ -735,13 +751,6 @@ impl WorkerService for WorkerTransport {
         let _admission = self.admission.lock().await;
         let (origin, digest) = request_credential(&ctx)?;
         let node = self.authenticate_credential(origin, &digest).await?;
-        if self
-            .server_phase
-            .as_ref()
-            .is_some_and(|phase| *phase.borrow() == crate::ServerPhase::Draining)
-        {
-            return Err(ConnectError::unavailable("Server is draining"));
-        }
         let request = request.to_owned_message();
         let generation = request
             .connection_generation
@@ -867,15 +876,13 @@ impl WorkerService for WorkerTransport {
             pane_id: request.pane_id,
             session_id: request.session_id,
         };
-        let observe = || discovery_revision(&self.connections, &binding);
-        let (generation, revision) = observe().ok_or_else(member_binding_rejected)?;
+        let initial = self.formation_observation(&binding)?;
         let (origin, digest) = request_credential(&ctx)?;
+        let mut observed = None;
         let seats = self
             .lifecycle
             .discover_member_seats(&binding, origin, &digest, || {
-                if observe().as_ref() != Some(&(generation.clone(), revision.clone())) {
-                    return Err(LedgerError::SeatBindingChanged);
-                }
+                observed = Some(self.formation_observation(&binding));
                 Ok(())
             })
             .await
@@ -888,6 +895,17 @@ impl WorkerService for WorkerTransport {
                 }
                 _ => registry_unavailable(),
             })?;
+        let current = observed.expect("the Ledger checked the observation")?;
+        let Some((generation, revision)) = current else {
+            return Err(if seats.is_empty() {
+                member_binding_rejected()
+            } else {
+                ConnectError::unavailable(MEMBER_OBSERVATION_UNAVAILABLE)
+            });
+        };
+        if initial.is_some_and(|original| original != (generation.clone(), revision.clone())) {
+            return Err(ConnectError::permission_denied(MEMBER_OBSERVATION_CHANGED));
+        }
         Ok(Response::new(DiscoverMemberSeatsResponse {
             seats: seats
                 .into_iter()

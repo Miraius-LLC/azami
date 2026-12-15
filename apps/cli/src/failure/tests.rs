@@ -323,8 +323,8 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "client_unavailable",
             8,
             "azami worker status",
-            "no usable pane",
-            "確認できる観察がなく",
+            "no current Worker observation",
+            "観察がサーバーにありません",
         ),
         (
             Failure::MemberConnection(ClientError::MemberBinding(Stage::BindingChanged)),
