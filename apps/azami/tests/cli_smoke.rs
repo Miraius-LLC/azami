@@ -739,6 +739,17 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
             if command == "team show" {
                 assert!(text.contains("azami team show --team team-id"), "{text}");
             }
+            if command == "task list" {
+                let status = if lang == "ja" {
+                    "「結果提出済み」は、Result が届いていて Task がまだ閉じていない"
+                } else {
+                    "Result submitted means a Result has arrived and the Task is still open."
+                };
+                assert!(
+                    text.contains(status) && text.contains("--all") && text.contains("--json"),
+                    "{text}"
+                );
+            }
             for raw in ["--pane", "--session", "--binding-revision"] {
                 assert!(!text.contains(raw), "{text}");
             }
@@ -8946,6 +8957,25 @@ mod worker_connection {
             .unwrap();
         let cursor = previous["cursor"].as_str().unwrap();
         let sequence_before_cancel = previous["sequence"].as_i64().unwrap();
+        if addition == Addition::Vacant {
+            Box::pin(async {
+                assert_eq!(previous["status"], "open");
+                for (lang, message) in [
+                    ("en", "No open Tasks after this cursor. Remove --after to start from the beginning."),
+                    ("ja", "この続きに、未完了の Task はありません。最初から見るには --after を外してください。"),
+                ] {
+                    let output = invoke_with_format(
+                        "review-pane",
+                        &["--lang", lang],
+                        &["task", "list", "--team", run, "--after", cursor],
+                        None,
+                    ).await.unwrap();
+                    assert!(output.status.success(), "{output:?}");
+                    let text = String::from_utf8(output.stdout).unwrap();
+                    assert!(text.contains(message), "{text}");
+                }
+            }).await;
+        }
         for (pane, args, restart) in [
             (
                 "lead-pane",

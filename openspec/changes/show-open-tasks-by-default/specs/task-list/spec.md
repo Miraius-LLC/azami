@@ -10,6 +10,11 @@ Task list SHALL display open Tasks in ascending assignment sequence in both term
 - **THEN** that Task does not appear or consume a page slot
 - **AND** the continuation resumes after the last displayed sequence in the same seat and view
 
+#### Scenario: An open continuation has no remaining rows
+
+- **WHEN** an open list with `--after` has no matching rows after the cursor
+- **THEN** the terminal explains that no open Tasks remain in this continuation and tells the caller to remove `--after` to start over
+
 #### Scenario: A Result is ready to review
 
 - **WHEN** the current assignment has a Result and the Task is still open

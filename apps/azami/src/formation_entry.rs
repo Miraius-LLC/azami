@@ -838,7 +838,15 @@ pub(super) fn write_prepared_scoped_read(
         if let Some(page) = pages.next() {
             let args = inbox.ok_or_else(incompatible)?;
             let restart = args.team_command(&actor.run);
-            azami_cli::InboxArgs::render_page(page, &restart, args.all, &mut body, json, language)?;
+            azami_cli::InboxArgs::render_page(
+                page,
+                &restart,
+                args.all,
+                args.cursor().is_some(),
+                &mut body,
+                json,
+                language,
+            )?;
         } else {
             let status = statuses.next().ok_or_else(incompatible)?;
             azami_cli::write_prepared_member_status(

@@ -65,6 +65,7 @@ cli-option-task = Select the Task by its ID.
 cli-option-kind = Select progress or result. The report text is read from standard input.
 cli-option-after = Continue after the sequence returned by the previous page.
 cli-option-task-list-after = Continue with the cursor returned by the previous page for the same seat.
+cli-option-task-list-all = Include closed and canceled Tasks with cancellation and Delivery history.
 cli-error-hook-install-failed = Could not safely update the Claude Code or Codex hook settings.
 cli-error-hook-install-partial = The Claude Code hook is configured. The Codex hook could not be installed.
 cli-error-hook-uninstall-failed = Could not safely remove the Azami receipt hooks.
@@ -97,6 +98,7 @@ cli-task-list-result = Result submitted
 cli-task-list-closed = Closed
 cli-task-list-canceled = Canceled
 cli-task-list-empty = No open Tasks.
+cli-task-list-continuation-empty = No open Tasks after this cursor. Remove --after to start from the beginning.
 cli-task-list-history = Use --all to include closed and canceled Tasks.
 cli-inbox-allowed-paths = Allowed paths:
 cli-inbox-acceptance = Acceptance criteria:
@@ -618,7 +620,10 @@ cli-command-task-write = Write --kind progress|result from standard input. Omit 
 
 cli-command-task-read = Read report bodies. Omit --task only for one currently held open Task.
 
-cli-command-task-list = Read your assigned requests, allowed paths, acceptance criteria and cancellation notices.
+cli-command-task-list =
+    List open Tasks. Use --json for allowed paths and acceptance criteria.
+    Result submitted means a Result has arrived and the Task is still open.
+    Use --all for closed and canceled Tasks, cancellation notices, and Delivery history.
 
 cli-command-task-close = Accept the result and close an explicit Task.
 

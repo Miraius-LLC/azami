@@ -65,6 +65,7 @@ cli-option-task = Task を ID で指定します。
 cli-option-kind = 進捗または結果を選びます。本文は標準入力から読み取ります。
 cli-option-after = 前のページが返したシーケンスの次から読み取ります。
 cli-option-task-list-after = 同じ席の前のページが返したカーソルで続きを読む。
+cli-option-task-list-all = 終了済み・取り消し済みの Task と、取り消しや配送の履歴を表示します。
 cli-error-hook-install-failed = Claude Code または Codex のフック設定を安全に更新できませんでした。
 cli-error-hook-install-partial = Claude Code のフックは設定済みです。Codex のフックはインストールできませんでした。
 cli-error-hook-uninstall-failed = Azami の受領フックを安全に削除できませんでした。
@@ -97,6 +98,7 @@ cli-task-list-result = 結果提出済み
 cli-task-list-closed = 終了済み
 cli-task-list-canceled = 取り消し済み
 cli-task-list-empty = 未完了の Task はありません。
+cli-task-list-continuation-empty = この続きに、未完了の Task はありません。最初から見るには --after を外してください。
 cli-task-list-history = 終了済み・取り消し済みの Task も表示するには --all を付けてください。
 cli-inbox-allowed-paths = 作業可能なパス:
 cli-inbox-acceptance = 受け入れ条件:
@@ -618,7 +620,10 @@ cli-command-task-write = 標準入力から --kind progress|result を記録し�
 
 cli-command-task-read = 報告の本文を読みます。--task の省略は自分が持つ未完了の仕事が1つだけの場合です。
 
-cli-command-task-list = 自分への依頼、作業可能なパス、受け入れ条件、取り消しの知らせを読みます。
+cli-command-task-list =
+    未完了の Task を表示します。作業可能なパスと受け入れ条件は --json で確認できます。
+    「結果提出済み」は、Result が届いていて Task がまだ閉じていないことを示します。
+    終了済み・取り消し済みの Task と、取り消しや配送の履歴は --all で確認できます。
 
 cli-command-task-close = 結果を受理し、明示した Task を閉じます。
 

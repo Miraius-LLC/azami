@@ -425,12 +425,10 @@ pub(super) async fn read_inbox_with_entry(
                     InboxEntryKind::DeliveryAbandoned
                 }
             };
-            let (status, assignee) = page
+            let (status, assignee) = entry
                 .task_details
-                .get(&entry.task)
-                .map_or(("", String::new()), |(status, member)| {
-                    (*status, member.0.clone())
-                });
+                .map(|(status, member)| (status, member.0))
+                .unwrap_or_default();
             Ok(InboxEntry {
                 cancellation_notices: entry
                     .cancellation_notices
