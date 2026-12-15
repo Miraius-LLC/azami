@@ -29,19 +29,34 @@ Verify a backup before switching and use a separate empty database if
 reuse is uncertain. Current startup checks cannot distinguish v0.0.2 from
 an eligible development Ledger with the same migration metadata.
 
-For a development replacement with approved Ledger reuse, pause commands,
-stop the Workers and previous server, and confirm exit. Back up the Ledger,
-then start the matching replacement with the approved database and origin.
-Verify server readiness before starting Workers. When a Worker subscribes to
-Deliveries, the server scans for eligible Deliveries that still lack
-input permission. It can offer them again once the intended binding
-has a current observation. The Worker retains saved hook Receipts
-in its local state and resends them
-with their original command IDs. Preserve that state if replacing the
-Worker too. For a Delivery whose input outcome is uncertain, inspect
-its evidence before taking another write action. For Member reports
-and the limits of automatic retry, see
-[Report recovery](../conventions/cli.md#report-recovery).
+For a development Server-only replacement with approved Ledger reuse:
+
+1. Keep Teams open and leave Workers and agent sessions running. Stage the
+   pinned replacement at the existing origin. Verify the backup and test
+   the candidate and fallback reader against a disposable copy. Check the
+   fallback after candidate startup and representative writes, including
+   any Event version it activates. If only a compatible roll-forward
+   build can read the resulting Ledger, prepare that build before switching.
+2. Send the previous Server a normal shutdown signal and wait for it to
+   exit. Start the staged Server at the same origin with the approved
+   Ledger and existing enrollment. Keep one Server accepting requests.
+3. Check Server readiness, authenticated API access, and Worker reconnection
+   with a current observation. The new subscription can reoffer eligible
+   Deliveries that still lack input permission. Workers forward saved
+   hook Receipts using their original Command IDs. Verify that normal
+   work and its evidence converge before declaring the replacement healthy.
+4. If a command's outcome is uncertain, inspect the original Task,
+   Report, or Delivery before retrying with the same identity and input.
+   See [Report recovery](../conventions/cli.md#report-recovery). Use the
+   verified fallback for the current Ledger if replacement fails.
+   Restoring a pre-switch backup recovers the earlier state and requires
+   a separate decision about writes accepted after that backup.
+
+A single-server replacement has a request gap. The
+[development replacement trial](../experiments/server/develop-server-swap.md#results)
+observed command failures and an incompatible previous reader even with
+automatic Worker recovery. Verify the zero-failure criterion for the
+intended deployment before treating the procedure as unattended.
 
 ### Upgrade from v0.0.1 to v0.0.2
 
@@ -689,12 +704,13 @@ docker exec "$container_name" azami server check-ready
    [v0.0.3 cutover guide](upgrade-v0-0-3.md). For a development replacement,
    check the candidate's Ledger reuse decision.
    Keep the previous image and protected configuration available.
-2. Stop the old container with `compose_server stop server` or
-   `docker stop "$old_container_name"`. Confirm it is stopped, then take
-   a Ledger backup. Start the new image with the fresh database selected
-   for the public cutover, or the approved database for a development
-   replacement. Set the intended direct TLS origin and Operator token
-   digest. Follow the [startup migration policy](#startup-migrations).
+2. For the public cutover, follow its archive and fresh Ledger steps.
+   For approved development Ledger reuse, verify the backup and prepare
+   the fallback while work continues, as in [Replace the server](#replace-the-server).
+   Stop the old container with `compose_server stop server` or
+   `docker stop "$old_container_name"` and confirm it exited. Start the
+   staged image at the intended origin with the approved database and
+   Operator token digest. Follow the [startup migration policy](#startup-migrations).
    When switching from a local archive to a published image, use the
    Compose startup steps above for the replacement.
 3. Check container readiness and authenticated Operator access. For a fresh
@@ -703,8 +719,8 @@ docker exec "$container_name" azami server check-ready
    Worker state.
 4. If the replacement fails, capture its logs and stop it. For v0.0.2, use
    the preserved database and matching deployment. For development builds,
-   use the rollback database approved for the previous binary. Complete
-   any required restore before starting that server.
+   use the verified reader for the current Ledger or follow the approved
+   restore procedure.
    For Compose, restore the previous pinned tag and digest. For a local
    image, restore the previous deployment configuration and start the
    retained container.
