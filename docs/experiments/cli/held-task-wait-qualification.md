@@ -1,10 +1,11 @@
 +++
-date = "2026-12-15"
+date = "2026-12-16"
 topic = "cli"
 trial_kind = "latency"
 title = "Qualify five-second Task wait holds"
-status = "In progress"
-reason = "Test the fixed hold against the registered latency, idle cost, CPU, and drain limits."
+status = "On hold"
+reason = "The fixed candidate meets the registered loopback resource, p95, CPU and drain gates. Adoption is pending coordinator approval."
+revisit_when = "Review the pinned candidate against these samples and qualify any additional deployment conditions before integration."
 +++
 
 # Qualify five-second Task wait holds
@@ -17,6 +18,10 @@ macOS arm64 host with disposable loopback PostgreSQL and synthetic panes.
 Use the same test-profile CLI and Server builds and the pinned
 [held wait fixture](held-task-wait-fixture/run.sh). The binary digests,
 load and observed timestamps belong in the original sample journal.
+The measured entry points are the CLI wait loop, the prepared wait RPC,
+and the Server drain path. [CLI batch loop](../../../apps/azami/src/main.rs#L3239),
+[prepared wait](../../../apps/server/src/workers/formation_entry.rs#L1180),
+[Server drain](../../../apps/server/src/lib.rs#L271).
 
 1. Use the existing 15-second idle fixture with one A/B pair each for
    1, 8, 9 and 12 Tasks. Count command SQL exchanges and wait batch RPCs.
@@ -49,6 +54,26 @@ a time. Stop on an unauthorized or missed committed body or a
 reproducible cost or drain regression. Keep incomplete attempts and do
 not adopt on incomplete qualification.
 
+### Concurrency fixture and comparison statistic
+
+The test-only [overlay](held-task-wait-qualification-fixture/extend.ts)
+adds [32 simultaneous CLI waiters](held-task-wait-qualification-fixture/concurrent.rs)
+to the same disposable fixture. The Server sees 32 distinct reader
+handles, and the candidate records all 32 reservations in use. Apply
+the overlay after the historical instrument and pacing overlays to both
+source copies. Use the actual SIGTERM path of the disposable in-process
+Server and record signal-to-serve-return. Restart the same fixture,
+restore verified observations, and require each wait's expected Result.
+Record query counts after the initial reads, before the foreground
+write or shutdown. The pass boundary is unchanged reader authority,
+successful shutdown and no increase beyond ordinary baseline variance.
+
+The [summary](held-task-wait-qualification-fixture/summarize.ts) uses the
+95th percentile of absolute paired A/A differences as the spread.
+CPU uses milliseconds per wall second with the median paired A/B
+difference and a limit of the greater of 10 percent of baseline median
+CPU and A/A spread. Latency uses the nearest-rank p95 with ten pairs.
+
 ## Conditions
 
 Live CLI children and a Server fixture used disposable loopback HTTP and
@@ -58,6 +83,10 @@ profile, synthetic verified panes and fresh databases per sample. It
 had no quiet reservation. The numeric journals record actual load,
 toolchain version and executable hashes. The concurrent fixture uses
 the same pinned source revisions with [additional test-only telemetry](held-task-wait-qualification-fixture/extend.ts).
+The baseline and candidate CLI SHA-256 values in the idle, CPU and
+latency runs were
+`fbb648dd2ea30e1ba0c3cd90e80df46a054e4d6e820cfcf057f24c3207f5d9a0`
+and `368597e4bced1269a4daacfafec424518840ab30d3c058bab418a58cc7d9dc14`.
 
 ## Results
 
@@ -105,7 +134,31 @@ drain budget. On restart all 32 readers received the committed Result.
 
 ### Commit-to-body latency
 
-The registered five-cohort comparison is running.
+All five cohorts completed ten A/A and ten alternating A/B pairs.
+Values are milliseconds from successful commit to matching body.
+For the baseline this includes the separate Task read. With ten
+samples the nearest-rank p95 and p99 are the observed maximum.
+
+| Cohort | A/A p95 difference | Base p50 / p95 / p99 | Candidate p50 / p95 / p99 |
+| --- | ---: | ---: | ---: |
+| 1 Task | 16.1 | 5008.8 / 5018.7 / 5018.7 | 5.9 / 7.7 / 7.7 |
+| 8 Tasks | 17.5 | 5009.9 / 5020.1 / 5020.1 | 5.9 / 6.6 / 6.6 |
+| 9 Tasks | 14.0 | 5012.6 / 5021.4 / 5021.4 | 5.3 / 5.9 / 5.9 |
+| 12 Tasks | 55.3 | 5003.7 / 5021.9 / 5021.9 | 6.1 / 7.0 / 7.0 |
+| 12 Tasks, commit before subscription | 12.6 | 28.8 / 43.9 / 43.9 | 11.6 / 15.5 / 15.5 |
+
+The four ordinary waits met the p95 threshold. Each p95 improvement
+exceeded its baseline A/A spread. Timing depends on the
+fixture host and load. The race was gated before subscription to the
+whole 12-Task batch and checked the body of the last Task.
+
+### Verification
+
+Nextest passed 664 tests with 27 skipped. The dedicated PostgreSQL
+round-trip and Report fixtures, Clippy, formatting, command surface
+with rendered help, strict OpenSpec and tracked documentation passed.
+The shared workspace's full mise check and the TLS cohort were not run.
+
 
 ### Original data
 
@@ -115,38 +168,11 @@ The registered five-cohort comparison is running.
 | [CPU pairs](held-task-wait-qualification-fixture/cpu.txt) | `d23a5640a4a28d7c0d4f589427b9db6a84b2884970504fa90a952401b2c0f649` |
 | [32 waits and drain](held-task-wait-qualification-fixture/concurrent.txt) | `24d3589272192edc9c094b16ed78a7cd21c2a0553bfd0b5ec95c97aaa2a2d872` |
 
+| [Latency pairs](held-task-wait-qualification-fixture/latency.txt) | `9ba7a8a0d2ee7724c40657f59fb8bd58b65dd71c1e4fd1035f1562778e049572` |
+
 The CPU runner was stopped after the last CPU pair to run the
 concurrent fixture and is preserved with its first latency warm-up.
 The separately started latency runner owns the measured latency pairs.
-
-## Decision
-
-In progress.
-
-## Revisit conditions
-
-Repeat any unqualified cohort with the same Revision, workload, time
-limits, and original adoption thresholds.
-
-### Concurrency fixture and comparison statistic
-
-The test-only [overlay](held-task-wait-qualification-fixture/extend.ts)
-adds [32 simultaneous CLI waiters](held-task-wait-qualification-fixture/concurrent.rs)
-to the same disposable fixture. The Server sees 32 distinct reader
-handles, and the candidate records all 32 reservations in use. Apply
-the overlay after the historical instrument and pacing overlays to both
-source copies. Use the actual SIGTERM path of the disposable in-process
-Server and record signal-to-serve-return. Restart the same fixture,
-restore verified observations, and require each wait's expected Result.
-Record query counts after the initial reads, before the foreground
-write or shutdown. The pass boundary is unchanged reader authority,
-successful shutdown and no increase beyond ordinary baseline variance.
-
-The [summary](held-task-wait-qualification-fixture/summarize.ts) uses the
-95th percentile of absolute paired A/A differences as the spread.
-CPU uses milliseconds per wall second with the median paired A/B
-difference and a limit of the greater of 10 percent of baseline median
-CPU and A/A spread. Latency uses the nearest-rank p95 with ten pairs.
 
 ### Candidate size
 
@@ -181,3 +207,13 @@ snapshots and before the foreground write. This query observes only the
 fixture database and excludes its own connection. Run three A/A and
 three A/B pairs for the capacity and graceful drain cohorts, with one
 warm-up per arm.
+
+## Decision
+
+The fixed candidate meets the registered loopback resource, p95, CPU and drain gates. Adoption is pending coordinator approval.
+
+## Revisit conditions
+
+Repeat the matrix at the same entry points and thresholds after changes
+to the wait or drain path. Use a dedicated TLS fixture to qualify the
+TLS deployment before drawing conclusions about its latency.
