@@ -13,8 +13,11 @@
 - [ ] 2.3 On macOS, run Worker join, restart in the intended login context and verify the same Node. On both platforms rehearse fresh-origin cutover with an existing enrollment. Check the pre-join diagnostic, the definitive rejection of a stale credential at the intended origin, successful fresh pairing, and preservation of the old deployment state. Verify a transient connection failure follows normal retry and reject unsafe credential files.
 - [ ] 2.4 Update configuration and cutover documentation, dependency baseline and release record. Exercise two effective origins, explicit Client token replacement and the authorized read before Worker pairing. Record actual macOS and Linux results separately. Run the workspace check and verify generated notices.
 
-To run the native storage fixture, use a disposable login Keychain or
-Secret Service session. Set `AZAMI_TEST_DISPOSABLE_KEYRING=keyring` and run
+On macOS, use the hosted [platform check](../../../.github/workflows/platform-check.yml),
+which runs `sh .config/release/check-native-keyring.sh` to create, verify and
+restore the temporary Keychain. The fixture rejects direct local runs.
+
+On a disposable Linux guest, set `AZAMI_TEST_DISPOSABLE_KEYRING=keyring` for
+a Secret Service session or `protected_file` for a missing session bus or a
+private bus without Secret Service. Run
 `cargo test --locked -p azami-config --test credentials -- disposable_native_credential_round_trip --ignored --exact`.
-Use `protected_file` for the same fixture on Linux with no session bus or a
-private bus configured without Secret Service activation.
