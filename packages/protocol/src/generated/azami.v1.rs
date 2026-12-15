@@ -235,6 +235,7 @@ impl ::buffa::Enumeration for DeliveryAction {
 pub enum DeliveryPurpose {
     DELIVERY_PURPOSE_WORK = 0i32,
     DELIVERY_PURPOSE_TASK_CANCELLATION = 1i32,
+    DELIVERY_PURPOSE_TEAM_MESSAGE = 2i32,
 }
 impl DeliveryPurpose {
     ///Idiomatic alias for [`Self::DELIVERY_PURPOSE_WORK`]; `Debug` prints the variant name.
@@ -243,6 +244,9 @@ impl DeliveryPurpose {
     ///Idiomatic alias for [`Self::DELIVERY_PURPOSE_TASK_CANCELLATION`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const TaskCancellation: Self = Self::DELIVERY_PURPOSE_TASK_CANCELLATION;
+    ///Idiomatic alias for [`Self::DELIVERY_PURPOSE_TEAM_MESSAGE`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const TeamMessage: Self = Self::DELIVERY_PURPOSE_TEAM_MESSAGE;
 }
 impl ::core::default::Default for DeliveryPurpose {
     fn default() -> Self {
@@ -256,6 +260,7 @@ impl ::buffa::Enumeration for DeliveryPurpose {
             1i32 => {
                 ::core::option::Option::Some(Self::DELIVERY_PURPOSE_TASK_CANCELLATION)
             }
+            2i32 => ::core::option::Option::Some(Self::DELIVERY_PURPOSE_TEAM_MESSAGE),
             _ => ::core::option::Option::None,
         }
     }
@@ -268,6 +273,7 @@ impl ::buffa::Enumeration for DeliveryPurpose {
             Self::DELIVERY_PURPOSE_TASK_CANCELLATION => {
                 "DELIVERY_PURPOSE_TASK_CANCELLATION"
             }
+            Self::DELIVERY_PURPOSE_TEAM_MESSAGE => "DELIVERY_PURPOSE_TEAM_MESSAGE",
         }
     }
     fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -278,11 +284,18 @@ impl ::buffa::Enumeration for DeliveryPurpose {
             "DELIVERY_PURPOSE_TASK_CANCELLATION" => {
                 ::core::option::Option::Some(Self::DELIVERY_PURPOSE_TASK_CANCELLATION)
             }
+            "DELIVERY_PURPOSE_TEAM_MESSAGE" => {
+                ::core::option::Option::Some(Self::DELIVERY_PURPOSE_TEAM_MESSAGE)
+            }
             _ => ::core::option::Option::None,
         }
     }
     fn values() -> &'static [Self] {
-        &[Self::DELIVERY_PURPOSE_WORK, Self::DELIVERY_PURPOSE_TASK_CANCELLATION]
+        &[
+            Self::DELIVERY_PURPOSE_WORK,
+            Self::DELIVERY_PURPOSE_TASK_CANCELLATION,
+            Self::DELIVERY_PURPOSE_TEAM_MESSAGE,
+        ]
     }
 }
 /// The evidenced stages of one Delivery. These are separate from Assignment

@@ -745,3 +745,14 @@ cli-message-recipient-can-read = The recipient can use azami message read from t
 cli-message-none = No received Messages.
 cli-message-expired = The server-managed Message body has expired.
 cli-message-continue = Continue with
+worker-team-message = A private Team message is available for { $member } on { $run }.
+    Message { $message }: Read it with { $command }.
+cli-message-notice-pending = Waiting to notify the recipient.
+cli-message-notice-capacity = Skipped because the notice queue is full.
+cli-message-notice-expired = Expired before submission.
+cli-message-notice-suppressed = Skipped because the selected seat is no longer current.
+cli-message-notice-deferred = The Worker could not submit the notice.
+cli-message-notice-received = The Worker confirmed handoff.
+cli-message-notice-turn-started = The pane reported that a turn started.
+cli-message-notice-unknown = Native input was authorized and handoff is unconfirmed.
+cli-message-notice-unavailable = No notice evidence is available.

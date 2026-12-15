@@ -6,6 +6,7 @@ use sha2::{Digest as _, Sha256};
 use sqlx::FromRow;
 use thiserror::Error;
 
+use super::message_notices;
 use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerWriteTx, NewLedgerEvent, Run, RunEvent,
     RunId, RunTransition, SCHEMA_VERSION, Storage, append, database_time_ms,
@@ -95,6 +96,13 @@ pub struct MessageReceipt {
     pub accepted_ms: i64,
 }
 
+/// Authorized write outcome and independent delivery evidence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageWriteReceipt {
+    pub receipt: MessageReceipt,
+    pub notice_state: &'static str,
+}
+
 /// A preparation accepted under the original sender's verified placement.
 #[derive(Debug, PartialEq, Eq)]
 pub struct MessagePreparation {
@@ -106,7 +114,7 @@ pub struct MessagePreparation {
 /// A side-effect-free reconciliation result.
 #[derive(Debug, PartialEq, Eq)]
 pub enum MessageOutcome {
-    Recorded(MessageReceipt),
+    Recorded(MessageWriteReceipt),
     Pending { remaining_ms: i64 },
     Unavailable,
 }
@@ -188,7 +196,7 @@ impl ReadRow {
     }
 }
 
-fn message_id(command: &str) -> String {
+pub(super) fn message_id(command: &str) -> String {
     format!("message:{command}")
 }
 
@@ -208,12 +216,20 @@ fn intent_digest(command: &str, body_sha256: [u8; 32]) -> [u8; 32] {
     digest.finalize().into()
 }
 
-fn receipt(command: &str, accepted_ms: i64, intent: Intent) -> MessageReceipt {
-    MessageReceipt {
-        id: message_id(command),
-        source: intent.source.endpoint,
-        recipient: intent.recipient.endpoint,
-        accepted_ms,
+fn receipt(
+    command: &str,
+    accepted_ms: i64,
+    intent: Intent,
+    notice_state: &'static str,
+) -> MessageWriteReceipt {
+    MessageWriteReceipt {
+        receipt: MessageReceipt {
+            id: message_id(command),
+            source: intent.source.endpoint,
+            recipient: intent.recipient.endpoint,
+            accepted_ms,
+        },
+        notice_state,
     }
 }
 
@@ -300,7 +316,7 @@ async fn destination(
     history: &[super::LedgerEvent],
     actor: &MessagePlacement,
     route: &MessageRoute,
-) -> Result<MessagePlacement, MessageError> {
+) -> Result<(MessagePlacement, SeatBinding), MessageError> {
     let target_team = route.team(source.id());
     let same_team = target_team == source.id();
     let is_coordinator = actor.role == source.start_facts().definition.coordinator;
@@ -343,7 +359,9 @@ async fn destination(
     if !registered {
         return Err(MessageError::DestinationUnavailable);
     }
-    placement(target, history, recipient).ok_or(MessageError::DestinationUnavailable)
+    let recipient =
+        placement(target, history, recipient).ok_or(MessageError::DestinationUnavailable)?;
+    Ok((recipient, binding.clone()))
 }
 
 async fn preparation(
@@ -395,7 +413,7 @@ impl Storage {
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
             let (team, history, actor) = source(&mut tx, scope).await?;
-            let recipient = destination(&mut tx, &team, &history, &actor, &route).await?;
+            let (recipient, _) = destination(&mut tx, &team, &history, &actor, &route).await?;
             let full = query!(tx, |conn| {
                 sqlx::query_scalar::<_, bool>(
                     "SELECT EXISTS (SELECT 1 FROM azami_message_preparations LIMIT 1 OFFSET 4095)
@@ -429,7 +447,7 @@ impl Storage {
         scope: MemberReadScope<'_>,
         command: &str,
         body: &str,
-    ) -> Result<MessageReceipt, MessageError> {
+    ) -> Result<MessageWriteReceipt, MessageError> {
         if body.len() > azami_formation::message::MESSAGE_BODY_LIMIT {
             return Err(MessageBodyError::TooLarge.into());
         }
@@ -445,8 +463,9 @@ impl Storage {
                 if intent.digest != digest {
                     return Err(MessageError::Conflict);
                 }
+                let notice = message_notices::state(&mut tx, command).await?;
                 (scope.confirm_live)()?;
-                return Ok(receipt(&row.command_id, row.accepted_ms, intent));
+                return Ok(receipt(&row.command_id, row.accepted_ms, intent, notice));
             }
             let prepared = preparation(&mut tx, command)
                 .await?
@@ -463,9 +482,9 @@ impl Storage {
             {
                 return Err(MessageError::Conflict);
             }
-            if destination(&mut tx, &team, &history, &actor, &intent.route).await?
-                != intent.recipient
-            {
+            let (recipient, binding) =
+                destination(&mut tx, &team, &history, &actor, &intent.route).await?;
+            if recipient != intent.recipient {
                 return Err(MessageError::DestinationChanged);
             }
             MessageBodyError::validate(body)?;
@@ -506,9 +525,18 @@ impl Storage {
                 body.as_bytes(),
             )
             .await?;
+            let notice = message_notices::register(
+                &mut tx,
+                command,
+                &event.event_id,
+                &recipient.endpoint,
+                binding,
+                now,
+            )
+            .await?;
             remove_preparation(&mut tx, command).await?;
             (scope.confirm_live)()?;
-            Ok(receipt(command, now, intent))
+            Ok(receipt(command, now, intent, notice))
         }
         .await;
         finish(tx, result, true).await
@@ -533,10 +561,13 @@ impl Storage {
             if let Some(row) = recorded(&mut tx, command).await? {
                 let intent = decode_intent(&row.intent)?;
                 if intent.source == actor {
+                    let notice = message_notices::state(&mut tx, command).await?;
+                    (scope.confirm_live)()?;
                     return Ok(MessageOutcome::Recorded(receipt(
                         &row.command_id,
                         row.accepted_ms,
                         intent,
+                        notice,
                     )));
                 }
             } else if let Some(row) = preparation(&mut tx, command).await? {
@@ -784,6 +815,7 @@ impl Storage {
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
+            message_notices::sweep(&mut tx, now).await?;
             let sealed = execute!(&mut tx, |conn| {
                 sqlx::query("DELETE FROM azami_message_preparations WHERE command_id IN
                     (SELECT command_id FROM azami_message_preparations WHERE deadline_ms <= $1

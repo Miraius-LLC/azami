@@ -13,7 +13,7 @@ use azami_protocol::{
 };
 use azami_storage::{
     LedgerError, MemberEntryQuery, MemberReadScope,
-    messages::{MessageError, MessageOutcome, MessageRead, MessageReceipt},
+    messages::{MessageError, MessageOutcome, MessageRead, MessageReceipt, MessageWriteReceipt},
 };
 
 use super::*;
@@ -140,7 +140,7 @@ impl WorkerTransport {
                 {
                     tracing::debug!(%error, "Message preparation could not be sealed");
                 }
-                WireResult::Recorded(Box::new(wire_receipt(result.map_err(message_error)?)))
+                WireResult::Recorded(Box::new(wire_write_receipt(result.map_err(message_error)?)))
             }
             Action::Lookup(request) => {
                 if !identifier(&request.command_id) {
@@ -153,7 +153,7 @@ impl WorkerTransport {
                     .map_err(message_error)?
                 {
                     MessageOutcome::Recorded(receipt) => {
-                        WireResult::Recorded(Box::new(wire_receipt(receipt)))
+                        WireResult::Recorded(Box::new(wire_write_receipt(receipt)))
                     }
                     MessageOutcome::Pending { remaining_ms } => {
                         WireResult::Pending(Box::new(TeamMessagePending {
@@ -225,6 +225,12 @@ fn team_id(value: &str) -> bool {
     value.strip_prefix("run:").is_some_and(identifier)
 }
 
+fn wire_write_receipt(write: MessageWriteReceipt) -> TeamMessageReceipt {
+    let mut receipt = wire_receipt(write.receipt);
+    receipt.notice_state = write.notice_state.into();
+    receipt
+}
+
 fn wire_receipt(receipt: MessageReceipt) -> TeamMessageReceipt {
     TeamMessageReceipt {
         message_id: receipt.id,
@@ -233,7 +239,6 @@ fn wire_receipt(receipt: MessageReceipt) -> TeamMessageReceipt {
         recipient_team_id: receipt.recipient.team.0,
         recipient_member_id: receipt.recipient.member.0,
         accepted_unix_ms: receipt.accepted_ms,
-        notice_state: "not_registered".into(),
         ..Default::default()
     }
 }

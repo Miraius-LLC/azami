@@ -24,7 +24,7 @@ pub use ledger::member_entry::{
 pub use ledger::messages;
 pub use ledger::{
     ActiveMemberSeat, CancellationOffer, DeliveryRecoveryCandidate, DeliveryReoffer, LedgerActor,
-    LedgerCommandResult, LedgerError, LedgerEvent, NewLedgerEvent,
+    LedgerCommandResult, LedgerError, LedgerEvent, MessageNoticeOffer, NewLedgerEvent,
 };
 #[doc(hidden)]
 pub use postgres::{PostgresTestTargetError, test_postgres_url};

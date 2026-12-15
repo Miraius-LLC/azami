@@ -150,6 +150,7 @@ async fn send(storage: &Storage, seat: &Seat, route: MessageRoute, body: &str) -
         .submit_message(seat.scope(), &prepared.command_id, body)
         .await
         .unwrap()
+        .receipt
 }
 
 #[tokio::test]
@@ -327,14 +328,16 @@ async fn contract(storage: Storage) {
             "First cross-Team Message"
         ),
     );
-    let first = first.unwrap();
-    assert_eq!(replay.unwrap(), first);
+    let first_write = first.unwrap();
+    assert_eq!(first_write.notice_state, "pending");
+    assert_eq!(replay.unwrap(), first_write);
+    let first = first_write.receipt.clone();
     assert_eq!(
         storage
             .lookup_message(lead.scope(), &prepared.command_id)
             .await
             .unwrap(),
-        MessageOutcome::Recorded(first.clone())
+        MessageOutcome::Recorded(first_write.clone())
     );
     storage
         .seal_message(lead.scope(), &prepared.command_id)
@@ -345,7 +348,7 @@ async fn contract(storage: Storage) {
             .lookup_message(lead.scope(), &prepared.command_id)
             .await
             .unwrap(),
-        MessageOutcome::Recorded(first.clone())
+        MessageOutcome::Recorded(first_write.clone())
     );
     assert_eq!(
         storage
@@ -446,7 +449,7 @@ async fn contract(storage: Storage) {
             .lookup_message(lead.scope(), &prepared.command_id)
             .await
             .unwrap(),
-        MessageOutcome::Recorded(first.clone())
+        MessageOutcome::Recorded(first_write.clone())
     );
     assert!(
         storage
@@ -477,6 +480,7 @@ async fn contract(storage: Storage) {
         Err(MessageError::Secret)
     );
 
+    notice_reservations(&storage, &lead, &other, &prepared).await;
     placement_changes(&storage, &lead, &other, &bystander, &first, route.clone()).await;
     quotas(&storage, &lead, &other, route.clone()).await;
     let [closing, _] = seed_team(&storage, "run:closing", "owner", "node-a", 1).await;
@@ -804,4 +808,65 @@ async fn quotas(storage: &Storage, lead: &Seat, other: &Seat, route: MessageRout
         .submit_message(lead.scope(), &throttled.command_id, "Wait for capacity")
         .await
         .unwrap();
+}
+
+async fn notice_reservations(
+    storage: &Storage,
+    lead: &Seat,
+    recipient: &Seat,
+    prepared: &MessagePreparation,
+) {
+    let message = message_id(&prepared.command_id);
+    let delivery = format!("delivery:{message}");
+    let delivery_id = &delivery;
+    let find_offer = |generation| async move {
+        storage
+            .message_notice_candidates(&recipient.binding.node_id, generation)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|candidate| &candidate.delivery.0 == delivery_id)
+    };
+    let first = find_offer("round-one").await.unwrap();
+    assert_eq!(first.message_id, message);
+    assert_eq!(first.destination, recipient.binding);
+    let reserve =
+        || storage.reserve_message_notice(&first, "round-one", (ORIGIN, &[66; 32]), || Ok(()));
+    let (left, right) = tokio::join!(reserve(), reserve());
+    assert_ne!(
+        left.unwrap(),
+        right.unwrap(),
+        "only one first reservation can commit"
+    );
+    assert!(find_offer("round-one").await.is_none());
+    let recovered = find_offer("round-two")
+        .await
+        .expect("unadmitted notice is rediscovered");
+    assert_eq!(first.delivery, recovered.delivery);
+    assert!(
+        storage
+            .reserve_message_notice(&recovered, "round-two", (ORIGIN, &[66; 32]), || Ok(()))
+            .await
+            .unwrap()
+    );
+
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_message_notices SET deadline_ms = 1 WHERE delivery_id = $1")
+            .bind(&delivery)
+            .execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    storage.sweep_messages().await.unwrap();
+    assert!(find_offer("round-three").await.is_none());
+    let MessageOutcome::Recorded(current) = storage
+        .lookup_message(lead.scope(), &prepared.command_id)
+        .await
+        .unwrap()
+    else {
+        panic!("expiry must preserve the Message receipt");
+    };
+    assert_eq!(current.receipt.id, message);
+    assert_eq!(current.notice_state, "expired");
 }
