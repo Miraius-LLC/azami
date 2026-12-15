@@ -344,7 +344,8 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
         azami::v1::{
             ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, LookupTeamMessage,
             PrepareFormationEntryRequest, PrepareFormationEntryResponse, PrepareTeamMessage,
-            SubmitTeamMessage, TeamMessageRequest, execute_formation_entry_request::Command,
+            ReadTeamMessage, SubmitTeamMessage, TeamMessageRequest,
+            execute_formation_entry_request::Command,
             execute_formation_entry_response::Result as EntryResult,
             prepare_team_message::Destination, team_message_request::Action,
             team_message_response::Result as Outcome,
@@ -494,6 +495,32 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
     let refusal: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
     assert_eq!(refusal["code"], "failed_precondition");
     assert_eq!(refusal["message"], "message_outcome_unavailable");
+
+    // Failed one-shot reads must release the shared proof slot. Use alternating
+    // actions and more requests than the production capacity.
+    for index in 0..1025 {
+        let (action, reason) = if index % 2 == 0 {
+            (
+                Action::Lookup(Box::new(LookupTeamMessage {
+                    command_id: "missing-command".into(),
+                    ..Default::default()
+                })),
+                "message_outcome_unavailable",
+            )
+        } else {
+            (
+                Action::Read(Box::new(ReadTeamMessage {
+                    message_id: "message:missing".into(),
+                    ..Default::default()
+                })),
+                "message_not_found",
+            )
+        };
+        let response = read(action).await;
+        let refusal: serde_json::Value =
+            serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        assert_eq!(refusal["message"], reason, "failed read {index}");
+    }
 
     let Outcome::Page(page) = outcome(read(Action::Read(Box::default())).await).await else {
         panic!("expected the original mailbox");

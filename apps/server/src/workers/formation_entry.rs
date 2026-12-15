@@ -1081,6 +1081,17 @@ impl WorkerTransport {
         }
     }
 
+    pub(super) fn consume_entry_proof(
+        &self,
+        scope: &PreparedEntry,
+        token: &str,
+    ) -> Result<(), EntryError> {
+        self.formation_preparations
+            .lock()
+            .expect("Formation preparation mutex")
+            .consume(token, scope, Instant::now())
+    }
+
     async fn consume_prepared_read(
         &self,
         pending: &PreparedEntry,
@@ -1091,7 +1102,8 @@ impl WorkerTransport {
             .team
             .as_ref()
             .map(|team| RunId(team.clone()));
-        self.storage
+        let result = self
+            .storage
             .with_member_entry_authority(
                 MemberEntryQuery {
                     binding: &pending.binding,
@@ -1111,10 +1123,7 @@ impl WorkerTransport {
                         placements,
                         ..pending.clone()
                     };
-                    self.formation_preparations
-                        .lock()
-                        .expect("Formation preparation mutex")
-                        .consume(token, &current, Instant::now())
+                    self.consume_entry_proof(&current, token)
                         .map_err(|_| LedgerError::SeatBindingChanged)
                 },
             )
@@ -1126,7 +1135,13 @@ impl WorkerTransport {
                 | LedgerError::InvalidEvent
                 | LedgerError::UnsupportedSchemaVersion(_) => EntryError::Rejected.rpc_error(),
                 _ => super::registry_unavailable(),
-            })
+            });
+        if result.is_err() {
+            // An intent-matched read may fail before reaching the authority
+            // callback, or after that callback has already spent the proof.
+            let _ = self.consume_entry_proof(pending, token);
+        }
+        result
     }
 
     async fn execute_prepared_read(
