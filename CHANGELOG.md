@@ -4,6 +4,11 @@
 
 ## Unreleased
 
+- **Create a Team from an enrolled pane**: Use the machine's saved Worker enrollment to seat the first Members without an Operator token or a separate server address.
+- **Clarify explicit Operator setup**: When the server address is missing, Team creation with `--operator` shows a command using the address saved for the Worker. Operator credentials are still required.
+- **Shorten the first Task walkthrough**: Follow the [getting-started guide](docs/getting-started.md) to register a machine, seat two panes, and read the first Result.
+- **Reuse the CLI built by nextest**: Check rendered English and Japanese help without a separate Cargo build.
+
 - **Name Teams**: Use `team create NAME` and select active Teams by name. The Team list and Herdr popup show names alongside IDs. Use a Team ID to rename, close, or abandon input. A resumed Task wait keeps the original Team ID.
 
 - **Reduce Formation command SQL exchanges**: In the first-attempt PostgreSQL fixture, application SQL and transaction boundaries fall from 50 to 23 for `task create`, 45 to 18 for `task write`, 38 to 20 for `task read` and the first Result page of `task wait`, and 35 to 15 for `task list`, `member show`, and seated `team show`. Elapsed time was not measured.
