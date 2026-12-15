@@ -149,6 +149,7 @@ backends:
 | `azami_report_content` | Report bodies and their redaction and retention metadata |
 | `azami_ledger_command_results` | Command IDs and their saved Event ranges |
 | `azami_ledger_active_events` | Activated Event kinds and versions |
+| `azami_ledger_compatibility` | The singleton record and its minimum supported generation |
 | `azami_worker_registrations` | Worker registration and revocation state |
 | `_sqlx_migrations` | Applied migration versions, checksums and success status |
 
@@ -160,6 +161,14 @@ ordering. Reader leases are transient. Check the admission marker and
 destination identity separately under the admission contract. Emit only
 the digest, with no row values in evidence or diagnostics. Replay remains
 a separate check on the verified snapshot.
+
+During restore inspection and again under the writer lock before any
+admission write, read the effective next Event sequence without consuming
+a value. For PostgreSQL, use the identity sequence state, including
+whether its current value has been issued. For SQLite, use the
+AUTOINCREMENT high-water mark and the existing row maximum. Require a
+valid next value above every existing Event sequence, or a valid initial
+value for an empty table. Refuse recovery if the check fails.
 
 ### Capture recovery evidence during backups
 

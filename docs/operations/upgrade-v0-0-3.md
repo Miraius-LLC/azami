@@ -126,6 +126,11 @@ commands to succeed and retain the trial database until the backup is
 accepted. If either backend's backup or restore check fails, stop here and
 repair it before installing.
 
+For a source that implements the Ledger startup guard, run the
+[read-only recovery check](server.md#recover-a-ledger-with-the-original-build)
+against the disposable restore with the saved backup artifact and record.
+Require that check to pass before installing the candidate.
+
 ## 4. Install the coordinated candidate
 
 On the server host, copy the deployment configuration for v0.0.3 and

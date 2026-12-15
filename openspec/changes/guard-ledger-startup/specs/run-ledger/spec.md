@@ -90,6 +90,18 @@ contents and migration history.
 - **THEN** the read-only recovery check refuses to produce an approval draft
 - **AND** admission refuses before persistent changes if the loss occurred after inspection
 
+#### Scenario: Reject changed compatibility metadata
+
+- **WHEN** the restored compatibility generation floor differs from the backed-up snapshot
+- **THEN** recovery verification refuses the restore before persistent writes
+
+#### Scenario: Verify Event allocation after restore
+
+- **WHEN** recovery is inspected and again before any admission write
+- **THEN** the server checks without advancing the allocator that the next Event sequence is above all existing Event sequences
+- **AND** it refuses before persistent changes if that check fails
+- **AND** after successful recovery the next ordinary append allocates a sequence above the restored Events
+
 ### Requirement: Preserve admission state across container replacement
 
 The reference container deployment SHALL keep the owner-only admission
