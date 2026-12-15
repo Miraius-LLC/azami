@@ -220,6 +220,15 @@ enum Payload {
         communication_tag: Option<String>,
         source_run_id: Option<String>,
         initial_seats: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<azami_formation::TeamName>,
+    },
+    #[serde(rename = "team_renamed")]
+    TeamRenamed {
+        operator_id: String,
+        previous: azami_formation::TeamName,
+        name: azami_formation::TeamName,
+        placement_event_id: Option<String>,
     },
     #[serde(rename = "run_roles_added")]
     RunRolesAdded {
@@ -487,12 +496,25 @@ impl TryFrom<&RunTransition> for Payload {
                 communication_tag,
                 source_run,
                 seats,
+                name,
             } => Self::RunStartedWithCommunication {
                 start: Start::from(start),
                 operator_id: operator_id.clone(),
                 communication_tag: communication_tag.clone(),
                 source_run_id: source_run.as_ref().map(|id| id.0.clone()),
                 initial_seats: *seats,
+                name: name.clone(),
+            },
+            RunTransition::TeamRenamed {
+                operator_id,
+                previous,
+                name,
+                placement_event_id,
+            } => Self::TeamRenamed {
+                operator_id: operator_id.clone(),
+                previous: previous.clone(),
+                name: name.clone(),
+                placement_event_id: placement_event_id.clone(),
             },
             RunTransition::RolesAdded {
                 roles,
@@ -729,12 +751,25 @@ impl Payload {
                 communication_tag,
                 source_run_id,
                 initial_seats,
+                name,
             } => StartWithSeating {
                 start: start.into(),
                 operator_id,
                 communication_tag,
                 source_run: source_run_id.map(RunId),
                 seats: initial_seats,
+                name,
+            },
+            Payload::TeamRenamed {
+                operator_id,
+                previous,
+                name,
+                placement_event_id,
+            } => TeamRenamed {
+                operator_id,
+                previous,
+                name,
+                placement_event_id,
             },
             Payload::RunRolesAdded {
                 roles,

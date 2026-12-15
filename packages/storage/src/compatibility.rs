@@ -101,6 +101,13 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
+        // Team naming starts with the fresh v0.0.3 ledger. The projection
+        // has no backfill and is not an automatic upgrade on a populated ledger.
+        (Backend::Sqlite, 8) | (Backend::Postgres, 4) => Some(Policy {
+            fresh_bound: Duration::from_secs(1),
+            additive_upgrade_bound: None,
+            minimum: BASELINE_GENERATION,
+        }),
         #[cfg(test)]
         // Synthetic upgrade shared by the rollback and old-image tests.
         (_, 997) => Some(Policy {
