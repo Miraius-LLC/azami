@@ -208,6 +208,13 @@ pub enum Failure {
         error: ClientError,
         retry_command: String,
     },
+    ReportTooLarge {
+        bytes: usize,
+        retry_command: String,
+    },
+    TeamDirectoryCursor {
+        restart: String,
+    },
     RunWrite {
         error: ClientError,
         subcommand: &'static str,
@@ -729,6 +736,12 @@ impl Failure {
                 retry_command.as_str(),
                 error.exit_code(),
             ),
+            Self::ReportTooLarge { retry_command, .. } => {
+                ("report_body_too_large", false, retry_command.as_str(), 2)
+            }
+            Self::TeamDirectoryCursor { restart } => {
+                ("invalid_team_directory_cursor", false, restart.as_str(), 2)
+            }
             Self::RunWrite {
                 error,
                 inspect_command: Some(command),
@@ -741,6 +754,7 @@ impl Failure {
             ) || matches!(
                 error.code(),
                 "ledger_command_conflict"
+                    | "ledger_invalid_event"
                     | "source_formation_mismatch"
                     | "delivery_input_lease_active"
                     | "delivery_input_unresolved"
@@ -1024,6 +1038,14 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if let Self::ReportTooLarge { bytes, .. } = self {
+            let bytes = bytes.to_string();
+            return crate::formation::render_run_message(
+                language,
+                "cli-error-report-body-size",
+                &[("bytes", MessageValue::Text(&bytes))],
+            ).unwrap_or_else(|| format!("Report is {bytes} bytes. The limit is 64 KiB. Shorten the text before retrying with the same Command ID."));
+        }
         if let Self::RecordedTaskOutput {
             summary_key,
             recorded_id,

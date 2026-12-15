@@ -226,6 +226,10 @@ pub struct RunRejection {
 }
 
 impl RunRejection {
+    const TEAM_DIRECTORY_CURSOR: &'static str = "invalid_team_directory_cursor";
+    const REPORT_TOO_LARGE: &'static str = "report_body_too_large";
+    const INVALID_LEDGER_COMMAND: &'static str = "ledger_invalid_command";
+    const INVALID_LEDGER_EVENT: &'static str = "ledger_invalid_event";
     const DIRECT_CODES: &[(ErrorCode, &'static str, u8)] = &[
         (ErrorCode::NotFound, "run_not_found", 5),
         (ErrorCode::PermissionDenied, "run_actor_required", 6),
@@ -270,7 +274,29 @@ impl RunRejection {
             .iter()
             .map(|&(_, code, _)| code)
             .chain(Self::PRECONDITION_CODES.iter().copied())
-            .chain([Self::IDENTITY_PENDING])
+            .chain([
+                Self::IDENTITY_PENDING,
+                Self::TEAM_DIRECTORY_CURSOR,
+                Self::REPORT_TOO_LARGE,
+                Self::INVALID_LEDGER_COMMAND,
+                Self::INVALID_LEDGER_EVENT,
+            ])
+    }
+
+    fn exact(
+        error: &ConnectError,
+        status: ErrorCode,
+        code: &'static str,
+        exit_code: u8,
+    ) -> Option<ClientError> {
+        (error.code == status && error.message.as_deref() == Some(code)).then_some(
+            ClientError::RunRejected(Self {
+                code,
+                exit_code,
+                recovery: RecoveryAction::InspectOutcome,
+                abandon_after_unix_ms: None,
+            }),
+        )
     }
 
     fn from_rpc(error: &ConnectError) -> Option<Self> {
@@ -328,6 +354,52 @@ fn delivery_input_lease_detail(error: &ConnectError) -> Option<i64> {
         let detail = DeliveryInputLeaseActive::decode_from_slice(&bytes).ok()?;
         (detail.abandon_after_unix_ms > 0).then_some(detail.abandon_after_unix_ms)
     })
+}
+
+#[cfg(test)]
+#[test]
+fn ledger_write_rejections_are_scoped_and_match_exact_codes() {
+    let client = Client::new(
+        "http://127.0.0.1:1",
+        1000,
+        Credential::Client(SecretString::from("fixture")),
+    )
+    .unwrap();
+    let invalid_command = client.classify_ledger_write_rpc_error(
+        ConnectError::invalid_argument("ledger_invalid_command"),
+        false,
+    );
+    let invalid_event = client
+        .classify_ledger_write_rpc_error(ConnectError::internal("ledger_invalid_event"), false);
+    let oversized = || ConnectError::invalid_argument("report_body_too_large");
+    let report = client.classify_ledger_write_rpc_error(oversized(), true);
+    for (failure, code, exit) in [
+        (invalid_command, "ledger_invalid_command", 2),
+        (invalid_event, "ledger_invalid_event", 5),
+        (report, "report_body_too_large", 2),
+    ] {
+        assert_eq!(
+            (failure.code(), failure.exit_code(), failure.retry_safe()),
+            (code, exit, false)
+        );
+    }
+    assert_eq!(
+        client
+            .classify_ledger_write_rpc_error(oversized(), false)
+            .code(),
+        "invalid_arguments"
+    );
+    assert_eq!(
+        client.classify_run_rpc_error(oversized()).code(),
+        "invalid_arguments"
+    );
+    assert_eq!(
+        client.classify_ledger_write_rpc_error(
+            ConnectError::internal("ledger_invalid_event extra"),
+            false,
+        ),
+        ClientError::ServerErrorUnknown
+    );
 }
 
 fn has_identity_pending_detail(error: &ConnectError) -> bool {
@@ -1573,7 +1645,7 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::IdempotentCommand { has_command_id },
             None,
-            |error| self.classify_run_rpc_error(error),
+            |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| {
                 client
                     .start_run_with_options(request.clone(), options)
@@ -1593,7 +1665,7 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::Mutation,
             capability,
-            |error| self.classify_run_rpc_error(error),
+            |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| {
                 client
                     .apply_seating_plan_with_options(request.clone(), options)
@@ -1609,7 +1681,7 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::Mutation,
             None,
-            |error| self.classify_run_rpc_error(error),
+            |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| {
                 client
                     .end_run_with_options(request.clone(), options)
@@ -1628,7 +1700,7 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::Mutation,
             None,
-            |error| self.classify_run_rpc_error(error),
+            |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| {
                 client
                     .abandon_delivery_input_with_options(request.clone(), options)
@@ -1647,7 +1719,7 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::Mutation,
             None,
-            |error| self.classify_run_rpc_error(error),
+            |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| {
                 client
                     .create_assignment_with_options(request.clone(), options)
@@ -1666,7 +1738,7 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::Mutation,
             None,
-            |error| self.classify_run_rpc_error(error),
+            |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| match client
                 .cancel_assignment_with_options(request.clone(), options)
                 .await
@@ -1688,7 +1760,7 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::Mutation,
             None,
-            |error| self.classify_run_rpc_error(error),
+            |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| match client
                 .close_assignment_with_options(request.clone(), options)
                 .await
@@ -1813,7 +1885,7 @@ impl Client {
                     deadline,
                     policy,
                     None,
-                    &|error| client.classify_run_rpc_error(error),
+                    &|error| client.classify_ledger_write_rpc_error(error, true),
                     &send,
                     &mut possibly_committed,
                 )
@@ -1969,7 +2041,15 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::ReadOnly,
             Some(azami_protocol::ACTIVE_TEAM_DIRECTORY_CAPABILITY),
-            |error| self.classify_run_rpc_error(error),
+            |error| {
+                RunRejection::exact(
+                    &error,
+                    ErrorCode::InvalidArgument,
+                    RunRejection::TEAM_DIRECTORY_CURSOR,
+                    2,
+                )
+                .unwrap_or_else(|| self.classify_run_rpc_error(error))
+            },
             async |client, options| {
                 client
                     .list_active_teams_with_options(request.clone(), options)
@@ -2186,6 +2266,26 @@ impl Client {
             return Err(ClientError::ProtocolIncompatible);
         }
         Ok((version, response))
+    }
+
+    fn classify_ledger_write_rpc_error(&self, error: ConnectError, report: bool) -> ClientError {
+        [
+            report.then_some((
+                ErrorCode::InvalidArgument,
+                RunRejection::REPORT_TOO_LARGE,
+                2,
+            )),
+            Some((
+                ErrorCode::InvalidArgument,
+                RunRejection::INVALID_LEDGER_COMMAND,
+                2,
+            )),
+            Some((ErrorCode::Internal, RunRejection::INVALID_LEDGER_EVENT, 5)),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|(status, code, exit)| RunRejection::exact(&error, status, code, exit))
+        .unwrap_or_else(|| self.classify_run_rpc_error(error))
     }
 
     fn classify_run_rpc_error(&self, error: ConnectError) -> ClientError {
