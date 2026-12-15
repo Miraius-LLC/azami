@@ -441,7 +441,7 @@ impl Failure {
             } => {
                 if error.code() == "assignment_already_closed" {
                     *command = format!(
-                        "azami task list --team={}",
+                        "azami task list --team={} --all",
                         crate::quote_shell_word(&actor.run)
                     );
                 }

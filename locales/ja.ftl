@@ -3,7 +3,7 @@ worker-member-guidance = { $role } ロールの指示に従ってください。
 worker-task-delivery =
     Team: { $run } | メンバー: { $member } | Azami の Task: { $task }
     報告（標準入力）: { $command }
-    作業範囲と受け入れ条件: { $task_list }
+    作業範囲と受け入れ条件: { $task_list } --json
     作業前に範囲を確認してください。手動の受領操作は不要です。
     実際の結果を標準入力で報告してください。途中経過や行き詰まりは --kind progress を使い、必要な助けを伝えてください。
     エラーに表示された次のコマンドに従ってください。成否不明なら再試行前に記録を確認してください。報告できないときは、この会話で司令塔に伝えてください。
@@ -92,6 +92,12 @@ cli-task-create-not-confirmed = この応答では配送を確認できません
 cli-task-create-retry-guidance = 再試行の前に、既存の Task を確認してください。同じ Command ID と入力はこの Task を指し、条件を満たす配送は再提示されることがあります。
 cli-reported = Report { $id } を記録しました（command { $command }）。
 cli-inbox-more = 続きは { $command } で読めます。
+cli-task-list-open = 未完了
+cli-task-list-result = 結果提出済み
+cli-task-list-closed = 終了済み
+cli-task-list-canceled = 取り消し済み
+cli-task-list-empty = 未完了の Task はありません。
+cli-task-list-history = 終了済み・取り消し済みの Task も表示するには --all を付けてください。
 cli-inbox-allowed-paths = 作業可能なパス:
 cli-inbox-acceptance = 受け入れ条件:
 cli-command-status = Team の現在の状態を表示します。
@@ -567,12 +573,12 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attem
 cli-recovery-more-in-task-list = 続きの復旧状況は { $command } を開き、ページの続きを確認してください。
 
 worker-task-cancellation = Team: { $run } | メンバー: { $member } | 取り消した Azami の Task: { $task }
-    この Task は取り消されました。この Task の作業や Report は不要です。許可済みの後続の仕事はそのままです。現在の仕事を確認: { $task_list }
+    この Task は取り消されました。この Task の作業や Report は不要です。許可済みの後続の仕事はそのままです。取り消しの履歴を確認: { $task_list } --all
     この通知は実行中のツールを停止したり変更を巻き戻したりしません。理由:
 
 cli-cancellation-notice = Task { $task } の取消通知 { $delivery }: { $state }。前の作業が停止したことを示すものではありません。
 
-cli-cancellation-worker-unsupported = この Worker は取り消し通知に対応していません。今後の通知には Worker の更新が必要です。この保留済み通知は自動再送されません。azami task list を確認してください。
+cli-cancellation-worker-unsupported = この Worker は取り消し通知に対応していません。今後の通知には Worker の更新が必要です。この保留済み通知は自動再送されません。azami task list --all を確認してください。
 
 cli-error-task-selection-no-match = 自分が持つ未完了の Task がありません。azami task list で確認し、--task を指定してください。
 cli-error-task-selection-ambiguous = 自分が持つ未完了の Task が複数あります。azami task list で確認し、--task を指定してください。
@@ -645,9 +651,9 @@ cli-root-long =
     仕事の報告
       task write は --kind progress または --kind result が必須。本文は標準入力。
       質問・行き詰まりはprogress。task waitの既定はResultのみ。途中報告には --progress。
-      task readで報告の本文、task list で自分への依頼、作業可能なパス、受け入れ条件と取り消しを読む。
+      task read で報告の本文、task list --json で作業範囲と受け入れ条件、task list --all で取り消しを読む。
     仕事が見当たらないとき
-      task list → member show → team showで未読、席、取り消しを確認。
+      task list → member show → team show で未読と席を確認。
       確認できなければ司令塔に相談し、Operatorの資格情報は探さない。
       配送がまだ不明なら、人にworker status（未対応ならhelp setup）の確認を頼む。
 

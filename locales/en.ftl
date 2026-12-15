@@ -3,7 +3,7 @@ worker-member-guidance = Follow the instructions for your { $role } role.
 worker-task-delivery =
     Team: { $run } | Member: { $member } | Azami Task: { $task }
     Report (stdin): { $command }
-    Scope and acceptance: { $task_list }
+    Scope and acceptance: { $task_list } --json
     Check the scope before working. No manual receipt operation is needed.
     Send your actual result on stdin. For progress or blockers, use --kind progress and say what help you need.
     Follow the next command shown in the error. Check recorded state before retrying an uncertain report. If reporting is unavailable, tell the coordinator here.
@@ -92,6 +92,12 @@ cli-task-create-not-confirmed = This reply does not confirm Delivery. Check Team
 cli-task-create-retry-guidance = Inspect the existing Task before retrying. The same Command ID and inputs refer to this Task and may reoffer eligible Delivery.
 cli-reported = Recorded Report { $id } (command { $command }).
 cli-inbox-more = Continue with { $command }.
+cli-task-list-open = Open
+cli-task-list-result = Result submitted
+cli-task-list-closed = Closed
+cli-task-list-canceled = Canceled
+cli-task-list-empty = No open Tasks.
+cli-task-list-history = Use --all to include closed and canceled Tasks.
 cli-inbox-allowed-paths = Allowed paths:
 cli-inbox-acceptance = Acceptance criteria:
 cli-command-status = Inspect the current state of a Team.
@@ -567,12 +573,12 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attem
 cli-recovery-more-in-task-list = See { $command } and follow its pagination cursor for more recovery details.
 
 worker-task-cancellation = Team: { $run } | Member: { $member } | Canceled Azami Task: { $task }
-    This Task is canceled. No further work or Report is requested for it. Authorized replacement work is unaffected. Read current work: { $task_list }
+    This Task is canceled. No further work or Report is requested for it. Authorized replacement work is unaffected. Read cancellation history: { $task_list } --all
     This notice does not stop running tools or roll back their effects. Reason:
 
 cli-cancellation-notice = Cancellation notice { $delivery } for { $task }: { $state }. This does not confirm that prior work stopped.
 
-cli-cancellation-worker-unsupported = This Worker does not support cancellation notices. Update the Worker for future notices. This deferred notice will not be resent automatically. Check azami task list.
+cli-cancellation-worker-unsupported = This Worker does not support cancellation notices. Update the Worker for future notices. This deferred notice will not be resent automatically. Check azami task list --all.
 
 cli-error-task-selection-no-match = No open Task is assigned to this Member. Use azami task list and specify --task.
 cli-error-task-selection-ambiguous = Several open Tasks are assigned to this Member. Use azami task list and specify --task.
@@ -645,9 +651,9 @@ cli-root-long =
     Task reports
       task write requires --kind progress or --kind result; the body comes from stdin.
       Questions/blockers use progress. task wait defaults to Results; add --progress.
-      task read reads report bodies. task list reads your requests, allowed paths, acceptance and cancellations.
+      task read reads report bodies. task list --json shows scope and acceptance. Use task list --all for cancellations.
     Work missing?
-      Check task list → member show → team show for unread work, the seat and cancellation.
+      Check task list → member show → team show for unread work and the seat.
       If a check is blocked, ask the coordinator; do not seek Operator credentials.
       If delivery remains unclear, ask a human for worker status (help setup if unavailable).
 

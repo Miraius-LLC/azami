@@ -270,7 +270,7 @@ and workspace updates while suppressing its pane renames, configure
 
 ## Start from a delivered Task
 
-Run the delivered `task list` command before working. Read the allowed paths
+Run the delivered `task list --json` command before working. Read the allowed paths
 and acceptance criteria, then send your actual result on stdin using the
 delivered `task write` command. For blockers, use `--kind progress` and say
 what help you need. If reporting is unavailable, tell the coordinator in
@@ -359,7 +359,7 @@ required. The Worker uses the existing native Codex queue or Claude Code socket.
 Readiness checks do not enqueue or submit text.
 
 Use `azami team show --team <team> --json` or the corresponding
-`azami task list --team <team> --json` to inspect `delivery_recovery`.
+`azami task list --team <team> --all --json` to inspect `delivery_recovery`.
 Waiting, retrying, recovered, blocked and uncertain are distinct. The original
 `deferred_deliveries` count is historical; current recovery counts are separate.
 A recorded handoff does not imply a turn-start Receipt. The Task list preserves
