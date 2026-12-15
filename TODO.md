@@ -21,10 +21,11 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
    and [Worker activation and recovery checks](openspec/changes/converge-local-installations/tasks.md#2-stage-2-activation-and-recovery)
    show no failed command, missing or duplicate effect, or manual recovery.
    Include TLS, a verified Server fallback build, and Worker Receipt continuity.
-4. [ ] Refuse an unknown Ledger before migration, mutation, or serving.
-   Close when [startup admission](openspec/changes/guard-ledger-startup/tasks.md)
-   proves refusal preserves the Ledger and v0.0.3 can continue on the
-   current development Ledger. Verify a fresh start on SQLite and PostgreSQL.
+4. [ ] Check the Ledger at startup. Initialize an empty database. Open an
+   existing Ledger when its Azami migration history matches, including
+   checksums. Otherwise, refuse startup before writing anything and
+   explain why. Verify these cases on SQLite and PostgreSQL in
+   [startup admission](openspec/changes/guard-ledger-startup/tasks.md).
 5. [ ] Make routine refusals actionable. Close when each remaining denial in
    the [error review](docs/research/error-explanations-2026-12-15.md#do-in-order)
    (Do 6, 8, and 9) says what happened, why, and what to do next.
@@ -64,6 +65,8 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
   on macOS and Linux.
 - [ ] Revisit update acquisition and wider installation convergence after
   live Worker replacement. See [local installation updates](openspec/changes/converge-local-installations/tasks.md).
+- [ ] Make stable updates converge managed hooks and skills without manual steps. Close when they match the new stable build without user commands.
+- [ ] Verify the [Homebrew tap GitHub App](docs/release.md#switch-homebrew-tap-authentication-to-a-github-app) on the next stable release, then revoke the old tap token, remove its secret, and delete the unused deploy key before 2027-12-13.
 - [ ] Verify [service autostart](openspec/changes/autostart-services/tasks.md)
   on a real Linux session, then revisit Linux and macOS Server services.
 - [ ] Verify historical-seat retries after the source Team ends. Close when
@@ -73,8 +76,8 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 - [ ] Revisit pane labels for seated Members after the picker is in use.
 - [ ] Revisit standalone [Formation measurements](openspec/changes/measure-formation-workflow/tasks.md)
   and [Codex Delivery timing](docs/experiments/decisions/defer-codex-delivery-stage-measurement.md)
-  when their recorded revisit conditions apply. Keep the database round-trip,
-  TLS reconnect, and warm-pool work in the experiment records.
+  when their recorded revisit conditions apply.
+- [ ] Measure [database round trips, TLS reconnects, and warm pools](docs/experiments/storage/postgres-cli-round-trips.md). Close when the results, adoption decisions, and any adopted changes are on `develop`.
 - [ ] Automate the [help discovery trial](docs/experiments/cli/help-discovery-trial.md)
   when fresh Codex and Claude Code sessions can run within the recorded budget.
 - [ ] Complete the remaining [three-Node Phase 1 acceptance](docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance).
