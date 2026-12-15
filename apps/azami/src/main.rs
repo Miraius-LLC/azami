@@ -222,13 +222,13 @@ async fn run_invocation(
                         | Command::Pane { .. }
                 );
             let language = invocation.language;
-            let work = run(
+            let work = Box::pin(run(
                 command,
                 invocation.json,
                 invocation.language,
                 invocation.language_option,
                 worker_output,
-            );
+            ));
             if interactive {
                 azami_client::formation_entry::with_recovery_notice(
                     move || {
@@ -348,7 +348,13 @@ async fn run(
         reject_task_create_input()?;
     }
     let deadline = formation_invocation_deadline(&command)?;
-    let work = run_with_context(command, json, language, language_option, worker_output);
+    let work = Box::pin(run_with_context(
+        command,
+        json,
+        language,
+        language_option,
+        worker_output,
+    ));
     if let Some(deadline) = deadline {
         azami_client::formation_entry::with_invocation_deadline(deadline, work).await
     } else {
