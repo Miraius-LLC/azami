@@ -85,15 +85,16 @@ projection through the shared client.
 - **WHEN** observation continuity is intact and an update leaves a pane bound to the same session
 - **THEN** the projection retains the revision of the unchanged pane-to-session binding
 
-#### Scenario: Track Herdr activity independently of pane lifecycle events
+#### Scenario: Reconcile Herdr after pane lifecycle changes
 
-- **WHEN** a pane appears or disappears, or an existing pane reports only an agent activity change
-- **THEN** the Herdr provider keeps its pane-scoped activity subscriptions aligned with the current pane set and reports changes from a reconciled snapshot
+- **WHEN** a Herdr pane appears, changes, or disappears
+- **THEN** the provider checks a fresh snapshot using the existing lifecycle subscription and reports differences
+- **AND** the provider discards a snapshot invalidated during the read and bounds retries before reporting lost continuity
 
 #### Scenario: Reconcile without an event
 
-- **WHEN** the Herdr subscription stays quiet for a reconciliation interval
-- **THEN** the provider checks its view against a fresh snapshot within a bounded read budget
+- **WHEN** five seconds pass without a successful snapshot while the Herdr subscription is active
+- **THEN** the provider checks its view against a fresh snapshot within a two-second read budget, including when pane activity changed without a lifecycle event
 - **AND** the Worker reports differences without retransmitting unchanged observations
 
 ### Requirement: Record provenance for repository reads

@@ -54,8 +54,10 @@ Controlled measurements from task 3.3 moved to
 
 ## Herdr activity reconciliation
 
-- [x] Follow pane-scoped activity changes and pane-set changes without
-  requiring an unrelated pane event. Exercise scoped status-only events and
-  addition and removal of panes in the disposable Herdr socket fixture.
-- [x] Reconcile quiet observations on a bounded cadence. Exercise changed and
-  unchanged snapshots without events and preserve existing gap recovery.
+- [x] Keep one lifecycle subscription across pane addition and removal.
+  Exercise the snapshot attempt cap during continuous invalidation.
+- [x] Reconcile quiet observations every five seconds. Exercise unchanged
+  snapshots and activity-only changes without events or timing sleeps.
+- [x] Recover from a removed and recreated Herdr socket and discard a
+  snapshot invalidated during reconnection. Record the cadence decision in
+  the [30-pane experiment](../../../docs/experiments/herdr/observation-snapshot-cadence.md).
