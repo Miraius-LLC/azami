@@ -20,9 +20,16 @@ assigns bounded work to agents in Herdr panes through one self-hosted
 server, with a Worker on each machine. A reusable Formation file defines
 team roles and work defaults.
 
-Azami is pre-1.0. Commands and configuration may change between releases.
-[Quick start](#quick-start) uses a local SQLite server and one agent in a
-Herdr pane on the same machine.
+<a id="try-it"></a>
+
+## Quick start
+
+Use one machine, a local SQLite server, and two Codex agents in Herdr.
+Check that you have a [matching Azami build](docs/getting-started.md#install-azami).
+
+1. [Register the machine](docs/getting-started.md#1-register-the-machine).
+2. [Seat the panes](docs/getting-started.md#2-seat-the-panes).
+3. [Send one Task and read the Result](docs/getting-started.md#3-send-one-task-and-read-the-result).
 
 ## One Formation across many machines
 
@@ -89,34 +96,7 @@ coordinator = "lead"
 id = "lead"
 ```
 
-<a id="try-it"></a>
-
-## Quick start
-
-These instructions target the Stage 1 Team CLI cutover, integrated with its
-matching executable. Earlier `0.0.3-dev` builds also use different commands;
-check the embedded commit and `azami team create --help` before proceeding.
-Move to v0.0.3 with a fresh Ledger and matching server, Worker, and CLI builds.
-Use the [cutover guide](docs/operations/upgrade-v0-0-3.md) to archive your old deployment.
-For an installed v0.0.2 release, follow the
-[v0.0.2 guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/getting-started.md).
-
-1. [Check the prerequisites](docs/getting-started.md#before-you-start),
-   then [install Azami](docs/getting-started.md#install-azami) from a release
-   archive or build it from source.
-2. [Start a local server and connect a Worker](docs/getting-started.md#start-a-local-server).
-   Then [create a Team](docs/getting-started.md#create-a-team)
-   with an agent in a Herdr pane.
-   Claude Code panes in bypass permissions mode require approval for each Delivery by default. See [Claude Code Delivery options](docs/architecture/agent-and-shell-integration.md#claude-code-native-delivery-approval).
-3. Set up [Worker automatic startup](docs/getting-started.md#start-the-worker-automatically),
-   [server automatic startup](docs/getting-started.md#start-the-server-automatically),
-   and [agent skills](docs/getting-started.md#install-agent-skills).
-   Follow the [reboot checklist](docs/getting-started.md#check-after-a-reboot).
-4. To expand your setup, [add a Worker on another machine](docs/operations/server.md#connect-a-worker-on-another-machine)
-   or [use PostgreSQL 19](docs/operations/server.md#start-with-postgresql).
-
-See the [documentation index](docs/README.md) for more guides and design
-references.
+See the [documentation index](docs/README.md) for more guides and design references.
 
 ## Contributing
 
