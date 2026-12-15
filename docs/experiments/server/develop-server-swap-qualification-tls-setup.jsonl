@@ -1,0 +1,1 @@
+{"phase":"postgres_init","exit":1,"tool":"initdb (libpq 19.0)","diagnostic":"program postgres was not found in the same directory as initdb","operations_attempted":0}
