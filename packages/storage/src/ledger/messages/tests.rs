@@ -400,6 +400,48 @@ async fn contract(storage: Storage) {
         third
     );
 
+    // Simulate a restore that lost a body without losing its durable receipt.
+    let original_body = "First cross-Team Message";
+    let command = first.id.strip_prefix("message:").unwrap();
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let sequence = query!(&mut tx, |conn| {
+        sqlx::query_scalar::<_, i64>("SELECT sequence FROM azami_messages WHERE command_id = $1")
+            .bind(command)
+            .fetch_one(conn)
+    })
+    .unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("DELETE FROM azami_message_bodies WHERE sequence = $1")
+            .bind(sequence)
+            .execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    assert!(matches!(
+        storage.read_message(other.scope(), &first.id).await,
+        Err(MessageError::BodyMissing)
+    ));
+    assert!(matches!(
+        storage.message_inbox(other.scope(), None, None).await,
+        Err(MessageError::BodyMissing)
+    ));
+    assert!(matches!(
+        storage.read_message(foreign.scope(), &first.id).await,
+        Err(MessageError::NotFound)
+    ));
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query(
+            "INSERT INTO azami_message_bodies (sequence, expires_ms, body)
+                     SELECT sequence, expires_ms, $1 FROM azami_messages WHERE sequence = $2",
+        )
+        .bind(original_body.as_bytes())
+        .bind(sequence)
+        .execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+
     let expired = existing_prepare(&storage, &lead, route.clone(), "Try after expiry").await;
     let mut tx = storage.begin_ledger_write().await.unwrap();
     execute!(&mut tx, |conn| {
@@ -412,6 +454,12 @@ async fn contract(storage: Storage) {
         sqlx::query("UPDATE azami_message_bodies SET expires_ms = 1 WHERE sequence IN (SELECT sequence FROM azami_messages WHERE recipient_team = $1)")
             .bind(&other.placement.seat.run.0).execute(conn)
     }).unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_messages SET expires_ms = 1 WHERE recipient_team = $1")
+            .bind(&other.placement.seat.run.0)
+            .execute(conn)
+    })
+    .unwrap();
     tx.finish(Ok(())).await.unwrap();
     assert_eq!(
         storage
@@ -456,6 +504,8 @@ async fn contract(storage: Storage) {
             .body
             .is_none()
     );
+
+    sweep_full_batch(&storage, &lead, route.clone()).await;
 
     let unused = existing_prepare(&storage, &lead, route.clone(), "Seal first").await;
     storage
@@ -804,4 +854,133 @@ async fn quotas(storage: &Storage, lead: &Seat, other: &Seat, route: MessageRout
         .submit_message(lead.scope(), &throttled.command_id, "Wait for capacity")
         .await
         .unwrap();
+}
+
+async fn sweep_full_batch(storage: &Storage, lead: &Seat, route: MessageRoute) {
+    let live = send(storage, lead, route.clone(), "keep this").await;
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let (_, _, source) = source(&mut tx, lead.scope()).await.unwrap();
+    let body = "é".as_bytes();
+    for index in 0..CLEANUP_BATCH + 2 {
+        let command = format!("sweep-full-{index}");
+        let intent = Intent {
+            recipient: MessagePlacement {
+                endpoint: MessageEndpoint {
+                    team: RunId("run:sweep-fixture".into()),
+                    member: MemberId(format!("recipient-{index}")),
+                },
+                ..source.clone()
+            },
+            source: source.clone(),
+            route: route.clone(),
+            digest: intent_digest(&command, Sha256::digest(body).into()),
+        };
+        let event = NewLedgerEvent {
+            event_id: message_id(&command),
+            occurred_at: 1,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: None,
+            command_id: Some(command.clone()),
+            causation_id: None,
+            event: RunEvent {
+                run: lead.team(),
+                transition: RunTransition::RecordMessage {
+                    by: source.endpoint.member.clone(),
+                },
+            },
+        };
+        let sequence = append(tx.connection(), &event, None, None, None)
+            .await
+            .unwrap();
+        record_command_range(tx.connection(), &command, &event.event.run, &[sequence])
+            .await
+            .unwrap();
+        charge_body(&mut tx, &intent.recipient.endpoint, body.len() as i64)
+            .await
+            .unwrap();
+        insert_message(
+            &mut tx,
+            sequence,
+            &command,
+            1,
+            &intent,
+            &encode(&intent).unwrap(),
+            body,
+        )
+        .await
+        .unwrap();
+    }
+    // Force a refund failure after expiry selection. The whole batch must
+    // remain available when the transaction rolls back.
+    execute!(&mut tx, |conn| {
+        sqlx::query(
+            "UPDATE azami_message_body_usage SET bytes = 0
+                     WHERE team = 'run:sweep-fixture' AND member = 'recipient-0'",
+        )
+        .execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    assert_eq!(storage.sweep_messages().await, Err(MessageError::Storage));
+
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let rows = query!(&mut tx, |conn| {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM azami_message_bodies b
+            JOIN azami_messages m ON b.sequence = m.sequence WHERE m.recipient_team = 'run:sweep-fixture'")
+            .fetch_one(conn)
+    }).unwrap();
+    assert_eq!(rows, CLEANUP_BATCH + 2);
+    execute!(&mut tx, |conn| {
+        sqlx::query(
+            "UPDATE azami_message_body_usage SET bytes = $1
+                     WHERE team = 'run:sweep-fixture' AND member = 'recipient-0'",
+        )
+        .bind(body.len() as i64)
+        .execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+
+    assert_eq!(
+        storage.sweep_messages().await.unwrap(),
+        (0, CLEANUP_BATCH as u64)
+    );
+    assert_eq!(storage.sweep_messages().await.unwrap(), (0, 2));
+    assert_eq!(storage.sweep_messages().await.unwrap(), (0, 0));
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let outstanding = query!(&mut tx, |conn| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM azami_message_body_usage
+            WHERE team = 'run:sweep-fixture' AND bytes <> 0",
+        )
+        .fetch_one(conn)
+    })
+    .unwrap();
+    let total = query!(&mut tx, |conn| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT bytes FROM azami_message_body_usage WHERE team = '' AND member = ''",
+        )
+        .fetch_one(conn)
+    })
+    .unwrap();
+    let bytes = query!(&mut tx, |conn| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT CAST(COALESCE(SUM(length(body)), 0) AS BIGINT) FROM azami_message_bodies",
+        )
+        .fetch_one(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    assert_eq!(outstanding, 0);
+    assert_eq!(total, bytes);
+    assert_eq!(
+        storage
+            .read_message(lead.scope(), &live.id)
+            .await
+            .unwrap()
+            .body
+            .as_deref(),
+        Some("keep this")
+    );
 }
