@@ -305,7 +305,7 @@ stop or an unsupported bootstrap, with its receipt limitation clear.
 
 ### Steady-state deployment acceptance
 
-Under [ADR 0012](../../../docs/adr/0013-fresh-ledger-release-cutover.md),
+Under [ADR 0013](../../../docs/adr/0013-fresh-ledger-release-cutover.md),
 v0.0.3 acceptance uses matching build artifacts and a fresh public Ledger.
 Record exact versions and digests. Exercise supported macOS and Linux targets
 with Claude Code and Codex fixtures. Run actual delivered text unchanged and

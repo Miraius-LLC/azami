@@ -39,7 +39,7 @@ users can follow it without environment overrides or manual workarounds.
   contracts and declare each migration's policy in
   [the storage adapter](packages/storage/src/compatibility.rs). Keep migration
   history and event versions independent. See
-  [ADR 0012](docs/adr/0013-fresh-ledger-release-cutover.md).
+  [ADR 0013](docs/adr/0013-fresh-ledger-release-cutover.md).
 - Create database pools only in [storage](packages/storage/). Route
   database access through the storage adapter for the deployment's
   single database.

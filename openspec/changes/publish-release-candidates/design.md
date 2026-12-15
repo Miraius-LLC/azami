@@ -92,7 +92,7 @@ Replace bracketed values before running commands. Use the explicit preparation
 path until the external release helper's RC support is verified.
 
 1. In the reviewed release checkout, inspect `git status --short` and
-   `git rev-parse HEAD`. Stop for unrelated edits. Record Fujii's daily-use
+   `git rev-parse HEAD`. Stop for unrelated edits. Record the maintainer's daily-use
    evidence in `docs/release/v-0-0-3-rc-1.md` (chosen record name); inspect
    `git diff` against the tested develop commit.
 2. Edit workspace.package.version in Cargo.toml to `0.0.3-rc.1`; regenerate
@@ -140,7 +140,7 @@ path until the external release helper's RC support is verified.
    the coordinated backup/replacement procedure below, and exercise daily
    work on the RC. Record version/commit, dates, results and unresolved issues.
    Use the next RC number for fixes and repeat affected checks.
-7. When Fujii accepts the complete evidence, change manifests/lock and notes
+7. When the maintainer accepts the complete evidence, change manifests/lock and notes
    to `0.0.3`, commit the reviewed preparation, then repeat step 3 with
    `v0.0.3` (prerelease=false). After explicit stable approval, repeat the
    annotated-tag/push flow for `v0.0.3`. Inspect Release and Homebrew update,
@@ -162,7 +162,7 @@ image, digest or floating tag is promised for an RC.
 
 ### Ledger and configuration transitions
 
-[ADR 0012](../../../docs/adr/0013-fresh-ledger-release-cutover.md) requires
+[ADR 0013](../../../docs/adr/0013-fresh-ledger-release-cutover.md) requires
 a fresh public v0.0.3 Ledger and matching server, Worker, and CLI builds.
 Candidate records must name schema generation, activated Event versions,
 configuration and Formation changes, and tested rollback targets.
@@ -195,7 +195,7 @@ it twice. Never include secrets in public release evidence.
 
 ### Stable promotion acceptance
 
-Require Fujii's recorded daily-use confirmation on develop and the actual
+Require the maintainer's recorded daily-use confirmation on develop and the actual
 numbered RC, with dates, commit/artifact hashes, platform and observed outcomes.
 No arbitrary elapsed-time threshold substitutes for evidence. Cover assigning,
 receiving, progress/result, reviewing/closing Tasks, identity recovery and
@@ -205,7 +205,7 @@ included changes, both platform archive smoke checks, SQLite/PostgreSQL
 upgrade and advertised rollback exercises, checksum/attestation checks,
 channel isolation (prerelease flag, stable latest unchanged, tap unchanged,
 no installer, no image latest), and resolved release-blocking defects.
-Unexecuted mandatory evidence blocks promotion. Fujii explicitly approves
+Unexecuted mandatory evidence blocks promotion. The maintainer explicitly approves
 stable after reading the candidate record. Stable artifacts get fresh version,
 readiness and Worker smoke checks because their build identity changed.
 

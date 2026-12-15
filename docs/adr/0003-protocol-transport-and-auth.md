@@ -1,7 +1,7 @@
 # 0003 — Protocol, transport, and authentication
 
 The compatibility and replacement policy below records the earlier design.
-[ADR 0012](0013-fresh-ledger-release-cutover.md) governs the v0.0.3 cutover.
+[ADR 0013](0013-fresh-ledger-release-cutover.md) governs the v0.0.3 cutover.
 
 ## Context
 

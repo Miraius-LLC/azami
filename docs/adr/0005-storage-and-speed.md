@@ -1,7 +1,7 @@
 # 0005 — Storage and speed
 
 The preceding-release compatibility policy below records the earlier
-decision. [ADR 0012](0013-fresh-ledger-release-cutover.md) governs the v0.0.3
+decision. [ADR 0013](0013-fresh-ledger-release-cutover.md) governs the v0.0.3
 cutover and development Ledger reuse.
 
 ## Context

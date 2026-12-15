@@ -28,4 +28,4 @@ positive admission check before it can change an existing database.
 
 The server configuration, SQLite and PostgreSQL storage adapters, and CLI
 diagnostics participate in the change. The rollout policy is in
-[ADR 0012](../../../docs/adr/0013-fresh-ledger-release-cutover.md).
+[ADR 0013](../../../docs/adr/0013-fresh-ledger-release-cutover.md).
