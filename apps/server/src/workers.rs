@@ -1318,6 +1318,39 @@ impl WorkerService for WorkerTransport {
             reason
         };
         let id = DeliveryId(request.delivery_id);
+        if request.notice_retry_attempt != 0 {
+            if non_submission.is_some()
+                || !matches!(
+                    reason,
+                    DeliveryDeferralReason::ObservationUnavailable
+                        | DeliveryDeferralReason::NoEligibleNativeRoute
+                        | DeliveryDeferralReason::NativeExecutableMissing
+                        | DeliveryDeferralReason::NativeSocketMissing
+                        | DeliveryDeferralReason::WorkerAtCapacity
+                )
+            {
+                return Err(delivery_receipt_error(DeliveryReceiptError::InvalidCommand));
+            }
+            let event_id = self
+                .storage
+                .retry_message_notice(
+                    &id,
+                    (&node, &request.connection_generation),
+                    request.notice_retry_attempt,
+                    (origin, &digest),
+                    || {
+                        self.connections
+                            .confirm_delivery_generation(&node, &request.connection_generation)
+                    },
+                )
+                .await
+                .map_err(|error| delivery_receipt_error(error.into()))?
+                .ok_or_else(|| delivery_receipt_error(DeliveryReceiptError::UnknownDelivery))?;
+            return Response::ok(ReportDeliveryDeferralResponse {
+                event_id,
+                ..Default::default()
+            });
+        }
         let command = DeliveryCommand {
             delivery: &id,
             command_id: &request.command_id,

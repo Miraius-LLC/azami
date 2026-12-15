@@ -191,6 +191,7 @@ struct DeliveryState {
     hook: Option<BoundDeliveryHook>,
     input: Option<DeliveryInputAdmission>,
     input_abandoned: bool,
+    notice_retry: Option<(u32, i64)>,
     receipts: Vec<DeliveryReceiptRecord>,
 }
 
@@ -210,6 +211,7 @@ impl DeliveryState {
             hook: None,
             input: None,
             input_abandoned: false,
+            notice_retry: None,
             receipts: Vec::new(),
         }
     }
@@ -275,6 +277,12 @@ pub enum RunTransition {
     RecordReport {
         task: TaskId,
         report: Report,
+    },
+    RetryMessageNotice {
+        delivery: DeliveryId,
+        generation: String,
+        attempt: u32,
+        retry_at_ms: i64,
     },
     RegisterMessageNotice {
         delivery: DeliveryId,
@@ -375,6 +383,7 @@ impl RunTransition {
             | Self::SeatMember { .. }
             | Self::RegisterCancellationNotice { .. }
             | Self::RegisterMessageNotice { .. }
+            | Self::RetryMessageNotice { .. }
             | Self::RegisterDeliverySuccessor { .. }
             | Self::RecordDeliveryRecovery { .. }
             | Self::RegisterDelivery { .. }
@@ -788,6 +797,12 @@ impl Run {
                 Ok(())
             }
             RunTransition::RecordReport { task, report } => self.record_report(task, report),
+            RunTransition::RetryMessageNotice {
+                delivery,
+                generation,
+                attempt,
+                retry_at_ms,
+            } => self.retry_message_notice(delivery, generation, *attempt, *retry_at_ms),
             RunTransition::RegisterMessageNotice {
                 delivery,
                 member,
@@ -1466,6 +1481,52 @@ impl Run {
         let member = self.message_notices.get(delivery)?;
         let destination = &self.deliveries.get(delivery)?.destination;
         (!self.ended && self.seat_binding(member) == Some(destination)).then_some(destination)
+    }
+
+    /// The attempt and earliest time at which this private notice may be offered.
+    pub fn message_notice_attempt(&self, delivery: &DeliveryId) -> Option<(u32, i64)> {
+        if !self.is_message_notice(delivery) {
+            return None;
+        }
+        let (prior, retry_at) = self
+            .deliveries
+            .get(delivery)?
+            .notice_retry
+            .unwrap_or((0, 0));
+        Some((prior.checked_add(1)?, retry_at))
+    }
+
+    fn retry_message_notice(
+        &mut self,
+        delivery: &DeliveryId,
+        generation: &str,
+        attempt: u32,
+        retry_at_ms: i64,
+    ) -> Result<(), TransitionError> {
+        self.eligible_delivery(delivery)?;
+        if !self
+            .message_notice_attempt(delivery)
+            .is_some_and(|(current, _)| current == attempt)
+            || self.fenced_delivery_generation(delivery) != Some(generation)
+        {
+            return Err(TransitionError::DeliveryOfferGenerationMismatch);
+        }
+        let state = self
+            .deliveries
+            .get_mut(delivery)
+            .expect("verified Message notice");
+        if state.hook.is_some()
+            || state.input.is_some()
+            || state.deferred.is_some()
+            || state.input_abandoned
+            || !state.receipts.is_empty()
+        {
+            return Err(TransitionError::DeliveryOutcomeRecorded);
+        }
+        state.offered_generation = None;
+        state.fenced_generations.remove(generation);
+        state.notice_retry = Some((attempt, retry_at_ms));
+        Ok(())
     }
 
     /// Return the binding and the previous unadmitted generation, if any.

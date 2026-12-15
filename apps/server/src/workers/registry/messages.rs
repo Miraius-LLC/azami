@@ -63,6 +63,7 @@ impl DeliveryRecovery {
                 expected_session_id: offer.destination.session_id,
                 action: DeliveryAction::HandOff.into(),
                 purpose: DeliveryPurpose::TeamMessage.into(),
+                notice_attempt: offer.attempt,
                 message: Message {
                     message_id: offer.message_id,
                     ..Default::default()

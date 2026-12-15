@@ -4139,6 +4139,7 @@ mod worker_connection {
     #[derive(Clone)]
     struct MessageFixtureHost {
         path: PathBuf,
+        fail_first_socket: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     #[cfg(unix)]
@@ -4203,6 +4204,12 @@ mod worker_connection {
             'a,
             Result<Option<azami_plugin::worker::NativeSocket>, azami_plugin::HostUnavailable>,
         > {
+            if self
+                .fail_first_socket
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                return Box::pin(std::future::ready(Ok(None)));
+            }
             Box::pin(std::future::ready(Ok(Some(
                 azami_plugin::worker::NativeSocket {
                     path: self.path.clone(),
@@ -4666,7 +4673,10 @@ mod worker_connection {
             let sender_heartbeat = FixtureHeartbeat::start(&sender_after_restart);
             let native_path = fixture.database_directory.join("native.sock");
             let listener = UnixListener::bind(&native_path).unwrap();
-            let host = MessageFixtureHost { path: native_path };
+            let host = MessageFixtureHost {
+                path: native_path,
+                fail_first_socket: Arc::new(AtomicBool::new(true)),
+            };
             let observation_host = Box::new(host.clone());
             let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
             let catalog =
@@ -4682,7 +4692,10 @@ mod worker_connection {
                         let _ = stopping.await;
                     },
                     async |worker, gate, offer| {
-                        wired.send(offer.clone()).await.unwrap();
+                        wired
+                            .send((worker.generation().to_owned(), offer.clone()))
+                            .await
+                            .unwrap();
                         azami_worker::native_input::handle_offer(
                             &host,
                             &catalog,
@@ -4698,10 +4711,18 @@ mod worker_connection {
                 .await
             });
             let exercise = Box::pin(async {
-                let offer = timeout(Duration::from_secs(8), observed.recv())
+                let (generation, first) = timeout(Duration::from_secs(8), observed.recv())
                     .await
-                    .expect("durable notice discovery")
+                    .expect("durable first notice discovery")
                     .unwrap();
+                let (retry_generation, offer) = timeout(Duration::from_secs(8), observed.recv())
+                    .await
+                    .expect("the temporary native socket failure should be retried")
+                    .unwrap();
+                assert_eq!(generation, retry_generation);
+                assert_eq!(first.delivery_id, offer.delivery_id);
+                assert_eq!(first.notice_attempt, 1);
+                assert_eq!(offer.notice_attempt, 2);
                 assert_eq!(
                     offer.purpose.as_known(),
                     Some(azami_client::DeliveryPurpose::TeamMessage)
@@ -4797,6 +4818,115 @@ mod worker_connection {
             });
             let (worker_result, ()) = tokio::join!(worker_task, exercise);
             worker_result.unwrap();
+            let storage = azami_storage::Storage::connect(&fixture.database_url)
+                .await
+                .unwrap();
+            let target_history = storage
+                .read_run_events(&azami_formation::RunId(target.into()))
+                .await
+                .unwrap();
+            let retry_at = target_history
+                .iter()
+                .find_map(|row| match row.entry.event.transition {
+                    azami_formation::RunTransition::RetryMessageNotice { retry_at_ms, .. } => {
+                        Some(retry_at_ms)
+                    }
+                    _ => None,
+                })
+                .expect("the temporary failure records durable backoff");
+            let reservations: Vec<_> = target_history
+                .iter()
+                .filter(|row| {
+                    matches!(
+                        row.entry.event.transition,
+                        azami_formation::RunTransition::ReserveFencedDeliveryOffer { .. }
+                    )
+                })
+                .collect();
+            assert_eq!(reservations.len(), 2);
+            assert!(reservations[1].entry.occurred_at >= retry_at);
+            let count_events = async |team: &str, notice: bool| {
+                storage
+                    .read_run_events(&azami_formation::RunId(team.into()))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .filter(|row| match row.entry.event.transition {
+                        azami_formation::RunTransition::RecordMessage { .. } => !notice,
+                        azami_formation::RunTransition::RegisterMessageNotice { .. } => notice,
+                        _ => false,
+                    })
+                    .count()
+            };
+            let before = (
+                count_events(run, false).await,
+                count_events(target, true).await,
+            );
+            let mut sending = fixture.directory.azami();
+            sending
+                .env("HERDR_PANE_ID", "lead-pane")
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .args(["--json", "message", "write", target, "--team", run])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let failure = tokio::task::spawn_blocking(move || {
+                let mut child = sending.spawn().unwrap();
+                drop(child.stdout.take());
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(b"Receipt output fixture")
+                    .unwrap();
+                child.wait_with_output().unwrap()
+            })
+            .await
+            .unwrap();
+            assert_eq!(failure.status.code(), Some(74), "{failure:?}");
+            let diagnostic: serde_json::Value = serde_json::from_slice(&failure.stderr).unwrap();
+            assert_eq!(diagnostic["code"], "output_failed");
+            assert_eq!(diagnostic["retry_safe"], false);
+            let next = diagnostic["next_commands"][0].as_str().unwrap();
+            let command = next
+                .strip_prefix("azami message write --team='run:member-cli' --command-id='")
+                .and_then(|command| command.strip_suffix("' </dev/null"))
+                .expect("only the exact read-only lookup is offered");
+            let after = (
+                count_events(run, false).await,
+                count_events(target, true).await,
+            );
+            assert_eq!(after, (before.0 + 1, before.1 + 1));
+            let mut lookup = fixture.directory.azami();
+            lookup
+                .env("HERDR_PANE_ID", "lead-pane")
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .args([
+                    "--json",
+                    "message",
+                    "write",
+                    "--team",
+                    run,
+                    "--command-id",
+                    command,
+                ])
+                .stdin(std::fs::File::open("/dev/null").unwrap());
+            let reconciled = tokio::task::spawn_blocking(move || lookup.output().unwrap())
+                .await
+                .unwrap();
+            assert!(reconciled.status.success(), "{reconciled:?}");
+            let receipt: serde_json::Value = serde_json::from_slice(&reconciled.stdout).unwrap();
+            assert_eq!(
+                receipt["result"]["message_id"],
+                format!("message:{command}")
+            );
+            assert_eq!(
+                (
+                    count_events(run, false).await,
+                    count_events(target, true).await
+                ),
+                after
+            );
             sender_heartbeat.finish().await;
             server.abort();
             assert!(server.await.unwrap_err().is_cancelled());

@@ -715,8 +715,18 @@ cli-command-message = Exchange private text between verified Member seats.
 cli-command-message-write = Send up to 16 KiB of UTF-8 text from standard input, or look up an earlier write.
 cli-command-message-read = Read received Messages or one Message you sent or received. Read output may remain in transcripts and saved files after the server deletes the body.
 cli-example-message-write =
-    Send: cat message.txt | azami message write run:target
-    Look up: azami message write --team run:source --command-id COMMAND </dev/null
+    Get the destination from the team_id column of azami team list.
+    Pass the recipient Team ID as the positional argument. --team selects your own source Team.
+    Send: cat message.txt | azami message write run:target --team run:source
+    Send to a Member on your own Team: cat reply.txt | azami message write member --team run:source --member MEMBER_ID
+    Check a previous write: azami message write --team run:source --command-id COMMAND </dev/null
+cli-example-message-read =
+    To reply across Teams, pass the source Team ID shown on the left as the destination:
+    cat reply.txt | azami message write run:original-source --team run:your-team
+    It reaches that Team’s current coordinator. To reply to a Member on your own Team, use the shown source Member ID with message write member --member MEMBER_ID.
+cli-example-team-list-message =
+    The team_id column supplies the destination for azami message write.
+    An empty coordinator_node_id means the Team has no seated coordinator to receive a Message.
 cli-option-message-page-size = Return 1 to 50 Messages per page. The default is 20.
 cli-message-invalid-input = Check the destination and its required options. For a lookup, pass the original Team and Command ID with terminal or null-device standard input.
 cli-message-body-blank = The Message body is blank. Supply nonblank UTF-8 text on standard input.
@@ -757,3 +767,4 @@ cli-message-notice-turn-started = The pane reported that a turn started.
 cli-message-notice-unknown = Native input was authorized and handoff is unconfirmed.
 cli-message-notice-unavailable = No notice evidence is available.
 cli-message-body-missing = The ledger contains the Message record, but its body is missing before the retention deadline. Ask the Server operator to check the ledger and its backup.
+cli-message-recorded-output = The Server recorded the Message, but its receipt could not be written to standard output. Use the lookup command to recover the receipt without sending again.

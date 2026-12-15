@@ -69,6 +69,42 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
     })
 }
 
+#[derive(Serialize, Deserialize)]
+struct RetryV1 {
+    delivery: String,
+    generation: String,
+    attempt: u32,
+    retry_at_ms: i64,
+}
+
+pub(super) fn encode_retry(transition: &RunTransition) -> serde_json::Result<String> {
+    let RunTransition::RetryMessageNotice {
+        delivery,
+        generation,
+        attempt,
+        retry_at_ms,
+    } = transition
+    else {
+        return Err(serde::ser::Error::custom("Expected a Message notice retry"));
+    };
+    serde_json::to_string(&RetryV1 {
+        delivery: delivery.0.clone(),
+        generation: generation.clone(),
+        attempt: *attempt,
+        retry_at_ms: *retry_at_ms,
+    })
+}
+
+pub(super) fn decode_retry(text: &str) -> serde_json::Result<RunTransition> {
+    let facts: RetryV1 = serde_json::from_str(text)?;
+    Ok(RunTransition::RetryMessageNotice {
+        delivery: DeliveryId(facts.delivery),
+        generation: facts.generation,
+        attempt: facts.attempt,
+        retry_at_ms: facts.retry_at_ms,
+    })
+}
+
 pub(super) async fn register(
     tx: &mut LedgerWriteTx,
     command: &str,
@@ -289,6 +325,7 @@ pub struct MessageNoticeOffer {
     pub team: RunId,
     pub member: MemberId,
     pub message_id: String,
+    pub attempt: u32,
     pub destination: SeatBinding,
 }
 
@@ -325,9 +362,11 @@ impl Storage {
                 .map_err(|_| LedgerError::InvalidEvent)?;
                 if let Some((destination, _)) =
                     run.message_notice_offer_target(&delivery, generation)
+                    && let Some((attempt, _)) = run.message_notice_attempt(&delivery)
                 {
                     candidates.push(MessageNoticeOffer {
                         message_id: messages::message_id(&command),
+                        attempt,
                         delivery,
                         team,
                         member: MemberId(member),
@@ -363,6 +402,12 @@ impl Storage {
                 return Ok(false);
             }
             let now = database_time_ms(&mut tx).await?;
+            if !run
+                .message_notice_attempt(&offer.delivery)
+                .is_some_and(|(attempt, retry_at)| attempt == offer.attempt && retry_at <= now)
+            {
+                return Ok(false);
+            }
             let pending = db!(
                 &mut tx,
                 |c| sqlx::query_scalar::<_, bool>(
@@ -384,7 +429,10 @@ impl Storage {
             )
             .await?;
             let event = NewLedgerEvent {
-                event_id: format!("message-notice-offer:{}:{generation}", offer.delivery.0),
+                event_id: format!(
+                    "message-notice-offer:{}:{generation}:{}",
+                    offer.delivery.0, offer.attempt
+                ),
                 occurred_at: now,
                 source_at: None,
                 actor: LedgerActor::default(),
@@ -405,6 +453,73 @@ impl Storage {
             append_worker_event_in_write(&mut tx, &event).await?;
             confirm_live()?;
             Ok(true)
+        }
+        .await;
+        tx.finish(result).await
+    }
+}
+
+impl Storage {
+    /// Release a verified pre-bind attempt for the original notice, with bounded backoff.
+    pub async fn retry_message_notice(
+        &self,
+        delivery: &DeliveryId,
+        worker: (&str, &str),
+        attempt: u32,
+        credential: (&str, &[u8; 32]),
+        confirm_live: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Option<String>, LedgerError> {
+        let (node, generation) = worker;
+        let mut tx = self.begin_ledger_write().await?;
+        let result = async {
+            crate::workers::require_worker(&mut tx, node, credential.0, credential.1).await?;
+            let Some(team) = delivery_run_for_node(tx.connection(), delivery, node).await? else {
+                return Ok(None);
+            };
+            let history = read_run_events_through(tx.connection(), &team, i64::MAX).await?;
+            let event_id = format!("message-notice-retry:{}:{generation}:{attempt}", delivery.0);
+            if history.iter().any(|event| event.entry.event_id == event_id) {
+                confirm_live()?;
+                return Ok(Some(event_id));
+            }
+            let mut run = Run::replay(
+                &history
+                    .into_iter()
+                    .map(|event| event.entry.event)
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|_| LedgerError::InvalidEvent)?;
+            let now = database_time_ms(&mut tx).await?;
+            let backoff_ms = (1000_i64 << attempt.saturating_sub(1).min(5)).min(30_000);
+            let event = NewLedgerEvent {
+                event_id: event_id.clone(),
+                occurred_at: now,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: Some(node.into()),
+                command_id: None,
+                causation_id: Some(delivery.0.clone()),
+                event: RunEvent {
+                    run: team,
+                    transition: RunTransition::RetryMessageNotice {
+                        delivery: delivery.clone(),
+                        generation: generation.into(),
+                        attempt,
+                        retry_at_ms: now.saturating_add(backoff_ms),
+                    },
+                },
+            };
+            run.apply(&event.event)
+                .map_err(LedgerError::DeliveryTransition)?;
+            require_active(
+                &mut tx,
+                GatedEventKind::MessageNoticeRetryScheduled.name(),
+                SCHEMA_VERSION,
+            )
+            .await?;
+            append_worker_event_in_write(&mut tx, &event).await?;
+            confirm_live()?;
+            Ok(Some(event_id))
         }
         .await;
         tx.finish(result).await

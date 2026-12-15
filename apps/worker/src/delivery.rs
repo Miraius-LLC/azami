@@ -173,6 +173,15 @@ fn deferral_request(
     }
     Ok(ReportDeliveryDeferralRequest {
         command_id: format!("worker-deferred:{}", offer.delivery_id),
+        notice_retry_attempt: if matches!(
+            reason,
+            DeliveryDeferralReason::ObservationUnavailable
+                | DeliveryDeferralReason::WorkerAtCapacity
+        ) {
+            offer.notice_attempt
+        } else {
+            0
+        },
         delivery_id: offer.delivery_id,
         reason: reason.into(),
         ..Default::default()
@@ -786,7 +795,14 @@ pub mod native_input {
             NativeRouteRejection::SocketMissing => DeliveryWaitingDetail::NativeSocketMissing,
             _ => return defer_unroutable_offer(worker, offer).await,
         };
+        let attempt = offer.notice_attempt;
         let mut request = deferral_request(offer, OfferDeferralReason::NoEligibleRoute)?;
+        if matches!(
+            rejection,
+            NativeRouteRejection::SocketMissing | NativeRouteRejection::ExecutableMissing
+        ) {
+            request.notice_retry_attempt = attempt;
+        }
         request.waiting_detail = waiting_detail.into();
         report_offer_deferral(worker, request).await.map(|_| ())
     }
@@ -1014,6 +1030,11 @@ pub mod native_input {
             if recovery_check {
                 return report_recovery(worker, offer, outcome).await;
             }
+            if rejection == NativeRouteRejection::DeadlineExpired && offer.notice_attempt != 0 {
+                return OfferDeferralReason::ObservationUnavailable
+                    .report(worker, offer)
+                    .await;
+            }
             if rejection == NativeRouteRejection::DeadlineExpired
                 && let Some(route) = last_route
             {
@@ -1080,7 +1101,16 @@ pub mod native_input {
         };
         let admission = async {
             let bind = BindDeliverySessionRequest {
-                command_id: format!("worker-bind:{}:{}", offer.delivery_id, worker.generation()),
+                command_id: if offer.notice_attempt == 0 {
+                    format!("worker-bind:{}:{}", offer.delivery_id, worker.generation())
+                } else {
+                    format!(
+                        "worker-bind:{}:{}:{}",
+                        offer.delivery_id,
+                        worker.generation(),
+                        offer.notice_attempt
+                    )
+                },
                 delivery_id: offer.delivery_id.clone(),
                 session_id: binding.0.clone(),
                 native_session_id: Some(selected.identity.id.clone()),

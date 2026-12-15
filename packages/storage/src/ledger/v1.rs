@@ -478,6 +478,7 @@ impl TryFrom<&RunTransition> for Payload {
             RunTransition::RecordMessage { by } => Self::MessageRecorded { by: by.0.clone() },
             RunTransition::RegisterCancellationNotice { .. }
             | RunTransition::RegisterMessageNotice { .. }
+            | RunTransition::RetryMessageNotice { .. }
             | RunTransition::RegisterDeliverySuccessor { .. }
             | RunTransition::RecordDeliveryRecovery { .. } => {
                 return Err(serde::ser::Error::custom(

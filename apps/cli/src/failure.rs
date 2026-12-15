@@ -182,6 +182,12 @@ pub enum Failure {
     HookUninstallConflict,
     CodexHookUninstallConflictAfterClaude,
     OutputFailed(#[source] std::io::Error),
+    #[error("The recorded Message could not be displayed.")]
+    MessageRecordedOutput {
+        next: String,
+        #[source]
+        error: std::io::Error,
+    },
     Client {
         error: ClientError,
         /// A caller-owned command that preserves the original intent and command ID.
@@ -609,6 +615,7 @@ impl Failure {
                 ("worker_input_failed", true, "azami worker join --help", 74)
             }
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
+            Self::MessageRecordedOutput { next, .. } => ("output_failed", false, next.as_str(), 74),
             Self::Client {
                 error,
                 retry_command,
@@ -970,6 +977,9 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if matches!(self, Self::MessageRecordedOutput { .. }) {
+            return crate::team_messages::render(language, "cli-message-recorded-output", &[]);
+        }
         if let Self::Message(error) = self {
             return error.message(language);
         }

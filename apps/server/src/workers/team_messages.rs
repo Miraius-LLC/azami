@@ -1,7 +1,6 @@
 //! Member-only access to private correspondence.
 
-use azami_application::RunPrincipal;
-use azami_formation::message::{MESSAGE_BODY_LIMIT, MessageRoute};
+use azami_formation::message::MessageRoute;
 use azami_protocol::{
     MESSAGE_MEMBER_AUTHORIZATION,
     azami::v1::{
@@ -12,8 +11,11 @@ use azami_protocol::{
     },
 };
 use azami_storage::{
-    LedgerError, MemberEntryQuery, MemberReadScope,
-    messages::{MessageError, MessageOutcome, MessageRead, MessageReceipt, MessageWriteReceipt},
+    LedgerError,
+    messages::{
+        MessageError, MessageOutcome, MessageRead, MessageReceipt, MessageScope,
+        MessageWriteReceipt,
+    },
 };
 
 use super::*;
@@ -25,11 +27,6 @@ impl WorkerTransport {
         request: TeamMessageRequest,
     ) -> ServiceResult<TeamMessageResponse> {
         let action = request.action.ok_or_else(invalid_input)?;
-        if let Action::Submit(submit) = &action
-            && submit.body.len() > MESSAGE_BODY_LIMIT
-        {
-            return Err(ConnectError::invalid_argument("message_body_too_large"));
-        }
         let (origin, worker_digest) = request_credential(&ctx)?;
         let mut headers = HeaderMap::new();
         let mut bearer = ctx
@@ -38,52 +35,30 @@ impl WorkerTransport {
             .ok_or_else(source_required)?;
         bearer.set_sensitive(true);
         headers.insert(header::AUTHORIZATION, bearer);
-        let RunPrincipal::Member {
-            run,
-            member,
-            role,
-            binding,
-        } = self
-            .authenticate_member(&headers, false)
-            .await
-            .map_err(|failure| match failure {
-                MemberAuthFailure::Unavailable => registry_unavailable(),
-                _ => source_required(),
-            })?
-        else {
-            return Err(source_required());
+        let token = crate::bearer_token(&headers)
+            .map(SecretString::from)
+            .ok_or_else(source_required)?;
+        let seat = self
+            .members
+            .lock()
+            .expect("Member credentials mutex")
+            .binding(&token, std::time::Instant::now())
+            .ok_or_else(source_required)?;
+        let run = RunId(seat.run_id.clone());
+        let member = MemberId(seat.member_id.clone());
+        let binding = azami_formation::SeatBinding {
+            node_id: seat.node_id.clone(),
+            pane_id: seat.pane_id.clone(),
+            session_id: seat.session_id.clone(),
         };
-        let seat = MemberBinding {
-            node_id: binding.node_id.clone(),
-            run_id: run.0.clone(),
-            member_id: member.0.clone(),
-            pane_id: binding.pane_id.clone(),
-            session_id: binding.session_id.clone(),
-        };
-        let confirm = || {
-            self.recheck_member_credential(&headers, &seat)
+        let confirm = |_: &azami_formation::message::MessagePlacement| {
+            self.member_credential_is_current(&token, &seat)
                 .then_some(())
                 .ok_or(LedgerError::SeatBindingChanged)
         };
-        let query = MemberEntryQuery {
-            binding: &binding,
-            team: Some(&run),
-            allow_ended_coordinator: false,
-            infer_task: false,
-        };
-        let placement = self
-            .storage
-            .with_member_entry(query, (origin, &worker_digest), |placements| {
-                confirm()?;
-                placements
-                    .into_iter()
-                    .find(|entry| entry.seat.member == member && entry.seat.role == role)
-                    .ok_or(LedgerError::SeatBindingChanged)
-            })
-            .await
-            .map_err(|error| message_error(error.into()))?;
-        let scope = MemberReadScope {
-            placement: &placement,
+        let scope = MessageScope {
+            team: &run,
+            member: &member,
             binding: &binding,
             credential: (origin, &worker_digest),
             confirm_live: &confirm,
@@ -122,24 +97,10 @@ impl WorkerTransport {
                 if !identifier(&request.command_id) {
                     return Err(invalid_input());
                 }
-                let body = std::str::from_utf8(&request.body)
-                    .map_err(|_| ConnectError::invalid_argument("message_body_encoding"))?;
                 let result = self
                     .storage
-                    .submit_message(scope, &request.command_id, body)
+                    .submit_message(scope, &request.command_id, &request.body)
                     .await;
-                if matches!(
-                    result,
-                    Err(MessageError::Body(_)
-                        | MessageError::Secret
-                        | MessageError::DestinationUnavailable
-                        | MessageError::DestinationChanged
-                        | MessageError::Rate { .. }
-                        | MessageError::Capacity)
-                ) && let Err(error) = self.storage.seal_message(scope, &request.command_id).await
-                {
-                    tracing::debug!(%error, "Message preparation could not be sealed");
-                }
                 WireResult::Recorded(Box::new(wire_write_receipt(result.map_err(message_error)?)))
             }
             Action::Lookup(request) => {
@@ -178,7 +139,7 @@ impl WorkerTransport {
 
     async fn read_team_messages(
         &self,
-        scope: MemberReadScope<'_>,
+        scope: MessageScope<'_>,
         request: ReadTeamMessage,
     ) -> Result<TeamMessagePage, ConnectError> {
         let (messages, next_page_token) = if request.message_id.is_empty() {
@@ -268,6 +229,7 @@ fn message_error(error: MessageError) -> ConnectError {
         MessageError::Body(MessageBodyError::TooLarge) => {
             ConnectError::invalid_argument("message_body_too_large")
         }
+        MessageError::Encoding => ConnectError::invalid_argument("message_body_encoding"),
         MessageError::Secret => ConnectError::invalid_argument("ledger_contains_secret"),
         MessageError::Source => source_required(),
         MessageError::DestinationUnavailable => {
