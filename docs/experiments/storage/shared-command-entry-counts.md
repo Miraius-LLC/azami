@@ -231,6 +231,23 @@ have SHA-256 `e88078996be362ef0020c5126081c6b81f354ece5e25a0fec7762a3d21a22ebf`.
 The exact count test covers all three cohorts using independent
 disposable PostgreSQL databases.
 
+### Develop merge verification
+
+The one-Team count test initially failed (exit 101) after merging the
+delivery diagnostics from `db96359f`. Task create used 24 exchanges because
+fenced offer selection and validation each checked the same Event version.
+The merge `f60441c0` records the successful check in the transaction's
+existing set of verified kinds so validation reuses it. It preserves the
+version gate and the exact test expectations.
+
+The rerun passed (exit 0) on three clean PostgreSQL 19 databases on loopback.
+Task create used 23 exchanges, write 18, read and the first wait page 20,
+and list, one-context member show, and seated team show 15 each. Operator
+team show used 3. Three-context member show used 23, and a wait including
+one continuation page used 29. The [captured SQL counts](fixtures/shared-command-entry/develop-merge-counts.txt)
+have SHA-256 `50aa8738fddaabadc75a377d69d2f5b4fc69f9eb0914f90dcbff1063cca011a4`.
+No elapsed-time sample was taken.
+
 ### Writer occupancy with long histories
 
 Without a Team selector, preparation streams the Event rows for every
