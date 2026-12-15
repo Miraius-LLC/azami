@@ -4,7 +4,7 @@
 
 ## Unreleased
 
-- **Share Formation command entry**: In the first-attempt PostgreSQL fixture, exchanges change from 50 to 23 for `task create`, 45 to 18 for `task write`, 38 to 20 for `task read` and the first Result page of `task wait`, and 35 to 15 for `task list`, `member show` and seated `team show`. Operator `team show` uses 3 exchanges.
+- **Reduce Formation command SQL exchanges**: In the first-attempt PostgreSQL fixture, application SQL and transaction boundaries fall from 50 to 23 for `task create`, 45 to 18 for `task write`, 38 to 20 for `task read` and the first Result page of `task wait`, and 35 to 15 for `task list`, `member show`, and seated `team show`. Elapsed time was not measured.
 - **Explain Member seat verification failures**: Identify missing pane context, unavailable observation, changed bindings, and an expired preparation or unconfirmed response. Keep safe Report retries tied to the same Command ID and stdin, distinguish managed and manual Worker checks, and keep unknown or foreign seats opaque.
 - **Explain why delivery is waiting**: Worker status shows the admission stage during confirmation and reports closed admission during shutdown. Task and Team status distinguish common deferrals, retain base recovery reasons for older clients, and suggest the next step. See the [Ledger rollback conditions](docs/operations/server.md#roll-back-detailed-delivery-deferrals).
 - **Separate Task creation from Delivery**: `task create` keeps the recorded Task ID even when Delivery dispatch or retry reservation cannot be confirmed, with Team inspection guidance.
@@ -26,10 +26,10 @@
 - **Infer and discover Member seats**: `member show` lists verified active seats; omitted selectors resolve only to one verified seat, pinned through execution and recovery.
 - **Reserve Member selector names on the server**: Reject new Member IDs `self` and `coordinator` regardless of case. Historical seats and authorized retries of committed commands remain usable.
 - **Notify Members of cancelled Tasks**: Cancelling a Task delivers a durable notice to the assigned Member through the native route.
-- **Diagnose missing Receipts**: Give hook intake failures cause priority in Worker diagnostics so they survive routine log pressure, and document closing a Task with a Result after the Operator records unknown input.
+- **Diagnose missing Receipts**: Distinguish hook Receipt socket read failures from timeouts, oversized or invalid input, and reply failures in Worker diagnostics. The recovery guide explains how to close a Task with a Result after the Operator records unknown input.
 - **Recover deferred Deliveries**: When evidence proves a deferred Delivery was never submitted, azami schedules a successor for the same Task and shows the recovery state in status.
 - **Clarify Delivery recovery**: Guidance points to `azami task list`, Team status JSON uses `recovery_details_in_task_list`, and `task close` reports the unresolved Delivery ID and how to proceed.
-- **Explain native route deferrals**: Record route selection deadlines and continue safe recovery after temporary foreground changes. Existing `binding_changed` records remain blocked because they do not identify the failed observation.
+- **Explain native route deferrals**: Record route selection deadlines, including timed-out macOS foreground rechecks, and continue safe recovery after temporary foreground changes. Existing `binding_changed` records remain blocked because they do not identify the failed observation.
 - **Explain ledger reader shutdown**: The server log says why the server stopped when its ledger reader lease expired, and whether it recovered. Readiness reasons in `server check-ready` remain planned.
 - **Converge local installations**: Repeating `worker install` and `hooks install` brings them to the current build without losing saved settings; unverified hooks and missing Worker executables are rejected.
 - **Unblock managed Worker replacement**: An unused Delivery reservation for a closed Task no longer blocks switching the Worker build.
