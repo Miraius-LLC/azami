@@ -8,7 +8,8 @@ use tokio::time::{Instant, sleep_until, timeout_at};
 
 use super::{
     LedgerConnection, LedgerError, LedgerWriteTx, NATIVE_BIND_VERSION,
-    PAYLOAD_SIZE_DEFERRAL_VERSION, SCHEMA_VERSION, database_time_ms, report_content, seating,
+    PAYLOAD_SIZE_DEFERRAL_VERSION, SCHEMA_VERSION, WriterAcquisitionFailure, database_time_ms,
+    report_content, seating,
 };
 use crate::{Backend, Pool, Storage};
 
@@ -241,17 +242,15 @@ impl ReaderRenewalFailure {
 
     #[must_use]
     pub fn next_action(&self) -> &'static str {
+        if matches!(*self.error, LedgerError::ReaderLeaseExpired) {
+            return "Check database availability and writer contention, restart the server, then run azami server check-ready.";
+        }
         match self.stage {
             RenewalStage::Commit => {
                 "Check database availability and the unconfirmed COMMIT before restarting."
             }
             RenewalStage::Rollback => {
                 "Check the original database error and ROLLBACK before restarting."
-            }
-            _ if self.transient_acquisition
-                || matches!(*self.error, LedgerError::ReaderLeaseExpired) =>
-            {
-                "Check database availability and writer contention, then check server readiness."
             }
             _ => "Check the renewal error and database schema or permissions before restarting.",
         }
@@ -282,6 +281,26 @@ fn transient_writer_acquisition(error: &sqlx::Error) -> bool {
 }
 
 impl RenewalAttempt {
+    fn acquisition_error(
+        &mut self,
+        error: &sqlx::Error,
+        progress: WriterAcquisitionFailure,
+    ) -> LedgerError {
+        let transient = transient_writer_acquisition(error);
+        match progress {
+            WriterAcquisitionFailure::RollingBack => {
+                self.stage = RenewalStage::Rollback;
+                self.transaction_error = Some(if transient {
+                    "ledger_writer_lock_unavailable"
+                } else {
+                    LedgerError::Write.code()
+                });
+            }
+            WriterAcquisitionFailure::Finished => self.transient_acquisition = transient,
+        }
+        LedgerError::Write
+    }
+
     async fn finish(
         &mut self,
         transaction: LedgerWriteTx,
@@ -456,10 +475,7 @@ impl LedgerReaderLease {
         attempt.stage = RenewalStage::AcquireTransaction;
         let mut transaction = self
             .storage
-            .begin_ledger_write_with(|error| {
-                attempt.transient_acquisition = transient_writer_acquisition(&error);
-                LedgerError::Write
-            })
+            .begin_ledger_write_with(|error, progress| attempt.acquisition_error(error, progress))
             .await?;
         attempt.stage = RenewalStage::UpdateRegistration;
         let outcome = async {
@@ -710,6 +726,26 @@ mod tests {
     use super::*;
     use crate::MigrationMode;
 
+    #[test]
+    fn writer_acquisition_reports_rollback_before_enabling_retry() {
+        let mut attempt = RenewalAttempt {
+            stage: RenewalStage::AcquireTransaction,
+            transaction_error: None,
+            transient_acquisition: false,
+        };
+        let error = sqlx::Error::PoolTimedOut;
+        attempt.acquisition_error(&error, WriterAcquisitionFailure::RollingBack);
+        assert_eq!(attempt.stage, RenewalStage::Rollback);
+        assert_eq!(
+            attempt.transaction_error,
+            Some("ledger_writer_lock_unavailable")
+        );
+        assert!(!attempt.transient_acquisition);
+
+        attempt.acquisition_error(&error, WriterAcquisitionFailure::Finished);
+        assert!(attempt.transient_acquisition);
+    }
+
     async fn renewal_timeout_at_finish(reject_body: bool) -> ReaderRenewalFailure {
         let storage = Storage::connect("sqlite://:memory:").await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
@@ -874,7 +910,17 @@ mod tests {
         let blocker = writers.begin_ledger_write().await.unwrap();
         let failure = reader.renew_with_evidence().await.unwrap_err();
         assert!(failure.transient_acquisition, "{failure:?}");
-        assert_eq!(failure.stage, RenewalStage::AcquireTransaction);
+        let stage = match reader.backend() {
+            Backend::Sqlite => RenewalStage::AcquireTransaction,
+            Backend::Postgres => RenewalStage::Rollback,
+        };
+        assert_eq!(failure.stage, stage);
+        if stage == RenewalStage::Rollback {
+            assert_eq!(
+                failure.transaction_error,
+                Some("ledger_writer_lock_unavailable")
+            );
+        }
 
         let renewal = reader.renew_with_retry();
         tokio::pin!(renewal);
@@ -893,7 +939,7 @@ mod tests {
         *reader.local_deadline.write().unwrap() = Some(deadline);
         let failure = reader.renew_with_retry().await.unwrap_err();
         assert_eq!(failure.code(), "ledger_reader_lease_expired");
-        assert_eq!(failure.stage, RenewalStage::AcquireTransaction);
+        assert_eq!(failure.stage, stage);
         assert_eq!(*reader.local_deadline.read().unwrap(), Some(deadline));
         assert!(!reader.is_current());
         blocker.finish(Ok(())).await.unwrap();

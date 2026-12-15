@@ -98,6 +98,12 @@ impl LedgerReadTx {
 /// An open transaction that owns the ledger writer lock.
 pub(crate) struct LedgerWriteTx(LedgerTransaction);
 
+#[derive(Clone, Copy)]
+enum WriterAcquisitionFailure {
+    RollingBack,
+    Finished,
+}
+
 impl LedgerWriteTx {
     pub(crate) fn connection(&mut self) -> LedgerConnection<'_> {
         self.0.connection()
@@ -125,30 +131,32 @@ impl Storage {
     }
 
     pub(crate) async fn begin_ledger_write(&self) -> Result<LedgerWriteTx, LedgerError> {
-        self.begin_ledger_write_with(|_| LedgerError::Write).await
+        self.begin_ledger_write_with(|_, _| LedgerError::Write)
+            .await
     }
 
     async fn begin_ledger_write_with(
         &self,
-        mut acquire_error: impl FnMut(sqlx::Error) -> LedgerError + Send,
+        mut acquire_error: impl FnMut(&sqlx::Error, WriterAcquisitionFailure) -> LedgerError + Send,
     ) -> Result<LedgerWriteTx, LedgerError> {
         let transaction = match &self.pool {
             Pool::Sqlite(pool) => LedgerTransaction::Sqlite(
                 pool.begin_with("BEGIN IMMEDIATE")
                     .await
-                    .map_err(&mut acquire_error)?,
+                    .map_err(|error| acquire_error(&error, WriterAcquisitionFailure::Finished))?,
             ),
             Pool::Postgres(pool) => {
                 let mut transaction = pool
                     .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
                     .await
-                    .map_err(&mut acquire_error)?;
+                    .map_err(|error| acquire_error(&error, WriterAcquisitionFailure::Finished))?;
                 if let Err(error) = crate::postgres::lock_ledger_writer(&mut transaction).await {
+                    acquire_error(&error, WriterAcquisitionFailure::RollingBack);
                     transaction
                         .rollback()
                         .await
                         .map_err(|_| LedgerError::Write)?;
-                    return Err(acquire_error(error));
+                    return Err(acquire_error(&error, WriterAcquisitionFailure::Finished));
                 }
                 LedgerTransaction::Postgres(transaction)
             }
