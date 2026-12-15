@@ -74,6 +74,7 @@ pub(super) async fn read_member_placements(
                 placements.push(MemberPlacement {
                     seat: ActiveMemberSeat {
                         run: run.id().clone(),
+                        team_name: run.name().cloned(),
                         member: member.clone(),
                         role: role.id.clone(),
                     },
@@ -372,6 +373,7 @@ async fn committed_member_command(
     let placement = MemberPlacement {
         seat: ActiveMemberSeat {
             run: team,
+            team_name: projection.name().cloned(),
             member: member.clone(),
             role: role.clone(),
         },

@@ -34,6 +34,44 @@ fn placement<'a>(
 }
 
 impl Storage {
+    /// Read an active Team's full history in the authenticated Operator's namespace.
+    ///
+    /// # Errors
+    /// Returns a ledger read or decoding failure.
+    pub async fn read_operator_team_by_name(
+        &self,
+        operator: &str,
+        name: &TeamName,
+    ) -> Result<Vec<LedgerEvent>, LedgerError> {
+        const SQL: &str = "SELECT sequence, event_id, run_id, assignment_id, event_type,
+            schema_version, occurred_at, source_at, actor_member_id, actor_role_id,
+            actor_session_id, node_id, command_id, causation_id, transition, actor_kind,
+            actor_operator_id FROM azami_ledger_events
+            WHERE run_id = (SELECT run_id FROM azami_active_team_names
+                            WHERE operator_id = $1 AND name = $2)
+            ORDER BY sequence";
+        let mut tx = self.begin_ledger_read().await?;
+        let rows = match tx.connection() {
+            LedgerConnection::Sqlite(connection) => {
+                sqlx::query_as(SQL)
+                    .bind(operator)
+                    .bind(name.as_str())
+                    .fetch_all(connection)
+                    .await
+            }
+            LedgerConnection::Postgres(connection) => {
+                sqlx::query_as(SQL)
+                    .bind(operator)
+                    .bind(name.as_str())
+                    .fetch_all(connection)
+                    .await
+            }
+        }
+        .map_err(|_| LedgerError::Read)
+        .and_then(decode_history);
+        tx.finish(rows).await
+    }
+
     /// Capture the ledger Event that placed the authenticated coordinator.
     ///
     /// # Errors
@@ -236,6 +274,18 @@ pub(super) async fn team_name_storage_contract(
         Err(LedgerError::TeamNameConflict)
     ));
     assert!(storage.read_run_events(&second).await.unwrap().is_empty());
+    assert!(
+        storage
+            .read_operator_team_by_name("foreign-owner", &old_name)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let selected = storage
+        .read_operator_team_by_name("names-owner", &old_name)
+        .await
+        .unwrap();
+    assert_eq!(projection(&selected).unwrap().id(), &first);
 
     let rename = || TeamRename {
         run: &first,

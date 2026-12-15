@@ -43,6 +43,7 @@ const DETAILED_DEFERRAL_VERSION: i64 = 3;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveMemberSeat {
     pub run: RunId,
+    pub team_name: Option<azami_formation::TeamName>,
     pub member: MemberId,
     pub role: RoleId,
 }
@@ -3754,6 +3755,7 @@ fn collect_discovery_seats(
             {
                 seats.push(ActiveMemberSeat {
                     run: run.id().clone(),
+                    team_name: run.name().cloned(),
                     member: member.clone(),
                     role: role.id.clone(),
                 });

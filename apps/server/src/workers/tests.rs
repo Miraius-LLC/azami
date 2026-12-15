@@ -499,6 +499,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     let start = |initial_seats| {
         unary(FORMATION_SERVICE_START_RUN_SPEC.procedure, "fixture-operator")
                 .body(connectrpc::codec::encode_proto(&StartRunRequest {
+                    team_name: "fixture-start".into(),
                     command_id: "start-picker-fixture".into(),
                     formation_toml: "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'coordinator'\n".into(),
                     initial_seats,
@@ -1670,6 +1671,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
 
     let start_request = |command_id: &str, formation: &str, source_run_id, initial_seats| {
         connectrpc::codec::encode_proto(&StartRunRequest {
+                team_name: "seated-follow-on".into(),
                 command_id: command_id.into(),
                 formation_toml: format!(
                     "version = 1\nid = '{formation}'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'reviewer'\n"
