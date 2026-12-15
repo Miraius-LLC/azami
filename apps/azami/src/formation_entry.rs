@@ -228,6 +228,8 @@ pub(super) async fn dispatch_single_task(
             selected
         }
         Command::Task(TaskCommand::Write(args)) => {
+            let configuration = MemberConfiguration::capture()?;
+            let settings = configuration.resolve()?;
             // Read stdin once, keeping the original bytes for confirmed legacy fallback.
             let mut body = String::new();
             io::stdin()
@@ -240,8 +242,6 @@ pub(super) async fn dispatch_single_task(
             let (mut request, supplied) = args.prepare_request(body);
             let kind = request.kind.as_known().ok_or(Failure::InvalidArguments)?;
             let reconcile_only = supplied && request.assignment_id.is_empty();
-            let configuration = MemberConfiguration::capture()?;
-            let settings = configuration.resolve()?;
             let deadline = tokio::time::Instant::now()
                 + std::time::Duration::from_millis(settings.unary_deadline_ms.value.get());
             let Some(prepared) =
