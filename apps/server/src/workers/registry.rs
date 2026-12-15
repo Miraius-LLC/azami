@@ -59,7 +59,9 @@ pub struct WorkerConnections {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SeatingBindingRejection {
     IdentityPending,
-    Ineligible,
+    NoUsableSeat,
+    ObservationStale,
+    SelectionChanged,
 }
 
 impl SeatingBindingRejection {
@@ -70,7 +72,9 @@ impl SeatingBindingRejection {
                 "azami.v1.SeatingIssue",
                 &identity_pending_issue(),
             )),
-            Self::Ineligible => error,
+            Self::NoUsableSeat => ConnectError::failed_precondition("target_seat_unavailable"),
+            Self::ObservationStale => ConnectError::failed_precondition("target_observation_stale"),
+            Self::SelectionChanged => ConnectError::failed_precondition("target_selection_changed"),
         }
     }
 }
@@ -743,9 +747,11 @@ impl WorkerConnections {
         for (binding, expected) in targets {
             let node = nodes
                 .get(&binding.node_id)
-                .filter(|node| node.has_live_connection(now))
-                .ok_or(SeatingBindingRejection::Ineligible)?;
+                .ok_or(SeatingBindingRejection::NoUsableSeat)?;
             match node.projection.pane(&binding.pane_id) {
+                PaneView::Current(_) if !node.has_live_connection(now) => {
+                    return Err(SeatingBindingRejection::ObservationStale);
+                }
                 PaneView::Current(pane) if pane.observation.session.is_none() => {
                     return Err(SeatingBindingRejection::IdentityPending);
                 }
@@ -758,7 +764,9 @@ impl WorkerConnections {
                             &binding.session_id,
                         )
                         .is_some_and(|revision| revision.opaque_token() == *expected) => {}
-                _ => return Err(SeatingBindingRejection::Ineligible),
+                PaneView::Current(_) => return Err(SeatingBindingRejection::SelectionChanged),
+                PaneView::Stale(_) => return Err(SeatingBindingRejection::ObservationStale),
+                PaneView::Unavailable => return Err(SeatingBindingRejection::NoUsableSeat),
             }
         }
         Ok(())
@@ -880,7 +888,7 @@ impl WorkerConnections {
                 .any(|capability| capability == WORKER_DELIVERY_RECEIPTS_CAPABILITY)
         {
             return Err(ConnectError::failed_precondition(
-                "Worker Delivery receipt capability required",
+                "worker_delivery_receipts_unsupported",
             ));
         }
         Ok(())
@@ -900,7 +908,7 @@ impl WorkerConnections {
             .any(|capability| capability == WORKER_OBSERVATIONS_CAPABILITY)
         {
             return Err(ConnectError::failed_precondition(
-                "Worker observation capability required",
+                "worker_observations_unsupported",
             ));
         }
 
@@ -933,7 +941,7 @@ impl WorkerConnections {
 
         use report_observations_response::Outcome;
         let node = nodes.get_mut(node_id).ok_or_else(|| {
-            ConnectError::failed_precondition("Worker connection is no longer current")
+            ConnectError::failed_precondition(LedgerError::WorkerDeliveryConnectionExpired.code())
         })?;
         let outcome = match node
             .projection
@@ -943,7 +951,7 @@ impl WorkerConnections {
             ReportOutcome::SnapshotRequired => Outcome::SnapshotRequired(Box::default()),
             ReportOutcome::WrongConnection => {
                 return Err(ConnectError::failed_precondition(
-                    "Worker connection is no longer current",
+                    LedgerError::WorkerDeliveryConnectionExpired.code(),
                 ));
             }
             ReportOutcome::Superseded | ReportOutcome::ConflictingSequence => {
@@ -1007,7 +1015,8 @@ fn current<'a>(
     node_id: &str,
     generation: &str,
 ) -> Result<&'a mut Connection, ConnectError> {
-    let fenced = || ConnectError::failed_precondition("Worker connection is no longer current");
+    let fenced =
+        || ConnectError::failed_precondition(LedgerError::WorkerDeliveryConnectionExpired.code());
     let node = nodes.get_mut(node_id).ok_or_else(fenced)?;
     let connection = node.connection.as_ref().ok_or_else(fenced)?;
     if connection.generation != generation {
@@ -1352,7 +1361,7 @@ mod tests {
             .send_replace(Instant::now());
         assert_eq!(
             connections.check_seating_bindings(&targets),
-            Err(SeatingBindingRejection::Ineligible)
+            Err(SeatingBindingRejection::ObservationStale)
         );
         let retained = connections.picker_observations();
         assert_eq!(

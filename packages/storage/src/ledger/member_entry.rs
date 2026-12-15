@@ -348,7 +348,9 @@ async fn checked_member_read_history(
     if run != &seat.run {
         return Err(LedgerError::SeatBindingChanged);
     }
-    let rows = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
+    let rows = read_run_events_through(transaction.connection(), run, i64::MAX)
+        .await
+        .map_err(|_| LedgerError::SeatBindingChanged)?;
     let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
     let projection = Run::replay(&events).map_err(|_| LedgerError::SeatBindingChanged)?;
     if projection.is_ended() != scope.placement.ended
@@ -426,7 +428,8 @@ impl Storage {
     /// Recover a committed command for its current seated author without inferring a target.
     ///
     /// # Errors
-    /// Returns a durable authority or ledger failure.
+    /// Returns a durable authority or ledger failure. A failed lookup before
+    /// the author can be verified returns `LedgerError::CommitUnknown`.
     pub async fn with_member_command_reconciliation<T: Send>(
         &self,
         query: MemberEntryQuery<'_>,
@@ -444,7 +447,10 @@ impl Storage {
                 digest,
             )
             .await?;
-            let recorded = committed_member_command(&mut transaction, query, command).await?;
+            // The lookup can encounter unreadable history before checking the seat.
+            let recorded = committed_member_command(&mut transaction, query, command)
+                .await
+                .map_err(|_| LedgerError::CommitUnknown)?;
             confirm(recorded)
         }
         .await;

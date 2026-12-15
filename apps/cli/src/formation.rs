@@ -2250,6 +2250,14 @@ impl MemberAddArgs {
             return Err(Failure::InvalidArguments);
         }
         let naming = team_name.is_some();
+        let failure = |error, run: &str| {
+            let failure = run_write_failure(error, "member-add", &id, run);
+            if self.operator {
+                failure.for_operator()
+            } else {
+                failure
+            }
+        };
         let view = client
             .read_picker_view(ReadPickerViewRequest {
                 run_id: (!naming).then(|| self.actor.run.clone()),
@@ -2263,7 +2271,7 @@ impl MemberAddArgs {
                 if error.code() == "team_name_not_found" {
                     Failure::TeamNameNotFound { operator: true }
                 } else {
-                    run_write_failure(error, "member-add", &id, &self.actor.run)
+                    failure(error, &self.actor.run)
                 }
             })?;
         let seating = view
@@ -2274,7 +2282,6 @@ impl MemberAddArgs {
             self.actor.run.clone_from(&seating.run_id);
             intent = self.intent()?;
         }
-        let failure = |error| run_write_failure(error, "member-add", &id, &self.actor.run);
         let mut added = Vec::with_capacity(self.additions.len());
         if let Some(committed) = &view.committed_seating_run_id {
             if committed != &self.actor.run {
@@ -2355,7 +2362,7 @@ impl MemberAddArgs {
                     ..Default::default()
                 })
                 .await
-                .map_err(failure)?;
+                .map_err(|error| failure(error, &self.actor.run))?;
             if result.run_id != self.actor.run {
                 return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
             }
@@ -2453,6 +2460,7 @@ impl SeatSelection {
         let target = target_by_label(view, &self.label).map_err(|error| match error {
             TargetSelectionError::Invalid => Failure::InvalidSeatingSelection { subcommand },
             TargetSelectionError::IdentityPending => Failure::SeatingIdentityPending { subcommand },
+            TargetSelectionError::Stale => Failure::SeatingObservationStale { subcommand },
         })?;
         let session_id = target
             .session_id
@@ -3220,10 +3228,9 @@ impl RunSubcommand {
                         client,
                         &id,
                         run.ok_or(Failure::InvalidArguments)?,
-                        seats,
-                        vacate,
-                        reseat,
+                        (seats, vacate, reseat),
                         replay_lookup,
+                        as_member.is_none(),
                     )
                     .await?,
                     id,
@@ -3410,6 +3417,20 @@ async fn start_run(
         })
         .await
         .map_err(|error| {
+            if matches!(
+                error.code(),
+                "target_seat_unavailable" | "target_observation_stale" | "target_selection_changed"
+            ) {
+                let inspect = source_run_id
+                    .as_deref()
+                    .map_or_else(|| "azami pane list --operator".to_owned(), status_command);
+                return Failure::RunWrite {
+                    error,
+                    subcommand,
+                    command_id: Some(command_id.to_owned()),
+                    inspect_command: Some(inspect),
+                };
+            }
             let new_run = start_run_id(command_id);
             let inspect_run = match (error.code(), source_run_id.as_deref()) {
                 ("source_formation_mismatch", Some(source)) => source,
@@ -3423,14 +3444,21 @@ async fn seat_run(
     client: &Client,
     command_id: &str,
     run: String,
-    seats: Vec<SeatSelection>,
-    vacate: Vec<String>,
-    reseat: Vec<ReseatSelection>,
+    (seats, vacate, reseat): (Vec<SeatSelection>, Vec<String>, Vec<ReseatSelection>),
     replay_lookup: bool,
+    operator: bool,
 ) -> Result<String, Failure> {
     let subcommand = "seat";
     let team_name = azami_formation::TeamName::parse(&run).ok().map(Into::into);
     let naming = team_name.is_some();
+    let failure = |error, run: &str| {
+        let failure = run_write_failure(error, subcommand, command_id, run);
+        if operator {
+            failure.for_operator()
+        } else {
+            failure
+        }
+    };
     let intent = seating_intent(&seats, &vacate, &reseat);
     let view = if replay_lookup {
         client
@@ -3446,7 +3474,7 @@ async fn seat_run(
                 if error.code() == "team_name_not_found" {
                     Failure::TeamNameNotFound { operator: true }
                 } else {
-                    run_write_failure(error, subcommand, command_id, &run)
+                    failure(error, &run)
                 }
             })?
     } else {
@@ -3508,7 +3536,7 @@ async fn seat_run(
         })
         .await
         .map(|reply| reply.run_id)
-        .map_err(|error| run_write_failure(error, subcommand, command_id, &run))
+        .map_err(|error| failure(error, &run))
 }
 
 fn seating_intent(
@@ -4180,7 +4208,7 @@ mod tests {
         let selection: SeatSelection = "reviewer=member@Codex".parse().unwrap();
         assert!(matches!(
             selection.clone().resolve(&view, "seat"),
-            Err(Failure::InvalidSeatingSelection { .. })
+            Err(Failure::SeatingObservationStale { .. })
         ));
         view.panes.push(observation);
         assert!(matches!(

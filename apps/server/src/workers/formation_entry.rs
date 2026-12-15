@@ -465,6 +465,17 @@ impl WorkerTransport {
                             let Some((placement, record)) = record else {
                                 return Ok(Err(unknown_command_outcome()));
                             };
+                            let observation = match self.formation_observation(&binding) {
+                                Ok(Some(observation)) => observation,
+                                Ok(None) => {
+                                    // The recorded seat matched, but a replacement
+                                    // Server may still be waiting for observations.
+                                    return Ok(Err(ConnectError::unavailable(
+                                        azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
+                                    )));
+                                }
+                                Err(_) => return Ok(Err(unknown_command_outcome())),
+                            };
                             if let Err(error) = validate_recorded_intent(&scope, &record) {
                                 return Ok(Err(error));
                             }
@@ -473,7 +484,14 @@ impl WorkerTransport {
                             if let RecordedMemberCommand::Report { task, .. } = record {
                                 scope.targets = vec![task.0];
                             }
-                            issue(scope, vec![placement], false, true)
+                            Ok(self.prepare_observed_scope(
+                                scope,
+                                vec![placement],
+                                origin,
+                                digest,
+                                &binding,
+                                observation,
+                            ))
                         },
                     )
                     .await
@@ -494,7 +512,7 @@ impl WorkerTransport {
                     .await
             }
         }
-        .map_err(entry_storage_error)?
+        .map_err(preparation_storage_error)?
     }
 
     fn prepare_observed_scope(
@@ -576,9 +594,7 @@ fn resolve_entry_targets(
         .authority(false)
         .ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
     if placements.is_empty() && !(scope.route == Route::MemberShow && scope.team.is_none()) {
-        return Err(ConnectError::failed_precondition(
-            "member_selection_no_match",
-        ));
+        return Err(member_selection_no_match());
     }
     if matches!(authority, Authority::SingleSeat | Authority::ReportReader) && placements.len() > 1
     {
@@ -783,7 +799,10 @@ impl WorkerTransport {
                 },
             )
             .await
-            .map_err(entry_storage_error)??;
+            .map_err(|error| match error {
+                LedgerError::SeatBindingChanged => unknown_command_outcome(),
+                error => entry_storage_error(error),
+            })??;
         (admission.record_outcome)(azami_storage::MemberWriteOutcome::Replayed);
         Ok(outcome)
     }
@@ -1010,9 +1029,11 @@ impl WorkerTransport {
             )
             .await
             .map_err(|error| match error {
-                LedgerError::WorkerCredentialRejected | LedgerError::SeatBindingChanged => {
-                    EntryError::Rejected.rpc_error()
-                }
+                LedgerError::WorkerCredentialRejected
+                | LedgerError::SeatBindingChanged
+                | LedgerError::Read
+                | LedgerError::InvalidEvent
+                | LedgerError::UnsupportedSchemaVersion(_) => EntryError::Rejected.rpc_error(),
                 _ => super::registry_unavailable(),
             })
     }
@@ -1330,8 +1351,22 @@ fn validate_recorded_intent(
     ))
 }
 
+fn member_selection_no_match() -> ConnectError {
+    ConnectError::failed_precondition("member_selection_no_match")
+}
+
+fn preparation_storage_error(error: LedgerError) -> ConnectError {
+    match error {
+        LedgerError::Read
+        | LedgerError::InvalidEvent
+        | LedgerError::UnsupportedSchemaVersion(_) => member_selection_no_match(),
+        error => entry_storage_error(error),
+    }
+}
+
 fn entry_storage_error(error: LedgerError) -> ConnectError {
     match error {
+        LedgerError::CommitUnknown => unknown_command_outcome(),
         LedgerError::SeatBindingChanged => super::member_binding_rejected(),
         LedgerError::WorkerCredentialRejected => {
             ConnectError::unauthenticated("Worker credential rejected")
