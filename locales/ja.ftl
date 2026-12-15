@@ -248,6 +248,8 @@ cli-error-missing-formation-server-origin = server_url に Formation サーバ�
 cli-error-member-preparation-timeout = 結び付きが確認できる前に、Member の席の確認が期限を超えました。ローカルの Herdr セッションと Worker の接続を確認し、azami member show を実行してください。
 cli-member-no-pane = この端末には Herdr の窓情報がなく、観察に進む前に Member の席の確認が止まりました。着席しているエージェントの窓で実行してください。
 cli-read-unseated-operator = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator を指定してください。
+cli-read-unseated-operator-team = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator と Team を明示してください。
+cli-read-unseated-operator-member = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator、Team、self 以外の Member を明示してください。
 cli-member-observation-unavailable = 窓とエージェントの会話を確認できる観察がなく、Member の席の確認が止まりました。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その窓でエージェントと一度やり取りしてから、azami member show を実行してください。
 cli-member-observation-missing = 選択した Herdr の観察で、この窓とエージェントの会話を確認できませんでした。azami worker status に表示される socket と、この窓がある Herdr セッションの socket を比べてください。手動で起動した Worker は起動時の設定を確認してください。異なる場合は、進行中の作業を終えてから、管理下の Worker は azami worker uninstall を実行し、AZAMI_WORKER_PROVIDER_SOCKET に目的の socket を指定して azami worker install を実行してください。手動の Worker は停止し、同じ指定で起動し直してください。同じ場合は、その窓でエージェントと一度やり取りしてください。その後、azami member show を実行してください。
 cli-member-binding-changed = 確認中に観察された結び付きが変わったため、Member の席の確認が止まりました。その窓でエージェントと一度やり取りしてから、azami member show で席を確認してください。
@@ -393,6 +395,10 @@ cli-pairing-input = ペアリング入力
 cli-pairing-next = Worker の端末で実行してください: { $command }
     入力を求められたら、ペアリング入力だけを貼り付けてください。
 cli-join-prompt = ペアリング入力を貼り付けて Enter を押してください（入力は表示されません）:
+cli-pairing-operator-prompt = Operator トークンを貼り付けて Enter を押してください（入力は表示されません）:
+cli-pairing-operator-input-cancelled = Operator トークンの入力を取り消しました。ペアリングの要求は送信されていません。
+cli-pairing-operator-input-failed = Operator トークンを非表示で読み取れなかったか、端末設定を復元できませんでした。ペアリングの要求は送信されていません。端末設定を確認してから非表示入力を使うか、アクセスを制限したトークンファイルを標準入力にリダイレクトしてください。標準出力は端末に接続したままにしてください。
+cli-error-worker-pairing-interrupted = Operator トークンの入力後にペアリングが中断されました。サーバーがペアリング入力を発行済みの可能性があります。再度発行する前に元の要求を確認してください。
 
 cli-error-worker-input-cancelled = Worker のペアリング入力を取り消しました。登録は試みていません。
 cli-error-worker-input-failed = Worker の非表示入力、または端末設定の復元に失敗しました。端末を確認してからやり直してください。登録は試みていません。
