@@ -185,6 +185,39 @@ and cannot create or reopen one. A committed write consumes the
 preparation in the same transaction as its receipt. The minting path
 must never intentionally reuse an ID.
 
+### Shared Formation transport
+
+Prepare and Execute use one transport. For a fresh write, Prepare
+selects the acting seat and creates the existing durable Message
+preparation in one writer transaction. It verifies the Worker
+registration, placement Event and live observation in that transaction.
+Reuse the existing destination resolution and quota checks on that
+transaction. Roll back the preparation if proof cannot be issued.
+The CLI rechecks the local pane and session after the reply and before
+sending the body. If it stops here, the unused reservation expires under
+the existing caps, deadline and sweep. No cancellation RPC is needed.
+
+Execute classifies Submit as a write and consumes its proof inside the
+submission transaction at the authorization boundary. Pin the first
+received Command ID. All subsequent operations use that ID and the
+existing preparation or receipt. Reissuing proof cannot insert a
+reservation, extend its deadline or resolve the destination again. After
+possible dispatch, reconcile by lookup. A pending lookup permits at
+most one resubmission by the invocation holding the original body.
+Pending is not proof of non-dispatch. The existing writer fence and
+intent check make resubmitting that ID safe. Missing or expired rows and
+lost seat authority stop recovery. Before receiving an ID, the CLI may
+retry the fresh preparation within the original invocation deadline.
+
+Read and explicit lookup use the same two RPCs. Proof preparation does
+not fetch the body or disclose a receipt. Execution checks authority in
+the corresponding storage snapshot. Lookup never submits a Message.
+Replace the standalone Message RPC and extra Member credential header.
+Preserve Message's typed refusals and redaction. Bound the shared
+request envelope before decoding. It must accommodate a legal 64 KiB
+Report with JSON escaping and request metadata. Check the
+Message-specific 16 KiB decoded byte limit before storage dispatch.
+
 Reuse bounded Server maintenance to close expired preparations by removing
 their open records. Run the sweep on startup and at least every 30 seconds
 while the Server is healthy. Scan by earliest deadline. Closure and submission

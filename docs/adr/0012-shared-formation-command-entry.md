@@ -93,6 +93,13 @@ Handshake after Unimplemented. Authentication failures retain their
 meaning. Current peers use the preparation response for negotiation
 and dispatch in the second RPC.
 
+Message uses the shared entry with matching CLI and Server builds. The
+first RPC for a fresh send stores its destination and Command ID in the
+same transaction that selects the verified sender. The second consumes
+proof and submits under the Message writer fence. Once issued to the CLI,
+the Command ID stays fixed across renewal and reconciliation. Message
+has no compatibility route through a dedicated RPC.
+
 Land shared entry before the optional batched wait capability. The
 issuing Server advertises support and maximum visits in the shared
 prepare response. Existing peers retain singleton reads. Renegotiate
