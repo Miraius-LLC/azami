@@ -2201,11 +2201,6 @@ fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError
             LedgerError::RunActorRequired
         }
         TransitionError::CancellationReasonRequired => LedgerError::InvalidCommand,
-        TransitionError::AssigneeRequired | TransitionError::UnknownTask
-            if matches!(entry.event.transition, RunTransition::RecordReport { .. }) =>
-        {
-            LedgerError::RunActorRequired
-        }
         TransitionError::TaskClosed
             if matches!(entry.event.transition, RunTransition::RecordReport { .. }) =>
         {
@@ -2850,6 +2845,13 @@ async fn project_command(
                 first.actor.session_id.as_deref(),
                 expected,
             )?;
+            if let RunTransition::RecordReport { task, report } = &first.event.transition
+                && !projection
+                    .task(task)
+                    .is_some_and(|state| state.task().member == report.by)
+            {
+                return Err(LedgerError::RunActorRequired);
+            }
             if task_delivery
                 && let RunTransition::IssueTask { task, .. } = &first.event.transition
                 && projection.seat_binding(&task.member).is_none()
