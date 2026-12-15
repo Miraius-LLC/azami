@@ -118,7 +118,11 @@ share the opaque binding rejection, Worker recovery help and exit 15. Verified
 stages include missing pane context, unavailable observation, a changed binding,
 and an elapsed deadline or expired preparation. They retain the connection
 failure code and exit, omit binding and credential values, and point to
-`azami member show` or `azami worker status`. Diagnostic rendering performs no
+`azami member show` or `azami worker status`. Check a manually started Worker's
+output directly. A response deadline indicates that the client could not
+confirm a reply. When a Report can be retried with its original Command ID,
+the diagnostic keeps the verification reason and tells the caller to supply the
+original body on standard input. Diagnostic rendering performs no
 communication, identity lookup, actor switching, or automatic retry. Uncertain
 write outcomes and report page-token recovery retain their existing guidance.
 

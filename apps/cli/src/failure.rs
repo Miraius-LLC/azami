@@ -610,7 +610,11 @@ impl Failure {
             Self::MemberPreparationTimedOut => {
                 ("client_deadline_exceeded", false, "azami member show", 7)
             }
-            Self::MemberConnection(error @ ClientError::MemberBinding(stage)) => (
+            Self::MemberConnection(error @ ClientError::MemberBinding(stage))
+            | Self::RunWrite {
+                error: error @ ClientError::MemberBinding(stage),
+                ..
+            } => (
                 error.code(),
                 false,
                 member_binding_guidance(*stage).2,
@@ -743,16 +747,14 @@ impl Failure {
                 _ if self.remote_credential_rejected() => Some(crate::Diagnostic::credential(
                     crate::DiagnosticReason::RemoteCredentialRejected,
                 )),
-                Self::MemberConnection(ClientError::MemberBinding(stage)) => Some(
-                    crate::Diagnostic::credential(member_binding_guidance(*stage).0),
-                ),
-                Self::MemberPreparationTimedOut => Some(crate::Diagnostic::credential(
-                    crate::DiagnosticReason::MemberVerificationTimedOut,
-                )),
-                _ if code == "client_member_credential_rejected" => Some(
-                    crate::Diagnostic::credential(crate::DiagnosticReason::MemberBindingRejected),
-                ),
-                _ => None,
+                _ => self
+                    .member_binding_stage()
+                    .map(|stage| member_binding_guidance(stage).0)
+                    .or_else(|| {
+                        (code == "client_member_credential_rejected")
+                            .then_some(crate::DiagnosticReason::MemberBindingRejected)
+                    })
+                    .map(crate::Diagnostic::credential),
             },
             exit_code,
             abandon_after_unix_ms,
@@ -804,6 +806,9 @@ impl Failure {
         if self.remote_credential_rejected() {
             return "cli-repair-remote-credential".to_owned();
         }
+        if let Some(stage) = self.member_binding_stage() {
+            return member_binding_guidance(stage).1.to_owned();
+        }
         match self {
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
             Self::InvalidTaskCommandId => "cli-error-invalid-task-command-id".to_owned(),
@@ -831,10 +836,6 @@ impl Failure {
             | Self::CodexHookUninstallConflictAfterClaude => {
                 "cli-error-hook-settings-conflict-partial".to_owned()
             }
-            Self::MemberPreparationTimedOut => "cli-error-member-preparation-timeout".to_owned(),
-            Self::MemberConnection(ClientError::MemberBinding(stage)) => {
-                member_binding_guidance(*stage).1.to_owned()
-            }
             Self::InvalidSeatingSelection { .. } => {
                 "cli-error-invalid-seating-selection".to_owned()
             }
@@ -844,6 +845,22 @@ impl Failure {
                 ..
             } => "cli-error-run-end-outcome-unknown".to_owned(),
             _ => message_key_for_code(code),
+        }
+    }
+
+    fn member_binding_stage(&self) -> Option<MemberBindingFailure> {
+        match self {
+            Self::MemberConnection(ClientError::MemberBinding(stage))
+            | Self::ReportRetry {
+                error: ClientError::MemberBinding(stage),
+                ..
+            }
+            | Self::RunWrite {
+                error: ClientError::MemberBinding(stage),
+                ..
+            } => Some(*stage),
+            Self::MemberPreparationTimedOut => Some(MemberBindingFailure::VerificationTimedOut),
+            _ => None,
         }
     }
 

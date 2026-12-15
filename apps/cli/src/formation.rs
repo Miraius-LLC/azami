@@ -948,10 +948,10 @@ impl ReportArgs {
             };
         }
         let error = match &failure {
-            Failure::MemberPreparationTimedOut => ClientError::DeadlineExceeded,
-            Failure::MemberConnection(
-                error @ (ClientError::Unavailable | ClientError::DeadlineExceeded),
-            ) => *error,
+            Failure::MemberPreparationTimedOut => {
+                ClientError::MemberBinding(azami_client::MemberBindingFailure::VerificationTimedOut)
+            }
+            Failure::MemberConnection(error) if error.retry_safe() => *error,
             _ => return failure,
         };
         let Some(id) = self
@@ -1036,19 +1036,20 @@ impl ReportArgs {
         })
         .await
         .map_err(|failure| match failure {
-            Failure::MemberConnection(
-                error @ (ClientError::Unavailable
-                | ClientError::DeadlineExceeded
-                | ClientError::OutcomeUnknown),
-            ) if !id.trim().is_empty() => Failure::ReportRetry {
-                error,
-                retry_command: format!(
-                    "azami task write --team={} --task={} --kind={kind_arg} --command-id={}",
-                    quote_shell_word(&self.actor.run),
-                    quote_shell_word(&self.task),
-                    quote_shell_word(&id)
-                ),
-            },
+            Failure::MemberConnection(error)
+                if !id.trim().is_empty()
+                    && (error.retry_safe() || error == ClientError::OutcomeUnknown) =>
+            {
+                Failure::ReportRetry {
+                    error,
+                    retry_command: format!(
+                        "azami task write --team={} --task={} --kind={kind_arg} --command-id={}",
+                        quote_shell_word(&self.actor.run),
+                        quote_shell_word(&self.task),
+                        quote_shell_word(&id)
+                    ),
+                }
+            }
             Failure::MemberConnection(error) => Failure::RunWrite {
                 error,
                 subcommand: "report",
