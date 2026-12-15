@@ -1,0 +1,8 @@
+SQLite closed=0: queries 1->1; histories 4->2; rows 8->4
+SQLite closed=32: queries 1->1; histories 36->2; rows 104->4
+PostgreSQL closed=0: queries 1->1; histories 4->2; rows 8->4
+PostgreSQL closed=32: queries 1->1; histories 36->2; rows 104->4
+PostgreSQL before: enrolled team create: 34 statements, 5 commits, 44 application SQL exchanges including transaction boundaries
+PostgreSQL after: enrolled team create: 34 statements, 5 commits, 44 application SQL exchanges including transaction boundaries
+PostgreSQL after, repeat on a used fixture: ledger_command_conflict for the fixed command ID; no sample
+PostgreSQL after, fresh database confirmation: 34 statements, 5 commits, 44 application SQL exchanges including transaction boundaries

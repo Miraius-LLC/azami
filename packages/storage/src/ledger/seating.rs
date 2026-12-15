@@ -83,6 +83,12 @@ pub(super) async fn validate_seating(
                     },
                     None,
                 ) => operator_id == authenticated && !authenticated.is_empty(),
+                (SeatingActor::EnrolledWorker { node_id }, None) => {
+                    operator_id == "operator"
+                        && start.enrolled_create.as_ref().is_some_and(|source| {
+                            &source.node_id == node_id && !source.pane_id.is_empty()
+                        })
+                }
                 (SeatingActor::Member { .. }, Some(source)) => {
                     let source_history: Vec<_> =
                         read_run_events_through(transaction.connection(), source, i64::MAX)

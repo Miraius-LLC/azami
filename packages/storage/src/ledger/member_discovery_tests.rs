@@ -271,6 +271,17 @@ async fn seed(storage: &Storage, id: &str, binding: &SeatBinding, ended: bool) {
 }
 
 async fn seed_owned(storage: &Storage, id: &str, owner: &str, binding: &SeatBinding, ended: bool) {
+    seed_placement(storage, id, owner, None, binding, ended).await;
+}
+
+async fn seed_placement(
+    storage: &Storage,
+    id: &str,
+    owner: &str,
+    name: Option<azami_formation::TeamName>,
+    binding: &SeatBinding,
+    ended: bool,
+) {
     let first = include_str!("../../tests/fixtures/ledger-v1.jsonl")
         .lines()
         .next()
@@ -283,7 +294,7 @@ async fn seed_owned(storage: &Storage, id: &str, owner: &str, binding: &SeatBind
     };
     let mut transitions = vec![
         RunTransition::StartWithSeating {
-            name: None,
+            name,
             start,
             operator_id: owner.into(),
             communication_tag: None,
@@ -439,6 +450,143 @@ async fn counted<T>(operation: impl Future<Output = T>) -> (T, usize) {
             (result, HISTORY_STATEMENTS.with(std::cell::Cell::get))
         })
         .await
+}
+
+#[tokio::test]
+async fn sqlite_enrolled_occupancy_loads_only_relevant_active_histories() {
+    enrolled_occupancy_contract(Storage::connect("sqlite://:memory:").await.unwrap()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_enrolled_occupancy_loads_only_relevant_active_histories() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let control = Storage::connect(&url).await.unwrap();
+    let Pool::Postgres(pool) = &control.pool else {
+        unreachable!()
+    };
+    sqlx::query("CREATE SCHEMA azami_enrolled_occupancy")
+        .execute(pool)
+        .await
+        .unwrap();
+    let options = url
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", "azami_enrolled_occupancy")]);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Storage test uses an isolated disposable schema."
+    )]
+    let isolated = sqlx::PgPool::connect_with(options).await.unwrap();
+    enrolled_occupancy_contract(Storage::from_pool(Pool::Postgres(isolated))).await;
+    sqlx::query("DROP SCHEMA azami_enrolled_occupancy CASCADE")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn enrolled_occupancy_contract(storage: Storage) {
+    use std::collections::HashSet;
+
+    storage
+        .migrate(crate::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let binding = |node: &str, pane: &str| SeatBinding {
+        node_id: node.into(),
+        pane_id: pane.into(),
+        session_id: "old-session".into(),
+    };
+    for (name, node, pane, named) in [
+        ("named-match", "node-a", "pane-a", true),
+        ("unnamed-match", "node-b", "pane-b", false),
+        ("other-pair", "node-a", "pane-b", true),
+        ("other-pane", "node-b", "pane-c", false),
+    ] {
+        seed_placement(
+            &storage,
+            name,
+            "operator",
+            named.then(|| azami_formation::TeamName::parse(name).unwrap()),
+            &binding(node, pane),
+            false,
+        )
+        .await;
+    }
+    let targets = HashSet::from([
+        ("node-a".into(), "pane-a".into()),
+        ("node-b".into(), "pane-b".into()),
+        ("node-c".into(), "pane-c".into()),
+    ]);
+    for closed in [0, 32] {
+        for index in 0..closed {
+            let name = format!("closed-{index}");
+            seed_placement(
+                &storage,
+                &name,
+                "operator",
+                (index % 2 == 0).then(|| azami_formation::TeamName::parse(&name).unwrap()),
+                &binding("node-c", "pane-c"),
+                true,
+            )
+            .await;
+        }
+        let mut tx = storage.begin_ledger_read().await.unwrap();
+        let mut before = (0, 0);
+        let (result, prior_statements) = counted(visit_discovery_histories(
+            tx.connection(),
+            None,
+            None,
+            |history| {
+                let events = history
+                    .iter()
+                    .map(|row| row.entry.event.clone())
+                    .collect::<Vec<_>>();
+                Run::replay(&events).unwrap();
+                before.0 += 1;
+                before.1 += history.len();
+                Ok(())
+            },
+        ))
+        .await;
+        result.unwrap();
+        let mut after = (0, 0);
+        let (result, current_statements) = counted(enrolled_seats::visit_target_histories(
+            tx.connection(),
+            &targets,
+            |history| {
+                after.0 += 1;
+                after.1 += history.len();
+                Ok(())
+            },
+        ))
+        .await;
+        result.unwrap();
+        let occupied = occupied_panes(tx.connection(), &targets).await.unwrap();
+        tx.finish(Ok(())).await.unwrap();
+
+        assert_eq!((prior_statements, current_statements), (1, 1));
+        assert_eq!(before, (4 + closed, 8 + 3 * closed));
+        assert_eq!(after, (2, 4));
+        assert_eq!(
+            occupied,
+            HashSet::from([
+                ("node-a".into(), "pane-a".into()),
+                ("node-b".into(), "pane-b".into()),
+            ])
+        );
+        eprintln!(
+            "{} closed={closed}: queries {prior_statements}->{current_statements}; histories {}->{}; rows {}->{}",
+            match &storage.pool {
+                Pool::Sqlite(_) => "SQLite",
+                Pool::Postgres(_) => "PostgreSQL",
+            },
+            before.0,
+            after.0,
+            before.1,
+            after.1,
+        );
+    }
 }
 
 // This reproduces only the previous history-loading strategy. It reads the

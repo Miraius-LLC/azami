@@ -65,6 +65,8 @@ pub const WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY: &str = "worker.delivery-paylo
 
 /// Capability for reading pane observations and Run seating for the picker.
 pub const PICKER_VIEW_CAPABILITY: &str = "formation.picker-view";
+/// Fresh Team creation through an enrolled Worker.
+pub const ENROLLED_TEAM_CREATE_CAPABILITY: &str = "formation.enrolled-team-create";
 
 /// Atomic Role and seat additions using version 3 seating intents.
 pub const ROLE_ADDITION_CAPABILITY: &str = "formation.role-addition";

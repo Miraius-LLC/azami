@@ -92,6 +92,7 @@ id = 'worker'
                     definition_digest: "fixture".into(),
                     azami_version: "0.0.2".into(),
                     policy_version: "1".into(),
+                    enrolled_create: None,
                 },
                 operator_id: "operator".into(),
                 communication_tag: None,
@@ -347,6 +348,170 @@ id = 'worker'
         biased;
         unexpected = subscription.next() => panic!("offer escaped its binding check: {unexpected:?}"),
         () = std::future::ready(()) => {}
+    }
+}
+
+#[tokio::test]
+async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
+    use azami_application::{InitialSeating, SeatingCommand};
+    use azami_formation::{
+        EnrolledCreate, FormationDefinition, RoleId, RunStart, SeatingActor, SeatingChange,
+        TeamName,
+    };
+    use azami_protocol::azami::v1::ObservationSnapshot;
+    use report_observations_request::Report;
+
+    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    storage
+        .migrate(azami_storage::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    let workers = WorkerConnections::new(Duration::from_secs(30));
+    let origin = "https://fixture.example";
+    let source_digest = [12; 32];
+    for (node, pairing, credential) in [
+        ("source", [11; 32], source_digest),
+        ("remote", [21; 32], [22; 32]),
+    ] {
+        storage
+            .create_worker_pairing(node, origin, &pairing, Duration::from_secs(30))
+            .await
+            .unwrap();
+        assert_eq!(
+            storage
+                .redeem_worker_pairing(origin, &pairing, &credential)
+                .await
+                .unwrap(),
+            WorkerPairingOutcome::Enrolled(node.into())
+        );
+    }
+    let connect = |node: &str, generation: &str| {
+        workers.connect(
+            node,
+            generation,
+            WorkerResources::default(),
+            vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+    };
+    let snapshot = |node: &str, generation: &str, sequence, session: &str| {
+        workers
+            .report_observations(
+                node,
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(Report::Snapshot(Box::new(ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: "pane".into(),
+                            session: ObservedSession {
+                                session_id: session.into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    connect("source", "source-generation");
+    snapshot("source", "source-generation", 1, "source-session");
+    connect("remote", "old-generation");
+    snapshot("remote", "old-generation", 1, "remote-session");
+    let actor = SeatingActor::EnrolledWorker {
+        node_id: "source".into(),
+    };
+    for (id, generation) in [
+        ("generation-race", "replacement-generation"),
+        ("session-race", "replacement-generation"),
+        ("revoked-target", "replacement-generation"),
+    ] {
+        if id == "revoked-target" {
+            assert!(storage.revoke_worker_registration("remote").await.unwrap());
+            assert_eq!(
+                lifecycle
+                    .enrolled_vacancies(
+                        "source",
+                        (origin, &source_digest),
+                        &[("remote".into(), "pane".into())],
+                    )
+                    .await
+                    .unwrap()
+                    .len(),
+                0,
+            );
+        }
+        let targets = workers
+            .picker_observations()
+            .into_iter()
+            .map(|pane| {
+                (
+                    SeatBinding {
+                        node_id: pane.node_id,
+                        pane_id: pane.pane.pane_id.clone(),
+                        session_id: pane.pane.session.session_id.clone(),
+                    },
+                    pane.binding_revision.unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let seats = targets
+            .iter()
+            .map(|(binding, _)| SeatingChange::Add {
+                role: RoleId(binding.node_id.clone()),
+                member: MemberId(format!("{}-member", binding.node_id)),
+                binding: binding.clone(),
+            })
+            .collect();
+        let run = RunId(format!("run:{id}"));
+        let initial = InitialSeating {
+            start: RunStart {
+                definition: FormationDefinition::from_toml(
+                    "version = 1\nid = 'team'\ncoordinator = 'source'\n[[roles]]\nid = 'source'\n[[roles]]\nid = 'remote'\n"
+                ).unwrap(),
+                definition_digest: "fixture".into(), azami_version: "test".into(), policy_version: "1".into(),
+                enrolled_create: Some(EnrolledCreate { node_id: "source".into(), pane_id: "pane".into(), intent_digest: [1; 32] }),
+            },
+            operator_id: "operator".into(), communication_tag: None, source_run: None, seats,
+        };
+        let outcome = lifecycle
+            .start_enrolled(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: id,
+                    occurred_at: 1,
+                    actor: &actor,
+                },
+                initial,
+                TeamName::parse(id).unwrap(),
+                (origin, &source_digest),
+                async {
+                    assert_ne!(
+                        id, "revoked-target",
+                        "revocation must fail before observation checks"
+                    );
+                    // This callback runs after writing the draft in the open transaction.
+                    if id == "generation-race" {
+                        connect("remote", generation);
+                        snapshot("remote", generation, 1, "remote-session");
+                    } else {
+                        snapshot("remote", generation, 2, "replacement-session");
+                    }
+                    let guard = workers.create_observations.read().await;
+                    workers
+                        .check_seating_bindings(&targets)
+                        .map_err(|_| LedgerError::TargetSessionIneligible)?;
+                    Ok(guard)
+                },
+            )
+            .await;
+        assert!(matches!(outcome, Err(LedgerError::TargetSessionIneligible)));
+        assert!(storage.read_run_events(&run).await.unwrap().is_empty());
     }
 }
 
@@ -777,6 +942,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
                     definition_digest: "fixture-digest".into(),
                     azami_version: "0.0.2".into(),
                     policy_version: "1".into(),
+                    enrolled_create: None,
                 },
                 operator_id: "operator".into(),
                 communication_tag: None,
@@ -2168,6 +2334,7 @@ id = 'lead'
                     definition_digest: "fixture".into(),
                     azami_version: "0.0.2".into(),
                     policy_version: "1".into(),
+                    enrolled_create: None,
                 },
                 operator_id: "operator".into(),
                 communication_tag: None,
@@ -2620,6 +2787,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
                     definition_digest: "fixture-digest".into(),
                     azami_version: "0.0.2".into(),
                     policy_version: "1".into(),
+                    enrolled_create: None,
                 },
                 operator_id: "operator".into(),
                 communication_tag: None,
@@ -3341,6 +3509,7 @@ id = 'lead'
                     definition_digest: "fixture".into(),
                     azami_version: "0.0.2".into(),
                     policy_version: "1".into(),
+                    enrolled_create: None,
                 },
                 operator_id: "operator".into(),
                 communication_tag: None,
@@ -3996,6 +4165,7 @@ id = 'lead'
                     definition_digest: "fixture".into(),
                     azami_version: "0.0.2".into(),
                     policy_version: "1".into(),
+                    enrolled_create: None,
                 },
                 operator_id: "operator".into(),
                 communication_tag: None,
@@ -4297,6 +4467,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
                 definition_digest: "fixture-digest".into(),
                 azami_version: "0.0.3-dev".into(),
                 policy_version: "1".into(),
+                enrolled_create: None,
             },
             operator_id: "operator".into(),
             communication_tag: None,

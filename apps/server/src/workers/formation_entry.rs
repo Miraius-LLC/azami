@@ -1295,6 +1295,7 @@ mod tests {
                             definition_digest: "fixture".into(),
                             azami_version: "0.0.3".into(),
                             policy_version: "1".into(),
+                            enrolled_create: None,
                         },
                         operator_id: id.into(),
                         communication_tag: None,

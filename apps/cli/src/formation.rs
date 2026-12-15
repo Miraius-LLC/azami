@@ -2874,6 +2874,108 @@ impl RunSubcommand {
             .map_err(|_| Failure::TeamNameInvalid { subcommand })
     }
 
+    /// Execute an enrolled create, or inspect an explicit prior command before selecting authority.
+    ///
+    /// # Errors
+    /// Returns invalid input, observation, authentication, ledger or output errors.
+    pub async fn execute_enrolled_create(
+        &self,
+        client: &Client,
+        binding: (&str, &str),
+        reconcile_only: bool,
+        output: impl Write,
+        json: bool,
+        language: Language,
+    ) -> Result<Option<RecordedWrite>, Failure> {
+        let Self::Start {
+            run: None,
+            operator: false,
+            name,
+            formation,
+            seats,
+            command_id,
+            ..
+        } = self
+        else {
+            return Ok(None);
+        };
+        if reconcile_only && command_id.is_none() {
+            return Ok(None);
+        }
+        use sha2::{Digest, Sha256};
+        self.validate_proposed_name()?;
+        let formation_toml = std::fs::read_to_string(formation).map_err(Failure::FormationFile)?;
+        azami_formation::FormationDefinition::from_toml(&formation_toml)
+            .map_err(Failure::InvalidFormation)?;
+        let canonical_seats = seats
+            .iter()
+            .map(|seat| (&seat.role, &seat.member, &seat.label))
+            .collect::<Vec<_>>();
+        let intent = serde_json::to_vec(&(name, &formation_toml, canonical_seats))
+            .map_err(|_| Failure::InvalidArguments)?;
+        let source = azami_client::WorkerCreateSource {
+            pane_id: binding.0.to_owned(),
+            session_id: binding.1.to_owned(),
+            intent_digest: Sha256::digest(intent).to_vec(),
+            ..Default::default()
+        };
+        let id = command_id
+            .clone()
+            .unwrap_or_else(|| new_command_id("start"));
+        let run = start_run_id(&id);
+        let failure = |error| run_write_failure(error, "start", &id, &run);
+        let view = client
+            .read_picker_view(ReadPickerViewRequest {
+                worker_create: Some(source.clone()).into(),
+                worker_create_command_id: reconcile_only.then(|| id.clone()),
+                ..Default::default()
+            })
+            .await
+            .map_err(failure)?;
+        let result = if reconcile_only {
+            let Some(result) = view.committed_worker_create.into_option() else {
+                return Ok(None);
+            };
+            if result.run_id != run {
+                return Err(failure(ClientError::ProtocolIncompatible));
+            }
+            result
+        } else {
+            let initial_seats = seats
+                .iter()
+                .cloned()
+                .map(|seat| seat.resolve(&view, "start"))
+                .collect::<Result<_, _>>()?;
+            client
+                .start_run(StartRunRequest {
+                    command_id: id.clone(),
+                    team_name: name.clone(),
+                    formation_toml,
+                    initial_seats,
+                    worker_create: Some(source).into(),
+                    ..Default::default()
+                })
+                .await
+                .map_err(failure)?
+        };
+        let recorded = RecordedWrite {
+            summary_key: "cli-run-started",
+            recorded_id: result.run_id,
+            command_id: id,
+            inspect: status_command(&run),
+        };
+        write_named_team_result(
+            output,
+            &recorded.recorded_id,
+            &result.team_name,
+            &recorded.command_id,
+            json,
+            language,
+        )
+        .map_err(|error| recorded.output_failure(error))?;
+        Ok(Some(recorded))
+    }
+
     /// Identify a Team write whose target first needs read-only inspection.
     pub fn unconfirmed_target(&self) -> Option<(&str, bool)> {
         let (target, operator) = match self {
@@ -2924,6 +3026,7 @@ impl RunSubcommand {
             Self::Start {
                 run,
                 name,
+
                 formation,
                 seats,
                 command_id,
@@ -3227,6 +3330,7 @@ async fn start_run(
         .start_run(StartRunRequest {
             command_id: command_id.into(),
             team_name,
+
             formation_toml,
             source_run_id: source_run_id.clone(),
             initial_seats,

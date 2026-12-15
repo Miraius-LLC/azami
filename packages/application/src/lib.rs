@@ -96,6 +96,79 @@ impl RunLifecycle {
         Self { storage }
     }
 
+    /// Commit the named initial seating from an enrolled Worker.
+    ///
+    /// # Errors
+    /// Returns a ledger error for invalid authority, stale seats, or an unsuccessful commit.
+    pub async fn start_enrolled<G: Send>(
+        &self,
+        command: &SeatingCommand<'_>,
+        initial: InitialSeating,
+        name: azami_formation::TeamName,
+        credential: (&str, &[u8; 32]),
+        confirm: impl Future<Output = Result<G, LedgerError>> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        let header = RunTransition::StartWithSeating {
+            name: Some(name),
+            start: initial.start,
+            operator_id: initial.operator_id,
+            communication_tag: initial.communication_tag,
+            source_run: initial.source_run,
+            seats: initial.seats.len(),
+        };
+        let entries = Self::seating_entries(
+            command,
+            header,
+            initial.seats.into_iter().map(RunTransition::ChangeSeat),
+        );
+        self.storage
+            .append_enrolled_create(&entries, command.actor, credential.0, credential.1, confirm)
+            .await
+    }
+
+    /// Return an active durable enrollment bound to the current origin.
+    ///
+    /// # Errors
+    /// Returns a registry read error.
+    pub async fn enrolled_node(
+        &self,
+        origin: &str,
+        digest: &[u8; 32],
+    ) -> Result<Option<String>, azami_storage::WorkerRegistryError> {
+        self.storage.authenticate_worker(origin, digest).await
+    }
+
+    /// Filter observed targets by durable enrollment and active Team occupancy.
+    ///
+    /// # Errors
+    /// Returns a credential or ledger error.
+    pub async fn enrolled_vacancies(
+        &self,
+        node: &str,
+        credential: (&str, &[u8; 32]),
+        candidates: &[(String, String)],
+    ) -> Result<std::collections::HashSet<(String, String)>, LedgerError> {
+        self.storage
+            .enrolled_vacancies(node, credential.0, credential.1, candidates)
+            .await
+    }
+
+    /// Return the committed projection for an exact, authorized create.
+    ///
+    /// # Errors
+    /// Returns a ledger error when the scope, intent, or read fails.
+    pub async fn read_enrolled_create(
+        &self,
+        run: &RunId,
+        command: &str,
+        source: &azami_formation::EnrolledCreate,
+        credential: (&str, &[u8; 32]),
+    ) -> Result<Option<Run>, LedgerError> {
+        self.storage
+            .read_enrolled_create(run, command, source, credential)
+            .await
+    }
+
     /// Creates a Run and its initial seats as one command.
     ///
     /// The server supplies authenticated identity and verifies affected Worker
@@ -289,7 +362,7 @@ impl RunLifecycle {
                     let mut tasks = std::mem::take(tasks);
                     tasks.sort_by(|left, right| left.0.cmp(&right.0));
                     let by = match command.actor {
-                        SeatingActor::Operator { .. } => None,
+                        SeatingActor::Operator { .. } | SeatingActor::EnrolledWorker { .. } => None,
                         SeatingActor::Member { member, .. } => Some(member.clone()),
                     };
                     tasks
@@ -355,7 +428,10 @@ impl RunLifecycle {
                 occurred_at: command.occurred_at,
                 source_at: None,
                 actor: LedgerActor::default(),
-                node_id: None,
+                node_id: match command.actor {
+                    SeatingActor::EnrolledWorker { node_id } => Some(node_id.clone()),
+                    _ => None,
+                },
                 command_id: Some(command.command_id.to_owned()),
                 causation_id: None,
                 event: RunEvent {

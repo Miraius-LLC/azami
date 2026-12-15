@@ -18,6 +18,8 @@ use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_
 // storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
 mod cancellation;
 pub use cancellation::CancellationOffer;
+mod enrolled_seats;
+use enrolled_seats::occupied_panes;
 mod recovery;
 mod report_content;
 pub use recovery::DeliveryRecoveryCandidate;
@@ -34,6 +36,7 @@ use seating::{
 };
 
 const SCHEMA_VERSION: i64 = 1;
+const ENROLLED_CREATE_VERSION: i64 = 2;
 const FENCED_OFFER_VERSION: i64 = 2;
 const NATIVE_BIND_VERSION: i64 = 2;
 const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
@@ -836,6 +839,9 @@ impl Storage {
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
         confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        if matches!(actor, SeatingActor::EnrolledWorker { .. }) {
+            return Err(LedgerError::RunActorRequired);
+        }
         if intent_digest.is_some()
             && !entries.first().is_some_and(|entry| {
                 matches!(
@@ -859,6 +865,223 @@ impl Storage {
             confirm_actor,
         )
         .await
+    }
+
+    /// Commit a fresh Team under its durable Worker enrollment and the common writer fence.
+    ///
+    /// # Errors
+    /// Rejects invalid credentials, unavailable seats, stale observations, and conflicting commands.
+    pub async fn append_enrolled_create<G: Send>(
+        &self,
+        entries: &[NewLedgerEvent],
+        actor: &SeatingActor,
+        origin: &str,
+        digest: &[u8; 32],
+        confirm_observations: impl Future<Output = Result<G, LedgerError>> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        let SeatingActor::EnrolledWorker { node_id } = actor else {
+            return Err(LedgerError::RunActorRequired);
+        };
+        let [first, seats @ ..] = entries else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        let command = first
+            .command_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or(LedgerError::InvalidCommand)?;
+        if !matches!(&first.event.transition, RunTransition::StartWithSeating {
+            name: Some(_), start, source_run: None, ..
+        } if start.enrolled_create.as_ref().is_some_and(|source| &source.node_id == node_id))
+            || entries.iter().any(|entry| {
+                entry.event.run != first.event.run
+                    || entry.command_id.as_deref() != Some(command)
+                    || entry.node_id.as_ref() != Some(node_id)
+            })
+        {
+            return Err(LedgerError::InvalidCommand);
+        }
+        let mut transaction = self.begin_ledger_write().await?;
+        let result = async {
+            crate::workers::require_worker(&mut transaction, node_id, origin, digest).await?;
+            let replay = recorded_range(transaction.connection(), command)
+                .await?
+                .is_some();
+            let mut targets = std::collections::HashSet::new();
+            if !replay {
+                for entry in seats {
+                    let RunTransition::ChangeSeat(SeatingChange::Add { binding, .. }) =
+                        &entry.event.transition
+                    else {
+                        return Err(LedgerError::InvalidCommand);
+                    };
+                    if !targets.insert((binding.node_id.clone(), binding.pane_id.clone()))
+                        || !crate::workers::active_enrolled_node(
+                            transaction.connection(),
+                            origin,
+                            &binding.node_id,
+                        )
+                        .await?
+                    {
+                        return Err(LedgerError::TargetSessionIneligible);
+                    }
+                }
+                let occupied = occupied_panes(transaction.connection(), &targets).await?;
+                if !targets.is_disjoint(&occupied) {
+                    return Err(LedgerError::TargetSessionIneligible);
+                }
+            }
+            let appended = append_in_transaction(
+                &mut transaction,
+                entries,
+                first,
+                command,
+                CommandWrite::Seating(SeatingPreconditions {
+                    actor,
+                    expected_revision: None,
+                    intent_digest: None,
+                    binding_is_current: Box::new(|_| true),
+                }),
+            )
+            .await?;
+            let guard = if replay {
+                None
+            } else {
+                Some(confirm_observations.await?)
+            };
+            match appended {
+                CommandAppend::Recorded(result, _) => Ok((result, guard)),
+                CommandAppend::TaskReplay { .. } => Err(LedgerError::InvalidCommand),
+            }
+        }
+        .await;
+        transaction
+            .finish(result)
+            .await
+            .map(|(result, _guard)| result)
+    }
+
+    /// Return only requested live enrollment targets that are still vacant.
+    ///
+    /// # Errors
+    /// Returns a ledger read error or a rejected source credential.
+    pub async fn enrolled_vacancies(
+        &self,
+        source_node: &str,
+        origin: &str,
+        digest: &[u8; 32],
+        candidates: &[(String, String)],
+    ) -> Result<std::collections::HashSet<(String, String)>, LedgerError> {
+        let mut transaction = self.begin_ledger_read().await?;
+        let result = async {
+            crate::workers::require_worker_on_connection(
+                transaction.connection(),
+                source_node,
+                origin,
+                digest,
+            )
+            .await?;
+            let mut eligible = std::collections::HashSet::new();
+            let mut enrolled = std::collections::HashMap::new();
+            for (node, pane) in candidates {
+                let active = if let Some(active) = enrolled.get(node) {
+                    *active
+                } else {
+                    let active = crate::workers::active_enrolled_node(
+                        transaction.connection(),
+                        origin,
+                        node,
+                    )
+                    .await?;
+                    enrolled.insert(node, active);
+                    active
+                };
+                if active {
+                    eligible.insert((node.clone(), pane.clone()));
+                }
+            }
+            let occupied = occupied_panes(transaction.connection(), &eligible).await?;
+            eligible.retain(|target| !occupied.contains(target));
+            Ok(eligible)
+        }
+        .await;
+        transaction.finish(result).await
+    }
+
+    /// Recover only the original result of this enrolled creator and intent.
+    ///
+    /// # Errors
+    /// Returns a credential, scope, conflict or ledger error.
+    pub async fn read_enrolled_create(
+        &self,
+        run: &RunId,
+        command: &str,
+        source: &azami_formation::EnrolledCreate,
+        credential: (&str, &[u8; 32]),
+    ) -> Result<Option<Run>, LedgerError> {
+        let mut transaction = self.begin_ledger_read().await?;
+        let result = async {
+            crate::workers::require_worker_on_connection(
+                transaction.connection(),
+                &source.node_id,
+                credential.0,
+                credential.1,
+            )
+            .await?;
+            let Some(range) = recorded_range(transaction.connection(), command).await? else {
+                return Ok(None);
+            };
+            if range.run_id != run.0 {
+                return Ok(None);
+            }
+            const SOURCE: &str = "SELECT transition FROM azami_ledger_events
+                WHERE run_id = $1 AND sequence = $2 AND command_id = $3
+                    AND node_id = $4 AND actor_kind = 'enrolled_worker_create'";
+            let payload = match transaction.connection() {
+                LedgerConnection::Sqlite(connection) => {
+                    sqlx::query_scalar::<_, String>(SOURCE)
+                        .bind(&run.0)
+                        .bind(range.first_sequence)
+                        .bind(command)
+                        .bind(&source.node_id)
+                        .fetch_optional(connection)
+                        .await
+                }
+                LedgerConnection::Postgres(connection) => {
+                    sqlx::query_scalar::<_, String>(SOURCE)
+                        .bind(&run.0)
+                        .bind(range.first_sequence)
+                        .bind(command)
+                        .bind(&source.node_id)
+                        .fetch_optional(connection)
+                        .await
+                }
+            }
+            .map_err(|_| LedgerError::Read)?;
+            let Some(payload) = payload else {
+                return Ok(None);
+            };
+            let RunTransition::StartWithSeating { start, .. } =
+                v1::decode(&payload).map_err(|_| LedgerError::InvalidEvent)?
+            else {
+                return Err(LedgerError::InvalidEvent);
+            };
+            if start.enrolled_create.as_ref() != Some(source) {
+                return Err(LedgerError::CommandConflict);
+            }
+            let events =
+                read_run_events_through(transaction.connection(), run, range.last_sequence).await?;
+            Run::replay(
+                &events
+                    .into_iter()
+                    .map(|row| row.entry.event)
+                    .collect::<Vec<_>>(),
+            )
+            .map(Some)
+            .map_err(|_| LedgerError::InvalidEvent)
+        }
+        .await;
+        transaction.finish(result).await
     }
 
     /// Looks up a committed seating intent for an already authorized caller.
@@ -1918,6 +2141,11 @@ fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) ->
 }
 
 fn transition_schema_version(transition: &RunTransition) -> i64 {
+    if matches!(transition, RunTransition::StartWithSeating { start, name: Some(_), .. }
+        if start.enrolled_create.is_some())
+    {
+        return ENROLLED_CREATE_VERSION;
+    }
     if matches!(transition, RunTransition::ReserveFencedDeliveryOffer { .. }) {
         return FENCED_OFFER_VERSION;
     }
@@ -2003,6 +2231,12 @@ async fn append(
     }
     let (kind, task) = transition_fields(transition);
     let (actor_kind, operator_id, member, role, session_id) = match actor {
+        Some(SeatingActor::EnrolledWorker { node_id })
+            if entry.node_id.as_ref() == Some(node_id) =>
+        {
+            (Some("enrolled_worker_create"), None, None, None, None)
+        }
+        Some(SeatingActor::EnrolledWorker { .. }) => return Err(LedgerError::InvalidEvent),
         Some(SeatingActor::Operator { operator_id }) => (
             Some("operator"),
             Some(operator_id.as_str()),
@@ -2631,7 +2865,7 @@ async fn append_in_transaction(
     if entries.iter().any(|entry| {
         let recorded_member = match actor {
             Some(SeatingActor::Member { member, .. }) => Some(member.0.as_str()),
-            Some(SeatingActor::Operator { .. }) => None,
+            Some(SeatingActor::Operator { .. } | SeatingActor::EnrolledWorker { .. }) => None,
             None => entry.actor.member.as_ref().map(|member| member.0.as_str()),
         };
         if let RunTransition::SeatingHandover { by, .. } = &entry.event.transition {
@@ -3506,6 +3740,11 @@ impl EventRow {
     fn decode(self) -> Result<LedgerEvent, LedgerError> {
         let (transition, report_body_digest, seating_intent_digest) = match self.schema_version {
             SCHEMA_VERSION => (self.decode_event_facts()?, None, None),
+            ENROLLED_CREATE_VERSION
+                if self.event_type == GatedEventKind::RunStartedWithName.name() =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
             FENCED_OFFER_VERSION
                 if self.event_type == GatedEventKind::DeliveryFencedOfferReserved.name() =>
             {
@@ -3604,6 +3843,13 @@ impl EventRow {
             &self.actor_role_id,
             &self.actor_session_id,
         ) {
+            (Some("enrolled_worker_create"), None, None, None, None)
+                if is_seating_event(&transition) =>
+            {
+                Some(SeatingActor::EnrolledWorker {
+                    node_id: self.node_id.clone().ok_or(LedgerError::InvalidEvent)?,
+                })
+            }
             (None, None, _, _, _) if !requires_lifecycle_actor(&transition) => None,
             (Some("operator"), Some(operator_id), None, None, None)
                 if requires_lifecycle_actor(&transition) && !operator_id.is_empty() =>
@@ -3721,7 +3967,7 @@ async fn visit_discovery_histories(
     connection: LedgerConnection<'_>,
     team: Option<&RunId>,
     team_name: Option<&azami_formation::TeamName>,
-    mut visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
+    visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
 ) -> Result<(), LedgerError> {
     #[cfg(test)]
     member_discovery_tests::count_history_statement();
@@ -3736,9 +3982,19 @@ async fn visit_discovery_histories(
             .bind(team_name.map(azami_formation::TeamName::as_str))
             .fetch(conn),
     };
+    visit_team_histories(|cx| rows.as_mut().poll_next(cx), visit).await
+}
+
+async fn visit_team_histories(
+    next_row: impl FnMut(
+        &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<EventRow, sqlx::Error>>>,
+    mut visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
+) -> Result<(), LedgerError> {
+    let mut next_row = next_row;
     let mut history: Vec<LedgerEvent> = Vec::new();
     // Buffer only the current Team rather than materializing the Ledger.
-    while let Some(row) = std::future::poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
+    while let Some(row) = std::future::poll_fn(&mut next_row).await {
         let row = row.map_err(|_| LedgerError::Read)?;
         if history
             .first()

@@ -22,6 +22,7 @@ fn fixture(run: &RunId) -> Vec<NewLedgerEvent> {
         definition_digest: "fixture".into(),
         azami_version: "0.0.1".into(),
         policy_version: "1".into(),
+        enrolled_create: None,
     });
     std::iter::once(start)
         .chain((1..COUNT).map(|i| RunTransition::SeatMember {
