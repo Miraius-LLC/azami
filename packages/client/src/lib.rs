@@ -1324,8 +1324,7 @@ impl Client {
             .await
             .map_err(|_| ClientError::OutcomeUnknown)?
             .map_err(|error| {
-                let unsent =
-                    connect_failed_before_dispatch(&error) || ledger_reader_unavailable(&error);
+                let unsent = connect_failed_before_dispatch(&error);
                 let failure = self.classify_rpc_error(error);
                 if failure.retry_safe() && !unsent {
                     ClientError::OutcomeUnknown
@@ -2215,7 +2214,8 @@ impl Client {
         match timeout_at(deadline, call(&client, options)).await {
             Ok(Ok(response)) => Ok(response),
             Ok(Err(error)) => {
-                let unsent = connect_failed_before_dispatch(&error);
+                let unsent =
+                    connect_failed_before_dispatch(&error) || ledger_reader_unavailable(&error);
                 // Connect discards the source of unary body read errors.
                 let error = if error.code == ErrorCode::Internal
                     && response_failed.is_some_and(|failed| failed.load(Ordering::Relaxed))
