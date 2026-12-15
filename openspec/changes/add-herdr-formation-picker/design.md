@@ -81,13 +81,17 @@ token. Apply the shared configuration locks.
 
 Before dispatch, durably save one pending record in Azami's owner-only
 local state. Store the normalized server origin, original Operator identity
-and mode, Command ID and derived immutable Team ID. Include only the
-credential-free create intent necessary for exact replay, including the
-confirmed Formation snapshot, name, seats and binding preconditions. Omit
-the intent if it cannot be safely persisted. Never save credentials,
-authorization headers or process environment. Keep the file private and
-publish it atomically without replacing an unresolved record. If saving
-fails, stop before dispatch and show how to correct the state location.
+and mode, Command ID and derived immutable Team ID. Require the complete
+credential-free create intent needed for exact replay, including the
+confirmed Formation snapshot, name, seats and binding preconditions.
+The record must reproduce the confirmed request even if the source TOML
+changes. Never save credentials, authorization headers or process
+environment. Keep the file private and publish it atomically without
+replacing an unresolved record. Dispatch only after the complete record is
+durable. If exact intent cannot be safely saved, stop before dispatch and
+explain what prevented the save and how to proceed. Guide the caller to fix
+the state directory for a storage failure, or to correct and reconfirm input
+that cannot be stored without secrets. Omit the secret values from guidance.
 This slot covers one create, with no queue, history or automatic sender.
 
 On reopening, read the record before enabling new creation. Re-establish
@@ -98,11 +102,12 @@ server or actor. Empty reads, permission denials and network failures
 leave the record pending. A Team's current name alone is insufficient to
 verify the outcome. Use the existing status read for inspection and the
 existing create receipt semantics for exact replay. If the status read
-does not identify the original command, keep the record pending. A manual
-retry after inspection is available only
-if the same authority and exact saved intent can be used with the
-original IDs under the existing idempotency contract. If intent is
-unavailable, provide inspection guidance without a retry action.
+does not identify the original command, keep the record pending. After
+inspection, the caller can manually retry with the same authority, original
+IDs and complete saved intent under the existing idempotency contract.
+This also covers a popup that closed just after saving, before any request
+was sent. An empty inspection keeps recovery pending and still allows
+this exact manual retry when the original authority is available.
 Clear the slot once the original success or definitive pre-commit refusal
 has been established. Retain it when the popup closes with outcome unknown.
 

@@ -82,13 +82,20 @@ The Worker SHALL own native observation I/O.
 
 Before dispatch, Picker SHALL save one protected recovery record outside the
 popup, scoped to the server and original Operator, with the immutable Team ID
-and Command ID. It MAY save exact confirmed intent for safe replay. It SHALL
-save no credentials and SHALL resolve pending recovery before a new create.
+and Command ID. The record SHALL durably contain the complete confirmed
+intent for exact replay and SHALL omit credentials and other secrets.
+Picker SHALL resolve pending recovery before a new create.
 
 #### Scenario: Stop when recovery cannot be saved
 
-- **WHEN** the pending record cannot be written safely or its slot contains an unresolved create
-- **THEN** Picker does not send a new create request and explains how to proceed
+- **WHEN** the complete secret-free retry input cannot be safely persisted or its slot contains an unresolved create
+- **THEN** Picker sends no create request and explains what prevented dispatch and the next step without revealing secrets
+
+#### Scenario: Reopen after saving but before dispatch
+
+- **WHEN** the popup closes just after persisting the complete record and before sending the request
+- **THEN** Picker reopens in recovery and inspection does not establish a committed result
+- **AND** an explicit retry with the saved input, original authority and IDs creates exactly one Team if the request is valid
 
 #### Scenario: Reopen after a create response is lost
 
@@ -96,6 +103,7 @@ save no credentials and SHALL resolve pending recovery before a new create.
 - **THEN** Picker first inspects the original Team and command under the recorded server and Operator authority
 - **AND** an empty read, refusal to read, or failed read leaves the outcome uncertain
 - **AND** Picker blocks a new create and offers a manual retry only after inspection and with the exact original intent, authority and IDs
+- **AND** a retry after a committed create returns the original result and leaves exactly one Team for that command
 
 #### Scenario: A committed response is delayed while observations or name ownership change
 
