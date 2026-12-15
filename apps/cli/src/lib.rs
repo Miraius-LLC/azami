@@ -506,6 +506,16 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
         if supplied.windows(2).any(|pair| pair[0] != pair[1]) && !symbolic_show {
             return Err(Failure::ConflictingTarget { flag, help: help() });
         }
+        if flag == "--task"
+            && supplied.iter().flatten().any(|value| {
+                value.to_str().is_some_and(|id| {
+                    // The preceding release issued IDs with the assignment namespace.
+                    !id.starts_with("task:") && !id.starts_with("assignment:")
+                })
+            })
+        {
+            return Err(Failure::TaskIdPrefixRequired { help: help() });
+        }
     }
     Ok(())
 }

@@ -260,6 +260,10 @@ fn follow_on_start_keeps_formation_owner_and_member_actor() {
     );
     assert_eq!(
         coordinator.authorize_start(&FormationId("other".into()), Some(&run)),
+        Err(RunAuthorizationError::SourceFormationMismatch),
+    );
+    assert_eq!(
+        assignee.authorize_start(&FormationId("other".into()), Some(&run)),
         Err(RunAuthorizationError::Denied),
     );
 }

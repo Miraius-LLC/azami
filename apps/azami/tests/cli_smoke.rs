@@ -265,6 +265,53 @@ fn invalid_stage_one_targets_stop_before_credentials() {
 }
 
 #[test]
+fn task_ids_without_a_prefix_get_command_specific_guidance() {
+    let fixture = ServerConfigFixture::new("task-id-prefix");
+    for (verb, args) in [
+        ("read", &["private-value"][..]),
+        ("write", &["--task", "private-value", "--kind", "result"]),
+        ("wait", &["task:valid", "private-value"]),
+        ("close", &["--task", "private-value"]),
+        ("cancel", &["private-value", "--reason", "Replaced"]),
+    ] {
+        let next = format!("azami task {verb} --help");
+        let output = fixture
+            .azami()
+            .args(["--lang", "ja", "--json", "task", verb])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{verb}: {output:?}");
+        assert!(output.stdout.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(report["code"], "task_id_prefix_required");
+        assert_eq!(report["retry_safe"], false);
+        assert_eq!(report["next_commands"][0], next);
+        let message = report["message"].as_str().unwrap();
+        assert!(
+            message.contains("Include the task: prefix") && message.contains("task:example"),
+            "{report}"
+        );
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private-value"));
+    }
+    let output = fixture
+        .azami()
+        .args(["--lang", "ja", "task", "read", "private-value"])
+        .output()
+        .unwrap();
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        message.contains("前置き") && message.contains("task:example"),
+        "{message}"
+    );
+    assert!(
+        message.contains("azami task read --help") && !message.contains("private-value"),
+        "{message}"
+    );
+}
+
+#[test]
 fn member_add_explains_missing_and_conflicting_modes_before_credentials() {
     let fixture = ServerConfigFixture::new("member-add-modes");
     for args in [
@@ -2519,7 +2566,7 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
     let socket = socket_directory.path().join("herdr.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let body = "A private report body";
-    let next = "azami task write --team='fixture-run' --task='fixture-assignment' --kind=result --command-id='fixture-report'";
+    let next = "azami task write --team='fixture-run' --task='assignment:fixture' --kind=result --command-id='fixture-report'";
     let english = "pass the original Report body on standard input";
 
     let mut child = fixture
@@ -2531,7 +2578,7 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
             "--team",
             "fixture-run",
             "--task",
-            "fixture-assignment",
+            "assignment:fixture",
             "--kind",
             "result",
             "--command-id",
@@ -5842,6 +5889,41 @@ mod worker_connection {
             !denied.status.success() && denied.stdout.is_empty(),
             "{denied:?}"
         );
+        if addition == Addition::Vacant {
+            fixture.directory.write(
+                "other-formation.toml",
+                &definition.replacen("id = 'team'", "id = 'other-team'", 1),
+            );
+            let mut wrong_formation = follow_on;
+            wrong_formation[3] = "other-formation.toml";
+            wrong_formation[9] = "different-formation";
+            let rejected = invoke_seated("lead-pane", &wrong_formation).await.unwrap();
+            assert_eq!(rejected.status.code(), Some(5), "{rejected:?}");
+            assert!(rejected.stdout.is_empty());
+            let failure: serde_json::Value = serde_json::from_slice(&rejected.stderr).unwrap();
+            assert_eq!(failure["code"], "source_formation_mismatch");
+            assert_eq!(failure["retry_safe"], false);
+            let next = format!("azami team show --team='{run}'");
+            assert_eq!(failure["next_commands"][0], next);
+            assert!(
+                failure["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("source Team's Formation file"),
+                "{failure}"
+            );
+            let rejected =
+                invoke_with_format("lead-pane", &["--lang", "ja"], &wrong_formation, None)
+                    .await
+                    .unwrap();
+            assert_eq!(rejected.status.code(), Some(5), "{rejected:?}");
+            let diagnostic = String::from_utf8(rejected.stderr).unwrap();
+            assert!(
+                diagnostic.contains("元の Team の Formation ファイル")
+                    && diagnostic.contains(&next),
+                "{diagnostic}"
+            );
+        }
         let before_follow_on = source_history().await;
         // Force notice progress inside the comparison interval; no scheduler timing
         // or successful retry is needed to exercise the former status-snapshot race.
