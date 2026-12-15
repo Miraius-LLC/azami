@@ -119,6 +119,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | storage | Reuse one Team restoration per delivery candidate page | In progress | Compare PostgreSQL transfer, CPU and foreground latency after avoiding repeated replay in one snapshot. | [Record](../storage/restore-team-once.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
