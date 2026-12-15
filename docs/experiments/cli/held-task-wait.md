@@ -198,3 +198,23 @@ sample matrix. Require at most seven batch RPCs and 39 SQL exchanges
 at that input, with unchanged Report authorization, exact match,
 cursor recovery and drain. Then run the registered count, load and
 ten-pair latency matrix and apply the original 500 ms p95 ceiling.
+
+## Fixed-hold follow-up preregistration
+
+The idle screen did not measure individual hold durations. Repeat it
+with numeric RPC timestamps, requested hold durations and wait
+preparation counts. Compare the same 15-second waits and body checks
+on the base and stopped candidate, then test a fixed-duration candidate
+if the extra reads are avoidable. The first eligible request should
+combine the initial snapshot with the bounded hold. On expiry the next
+snapshot is immediate. The original CLI deadline must end the last
+request without starting another read to make room for its reply.
+When the configured unary budget cannot fit five seconds, use paced
+short reads with the existing delays. Test the default budget and
+verify short-unary behavior in the existing contract fixture.
+
+Preserve the 1, 8, 9 and 12 targets, loopback PostgreSQL, Report body
+boundary, original thresholds and reproducible counts. First use the
+one-target timestamped screen to determine the cause. For the follow-up
+diagnostic comparisons use one pair per cohort and preserve them as
+point observations. They cannot satisfy the original tail gate.
