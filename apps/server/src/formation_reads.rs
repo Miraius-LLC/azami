@@ -597,9 +597,36 @@ enum DirectoryInputError {
 
 impl DirectoryInputError {
     fn rpc_error(self) -> ConnectError {
-        // Reuse the shared invalid-arguments classification (exit 2, no retry).
-        ConnectError::invalid_argument("invalid_arguments")
+        ConnectError::invalid_argument(match self {
+            Self::InvalidRequest => "invalid_arguments",
+            Self::InvalidCursor => "invalid_team_directory_cursor",
+        })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn team_directory_distinguishes_an_invalid_cursor_from_an_invalid_filter() {
+    let invalid_filter = DirectoryInputError::InvalidRequest.rpc_error();
+    let invalid_cursor = directory_page(
+        azami_application::TeamDirectory {
+            context: vec![],
+            entries: vec![],
+        },
+        &azami_protocol::azami::v1::ListActiveTeamsRequest {
+            page_token: "malformed".into(),
+            ..Default::default()
+        },
+        50,
+    )
+    .expect_err("reject the unrelated token");
+    assert_eq!(invalid_filter.code, connectrpc::ErrorCode::InvalidArgument);
+    assert_eq!(invalid_cursor.code, invalid_filter.code);
+    assert_eq!(invalid_filter.message.as_deref(), Some("invalid_arguments"));
+    assert_eq!(
+        invalid_cursor.message.as_deref(),
+        Some("invalid_team_directory_cursor")
+    );
 }
 
 async fn list_active_teams(
