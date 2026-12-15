@@ -14,7 +14,7 @@ are marked below. MCP tools are planned after v0.0.2.
    the behavior of the executable.
 4. On every failure, return an enum code, whether retrying is safe, and the
    next command or commands to run. Use distinct exit codes for different
-   kinds of failure. See the [CLI failure contract](../../openspec/changes/define-cli-failures/specs/cli-failures/spec.md)
+   kinds of failure. See the [CLI failure contract](../../openspec/specs/cli-failures/spec.md)
    for stable codes and exit statuses.
 5. Add commands for distinct useful operations, not to meet a command-count target.
    Use the defined configuration layers
