@@ -27,6 +27,16 @@ SHALL use clap as the source for parsing, help, and completion.
 - **WHEN** the CLI cannot determine one intended target from the supplied intent and authorized context
 - **THEN** it returns actionable guidance for selecting the target and performs no mutation
 
+### Requirement: Continue reports for the selected Task
+
+The CLI SHALL use a report page token only to resume the selected Task.
+
+#### Scenario: Reject a continuation from another Task
+
+- **WHEN** a caller reads a Task with a token from another Task
+- **THEN** the Server rejects the token within the authorized report read and returns no page
+- **AND** the CLI offers a first-page command for the selected Task and Team with the same page size
+
 ### Requirement: Authenticate Formation commands as their actual actor
 
 An Operator SHALL use their own Client credential. A Member SHALL use

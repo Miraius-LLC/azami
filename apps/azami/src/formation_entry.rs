@@ -512,13 +512,6 @@ pub(super) async fn dispatch_single_task(
                 return Err(incompatible());
             };
             request.assignment_id.clone_from(task);
-            let command = format!(
-                "azami task read {} --team={} --page-size={} --page-token={}",
-                azami_cli::quote_shell_word(&request.assignment_id),
-                azami_cli::quote_shell_word(&request.run_id),
-                request.page_size,
-                azami_cli::quote_shell_word(&request.page_token),
-            );
             let outcome = execute_read(
                 prepared,
                 &selected,
@@ -534,7 +527,9 @@ pub(super) async fn dispatch_single_task(
             .await
             .map_err(|failure| {
                 match failure {
-                    Failure::MemberConnection(error) => Failure::TaskReportsRead { error, command },
+                    Failure::MemberConnection(error) => {
+                        azami_cli::TaskReportsArgs::read_failure(&request, error)
+                    }
                     failure => failure,
                 }
                 .for_member(&selected)

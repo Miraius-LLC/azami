@@ -551,6 +551,18 @@ impl RunLifecycle {
         let (_, events) = self
             .read_projection(principal, id, RunIntent::ReadReports { task }, entry)
             .await?;
+        if after > 0
+            && !events
+                .binary_search_by_key(&after, |event| event.sequence)
+                .is_ok_and(|index| {
+                    matches!(
+                        &events[index].entry.event.transition,
+                        RunTransition::RecordReport { task: recorded, .. } if recorded == task
+                    )
+                })
+        {
+            return Err(ReadRunError::InvalidCursor);
+        }
         let mut reports = events
             .into_iter()
             .filter(|row| row.sequence > after)
