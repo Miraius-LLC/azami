@@ -264,8 +264,8 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             false,
             "azami worker join --help",
             78,
-            "Use an owner-only Worker credential file and directory, or enroll this Worker again.",
-            "Worker の資格ファイルと保存先を所有者だけがアクセスできる状態にするか、Worker を再登録してください。",
+            "The Worker credential store could not be accessed. Check the Worker account's HOME or XDG_DATA_HOME and ensure that the credential file and directory are owner-only.",
+            "Worker の資格情報の保存先にアクセスできませんでした。Worker の実行ユーザーの HOME または XDG_DATA_HOME を確認し、資格ファイルと保存先を所有者だけがアクセスできる状態にしてください。",
         ),
     ] {
         for (language, message) in [(Language::English, english), (Language::Japanese, japanese)] {
@@ -566,6 +566,8 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::WorkerEnrollmentBusy,
         Failure::WorkerInputFailed,
         Failure::WorkerCredentialStore,
+        Failure::WorkerEnrollmentMissing,
+        Failure::WorkerSavedCredentialRejected,
         Failure::HookInstallFailed,
         Failure::CodexHookInstallFailedAfterClaude,
         Failure::HookUninstallFailed,

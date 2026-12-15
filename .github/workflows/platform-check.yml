@@ -2,6 +2,13 @@ name: platform check
 
 # Verify the platforms declared in .config/develop-tools.json before release.
 on:
+  push:
+    branches: [develop]
+    paths:
+      - '.github/workflows/platform-check.yml'
+      - '.config/release/check-native-keyring.sh'
+      - 'packages/config/src/credentials.rs'
+      - 'packages/config/tests/credentials.rs'
   workflow_dispatch:
     inputs:
       expected_commit:
