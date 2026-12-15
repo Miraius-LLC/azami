@@ -16,12 +16,15 @@ pub struct MemberPlacement {
     pub inferred_task: Option<MemberTaskSelection>,
 }
 
+type MemberEntryAuthorization<'a> = dyn Fn(&Run, &MemberId, &RoleId) -> bool + Sync + 'a;
+
 /// The acting seat selector and the limited ended-Team status exception.
 #[derive(Clone, Copy)]
 pub struct MemberEntryQuery<'a> {
     pub binding: &'a SeatBinding,
     pub team: Option<&'a RunId>,
     pub team_name: Option<&'a azami_formation::TeamName>,
+    pub authorize: Option<&'a MemberEntryAuthorization<'a>>,
     pub allow_ended_coordinator: bool,
     pub infer_task: bool,
 }
@@ -72,6 +75,9 @@ pub(super) async fn read_member_placements(
                 }
                 if let Some(member) = run.occupant(&role.id)
                     && run.seat_binding(member) == Some(query.binding)
+                    && query
+                        .authorize
+                        .is_none_or(|authorize| authorize(&run, member, &role.id))
                 {
                     let event_id = placement_event_id(history, member)
                         .ok_or(LedgerError::InvalidEvent)?

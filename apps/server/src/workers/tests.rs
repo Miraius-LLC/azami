@@ -4396,6 +4396,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
                         query: MemberEntryQuery {
                             binding: &binding,
                             team_name: None,
+                            authorize: None,
                             team: Some(&run),
                             allow_ended_coordinator: false,
                             infer_task: false,

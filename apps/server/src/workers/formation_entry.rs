@@ -23,6 +23,44 @@ pub(super) struct RequestedEntry {
     pub(super) reconcile_only: bool,
 }
 
+impl RequestedEntry {
+    fn permits_named_team(
+        &self,
+        run: &azami_formation::Run,
+        member: &azami_formation::MemberId,
+        role: &azami_formation::RoleId,
+        binding: &SeatBinding,
+    ) -> bool {
+        use azami_application::RunIntent;
+        use azami_formation::{MemberId, TaskId};
+        let principal = RunPrincipal::Member {
+            run: run.id().clone(),
+            member: member.clone(),
+            role: role.clone(),
+            binding: binding.clone(),
+        };
+        let permits = |intent: RunIntent<'_>| principal.authorize(run, intent).is_ok();
+        match self.route {
+            Route::TaskCreate => self.targets.first().is_some_and(|recipient| {
+                permits(RunIntent::CreateTask {
+                    assignee: &MemberId(recipient.clone()),
+                })
+            }),
+            Route::TaskRead | Route::TaskWait => self.targets.iter().all(|task| {
+                permits(RunIntent::ReadReports {
+                    task: &TaskId(task.clone()),
+                })
+            }),
+            Route::TaskWrite => self.targets.iter().all(|task| {
+                permits(RunIntent::Report {
+                    task: &TaskId(task.clone()),
+                })
+            }),
+            Route::TaskList | Route::MemberShow | Route::TeamShow => true,
+        }
+    }
+}
+
 impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
     type Error = EntryError;
 
@@ -273,8 +311,17 @@ impl WorkerTransport {
         let observation = discovery_revision(&self.connections, &binding)
             .ok_or_else(super::member_binding_rejected)?;
         let selected_team = scope.team.as_ref().map(|value| RunId(value.clone()));
+        let authorization_scope = team_name.as_ref().map(|_| scope.clone());
+        let authorize = |run: &azami_formation::Run,
+                         member: &azami_formation::MemberId,
+                         role: &azami_formation::RoleId| {
+            authorization_scope
+                .as_ref()
+                .is_none_or(|scope| scope.permits_named_team(run, member, role, &binding))
+        };
         let query = MemberEntryQuery {
             binding: &binding,
+            authorize: team_name.as_ref().map(|_| &authorize as _),
             team_name: team_name.as_ref(),
             team: selected_team.as_ref(),
             allow_ended_coordinator: scope.route == Route::TeamShow,
@@ -608,6 +655,7 @@ impl WorkerTransport {
             query: MemberEntryQuery {
                 binding: &pending.binding,
                 team_name: None,
+                authorize: None,
                 team: team.as_ref(),
                 allow_ended_coordinator: false,
                 infer_task: false,
@@ -753,6 +801,7 @@ impl WorkerTransport {
                 MemberEntryQuery {
                     binding: &pending.binding,
                     team_name: None,
+                    authorize: None,
                     team: team.as_ref(),
                     allow_ended_coordinator: pending.request.route == Route::TeamShow,
                     infer_task: false,
@@ -1019,6 +1068,134 @@ fn entry_storage_error(error: LedgerError) -> ConnectError {
 mod tests {
     use super::*;
     use secrecy::ExposeSecret;
+
+    #[tokio::test]
+    async fn named_task_create_excludes_a_seat_without_create_authority() {
+        use azami_application::{InitialSeating, RunLifecycle, SeatingCommand};
+        use azami_formation::{
+            FormationDefinition, MemberId, RoleId, RunId, RunStart, SeatingActor, SeatingChange,
+            TeamName,
+        };
+        use azami_storage::{MemberEntryQuery, MigrationMode, Storage};
+        use std::sync::Arc;
+
+        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "current".into(),
+            session_id: "current".into(),
+        };
+        let other = SeatBinding {
+            pane_id: "other".into(),
+            session_id: "other".into(),
+            ..binding.clone()
+        };
+        let origin = "https://fixture.invalid";
+        let credential = [2; 32];
+        storage
+            .create_worker_pairing(&binding.node_id, origin, &[1; 32], Duration::from_secs(60))
+            .await
+            .unwrap();
+        storage
+            .redeem_worker_pairing(origin, &[1; 32], &credential)
+            .await
+            .unwrap();
+        let name = TeamName::parse("same-name").unwrap();
+        let definition = FormationDefinition::from_toml(
+            "version = 1\nid = 'same'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n[[roles]]\nid = 'worker'\n"
+        ).unwrap();
+        for (id, role, seats_lead) in [("run:lead", "lead", true), ("run:review", "review", false)]
+        {
+            let operator = SeatingActor::Operator {
+                operator_id: id.into(),
+            };
+            let mut seats = vec![
+                SeatingChange::Add {
+                    role: RoleId(role.into()),
+                    member: MemberId("actor".into()),
+                    binding: binding.clone(),
+                },
+                SeatingChange::Add {
+                    role: RoleId("worker".into()),
+                    member: MemberId("assignee".into()),
+                    binding: other.clone(),
+                },
+            ];
+            if !seats_lead {
+                seats.push(SeatingChange::Add {
+                    role: RoleId("lead".into()),
+                    member: MemberId("another".into()),
+                    binding: SeatBinding {
+                        pane_id: "third".into(),
+                        session_id: "third".into(),
+                        ..binding.clone()
+                    },
+                });
+            }
+            lifecycle
+                .start_named_with_seating(
+                    &SeatingCommand {
+                        run: &RunId(id.into()),
+                        command_id: id,
+                        occurred_at: 1,
+                        actor: &operator,
+                    },
+                    InitialSeating {
+                        start: RunStart {
+                            definition: definition.clone(),
+                            definition_digest: "fixture".into(),
+                            azami_version: "0.0.3".into(),
+                            policy_version: "1".into(),
+                        },
+                        operator_id: id.into(),
+                        communication_tag: None,
+                        source_run: None,
+                        seats,
+                    },
+                    name.clone(),
+                    |_| true,
+                )
+                .await
+                .unwrap();
+        }
+        let requested = RequestedEntry {
+            route: Route::TaskCreate,
+            targets: vec!["assignee".into()],
+            ..scope().request
+        };
+        let authorize = |run: &azami_formation::Run, member: &MemberId, role: &RoleId| {
+            requested.permits_named_team(run, member, role, &binding)
+        };
+        let query = MemberEntryQuery {
+            binding: &binding,
+            team: None,
+            team_name: Some(&name),
+            authorize: None,
+            allow_ended_coordinator: false,
+            infer_task: false,
+        };
+        let all = storage
+            .with_member_entry(query, (origin, &credential), Ok)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 2);
+        let eligible = storage
+            .with_member_entry(
+                MemberEntryQuery {
+                    authorize: Some(&authorize),
+                    ..query
+                },
+                (origin, &credential),
+                Ok,
+            )
+            .await
+            .unwrap();
+        assert_eq!(eligible.len(), 1);
+        assert_eq!(eligible[0].seat.run.0, "run:lead");
+    }
 
     fn scope() -> PreparedEntry {
         PreparedEntry {
