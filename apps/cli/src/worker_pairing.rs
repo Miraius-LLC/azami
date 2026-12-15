@@ -144,14 +144,32 @@ pub fn worker_join_prompt(language: Language) -> String {
     render(language, "cli-join-prompt", &[])
 }
 
-/// The completed change to a Worker registration.
+/// Confirm that the existing enrollment was verified and its server origin saved.
+///
+/// # Errors
+/// Returns an error if the confirmation cannot be written.
+pub fn write_worker_recovery(
+    mut output: impl Write,
+    language: Language,
+    origin: &str,
+) -> io::Result<()> {
+    let origin = origin.escape_debug().to_string();
+    let message = render(
+        language,
+        "cli-worker-recovered",
+        &[("origin", MessageValue::Text(&origin))],
+    );
+    writeln!(output, "{message}")
+}
+
+/// The confirmed outcome of a Worker registration command.
 pub enum WorkerRegistrationStatus {
     Enrolled,
     Revoked,
 }
 
 impl WorkerRegistrationStatus {
-    /// Write the confirmed registration change, using only public identifiers.
+    /// Write the confirmed registration outcome, using only public identifiers.
     ///
     /// # Errors
     /// Returns an error if the result cannot be written.
