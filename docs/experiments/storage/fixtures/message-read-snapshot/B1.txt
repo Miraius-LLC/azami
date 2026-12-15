@@ -1,0 +1,70 @@
+load_before { 28.17 29.74 25.96 }
+binary_sha256 4c016e80830a82230daa8955a5925224ddd9eed8a2813bf2d342bdc9705895e9
+
+running 1 test
+test ledger::messages::tests::snapshot_probe::measure_read_and_notice_snapshot ... iteration,operation,condition,microseconds,history_reads,writer_us
+2,exact,idle,380,,0
+2,exact,writer,304,,53948
+2,inbox,idle,784,,0
+2,inbox,writer,411,,53172
+2,notice,idle,848,2,0
+3,exact,writer,442,,52295
+3,exact,idle,576,,0
+3,inbox,writer,322,,52452
+3,inbox,idle,820,,0
+3,notice,idle,417,2,0
+4,exact,idle,315,,0
+4,exact,writer,439,,54096
+4,inbox,idle,517,,0
+4,inbox,writer,377,,54061
+4,notice,idle,611,2,0
+5,exact,writer,332,,54203
+5,exact,idle,611,,0
+5,inbox,writer,391,,54191
+5,inbox,idle,636,,0
+5,notice,idle,617,2,0
+6,exact,idle,376,,0
+6,exact,writer,367,,53089
+6,inbox,idle,733,,0
+6,inbox,writer,554,,56815
+6,notice,idle,3033,2,0
+7,exact,writer,972,,54912
+7,exact,idle,2180,,0
+7,inbox,writer,498,,57873
+7,inbox,idle,5097,,0
+7,notice,idle,7551,2,0
+8,exact,idle,13398,,0
+8,exact,writer,11963,,60938
+8,inbox,idle,9092,,0
+8,inbox,writer,602,,56130
+8,notice,idle,19435,2,0
+9,exact,writer,3601,,58999
+9,exact,idle,14864,,0
+9,inbox,writer,12454,,59564
+9,inbox,idle,5755,,0
+9,notice,idle,2617,2,0
+10,exact,idle,16071,,0
+10,exact,writer,8257,,60341
+10,inbox,idle,16762,,0
+10,inbox,writer,13912,,58243
+10,notice,idle,17467,2,0
+11,exact,writer,25007,,57357
+11,exact,idle,32312,,0
+11,inbox,writer,37711,,58508
+11,inbox,idle,11283,,0
+11,notice,idle,10692,2,0
+12,exact,idle,14809,,0
+12,exact,writer,16787,,59898
+12,inbox,idle,3471,,0
+12,inbox,writer,22726,,57262
+12,notice,idle,17278,2,0
+13,exact,writer,17948,,65968
+13,exact,idle,14692,,0
+13,inbox,writer,16264,,60460
+13,inbox,idle,19195,,0
+13,notice,idle,7468,2,0
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 73 filtered out; finished in 2.00s
+
+load_after { 30.08 30.11 26.11 }

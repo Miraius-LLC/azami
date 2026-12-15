@@ -1,0 +1,19 @@
+load_before { 34.00 30.52 25.85 }
+binary_sha256 6548a630888fe255b512c7a7b22a2adbd85c7b0e72bdb68bd2d91a514b8aa2a5
+
+running 1 test
+test ledger::messages::tests::snapshot_probe::measure_read_and_notice_snapshot ... iteration,operation,condition,microseconds,history_reads,writer_us
+
+thread 'ledger::messages::tests::snapshot_probe::measure_read_and_notice_snapshot' (126084947) panicked at packages/storage/src/ledger/messages/snapshot_probe.rs:98:9:
+assertion failed: offers.iter().all(|offer| offer.attempt == 0)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    ledger::messages::tests::snapshot_probe::measure_read_and_notice_snapshot
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 73 filtered out; finished in 0.63s
+
+load_after { 34.00 30.52 25.85 }
