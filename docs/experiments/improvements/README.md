@@ -109,13 +109,14 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | cli | Start the five-second Task wait hold with its first snapshot | In progress | Measure the same idle and Report cohorts after correcting the startup and deadline pacing. | [Record](../cli/held-task-wait.md#fixed-hold-follow-up) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-15 | cli | Hold Task wait in the Server and return the matching Report body | Stopped | One idle Task increased from 7 to 9 batch RPCs and from 39 to 47 SQL exchanges in 15 seconds. | [Record](../cli/held-task-wait.md) |
+| 2026-12-15 | cli | Hold Task wait in the Server and return the matching Report body | Stopped | One idle Task increased from 7 to 9 batch RPCs and from 39 to 47 SQL exchanges in 15 seconds. | [Record](../cli/held-task-wait.md#original-implementation) |
 | 2026-12-15 | server | Qualify command recovery with 67-operation Server swaps | Stopped | Three local samples passed. The isolated TLS runner stopped before its workload because PostgreSQL Server executables were absent. | [Record](../server/develop-server-swap-stage-one.md#67-operation-qualification) |
 | 2026-12-15 | server | Run the isolated TLS Server replacement sample | Stopped | The isolated HTTPS workload stopped after one sample with three Member credential refusals during replacement. | [Record](../server/develop-server-swap-stage-one.md#isolated-tls-resume) |
 | 2026-12-15 | server | Verify seat discovery recovery in repeated TLS swaps | Stopped | The first updated TLS sample still had four failed commands during the old Server drain. | [Record](../server/develop-server-swap-stage-one.md#tls-seat-discovery-repeat) |
@@ -145,7 +146,7 @@ No recorded trials.
 - **Refresh the develop CI stage baseline** — Measure same-SHA A/A with fixed coverage, then require the candidate's median Rust job wall reduction to clear both 10% and the measured A/A spread. ([Record](../check/ci-stage-baseline-refresh.md))
 - **Narrow the build identity Git isolation fixture** — Repeat paired suite measurements with the same workload and qualifying negative controls. ([Record](../check/slow-test-fixture-trials.md#build-identity))
 - **Count disk sync calls in selected SQLite tests** — Reopen if a slow test shows significant sync time attributable to repeated fixture preparation that its contract permits sharing. ([Record](../check/sqlite-test-sync-audit.md))
-- **Hold Task wait in the Server and return the matching Report body** — Repeat the same idle workload without the duplicate startup and deadline reads, then qualify latency and CPU. ([Record](../cli/held-task-wait.md))
+- **Hold Task wait in the Server and return the matching Report body** — Repeat the same idle workload without the duplicate startup and deadline reads, then qualify latency and CPU. ([Record](../cli/held-task-wait.md#original-implementation))
 - **Qualify command recovery with 67-operation Server swaps** — Provide PostgreSQL 19 in disposable storage and run the registered 67-operation HTTPS sample with zero failed operations, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap-stage-one.md#67-operation-qualification))
 - **Run the isolated TLS Server replacement sample** — Instrument the preparation and dispatch boundaries to identify the refusals, then rerun the same 67-operation HTTPS workload with zero failed operations, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap-stage-one.md#isolated-tls-resume))
 - **Verify seat discovery recovery in repeated TLS swaps** — Attribute the failure by RPC on the HTTP drain fixture, then rerun the registered HTTPS repeat series once the drain failure is fixed. ([Record](../server/develop-server-swap-stage-one.md#tls-seat-discovery-repeat))

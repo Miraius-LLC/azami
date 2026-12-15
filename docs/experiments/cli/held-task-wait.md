@@ -1,4 +1,5 @@
 +++
+[[trials]]
 date = "2026-12-15"
 topic = "cli"
 trial_kind = "latency"
@@ -6,9 +7,21 @@ title = "Hold Task wait in the Server and return the matching Report body"
 status = "Stopped"
 reason = "One idle Task increased from 7 to 9 batch RPCs and from 39 to 47 SQL exchanges in 15 seconds."
 revisit_when = "Repeat the same idle workload without the duplicate startup and deadline reads, then qualify latency and CPU."
+anchor = "original-implementation"
+
+[[trials]]
+date = "2026-12-15"
+topic = "cli"
+trial_kind = "latency"
+title = "Start the five-second Task wait hold with its first snapshot"
+status = "In progress"
+reason = "Measure the same idle and Report cohorts after correcting the startup and deadline pacing."
+anchor = "fixed-hold-follow-up"
 +++
 
 # Held Task wait
+
+<a id="original-implementation"></a>
 
 ## Preregistration
 
@@ -198,6 +211,8 @@ sample matrix. Require at most seven batch RPCs and 39 SQL exchanges
 at that input, with unchanged Report authorization, exact match,
 cursor recovery and drain. Then run the registered count, load and
 ten-pair latency matrix and apply the original 500 ms p95 ceiling.
+
+<a id="fixed-hold-follow-up"></a>
 
 ## Fixed-hold follow-up preregistration
 
