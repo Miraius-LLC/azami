@@ -39,6 +39,8 @@ pub enum MessageCallError {
     OutcomeUnavailable,
     #[error("the Message is not available to this reader")]
     NotFound,
+    #[error("the live Message body is missing from the ledger")]
+    BodyMissing,
     #[error("the Message page cursor is invalid")]
     Page,
     #[error("the Message rate limit was reached")]
@@ -128,6 +130,7 @@ fn classify(
             Failure::OutcomeUnavailable
         }
         (ErrorCode::NotFound, Some("message_not_found")) => Failure::NotFound,
+        (ErrorCode::DataLoss, Some("message_body_missing")) => Failure::BodyMissing,
         (ErrorCode::InvalidArgument, Some("message_page_invalid")) => Failure::Page,
         (ErrorCode::ResourceExhausted, Some("message_capacity_exhausted")) => Failure::Capacity,
         (ErrorCode::ResourceExhausted, Some("message_rate_limited")) => Failure::Rate {
@@ -173,4 +176,74 @@ fn rate_detail(error: &ConnectError) -> Option<u64> {
                 .retry_after_ms,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, body::Body, response::Response, routing::post};
+
+    #[tokio::test]
+    async fn message_submit_does_not_repeat_when_the_reply_has_no_outcome() {
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let record = Arc::clone(&requests);
+        let router = Router::new().route(
+            "/azami.v1.WorkerService/TeamMessage",
+            post(move || {
+                let record = Arc::clone(&record);
+                async move {
+                    record.fetch_add(1, Ordering::Relaxed);
+                    Response::builder()
+                        .header("content-type", "application/proto")
+                        .body(Body::empty())
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let worker =
+            Client::new(&origin, 1_000, Credential::Worker("fixture-worker".into())).unwrap();
+        let member =
+            Client::new(&origin, 1_000, Credential::Member("fixture-member".into())).unwrap();
+        let request = TeamMessageRequest {
+            action: Some(team_message_request::Action::Submit(Box::new(
+                SubmitTeamMessage {
+                    command_id: "synthetic-command".into(),
+                    body: b"synthetic body".to_vec(),
+                    ..Default::default()
+                },
+            ))),
+            ..Default::default()
+        };
+        assert!(matches!(
+            worker.team_message(&member, request).await,
+            Err(MessageCallError::Unknown)
+        ));
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
+
+    #[test]
+    fn missing_live_body_and_invisible_message_remain_distinct() {
+        let client = Client::new(
+            "http://127.0.0.1:1",
+            1_000,
+            Credential::Worker("fixture".into()),
+        )
+        .unwrap();
+        for (error, missing_body) in [
+            (ConnectError::data_loss("message_body_missing"), true),
+            (ConnectError::not_found("message_not_found"), false),
+        ] {
+            let actual = classify(&client, error, false, false);
+            assert!(if missing_body {
+                matches!(actual, MessageCallError::BodyMissing)
+            } else {
+                matches!(actual, MessageCallError::NotFound)
+            });
+        }
+    }
 }

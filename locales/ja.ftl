@@ -756,3 +756,4 @@ cli-message-notice-received = Worker が窓への受け渡しを確認しまし�
 cli-message-notice-turn-started = 窓で会話が始まった記録があります。
 cli-message-notice-unknown = 窓への入力は許可されましたが、受け渡しは未確認です。
 cli-message-notice-unavailable = 通知の記録を確認できません。
+cli-message-body-missing = 台帳にメッセージの記録はありますが、保存期限前の本文が見つかりません。Server の管理者に台帳とバックアップの確認を依頼してください。

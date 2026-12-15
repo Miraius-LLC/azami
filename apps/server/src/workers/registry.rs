@@ -1124,7 +1124,7 @@ impl DeliveryRecovery {
                 .recovery_check_pending(&self.node, &self.generation)
                 || self.candidates.is_empty()
             {
-                if let Some(offer) = self.next_message_notice().await? {
+                if let Some(offer) = self.next_message_notice().await {
                     return Ok(Some(offer));
                 }
                 if !self.wait_for_scan_or_observation().await {
@@ -1236,7 +1236,7 @@ impl DeliveryRecovery {
                     Err(error) => return Err(recovery_error(error)),
                 }
             }
-            if let Some(offer) = self.next_message_notice().await? {
+            if let Some(offer) = self.next_message_notice().await {
                 return Ok(Some(offer));
             }
             if self.gate_retry.is_none() && !self.wait_for_scan_or_observation().await {

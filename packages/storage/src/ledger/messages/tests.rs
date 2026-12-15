@@ -687,7 +687,17 @@ async fn placement_changes(
     previous: &MessageReceipt,
     route: MessageRoute,
 ) {
-    let pinned = existing_prepare(storage, lead, route, "Pinned to the old epoch").await;
+    let pinned = existing_prepare(storage, lead, route.clone(), "Pinned to the old epoch").await;
+    let notice = existing_prepare(storage, lead, route, "Optional notice before the move").await;
+    let committed = storage
+        .submit_message(
+            lead.scope(),
+            &notice.command_id,
+            "Optional notice before the move",
+        )
+        .await
+        .unwrap();
+    assert_eq!(committed.notice_state, "pending");
     let [moved, successor] = swap(storage, other, bystander, "fixture-move").await;
     assert!(matches!(
         storage.read_message(other.scope(), &previous.id).await,
@@ -707,6 +717,31 @@ async fn placement_changes(
     );
 
     let [returned, _] = swap(storage, &moved, &successor, "fixture-return").await;
+    storage.sweep_messages().await.unwrap();
+    let mut suppressed = committed;
+    suppressed.notice_state = "suppressed";
+    assert_eq!(
+        storage
+            .lookup_message(lead.scope(), &notice.command_id)
+            .await
+            .unwrap(),
+        MessageOutcome::Recorded(suppressed.clone()),
+    );
+    let delivery = format!("delivery:{}", suppressed.receipt.id);
+    let offers = storage
+        .message_notice_candidates(&returned.binding.node_id, "after-seat-return")
+        .await
+        .unwrap();
+    assert!(offers.iter().all(|offer| offer.delivery.0 != delivery));
+    assert_eq!(
+        storage
+            .read_message(returned.scope(), &suppressed.receipt.id)
+            .await
+            .unwrap()
+            .body
+            .as_deref(),
+        Some("Optional notice before the move")
+    );
     assert_eq!(
         storage
             .submit_message(lead.scope(), &pinned.command_id, "Pinned to the old epoch")
