@@ -1,0 +1,11 @@
+# Apply with deploy/compose.yaml for a build that supports the Ledger guard.
+services:
+  server:
+    environment:
+      AZAMI_STATE_DIR: /var/lib/azami
+    volumes:
+      - type: bind
+        source: ${AZAMI_LEDGER_STATE_DIR:?Set AZAMI_LEDGER_STATE_DIR}
+        target: /var/lib/azami
+        bind:
+          create_host_path: false

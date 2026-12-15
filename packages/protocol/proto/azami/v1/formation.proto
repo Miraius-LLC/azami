@@ -74,6 +74,13 @@ service WorkerService {
   // Requires worker.member_identity; does not mint credentials.
   rpc DiscoverMemberSeats(DiscoverMemberSeatsRequest) returns (DiscoverMemberSeatsResponse);
 
+  // Prepare a scoped Formation command. Success carries single-use proof in
+  // the sensitive Azami-Formation-Preparation header.
+  rpc PrepareFormationEntry(PrepareFormationEntryRequest) returns (PrepareFormationEntryResponse);
+
+  // Admit one prepared Formation read or write against current authority.
+  rpc ExecuteFormationEntry(ExecuteFormationEntryRequest) returns (ExecuteFormationEntryResponse);
+
   // Read only the active seats on the authenticated Node, without a generation.
   rpc InspectWorkerEnrollment(InspectWorkerEnrollmentRequest) returns (InspectWorkerEnrollmentResponse);
 }
@@ -1279,4 +1286,80 @@ message ListActiveTeamsResponse {
   repeated ActiveTeam teams = 1;
   // Empty means the current live listing has no further rows.
   string next_page_token = 2;
+}
+
+// Routes in the v1 shared Formation entry contract. Other Formation RPCs
+// retain their direct routes and cannot use this preparation.
+enum FormationEntryRoute {
+  FORMATION_ENTRY_ROUTE_UNSPECIFIED = 0;
+  FORMATION_ENTRY_ROUTE_TASK_CREATE = 1;
+  FORMATION_ENTRY_ROUTE_TASK_WRITE = 2;
+  FORMATION_ENTRY_ROUTE_TASK_READ = 3;
+  FORMATION_ENTRY_ROUTE_TASK_WAIT = 4;
+  FORMATION_ENTRY_ROUTE_TASK_LIST = 5;
+  FORMATION_ENTRY_ROUTE_MEMBER_SHOW = 6;
+  FORMATION_ENTRY_ROUTE_TEAM_SHOW = 7;
+}
+
+message PrepareFormationEntryRequest {
+  uint32 version = 1;
+  FormationEntryRoute route = 2;
+  string team_id = 3;
+  string pane_id = 4;
+  string session_id = 5;
+  // One recipient, one Task, or the ordered list of wait targets.
+  repeated string target_ids = 6;
+  string command_id = 7;
+  bytes payload_digest = 8;
+  // A caller-supplied Command ID with an omitted target requires lookup only.
+  bool reconcile_only = 9;
+}
+
+message FormationEntryActor {
+  string team_id = 1;
+  string member_id = 2;
+  string placement_event_id = 3;
+}
+
+message PrepareFormationEntryResponse {
+  uint32 version = 1;
+  repeated FormationEntryActor actors = 2;
+  repeated string target_ids = 3;
+  repeated string capabilities = 4;
+  // Set only when the issuer supports grouped report reads.
+  optional uint32 max_report_visits = 5;
+}
+
+message ExecuteFormationEntryRequest {
+  oneof command {
+    CreateAssignmentRequest create_task = 1;
+    SubmitReportRequest write_task = 2;
+    ListAssignmentReportsRequest read_task = 3;
+    ReadInboxRequest list_tasks = 4;
+    ReadRunStatusRequest show = 5;
+    // Wait starts a scoped report reader on the pinned actor and target set.
+    OpenPreparedReportReader open_report_reader = 6;
+  }
+}
+
+message OpenPreparedReportReader {}
+
+message FormationEntryInboxes {
+  repeated ReadInboxResponse contexts = 1;
+}
+
+message FormationEntryStatuses {
+  repeated ReadRunStatusResponse contexts = 1;
+}
+
+message ExecuteFormationEntryResponse {
+  oneof result {
+    CreateAssignmentResponse created_task = 1;
+    SubmitReportResponse written_task = 2;
+    ListAssignmentReportsResponse task_reports = 3;
+    FormationEntryInboxes task_list = 4;
+    FormationEntryStatuses statuses = 5;
+    // Reader credentials use a sensitive response header.
+    OpenPreparedReportReader report_reader = 6;
+  }
 }

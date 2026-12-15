@@ -50,6 +50,7 @@ pub struct Config {
     pub(crate) tls: Option<(PathBuf, PathBuf)>,
     pub(crate) token_hashes: TokenHashes,
     credential_lifetimes: ServerCredentialLifetimes,
+    pub(crate) formation_entry_capacity: Option<std::num::NonZeroUsize>,
     worker_lease_timeout: std::time::Duration,
     pub(crate) delivery_input_timing: DeliveryInputTiming,
 }
@@ -211,6 +212,7 @@ impl Config {
             tls,
             token_hashes,
             credential_lifetimes,
+            formation_entry_capacity: file.formation_entry_capacity,
             worker_lease_timeout: azami_config::worker_lease_timeout(file.worker_lease_timeout_ms),
             delivery_input_timing: DeliveryInputTiming::resolve(
                 file.delivery_input_lease_ms,

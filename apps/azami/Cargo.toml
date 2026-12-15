@@ -33,7 +33,7 @@ tracing-subscriber.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 rustix = { version = "1", features = ["pipe", "stdio"] }
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-nix = { version = "0.29", features = ["user"] }
+nix = { version = "0.32", features = ["user"] }
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "net", "process", "termios"] }

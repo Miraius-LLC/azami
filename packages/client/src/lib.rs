@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod formation_entry;
+
 use std::{
     error::Error,
     io,
@@ -236,6 +238,10 @@ impl RunRejection {
     const IDENTITY_PENDING: &'static str = "seat_identity_pending";
 
     const PRECONDITION_CODES: &[&'static str] = &[
+        "member_selection_no_match",
+        "member_selection_ambiguous",
+        "task_selection_no_match",
+        "task_selection_ambiguous",
         "ledger_command_conflict",
         "source_formation_mismatch",
         "ledger_event_kind_unavailable",
