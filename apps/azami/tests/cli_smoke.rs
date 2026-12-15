@@ -3021,8 +3021,11 @@ mod worker_connection {
                     .stderr(Stdio::piped())
                     .spawn()
                     .unwrap();
-                writeln!(child.stdin.take().unwrap(), "{OPERATOR}").unwrap();
+                let mut input = child.stdin.take().unwrap();
+                writeln!(input, "{OPERATOR}").unwrap();
+                writeln!(input, "unused-second-line").unwrap();
                 let output = finish(child);
+                drop(input);
                 assert!(output.status.success());
                 let result = terminal.output();
                 let lines: Vec<_> = result.lines().collect();

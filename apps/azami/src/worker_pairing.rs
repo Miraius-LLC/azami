@@ -3,9 +3,11 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, IsTerminal as _, Write as _},
-    os::unix::fs::OpenOptionsExt as _,
     path::Path,
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt as _;
 
 use azami_cli::{EnrollmentImpact, Failure, Language, WorkerRegistrationStatus};
 use azami_client::{Client, ClientError, Credential, WorkerPairing};
@@ -25,19 +27,28 @@ pub(crate) async fn grant_pairing(
         return request_pairing(origin, deadline_ms, super::input_credential(PAIRING_HELP)?).await;
     }
 
-    let mut cancellation = Cancellation::new().map_err(|_| Failure::PairingOperatorInputFailed)?;
-    let prompt = azami_cli::worker_pairing_operator_prompt(language);
-    let input = terminal_line(Some(&prompt), &mut cancellation)
-        .await
-        .map_err(|error| match error {
-            Failure::WorkerInputCancelled => Failure::PairingOperatorInputCancelled,
-            _ => Failure::PairingOperatorInputFailed,
-        })?;
-    let token = super::validate_credential(input.as_str(), PAIRING_HELP)?;
-    tokio::select! {
-        biased;
-        () = cancellation.cancelled() => Err(Failure::WorkerPairingInterrupted),
-        result = request_pairing(origin, deadline_ms, token) => result,
+    #[cfg(unix)]
+    {
+        let mut cancellation =
+            Cancellation::new().map_err(|_| Failure::PairingOperatorInputFailed)?;
+        let prompt = azami_cli::worker_pairing_operator_prompt(language);
+        let input = terminal_line(Some(&prompt), &mut cancellation)
+            .await
+            .map_err(|error| match error {
+                Failure::WorkerInputCancelled => Failure::PairingOperatorInputCancelled,
+                _ => Failure::PairingOperatorInputFailed,
+            })?;
+        let token = super::validate_credential(input.as_str(), PAIRING_HELP)?;
+        tokio::select! {
+            biased;
+            () = cancellation.cancelled() => Err(Failure::WorkerPairingInterrupted),
+            result = request_pairing(origin, deadline_ms, token) => result,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = language;
+        Err(Failure::PairingOperatorInputFailed)
     }
 }
 
@@ -64,13 +75,13 @@ async fn request_pairing(
 pub(crate) fn lock_enrollment(origin_path: &Path) -> Result<File, Failure> {
     let directory = origin_path.parent().ok_or(Failure::WorkerCredentialStore)?;
     fs::create_dir_all(directory).map_err(|_| Failure::WorkerCredentialStore)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    options
         .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    let file = options
         .open(directory.join("worker-enrollment.lock"))
         .map_err(|_| Failure::WorkerCredentialStore)?;
     if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
@@ -239,6 +250,7 @@ struct Cancellation {
     terminate: tokio::signal::unix::Signal,
     hangup: tokio::signal::unix::Signal,
     quit: tokio::signal::unix::Signal,
+    suspend: tokio::signal::unix::Signal,
 }
 
 #[cfg(unix)]
@@ -250,6 +262,9 @@ impl Cancellation {
             terminate: signal(SignalKind::terminate()).map_err(|_| Failure::WorkerInputFailed)?,
             hangup: signal(SignalKind::hangup()).map_err(|_| Failure::WorkerInputFailed)?,
             quit: signal(SignalKind::quit()).map_err(|_| Failure::WorkerInputFailed)?,
+            // Suspending with echo disabled would leave the shell terminal hidden.
+            suspend: signal(SignalKind::from_raw(rustix::process::Signal::TSTP.as_raw()))
+                .map_err(|_| Failure::WorkerInputFailed)?,
         })
     }
 
@@ -260,6 +275,7 @@ impl Cancellation {
             _ = self.terminate.recv() => {},
             _ = self.hangup.recv() => {},
             _ = self.quit.recv() => {},
+            _ = self.suspend.recv() => {},
         }
     }
 }
