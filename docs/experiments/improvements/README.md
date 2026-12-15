@@ -103,7 +103,10 @@ for the source format.
 
 ## In progress
 
-No recorded trials.
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
+| 2026-12-15 | server | Qualify command recovery with 67-operation Server swaps | In progress | The repeated HTTP, isolated TLS and rollback samples are preregistered. | [Record](../server/develop-server-swap-stage-one.md#67-operation-qualification) |
 
 ## Stopped
 

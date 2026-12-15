@@ -6,21 +6,28 @@ use azami_client::formation_entry::{
     execute_formation_entry_request::Command as WireCommand,
     execute_formation_entry_response::Result as WireResult,
 };
+use tokio::time::Instant;
 
 use super::*;
 
-pub(super) async fn prepare(
+async fn prepare(
     actor: &MemberArgs,
     intent: Intent<'_>,
     command_id: Option<&str>,
     reconcile_only: bool,
     binding: &mut Option<MemberConnectionBinding>,
+    deadline: Instant,
 ) -> Result<Option<PreparedFormationEntry>, Failure> {
     use azami_client::formation_entry::Targets;
 
     let configuration = MemberConfiguration::capture()?;
     let settings = configuration.resolve()?;
-    let (_, selected) = configured_member_binding(&configuration.pane, &settings, binding).await?;
+    let (_, selected) = tokio::time::timeout_at(
+        deadline,
+        configured_member_binding(&configuration.pane, &settings, binding),
+    )
+    .await
+    .map_err(|_| Failure::MemberPreparationTimedOut)??;
     let client = enrolled_worker_client(
         &selected.origin,
         settings.non_replayable_unary_deadline_ms().get(),
@@ -33,7 +40,7 @@ pub(super) async fn prepare(
     let mut candidates = Vec::new();
     let use_name = team_selector_is_name(&actor.run);
     let prepared = client
-        .prepare_formation_entry_with_candidates(
+        .prepare_formation_entry_until_with_candidates(
             PrepareFormationEntryRequest {
                 version: 1,
                 route: i32::from(intent.route() as u8).into(),
@@ -51,6 +58,7 @@ pub(super) async fn prepare(
                 reconcile_only,
                 ..Default::default()
             },
+            deadline,
             |ids| candidates = ids,
         )
         .await
@@ -75,8 +83,12 @@ pub(super) async fn prepare(
             }
         })?;
     if prepared.is_some() {
-        let (_, current) =
-            observe_member_connection(&configuration.pane, &configuration.resolve()?).await?;
+        let (_, current) = tokio::time::timeout_at(
+            deadline,
+            observe_member_connection(&configuration.pane, &configuration.resolve()?),
+        )
+        .await
+        .map_err(|_| Failure::MemberPreparationTimedOut)??;
         verify_selected_binding(Some(&selected), &current)?;
     }
     Ok(prepared)
@@ -92,95 +104,136 @@ pub(super) fn actor(prepared: &PreparedFormationEntry) -> Result<MemberArgs, Fai
     })
 }
 
+fn same_seats(
+    current: &[azami_protocol::azami::v1::FormationEntryActor],
+    previous: &[azami_protocol::azami::v1::FormationEntryActor],
+) -> bool {
+    current.len() == previous.len()
+        && current.iter().zip(previous).all(|(current, previous)| {
+            current.team_id == previous.team_id
+                && current.member_id == previous.member_id
+                && current.placement_event_id == previous.placement_event_id
+        })
+}
+
 pub(super) fn incompatible() -> Failure {
     Failure::MemberConnection(ClientError::ProtocolIncompatible)
 }
 
-async fn prepare_report(
-    actor: &MemberArgs,
-    request: &azami_client::SubmitReportRequest,
+fn deadline() -> Result<Instant, Failure> {
+    let configuration = MemberConfiguration::capture()?;
+    let budget_ms = configuration
+        .resolve()?
+        .non_replayable_unary_deadline_ms()
+        .get();
+    azami_client::formation_entry::deadline_within_invocation(std::time::Duration::from_millis(
+        budget_ms,
+    ))
+    .map_err(Failure::MemberConnection)
+}
+
+async fn execute_write(
+    mut prepared: PreparedFormationEntry,
+    command: WireCommand,
+    intent: Intent<'_>,
+    command_id: &str,
     reconcile_only: bool,
     binding: &mut Option<MemberConnectionBinding>,
-    deadline: tokio::time::Instant,
-) -> Result<Option<PreparedFormationEntry>, Failure> {
-    let kind = request.kind.as_known().ok_or(Failure::InvalidArguments)?;
-    let mut delay = std::time::Duration::from_millis(100);
-    while tokio::time::Instant::now() < deadline {
-        let next = tokio::time::timeout_at(
-            deadline,
-            prepare(
-                actor,
-                Intent::TaskWrite {
-                    task: Some(&request.assignment_id),
-                    kind,
-                    body: request.body.as_bytes(),
-                },
-                Some(&request.command_id),
-                reconcile_only,
-                binding,
-            ),
-        )
-        .await
-        .map_err(|_| Failure::MemberPreparationTimedOut)?;
-        match next {
-            Err(Failure::MemberConnection(
-                ClientError::Unavailable | ClientError::DeadlineExceeded,
-            ))
-            | Err(Failure::MemberPreparationTimedOut) => {
-                tokio::time::sleep_until((tokio::time::Instant::now() + delay).min(deadline)).await;
-                delay = (delay * 2).min(std::time::Duration::from_secs(1));
+    deadline: Instant,
+) -> Result<WireResult, ClientError> {
+    let selector = actor(&prepared).map_err(|_| ClientError::ProtocolIncompatible)?;
+    let actors = prepared.scope.actors.clone();
+    let targets = prepared.scope.target_ids.clone();
+    loop {
+        match prepared.execute(command.clone()).await {
+            Err(ClientError::FormationIssuerChanged) if !reconcile_only => {
+                let fresh = tokio::time::timeout_at(
+                    deadline,
+                    prepare(
+                        &selector,
+                        intent,
+                        Some(command_id),
+                        false,
+                        binding,
+                        deadline,
+                    ),
+                )
+                .await
+                .map_err(|_| ClientError::DeadlineExceeded)?
+                .map_err(|failure| match failure {
+                    Failure::MemberConnection(error) => error,
+                    _ => ClientError::MemberCredentialRejected,
+                })?;
+                prepared = fresh
+                    .filter(|proof| {
+                        same_seats(&proof.scope.actors, &actors)
+                            && proof.scope.target_ids == targets
+                    })
+                    .ok_or(ClientError::MemberCredentialRejected)?;
+            }
+            Err(ClientError::OutcomeUnknown) if !reconcile_only => break,
+            Err(error) if reconcile_only && error.retry_safe() => {
+                return Err(ClientError::OutcomeUnknown);
             }
             result => return result,
         }
     }
-    Err(Failure::MemberPreparationTimedOut)
+
+    // This endpoint can only look up an already recorded command. A miss
+    // leaves the outcome unknown even if the original write later commits.
+    let lookup = tokio::time::timeout_at(
+        deadline,
+        prepare(&selector, intent, Some(command_id), true, binding, deadline),
+    )
+    .await;
+    let proof = match lookup {
+        Ok(Ok(Some(proof)))
+            if same_seats(&proof.scope.actors, &actors) && proof.scope.target_ids == targets =>
+        {
+            proof
+        }
+        Ok(Err(Failure::MemberConnection(error))) if error.code() == "ledger_command_conflict" => {
+            return Err(error);
+        }
+        _ => return Err(ClientError::OutcomeUnknown),
+    };
+    match proof.execute(command).await {
+        Ok(response) => Ok(response),
+        Err(error) if error.code() == "ledger_command_conflict" => Err(error),
+        Err(_) => Err(ClientError::OutcomeUnknown),
+    }
 }
 
-async fn execute_report(
+async fn execute_read(
     mut prepared: PreparedFormationEntry,
-    selected: &MemberArgs,
-    request: azami_client::SubmitReportRequest,
-    reconcile_only: bool,
+    selector: &MemberArgs,
+    command: WireCommand,
+    intent: Intent<'_>,
     binding: &mut Option<MemberConnectionBinding>,
-    deadline: tokio::time::Instant,
-) -> Result<WireResult, ClientError> {
+    deadline: Instant,
+) -> Result<WireResult, Failure> {
+    let actors = prepared.scope.actors.clone();
+    let targets = prepared.scope.target_ids.clone();
     let mut delay = std::time::Duration::from_millis(100);
     loop {
-        let response = tokio::time::timeout_at(
+        match prepared.execute(command.clone()).await {
+            Err(ClientError::Unavailable | ClientError::FormationIssuerChanged) => {}
+            result => return result.map_err(Failure::MemberConnection),
+        }
+        tokio::time::sleep_until((Instant::now() + delay).min(deadline)).await;
+        delay = (delay * 2).min(std::time::Duration::from_secs(1));
+        let next = tokio::time::timeout_at(
             deadline,
-            prepared.execute(WireCommand::from(request.clone())),
+            prepare(selector, intent, None, false, binding, deadline),
         )
         .await
-        .map_err(|_| ClientError::DeadlineExceeded)?;
-        match response {
-            Err(ClientError::Unavailable) => {}
-            result => return result,
+        .map_err(|_| Failure::MemberConnection(ClientError::DeadlineExceeded))??;
+        prepared = next.ok_or_else(incompatible)?;
+        if !same_seats(&prepared.scope.actors, &actors) || prepared.scope.target_ids != targets {
+            return Err(Failure::MemberConnection(ClientError::MemberBinding(
+                MemberBindingFailure::BindingChanged,
+            )));
         }
-        tokio::time::sleep_until((tokio::time::Instant::now() + delay).min(deadline)).await;
-        delay = (delay * 2).min(std::time::Duration::from_secs(1));
-        let mut retry = request.clone();
-        if reconcile_only {
-            retry.assignment_id.clear();
-        }
-        prepared = match prepare_report(selected, &retry, reconcile_only, binding, deadline).await {
-            Ok(Some(proof))
-                if matches!(proof.scope.actors.as_slice(), [seat]
-                    if seat.team_id == selected.run && seat.member_id == selected.as_member
-                ) && proof.scope.target_ids.as_slice() == [request.assignment_id.as_str()] =>
-            {
-                proof
-            }
-            Err(
-                Failure::MemberPreparationTimedOut
-                | Failure::MemberConnection(ClientError::DeadlineExceeded),
-            ) => {
-                return Err(ClientError::DeadlineExceeded);
-            }
-            Err(Failure::MemberConnection(error)) if error.code() == "ledger_command_conflict" => {
-                return Err(error);
-            }
-            _ => return Err(ClientError::OutcomeUnknown),
-        };
     }
 }
 
@@ -198,6 +251,23 @@ fn create_outcome_unknown(command_id: &str, team: Option<&str>) -> Failure {
     }
 }
 
+fn report_outcome_unknown(command_id: &str, team: &str) -> Failure {
+    let inspect = if team.is_empty() {
+        "azami task list".to_owned()
+    } else {
+        format!(
+            "azami task list --team={}",
+            azami_cli::quote_shell_word(team)
+        )
+    };
+    Failure::RunWrite {
+        error: ClientError::OutcomeUnknown,
+        subcommand: "report",
+        command_id: Some(command_id.to_owned()),
+        inspect_command: Some(inspect),
+    }
+}
+
 pub(super) async fn dispatch_single_task(
     command: &mut Command,
     binding: &mut Option<MemberConnectionBinding>,
@@ -208,6 +278,7 @@ pub(super) async fn dispatch_single_task(
     let mut output = Vec::new();
     let (selected, recorded) = match command {
         Command::Task(TaskCommand::Create(args)) => {
+            let deadline = deadline()?;
             let reconcile_only = args.has_explicit_command_id() && args.actor.run.is_empty();
             let mut request = args.prepare_request();
             let Some(prepared) = prepare(
@@ -221,10 +292,17 @@ pub(super) async fn dispatch_single_task(
                 Some(&request.command_id),
                 reconcile_only,
                 binding,
+                deadline,
             )
             .await
             .map_err(|failure| match failure {
                 Failure::MemberConnection(ClientError::OutcomeUnknown) => {
+                    create_outcome_unknown(&request.command_id, None)
+                }
+                Failure::MemberConnection(error) if reconcile_only && error.retry_safe() => {
+                    create_outcome_unknown(&request.command_id, None)
+                }
+                Failure::MemberPreparationTimedOut if reconcile_only => {
                     create_outcome_unknown(&request.command_id, None)
                 }
                 _ => failure,
@@ -238,25 +316,36 @@ pub(super) async fn dispatch_single_task(
             let selected = actor(&prepared)?;
             request.run_id.clone_from(&selected.run);
             let id = request.command_id.clone();
-            let outcome = prepared
-                .execute(WireCommand::from(request))
-                .await
-                .map_err(|error| {
-                    if error == ClientError::OutcomeUnknown {
-                        return create_outcome_unknown(&id, Some(&selected.run))
-                            .for_member(&selected);
-                    }
-                    Failure::RunWrite {
-                        error,
-                        subcommand: "assign",
-                        command_id: Some(id.clone()),
-                        inspect_command: Some(format!(
-                            "azami team show --team={}",
-                            azami_cli::quote_shell_word(&selected.run)
-                        )),
-                    }
-                    .for_member(&selected)
-                })?;
+            let outcome = execute_write(
+                prepared,
+                WireCommand::from(request.clone()),
+                Intent::TaskCreate {
+                    recipient: &request.member_id,
+                    summary: &request.summary,
+                    editable_paths: &request.editable_paths,
+                    acceptance: &request.acceptance_criteria,
+                },
+                &id,
+                reconcile_only,
+                binding,
+                deadline,
+            )
+            .await
+            .map_err(|error| {
+                if error == ClientError::OutcomeUnknown {
+                    return create_outcome_unknown(&id, Some(&selected.run)).for_member(&selected);
+                }
+                Failure::RunWrite {
+                    error,
+                    subcommand: "assign",
+                    command_id: Some(id.clone()),
+                    inspect_command: Some(format!(
+                        "azami team show --team={}",
+                        azami_cli::quote_shell_word(&selected.run)
+                    )),
+                }
+                .for_member(&selected)
+            })?;
             let WireResult::CreatedTask(result) = outcome else {
                 return Err(incompatible());
             };
@@ -276,22 +365,47 @@ pub(super) async fn dispatch_single_task(
         }
         Command::Task(TaskCommand::Write(args)) => {
             let configuration = MemberConfiguration::capture()?;
-            let settings = configuration.resolve()?;
+            let budget_ms = configuration.resolve()?.unary_deadline_ms.value.get();
             // Read stdin once, keeping the original bytes for confirmed legacy fallback.
             let body = azami_cli::read_report_input(io::stdin().lock())?;
             let bytes = body.len();
             let (mut request, supplied) = args.prepare_request(body);
             let kind = request.kind.as_known().ok_or(Failure::InvalidArguments)?;
             let reconcile_only = supplied && request.assignment_id.is_empty();
-            let deadline = tokio::time::Instant::now()
-                + std::time::Duration::from_millis(settings.unary_deadline_ms.value.get());
-            let Some(prepared) =
-                prepare_report(&args.actor, &request, reconcile_only, binding, deadline)
-                    .await
-                    .map_err(|failure| args.selection_failure(failure))?
+            let deadline = azami_client::formation_entry::deadline_within_invocation(
+                std::time::Duration::from_millis(budget_ms),
+            )
+            .map_err(Failure::MemberConnection)?;
+            let Some(prepared) = prepare(
+                &args.actor,
+                Intent::TaskWrite {
+                    task: Some(&request.assignment_id),
+                    kind,
+                    body: request.body.as_bytes(),
+                },
+                Some(&request.command_id),
+                reconcile_only,
+                binding,
+                deadline,
+            )
+            .await
+            .map_err(|failure| {
+                let unresolved = match &failure {
+                    Failure::MemberPreparationTimedOut => true,
+                    Failure::MemberConnection(error) => {
+                        *error == ClientError::OutcomeUnknown || error.retry_safe()
+                    }
+                    _ => false,
+                };
+                if reconcile_only && unresolved {
+                    report_outcome_unknown(&request.command_id, &args.actor.run)
+                } else {
+                    args.selection_failure(failure)
+                }
+            })?
             else {
                 if reconcile_only {
-                    return Err(Failure::MemberConnection(ClientError::OutcomeUnknown));
+                    return Err(report_outcome_unknown(&request.command_id, &args.actor.run));
                 }
                 *saved_input = Some(request.body);
                 return Ok(false);
@@ -314,10 +428,15 @@ pub(super) async fn dispatch_single_task(
                 },
                 azami_cli::quote_shell_word(&id),
             );
-            let outcome = execute_report(
+            let outcome = execute_write(
                 prepared,
-                &selected,
-                request,
+                WireCommand::from(request.clone()),
+                Intent::TaskWrite {
+                    task: Some(&target),
+                    kind,
+                    body: request.body.as_bytes(),
+                },
+                &id,
                 reconcile_only,
                 binding,
                 deadline,
@@ -329,9 +448,10 @@ pub(super) async fn dispatch_single_task(
                         bytes,
                         retry_command: retry,
                     },
-                    ClientError::OutcomeUnknown
-                    | ClientError::DeadlineExceeded
-                    | ClientError::Unavailable => Failure::ReportRetry {
+                    ClientError::DeadlineExceeded
+                    | ClientError::Unavailable
+                    | ClientError::LedgerReaderDeadlineExceeded
+                    | ClientError::LedgerReaderUnavailable => Failure::ReportRetry {
                         error,
                         retry_command: retry,
                     },
@@ -340,7 +460,8 @@ pub(super) async fn dispatch_single_task(
                         subcommand: "report",
                         command_id: Some(id.clone()),
                         inspect_command: Some(format!(
-                            "azami task list --team={}",
+                            "azami task read {} --team={}",
+                            azami_cli::quote_shell_word(&target),
                             azami_cli::quote_shell_word(&selected.run)
                         )),
                     },
@@ -362,6 +483,7 @@ pub(super) async fn dispatch_single_task(
             (selected, Some(recorded))
         }
         Command::Task(TaskCommand::Reports(args)) => {
+            let deadline = deadline()?;
             let mut request = args.prepare_request();
             let after = if request.page_token.is_empty() {
                 0
@@ -381,6 +503,7 @@ pub(super) async fn dispatch_single_task(
                 None,
                 false,
                 binding,
+                deadline,
             )
             .await?
             else {
@@ -399,12 +522,26 @@ pub(super) async fn dispatch_single_task(
                 request.page_size,
                 azami_cli::quote_shell_word(&request.page_token),
             );
-            let outcome = prepared
-                .execute(WireCommand::from(request))
-                .await
-                .map_err(|error| {
-                    Failure::TaskReportsRead { error, command }.for_member(&selected)
-                })?;
+            let outcome = execute_read(
+                prepared,
+                &selected,
+                WireCommand::from(request.clone()),
+                Intent::TaskRead {
+                    task: Some(&request.assignment_id),
+                    after,
+                    page_size: request.page_size,
+                },
+                binding,
+                deadline,
+            )
+            .await
+            .map_err(|failure| {
+                match failure {
+                    Failure::MemberConnection(error) => Failure::TaskReportsRead { error, command },
+                    failure => failure,
+                }
+                .for_member(&selected)
+            })?;
             let WireResult::TaskReports(result) = outcome else {
                 return Err(incompatible());
             };
@@ -548,7 +685,8 @@ pub(super) async fn contexts(
         run: team.unwrap_or_default().into(),
         as_member: String::new(),
     };
-    let Some(prepared) = prepare(&selector, intent, None, false, binding).await? else {
+    let deadline = deadline()?;
+    let Some(prepared) = prepare(&selector, intent, None, false, binding, deadline).await? else {
         return Ok(None);
     };
     let actors = prepared
@@ -563,7 +701,11 @@ pub(super) async fn contexts(
     let scoped_team = if team.is_some_and(team_selector_is_name) {
         actors.first().ok_or_else(incompatible)?.run.clone()
     } else {
-        selector.run
+        selector.run.clone()
+    };
+    let retry_selector = MemberArgs {
+        run: scoped_team.clone(),
+        as_member: selector.as_member,
     };
     let request = match intent {
         Intent::TaskList { cursor } => WireCommand::from(azami_client::ReadInboxRequest {
@@ -579,10 +721,15 @@ pub(super) async fn contexts(
         }
         _ => return Err(Failure::InvalidArguments),
     };
-    let result = prepared
-        .execute(request)
-        .await
-        .map_err(Failure::MemberConnection)?;
+    let result = execute_read(
+        prepared,
+        &retry_selector,
+        request,
+        intent,
+        binding,
+        deadline,
+    )
+    .await?;
     let views = match (intent, result) {
         (Intent::TaskList { .. }, WireResult::TaskList(pages))
             if pages.contexts.len() == actors.len()
@@ -618,6 +765,7 @@ pub(super) async fn wait_reader(
     args: &azami_cli::task_wait::TaskWaitArgs,
     binding: &mut Option<MemberConnectionBinding>,
     expected_placement: Option<&str>,
+    wait_deadline: Instant,
 ) -> Result<
     Option<(
         MemberArgs,
@@ -625,14 +773,9 @@ pub(super) async fn wait_reader(
     )>,
     Failure,
 > {
-    let Some(prepared) = prepare(
-        &args.actor,
-        Intent::TaskWait { tasks: &args.tasks },
-        None,
-        false,
-        binding,
-    )
-    .await?
+    let deadline = super::wait_preparation_deadline(wait_deadline)?;
+    let intent = Intent::TaskWait { tasks: &args.tasks };
+    let Some(mut prepared) = prepare(&args.actor, intent, None, false, binding, deadline).await?
     else {
         return Ok(None);
     };
@@ -654,11 +797,22 @@ pub(super) async fn wait_reader(
     {
         return Err(incompatible());
     }
-    let reader = prepared
-        .open_report_reader(expected_placement)
-        .await
-        .map_err(Failure::MemberConnection)?;
-    Ok(Some((selected, reader)))
+    let pinned = prepared.scope.actors.clone();
+    let targets = prepared.scope.target_ids.clone();
+    loop {
+        match prepared.open_report_reader(expected_placement).await {
+            Ok(reader) => return Ok(Some((selected, reader))),
+            Err(ClientError::FormationIssuerChanged | ClientError::Unavailable) => {}
+            Err(error) => return Err(Failure::MemberConnection(error)),
+        }
+        let next = prepare(&selected, intent, None, false, binding, deadline).await?;
+        prepared = next.ok_or_else(incompatible)?;
+        if !same_seats(&prepared.scope.actors, &pinned) || prepared.scope.target_ids != targets {
+            return Err(Failure::MemberConnection(ClientError::MemberBinding(
+                MemberBindingFailure::BindingChanged,
+            )));
+        }
+    }
 }
 
 pub(super) fn write_prepared_scoped_read(

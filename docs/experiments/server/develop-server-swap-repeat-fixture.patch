@@ -1,0 +1,59 @@
+--- develop-server-swap-fixture.rs
++++ develop_server_swap.rs
+@@ -130 +130,3 @@
+-                    .unwrap_or(if output.status.success() {
++                    .unwrap_or(if family == "hook" && !output.stderr.is_empty() {
++                        "hook_stderr"
++                    } else if output.status.success() {
+@@ -269 +271,6 @@
+-    let origin = format!("http://{}", listeners.api_address());
++    let tls_origin = std::env::var("AZAMI_SWAP_TLS_ORIGIN").ok();
++    let tls = tls_origin.is_some();
++    let origin = tls_origin.map_or_else(
++        || format!("http://{}", listeners.api_address()),
++        |origin| origin.replace("{port}", &listeners.api_address().port().to_string()),
++    );
+@@ -282,0 +290,24 @@
++    if tls {
++        use std::io::Write as _;
++        for path in [&baseline, &candidate, &rollback] {
++            if let Some(bind) = std::env::var_os("AZAMI_SWAP_API_BIND") {
++                let ip: std::net::IpAddr = bind.to_str().unwrap().parse().unwrap();
++                let bind = std::net::SocketAddr::new(ip, listeners.api_address().port());
++                let original = std::fs::read_to_string(path).unwrap();
++                let config = original.replacen(
++                    &format!("listen = '{}'", listeners.api_address()),
++                    &format!("listen = '{bind}'"),
++                    1,
++                );
++                assert_ne!(config, original);
++                std::fs::write(path, config).unwrap();
++            }
++            writeln!(
++                std::fs::OpenOptions::new().append(true).open(path).unwrap(),
++                "\ntls_cert = '{}'\ntls_key = '{}'",
++                root.join("api.pem").display(),
++                root.join("api-key.pem").display(),
++            )
++            .unwrap();
++        }
++    }
+@@ -441 +471,0 @@
+-    let stop_probes = Arc::new(std::sync::atomic::AtomicBool::new(false));
+@@ -445 +474,0 @@
+-        let stop = Arc::clone(&stop_probes);
+@@ -449,2 +478 @@
+-            let mut index = 0;
+-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
++            for index in 1..=13 {
+@@ -452,4 +479,0 @@
+-                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+-                    break;
+-                }
+-                index += 1;
+@@ -518,2 +541,0 @@
+-    sleep(Duration::from_secs(2)).await;
+-    stop_probes.store(true, std::sync::atomic::Ordering::Relaxed);
+@@ -550 +572 @@
+-    if old != replacement {
++    if old != replacement && std::env::var_os("AZAMI_SWAP_CHECK_ROLLBACK").is_some() {

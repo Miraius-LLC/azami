@@ -169,7 +169,9 @@ impl ObservationReports {
         &mut self,
         worker: &ConnectedWorker,
         timing: WorkerTiming,
+        mut on_first_snapshot: impl FnMut(),
     ) -> ClientError {
+        let mut accepted_snapshot = false;
         loop {
             let report = match self
                 .next_report_with_retry(timing, tokio::time::sleep)
@@ -178,6 +180,7 @@ impl ObservationReports {
                 Ok(report) => report,
                 Err(_) => return ClientError::Unavailable,
             };
+            let snapshot = matches!(&report.payload, ObservationPayload::Snapshot(_));
             let payload = match report.payload {
                 ObservationPayload::Snapshot(panes) => {
                     WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
@@ -201,7 +204,12 @@ impl ObservationReports {
                 }
             };
             match worker.report_observations(report.sequence, payload).await {
-                Ok(WorkerObservationOutcome::Accepted) => {}
+                Ok(WorkerObservationOutcome::Accepted) => {
+                    if snapshot && !accepted_snapshot {
+                        accepted_snapshot = true;
+                        on_first_snapshot();
+                    }
+                }
                 Ok(WorkerObservationOutcome::SnapshotRequired) => self.require_snapshot(),
                 Err(error) => return error,
             }

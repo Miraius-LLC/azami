@@ -228,6 +228,7 @@ and Member reports.
 | Client or Team code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
 | `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the supplied retry command when `retry_safe` is true. For a start or seating write with no confirmed result, `retry_safe` is false and the CLI supplies `azami team show --team` with the affected Team ID. For a connection or picker read failure, follow the command-specific help or configuration guidance supplied with the diagnostic. |
+| `client_ledger_reader_deadline_exceeded`, `client_ledger_reader_unavailable` | 7, 8 respectively | Yes | The Server refused the request before processing because it could not confirm Ledger read access. Use the supplied retry command. |
 | `client_outcome_unknown` | 9 | No | Follow the supplied command-specific guidance before submitting another write. See [Report recovery](#report-recovery) or [Worker pairing, enrollment and revocation](#setup-and-remote-access) when applicable. |
 | `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config explain` to inspect the resolved origin and settings. |
 | `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami worker join --help`. |
@@ -381,17 +382,17 @@ before confirming new intent. An invalid Team RPC argument uses
 
 ### Report recovery
 
-A Report is sent with one command ID. If a response is lost during a
-Server replacement, the CLI can retry the same Report. It obtains a
-fresh credential for the same Member when the Server no longer accepts
-the old token and the original local binding can be verified. A Report
-already recorded under that command ID returns its original report ID.
-The shared client uses one deadline for Member preparation, submission,
-and recovery. If automatic recovery stops and the diagnostic supplies a
-retry command, pass the original Report body on standard input. The
-diagnostic includes the original command ID and arguments and leaves
-the body private. To check the recorded outcome first, use
-`azami task read TASK --team TEAM`.
+A Report is sent with one command ID and an invocation deadline shared
+by preparation, submission, and recovery. The CLI can submit the same
+Report again after confirming the first request stopped before dispatch.
+If the reply may have been lost after dispatch, it checks the Ledger
+using the same command ID, original input, and verified Member placement.
+A matching recorded Report returns its original report ID. If the
+lookup is unavailable, times out, or finds no matching record, the CLI
+returns `client_outcome_unknown` and supplies an inspection command.
+Use `azami task read TASK --team TEAM` to check the recorded outcome.
+When a failure supplies a retry command, pass the original Report body
+on standard input. The diagnostic leaves the body private.
 See the [unary deadline](../configuration.md#set-the-client-unary-deadline)
 for the time available for recovery.
 

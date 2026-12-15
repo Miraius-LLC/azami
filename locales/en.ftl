@@ -276,6 +276,8 @@ cli-member-prepare-rpc-timeout = The client could not confirm the Member credent
 cli-member-exchange-rpc-timeout = The client could not confirm the Member credential exchange response before the deadline. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then run azami member show.
 cli-error-client-deadline-exceeded = The server call exceeded its deadline.
 cli-error-client-unavailable = The server is temporarily unavailable.
+cli-error-client-ledger-reader-unavailable = The server paused this request before processing because it could not confirm it can read the Ledger. Retry the same request.
+cli-error-client-ledger-reader-deadline-exceeded = The server could not confirm Ledger read access before the request deadline. It refused the request before processing. Retry the same request.
 cli-error-client-outcome-unknown = The server may have applied the command. Inspect its outcome.
 cli-error-report-retry-stdin = When retrying, pass the original Report body on standard input.
 cli-error-client-endpoint-rejected = The server origin was rejected.
@@ -854,3 +856,5 @@ cli-service-install-unchanged = The Worker is already running the selected execu
 cli-service-install-switched = Switched the Worker to the selected executable.
 cli-service-install-unconfirmed = Could not confirm the Worker switch. Check azami worker status.
 cli-service-install-left-stopped = The Worker is still stopped.
+
+formation-recovery-waiting = Waiting for the Azami server to respond.

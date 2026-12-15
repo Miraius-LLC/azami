@@ -420,6 +420,11 @@ impl Failure {
         );
         match &mut self {
             Self::RunWrite {
+                error: ClientError::OutcomeUnknown,
+                subcommand: "report",
+                ..
+            } => {}
+            Self::RunWrite {
                 error,
                 inspect_command: Some(command),
                 ..
@@ -984,7 +989,7 @@ impl Failure {
                 retry_command,
             } => (
                 error.code(),
-                true,
+                error.retry_safe(),
                 retry_command.as_str(),
                 error.exit_code(),
             ),

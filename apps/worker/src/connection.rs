@@ -43,9 +43,15 @@ use tokio::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorkerLifecycle {
     InitialWaiting,
+    /// The Server opened a Delivery subscription for this connection.
+    Subscribed,
     Connected,
     Interrupted,
     Restored,
+    /// The new generation accepted its first current provider snapshot.
+    SnapshotAccepted,
+    /// The Server acknowledged durable recording of a locally accepted Receipt.
+    ReceiptRecorded,
     Stopping,
     Failed,
 }
@@ -401,6 +407,7 @@ async fn run_connections(
         };
         let failure = match connected {
             Ok((worker, subscription)) => {
+                observe(WorkerLifecycle::Subscribed);
                 #[cfg(unix)]
                 receipts.select_node(worker.node_id())?;
                 let mut observation_reports = if worker.supports_observations() {
@@ -437,6 +444,7 @@ async fn run_connections(
                             control.report(AdmissionProgress::ObservationSetupFailed);
                         }
                         result?;
+                        observe(WorkerLifecycle::SnapshotAccepted);
                         control.allow_input(&worker).await
                     };
                     let ready = tokio::select! {
@@ -476,7 +484,7 @@ async fn run_connections(
                     shutdown.as_mut(),
                     &mut renewed,
                     (&mut deliver, receipts, control.as_mut()),
-                    observation_reports,
+                    (observation_reports, &observe),
                 )
                 .await;
                 if renewed {
@@ -554,7 +562,7 @@ async fn serve_connection(
         &HookReceiptQueue,
         Option<&mut ManagedConnection>,
     ),
-    reports: Option<&mut ObservationReports>,
+    (reports, observe): (Option<&mut ObservationReports>, &impl Fn(WorkerLifecycle)),
 ) -> ConnectionEnd {
     let heartbeat = Duration::from_millis(timing.heartbeat_interval_ms.get());
     let (renewed_tx, renewed_rx) = tokio::sync::watch::channel(false);
@@ -573,9 +581,18 @@ async fn serve_connection(
             });
         }
     };
+    let managed = control.is_some();
     let report = async {
         match reports {
-            Some(reports) => reports.send_until_disconnected(worker, timing).await,
+            Some(reports) => {
+                reports
+                    .send_until_disconnected(worker, timing, || {
+                        if !managed {
+                            observe(WorkerLifecycle::SnapshotAccepted);
+                        }
+                    })
+                    .await
+            }
             None => pending().await,
         }
     };
@@ -583,7 +600,9 @@ async fn serve_connection(
     let receipts = async {
         if worker.supports_delivery_receipts() {
             forward_receipts(&stop_receipts, receipt_slot, async |request| {
-                worker.record_delivery_receipt(request).await.map(|_| ())
+                worker.record_delivery_receipt(request).await?;
+                observe(WorkerLifecycle::ReceiptRecorded);
+                Ok(())
             })
             .await
         } else {

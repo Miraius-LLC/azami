@@ -1,7 +1,8 @@
 //! Two-step Formation command entry over the enrolled Worker's connection.
 
 use azami_protocol::{
-    FORMATION_ENTRY_CAPABILITY, FORMATION_PREPARATION_HEADER, FORMATION_REPORT_READER_HEADER,
+    FORMATION_ENTRY_CAPABILITY, FORMATION_ISSUER_HEADER, FORMATION_PREPARATION_HEADER,
+    FORMATION_REPORT_READER_HEADER,
     azami::v1::{
         OpenPreparedReportReader, execute_formation_entry_request::Command,
         execute_formation_entry_response::Result as WireResult,
@@ -20,12 +21,40 @@ pub use azami_protocol::azami::v1::{
     execute_formation_entry_request, execute_formation_entry_response, wait_report_visit_result,
 };
 
+tokio::task_local! {
+    static INVOCATION_DEADLINE: Instant;
+}
+
+/// Share one absolute deadline across a Formation invocation and its fallback paths.
+pub async fn with_invocation_deadline<T>(
+    deadline: Instant,
+    invocation: impl std::future::Future<Output = T>,
+) -> T {
+    INVOCATION_DEADLINE.scope(deadline, invocation).await
+}
+
+/// Return the deadline selected at the invocation boundary, if any.
+#[must_use]
+pub fn invocation_deadline() -> Option<Instant> {
+    INVOCATION_DEADLINE.try_with(|deadline| *deadline).ok()
+}
+
+/// Bound one phase by both its normal budget and the original invocation deadline.
+///
+/// # Errors
+/// Returns a configuration error if the budget cannot be represented.
+pub fn deadline_within_invocation(budget: Duration) -> Result<Instant, ClientError> {
+    deadline_after(budget)
+}
+
 /// A pending command on the issuing server's connection.
 pub struct PreparedFormationEntry {
     owner: Client,
     client: WorkerServiceClient<OriginTransport>,
     bearer: HeaderValue,
     proof: HeaderValue,
+    issuer: Option<HeaderValue>,
+    reconcile_only: bool,
     response_failed: Arc<AtomicBool>,
     pub scope: PrepareFormationEntryResponse,
     deadline: Instant,
@@ -37,6 +66,8 @@ pub struct PreparedReportReader {
     client: WorkerServiceClient<OriginTransport>,
     bearer: HeaderValue,
     reader: HeaderValue,
+    issuer: Option<HeaderValue>,
+    response_failed: Arc<AtomicBool>,
     placement_event_id: String,
 }
 
@@ -49,35 +80,50 @@ impl Client {
         self,
         request: PrepareFormationEntryRequest,
     ) -> Result<Option<PreparedFormationEntry>, ClientError> {
-        self.prepare_formation_entry_with_candidates(request, |_| {})
+        let deadline = deadline_after(self.unary_budget)?;
+        self.prepare_formation_entry_until_with_candidates(request, deadline, |_| {})
             .await
     }
 
-    /// As prepare, and pass authorized candidate IDs to the caller on ambiguity.
+    /// Prepare within the caller's deadline and pass authorized candidate IDs on ambiguity.
     ///
     /// # Errors
     /// Returns transport, authorization or a classified selection failure.
-    pub async fn prepare_formation_entry_with_candidates(
+    pub async fn prepare_formation_entry_until_with_candidates(
         self,
         request: PrepareFormationEntryRequest,
+        deadline: Instant,
         mut candidates: impl FnMut(Vec<String>) + Send,
     ) -> Result<Option<PreparedFormationEntry>, ClientError> {
-        let deadline = deadline_after(self.unary_budget)?;
         let (transport, config, bearer) = self.prepare()?;
         let client = WorkerServiceClient::new(transport.clone(), config.clone());
-        let options = call_options(&bearer, deadline)?;
-        let reply = timeout_at(
-            deadline,
-            client.prepare_formation_entry_with_options(request, options),
-        )
-        .await
-        .map_err(|_| ClientError::DeadlineExceeded)?;
+        let reply = retry_unavailable(deadline, async |deadline| {
+            let options = call_options(&bearer, deadline)?;
+            let reply = timeout_at(
+                deadline,
+                client.prepare_formation_entry_with_options(request.clone(), options),
+            )
+            .await
+            .map_err(|_| ClientError::DeadlineExceeded)?;
+            match reply {
+                Err(error) => match self.classify_formation_read_error(error.clone()) {
+                    // Preparation cannot dispatch the caller's command. Its
+                    // temporary infrastructure failures are safe to revisit.
+                    failure @ (ClientError::Unavailable | ClientError::LedgerReaderUnavailable) => {
+                        Err(failure)
+                    }
+                    _ => Ok(Err(error)),
+                },
+                reply => Ok(reply),
+            }
+        })
+        .await?;
         let reply = match reply {
             Ok(reply) => reply,
             Err(error) if error.code == ErrorCode::Unimplemented => {
                 let legacy = HandshakeServiceClient::new(transport, config);
-                let (_, peer) = self
-                    .negotiate(
+                let (_, peer) = retry_unavailable(deadline, async |deadline| {
+                    self.negotiate(
                         &legacy,
                         &bearer,
                         deadline,
@@ -85,7 +131,9 @@ impl Client {
                         None,
                         &[],
                     )
-                    .await?;
+                    .await
+                })
+                .await?;
                 if !peer
                     .peer
                     .capabilities
@@ -122,11 +170,12 @@ impl Client {
                         candidates(found.team_ids);
                     }
                 }
-                return Err(self.classify_run_rpc_error(error));
+                return Err(self.classify_formation_read_error(error));
             }
         };
         let (headers, scope, _) = reply.into_owned_parts();
         let proof = protected_header(&headers, FORMATION_PREPARATION_HEADER)?;
+        let issuer = formation_issuer(&headers).cloned();
         if scope.version != 1
             || !scope
                 .capabilities
@@ -148,10 +197,20 @@ impl Client {
             client,
             bearer,
             proof,
+            issuer,
+            reconcile_only: request.reconcile_only,
             response_failed,
             scope,
             deadline,
         }))
+    }
+
+    pub(super) fn classify_formation_read_error(&self, error: ConnectError) -> ClientError {
+        if transient_connect_failure(&error) {
+            ClientError::Unavailable
+        } else {
+            self.classify_run_rpc_error(error)
+        }
     }
 }
 
@@ -195,63 +254,67 @@ impl PreparedFormationEntry {
             client: self.client,
             bearer: self.bearer,
             reader,
+            issuer: self.issuer,
+            response_failed: self.response_failed,
             placement_event_id,
         })
     }
 
     async fn send(&self, command: Command) -> Result<(http::HeaderMap, WireResult), ClientError> {
         let report = matches!(command, Command::WriteTask(_));
-        let write = report || matches!(command, Command::CreateTask(_));
-        let options = call_options(&self.bearer, self.deadline)?
-            .with_header(FORMATION_PREPARATION_HEADER, self.proof.clone());
-        let response = timeout_at(
-            self.deadline,
-            self.client.execute_formation_entry_with_options(
-                ExecuteFormationEntryRequest {
-                    command: Some(command),
-                    ..Default::default()
-                },
-                options,
-            ),
-        )
-        .await
-        .map_err(|_| {
-            if write {
-                ClientError::OutcomeUnknown
-            } else {
-                ClientError::DeadlineExceeded
+        let write = !self.reconcile_only && (report || matches!(command, Command::CreateTask(_)));
+        let reply = retry_unavailable(self.deadline, async |deadline| {
+            let options = call_options(&self.bearer, deadline)?
+                .with_header(FORMATION_PREPARATION_HEADER, self.proof.clone());
+            let result = timeout_at(
+                deadline,
+                self.client.execute_formation_entry_with_options(
+                    ExecuteFormationEntryRequest {
+                        command: Some(command.clone()),
+                        ..Default::default()
+                    },
+                    options,
+                ),
+            )
+            .await;
+            match result {
+                Ok(Err(error)) if ledger_reader_unavailable(&error) => {
+                    Err(ClientError::LedgerReaderUnavailable)
+                }
+                Ok(Err(error)) if transient_connect_failure(&error) => {
+                    Err(ClientError::Unavailable)
+                }
+                Ok(result) => Ok(result),
+                Err(_) if write => Err(ClientError::OutcomeUnknown),
+                Err(_) => Err(ClientError::DeadlineExceeded),
             }
-        })?
-        .map_err(|error| {
+        })
+        .await?;
+        let response = reply.map_err(|error| {
+            if let Some(failure) = rejected_proof(&error, self.issuer.as_ref()) {
+                return failure;
+            }
             if error.message.as_deref() == Some("formation_outcome_unknown") {
                 return ClientError::OutcomeUnknown;
             }
-            if write
-                && error.code == ErrorCode::Internal
-                && self.response_failed.load(Ordering::Relaxed)
-            {
-                return if report {
-                    ClientError::Unavailable
-                } else {
+            if error.code == ErrorCode::Internal && self.response_failed.load(Ordering::Relaxed) {
+                return if write {
                     ClientError::OutcomeUnknown
+                } else {
+                    ClientError::Unavailable
                 };
             }
             let unsent = connect_failed_before_dispatch(&error);
             let failure = if write {
                 self.owner.classify_ledger_write_rpc_error(error, report)
             } else {
-                self.owner.classify_run_rpc_error(error)
+                self.owner.classify_formation_read_error(error)
             };
             if write
                 && !unsent
-                && failure.retry_safe()
-                && !matches!(failure, ClientError::DeadlineExceeded)
+                && (failure.retry_safe() || failure == ClientError::ServerErrorUnknown)
             {
-                if report {
-                    ClientError::Unavailable
-                } else {
-                    ClientError::OutcomeUnknown
-                }
+                ClientError::OutcomeUnknown
             } else {
                 failure
             }
@@ -280,7 +343,8 @@ impl PreparedReportReader {
         &self,
         request: ListAssignmentReportsRequest,
     ) -> Result<ListAssignmentReportsResponse, ClientError> {
-        match self.read_command(Command::from(request)).await? {
+        let deadline = deadline_after(self.owner.unary_budget)?;
+        match self.read_command(Command::from(request), deadline).await? {
             WireResult::TaskReports(page) => Ok(*page),
             _ => Err(ClientError::ProtocolIncompatible),
         }
@@ -294,14 +358,32 @@ impl PreparedReportReader {
         &self,
         request: azami_protocol::azami::v1::ReadWaitReportBatch,
     ) -> Result<azami_protocol::azami::v1::WaitReportBatch, ClientError> {
-        match self.read_command(Command::from(request)).await? {
+        let deadline = deadline_after(self.owner.unary_budget)?;
+        self.read_batch_until(request, deadline).await
+    }
+
+    /// Read one batch within the original wait deadline and unary budget.
+    ///
+    /// # Errors
+    /// Returns request-wide transport, authority or protocol errors.
+    pub async fn read_batch_until(
+        &self,
+        request: ReadWaitReportBatch,
+        deadline: Instant,
+    ) -> Result<WaitReportBatch, ClientError> {
+        let deadline = deadline.min(deadline_after(self.owner.unary_budget)?);
+        match self.read_command(Command::from(request), deadline).await? {
             WireResult::WaitBatch(batch) => Ok(*batch),
             _ => Err(ClientError::ProtocolIncompatible),
         }
     }
 
-    async fn read_command(&self, command: Command) -> Result<WireResult, ClientError> {
-        let deadline = deadline_after(self.owner.unary_budget)?;
+    async fn read_command(
+        &self,
+        command: Command,
+        deadline: Instant,
+    ) -> Result<WireResult, ClientError> {
+        self.response_failed.store(false, Ordering::Relaxed);
         let options = call_options(&self.bearer, deadline)?
             .with_header(FORMATION_REPORT_READER_HEADER, self.reader.clone());
         timeout_at(
@@ -317,16 +399,36 @@ impl PreparedReportReader {
         .await
         .map_err(|_| ClientError::DeadlineExceeded)?
         .map_err(|error| {
-            if error.message.as_deref() == Some("formation_preparation_rejected") {
-                ClientError::MemberCredentialRejected
-            } else {
-                self.owner.classify_run_rpc_error(error)
+            if error.code == ErrorCode::Internal && self.response_failed.load(Ordering::Relaxed) {
+                return ClientError::Unavailable;
             }
+            rejected_proof(&error, self.issuer.as_ref())
+                .unwrap_or_else(|| self.owner.classify_formation_read_error(error))
         })?
         .into_owned()
         .result
         .ok_or(ClientError::ProtocolIncompatible)
     }
+}
+
+fn formation_issuer(headers: &http::HeaderMap) -> Option<&HeaderValue> {
+    headers.get(FORMATION_ISSUER_HEADER).filter(|value| {
+        value.as_bytes().len() == 64 && value.as_bytes().iter().all(u8::is_ascii_hexdigit)
+    })
+}
+
+fn rejected_proof(error: &ConnectError, original: Option<&HeaderValue>) -> Option<ClientError> {
+    if error.code != ErrorCode::PermissionDenied
+        || error.message.as_deref() != Some("formation_preparation_rejected")
+    {
+        return None;
+    }
+    Some(
+        match original.zip(formation_issuer(error.response_headers())) {
+            Some((original, current)) if original != current => ClientError::FormationIssuerChanged,
+            _ => ClientError::MemberCredentialRejected,
+        },
+    )
 }
 
 fn protected_header(
@@ -357,6 +459,122 @@ mod tests {
     use super::*;
     use axum::{Router, body::Bytes, http::StatusCode, routing::post};
     use azami_protocol::azami::v1::SubmitReportRequest;
+
+    #[test]
+    fn only_the_authenticated_changed_issuer_can_reopen_a_rejected_preparation() {
+        let original = HeaderValue::from_static(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        );
+        let replacement = HeaderValue::from_static(
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        );
+        let rejection = || ConnectError::permission_denied("formation_preparation_rejected");
+        let with_marker = |mut error: ConnectError, issuer| {
+            error
+                .response_headers_mut()
+                .insert(FORMATION_ISSUER_HEADER, issuer);
+            error
+        };
+        assert_eq!(
+            rejected_proof(
+                &with_marker(rejection(), replacement.clone()),
+                Some(&original)
+            ),
+            Some(ClientError::FormationIssuerChanged)
+        );
+        for error in [
+            rejection(),
+            with_marker(rejection(), original.clone()),
+            with_marker(rejection(), HeaderValue::from_static("invalid")),
+        ] {
+            assert_eq!(
+                rejected_proof(&error, Some(&original)),
+                Some(ClientError::MemberCredentialRejected)
+            );
+        }
+        assert_eq!(
+            rejected_proof(&with_marker(rejection(), replacement.clone()), None),
+            Some(ClientError::MemberCredentialRejected)
+        );
+        assert_eq!(
+            rejected_proof(
+                &with_marker(
+                    ConnectError::permission_denied("opaque refusal"),
+                    replacement
+                ),
+                Some(&original)
+            ),
+            None
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn successive_phases_cannot_extend_the_original_invocation_deadline() {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        with_invocation_deadline(deadline, async {
+            assert_eq!(deadline_after(Duration::from_secs(30)).unwrap(), deadline);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(deadline_after(Duration::from_secs(10)).unwrap(), deadline);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let mut bearer = HeaderValue::from_static("Bearer fixture");
+            bearer.set_sensitive(true);
+            assert!(matches!(
+                call_options(&bearer, deadline_after(Duration::from_secs(10)).unwrap()),
+                Err(ClientError::DeadlineExceeded)
+            ));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn preparation_recovers_unavailability_without_retrying_denied_authority() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let origin = format!("http://{}", socket.local_addr().unwrap());
+        let worker = |deadline| {
+            Client::new(
+                &origin,
+                deadline,
+                Credential::Worker(SecretString::from("fixture-worker")),
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            worker(150)
+                .prepare_formation_entry(PrepareFormationEntryRequest::default())
+                .await,
+            Err(ClientError::DeadlineExceeded)
+        ));
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let router = Router::new().route(
+            "/azami.v1.WorkerService/PrepareFormationEntry",
+            post({
+                let calls = Arc::clone(&calls);
+                move || async move {
+                    let (status, reply) = match calls.fetch_add(1, Ordering::Relaxed) {
+                        0 => (StatusCode::SERVICE_UNAVAILABLE, r#"{"code":"unavailable"}"#),
+                        _ => (StatusCode::FORBIDDEN, r#"{"code":"permission_denied"}"#),
+                    };
+                    (
+                        status,
+                        [(http::header::CONTENT_TYPE, "application/json")],
+                        reply,
+                    )
+                }
+            }),
+        );
+        let listener = socket.listen(16).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        assert!(matches!(
+            worker(2_000)
+                .prepare_formation_entry(PrepareFormationEntryRequest::default())
+                .await,
+            Err(ClientError::RunRejected(_))
+        ));
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        server.abort();
+    }
 
     #[tokio::test]
     async fn reader_renewal_checks_placement_and_commit_unknown_remains_typed() {
