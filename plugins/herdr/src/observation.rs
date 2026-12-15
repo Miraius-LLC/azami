@@ -205,12 +205,52 @@ async fn snapshot(socket: &Path) -> Result<Panes, ContinuityLost> {
 
 async fn read_snapshot(socket: &Path) -> Result<SessionSnapshot, ContinuityLost> {
     let mut wire = Wire::connect(socket).await?;
+    snapshot_on(&mut wire).await
+}
+
+async fn snapshot_on(wire: &mut Wire) -> Result<SessionSnapshot, ContinuityLost> {
     wire.request(SNAPSHOT_ID, "session.snapshot", json!({}))
         .await?;
     let response = wire.response(SNAPSHOT_ID, "session_snapshot").await?;
     let snapshot: SnapshotResponse =
         serde_json::from_value(response).map_err(|_| ContinuityLost::Gap)?;
     Ok(snapshot.snapshot)
+}
+
+/// Offer one local setup prompt to the pane captured by the popup.
+///
+/// # Errors
+/// A stale binding or an unconfirmed Herdr response is reported without retry.
+pub async fn prompt_opening_pane(
+    socket: &Path,
+    pane: &str,
+    session: &str,
+    text: &str,
+) -> Result<(), HostUnavailable> {
+    tokio::time::timeout(OBSERVATION_SNAPSHOT_BUDGET, async {
+        let mut wire = Wire::connect(socket).await?;
+        let observed = snapshot_on(&mut wire)
+            .await?
+            .panes
+            .into_iter()
+            .find(|observed| observed.pane_id == pane)
+            .ok_or(ContinuityLost::Gap)?;
+        if observed.into_observation()?.session.map(|agent| agent.id)
+            != Some(SessionId(session.into()))
+        {
+            return Err(ContinuityLost::Gap);
+        }
+        let id = "coordinator-prompt";
+        wire.request(id, "agent.prompt", json!({"target": pane, "text": text}))
+            .await?;
+        let reply = wire.response(id, "agent_prompted").await?;
+        (reply["agent"]["pane_id"].as_str() == Some(pane))
+            .then_some(())
+            .ok_or(ContinuityLost::Gap)
+    })
+    .await
+    .map_err(|_| HostUnavailable)?
+    .map_err(|_| HostUnavailable)
 }
 
 pub(crate) async fn native_sessions(
@@ -460,6 +500,40 @@ mod tests {
     use tokio::{net::UnixListener, time::timeout};
 
     use super::*;
+
+    #[tokio::test]
+    async fn opening_pane_prompt_stops_if_the_session_changed() {
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = directory.path().join("herdr.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let mock = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap()["method"],
+                "session.snapshot"
+            );
+            stream.get_mut().write_all(concat!(
+                r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead","agent_session":{"agent":"codex","source":"fixture","kind":"id","value":"replacement"}}]}}}"#,
+                "\n",
+            ).as_bytes()).await.unwrap();
+            line.clear();
+            assert_eq!(stream.read_line(&mut line).await.unwrap(), 0);
+        });
+        assert!(
+            prompt_opening_pane(
+                &socket,
+                "lead",
+                r#"["fixture","codex","original"]"#,
+                "guide"
+            )
+            .await
+            .is_err()
+        );
+        mock.await.unwrap();
+    }
 
     #[test]
     fn native_identities_preserve_the_provider_binding_and_reject_duplicate_panes() {

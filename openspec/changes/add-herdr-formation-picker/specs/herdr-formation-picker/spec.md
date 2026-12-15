@@ -98,3 +98,11 @@ prevented creation and what the user can do next in English and Japanese.
 - **WHEN** the response does not establish whether the command committed
 - **THEN** Picker displays the original immutable Team ID and offers a read-only lookup with the same Command ID and intent
 - **AND** an inconclusive lookup preserves the unknown outcome during the open popup
+
+#### Scenario: Offer the coordinator guide once
+
+- **WHEN** creation is confirmed directly or by lookup in the open popup
+- **THEN** Picker offers the localized guide once to the original coordinator pane if its captured session still matches
+- **AND** the committed Team name and ID remain visible with a separate Herdr acceptance or unconfirmed prompt status
+- **AND** an unconfirmed prompt tells the user to ask the agent in that pane to read the coordinator skill
+- **AND** the popup never retries a prompt or sends one while creation is unconfirmed
