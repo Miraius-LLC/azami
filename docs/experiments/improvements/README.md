@@ -109,6 +109,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
+| 2026-12-15 | server | Check reconnect and readiness gates in a TLS Server swap | In progress | Recheck the ordered drain after closing the late Worker reconnect and new readiness connection gaps. | [Record](../server/develop-server-swap-stage-one.md#drain-gaps-tls) |
 
 ## Stopped
 

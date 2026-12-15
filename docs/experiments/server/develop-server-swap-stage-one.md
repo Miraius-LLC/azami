@@ -46,6 +46,15 @@ title = "Qualify Server replacement after ordering command drain"
 status = "Adopted"
 reason = "All four same-revision replacements completed 67 operations with zero failures, duplicate or missing effects, or manual recovery."
 anchor = "ordered-drain-qualification"
+
+[[trials]]
+date = "2026-12-15"
+topic = "server"
+trial_kind = "latency"
+title = "Check reconnect and readiness gates in a TLS Server swap"
+status = "In progress"
+reason = "Recheck the ordered drain after closing the late Worker reconnect and new readiness connection gaps."
+anchor = "drain-gaps-tls"
 +++
 
 # Stage 1 Server replacement recovery
@@ -582,3 +591,31 @@ OpenSpec change. The full workspace check was not run.
 1. PostgreSQL rolls back uncommitted transactions when the Server disconnects and retains committed Events.
 2. A lost reply can hide a committed write. Reconcile the original Command ID and intent before repeating it.
 3. A forced exit can leave reader registration and ambiguous replies behind. Use a short quiet window and a normal drain for the first rollout.
+
+<a id="drain-gaps-tls"></a>
+
+### Late reconnect and readiness gates
+
+Candidate `86a01ede` descends from batch 17 merge `f327e558`.
+A Worker generation publication or subscription installation holds the
+existing Server phase read guard across the ready check and mutation.
+Quiescing keeps both listeners moving while admitted unary handlers
+finish. The change adds no phase, admission counter or timing setting.
+
+The deterministic tests hold an admitted read while delaying reconnect
+behind the existing observation lock and check a new readiness connection
+under the same drain boundary. With the guard and probe polling disabled,
+the reconnect returned 200 instead of 503 and the fresh readiness request
+timed out with the listener held open and unpolled. The measured one-minute
+host load was 15.6–15.7 on 18 logical CPUs. With both fixes, the same tests
+passed at the same deadlines.
+
+Use `86a01ede` in both Server processes. Build in the same isolated
+Linux workspace with the fixture CA and ordinary certificate and name
+verification. Reuse the named fixture and the private veth route. Run
+one 67-operation sample with the same 45-second cap, PostgreSQL 19.0,
+SCRAM, and a fresh database over the private Unix socket forward.
+Check `SELECT 1` first. Keep one heavy queue admission and no additional
+control run. Require zero failed operations, duplicate effects, missing
+acknowledged effects and manual recovery. Preserve a partial trace and
+record host load if the run times out.
