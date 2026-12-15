@@ -41,16 +41,22 @@ Experiments for the command-line interface in `apps/cli`.
 | Unknown | Diagnosis | Shared Linux first-output diagnosis | On hold | The profiled cost and the elapsed-time gap have different boundaries. The fixture does not isolate a removable cost. | [Record](../cli/cli-runtime-startup.md#trial-linux-profile) |
 | Unknown | Latency | Initial CLI and loopback survey | On hold | The elapsed result was inside A/A variation. The Worker did not renew its lease, and the growing Assignment workload varied with run order. | [Record](../decisions/cli-runtime-startup.md#trial-initial-loopback) |
 
+## In progress
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | Latency | Start the five-second Task wait hold with its first snapshot | In progress | Measure the same idle and Report cohorts after correcting the startup and deadline pacing. | [Record](../cli/held-task-wait.md#fixed-hold-follow-up) |
+
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-15 | Latency | Hold Task wait in the Server and return the matching Report body | Stopped | One idle Task increased from 7 to 9 batch RPCs and from 39 to 47 SQL exchanges in 15 seconds. | [Record](../cli/held-task-wait.md) |
+| 2026-12-15 | Latency | Hold Task wait in the Server and return the matching Report body | Stopped | One idle Task increased from 7 to 9 batch RPCs and from 39 to 47 SQL exchanges in 15 seconds. | [Record](../cli/held-task-wait.md#original-implementation) |
 | Unknown | Instructions | First stage 1 warm-up | Stopped | Different executable filenames changed the clap usage text. | [Record](../cli/cli-runtime-startup.md#trial-stage-1-warm-up) |
 
 ## Revisit conditions
 
-- **Hold Task wait in the Server and return the matching Report body** — Repeat the same idle workload without the duplicate startup and deadline reads, then qualify latency and CPU. ([Record](../cli/held-task-wait.md))
+- **Hold Task wait in the Server and return the matching Report body** — Repeat the same idle workload without the duplicate startup and deadline reads, then qualify latency and CPU. ([Record](../cli/held-task-wait.md#original-implementation))
 - **Preregister novice-agent help discovery trials** — When help navigation changes, pin both binaries and the rubric, validate isolation and run the capped A/A and A/B pairs. ([Record](../cli/help-discovery-trial.md#preregistration))
 - **Measure baseline Member Report CLI fixture duration** — Repeat the same Member Report selectors on both backends under matched conditions and establish A/A spread. Measure the deadline and replacement phases separately while preserving the test inventory and fault assertions. ([Record](../decisions/split-member-report-cli-fixture.md#baseline-timing-observation))
 - **Renewed-control and second-pass loopback CLI survey** — Repeat fixed CLI inputs with matched load and verified periodic renewals. For config explain and picker, hold outputs and ordering constant and isolate each path before choosing a candidate. No numeric cutoff for these follow-ups was recorded. ([Record](../cli/cli-runtime-startup.md#trial-renewed-loopback))
