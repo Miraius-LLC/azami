@@ -4,8 +4,8 @@ topic = "storage"
 trial_kind = "diagnosis"
 title = "Count SQL operations before and after shared Formation command entry"
 status = "On hold"
-reason = "The candidate passed the counted one-Team and ten-Team fixtures with fewer exchanges. Shared-entry wrong-seat diagnostics differ from legacy despite successful command and rollback checks."
-revisit_when = "Restore the preceding diagnostic and rerun both process matrices. Preregister the off-host TLS comparison when isolated ai-lab resources are available."
+reason = "The candidate passed the counted one-Team and ten-Team fixtures with fewer exchanges. The fixed process matrices and ledger rollback passed. Simultaneous mixed Servers and backup recovery remain unchecked."
+revisit_when = "Complete simultaneous mixed-Server and backup recovery checks. Preregister the off-host TLS comparison when isolated ai-lab resources are available."
 +++
 
 # SQL counts for shared Formation command entry
@@ -191,6 +191,29 @@ For PostgreSQL, use eight fresh databases named
 `AZAMI_TEST_POSTGRES_SHARED_ENTRY_MATRIX_URL` to the disposable database
 URL with `/shared_entry_matrix_` as the database-name prefix.
 
+### Rerun after the diagnostic and reconciliation fixes
+
+The new clean candidate `7fcb984ef84a3e5ae3ebb077aba29cffb06642bb`
+had SHA-256
+`201e67f89833098502ad6ad9c7719e92e9f39684a656ec62a9095673989ae1c6`.
+The same preceding build and all eight configurations on each
+backend passed. Shared and legacy paths now return
+`team_actor_required` for the wrong-seat report. Starting the
+preceding Server on the candidate database again preserved the
+Report response and Command ID replay on both backends.
+See the [fixed matrix output](fixtures/shared-command-entry/fixed-process-matrix.txt),
+SHA-256 `eb8aee58b17082827be87e541426a3f014dc4a221e1cc811c75a573852a24220`.
+
+The database completion fixture injected a lost acknowledgement
+after the actual SQLite or PostgreSQL commit, at the storage
+boundary, while letting the HTTP reply reach its caller. Each
+database retained the Report. Both an explicit retry and a
+lookup-only retry found the original Report without another Event.
+A changed Report in lookup-only preparation returned the command
+conflict. A separate client test checked the typed outcome at RPC
+receipt and refused reader renewal before opening a replacement
+reader when the placement Event changed.
+
 ### Active Teams and continuation page
 
 A separate cohort kept three Teams active on the same observed panes.
@@ -227,14 +250,12 @@ elapsed-time bound.
 ## Decision
 
 Keep the exact measured budgets as regression checks. The count results
-support the shared-entry path. Adoption remains on hold because the
-wrong-seat diagnostic changed and remaining recovery qualification is
-incomplete.
+support the shared-entry path, and both process matrices and ledger
+rollback passed with the fixed candidate. Remaining qualification
+includes simultaneous mixed Servers and separate backup recovery.
 
 ## Revisit conditions
 
-Restore the preceding authorization diagnostic, show both matrix tests
-pass, and complete the remaining qualification and backup recovery
-checks. Repeat the count fixture when protected authority reads or
-command SQL change. Preregister the isolated ai-lab comparison before
-making a latency claim.
+Complete the remaining mixed-Server and backup recovery checks. Repeat
+the count fixture when protected authority reads or command SQL change.
+Preregister the isolated ai-lab comparison before making a latency claim.
