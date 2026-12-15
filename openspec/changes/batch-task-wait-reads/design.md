@@ -76,32 +76,35 @@ authority replay still reads ledger Events.
 
 ### Use one bounded metadata read per group
 
-Use the prepared wait reader and the maximum visit count advertised by
-shared prepare. Set the initial maximum to eight distinct targets.
+Use the prepared wait reader. Version 1 accepts at most eight distinct
+targets per group.
 Request one page per target in cyclic CLI order, with a decimal sequence
-position for each target and the existing 100-report page limit. Check
-the route, Team, bound and prepared target scope before fetching.
+position for each target and the existing server-side 50-report page limit. Check
+the route, Team, fixed limit and prepared target scope before fetching.
 Renewal reuses the original origin, actor, pane, session and placement
-Event and obtains the new issuer's bound. Use the matching release on
-both sides. A missing batch capability produces an actionable version
+Event. Use the matching release on both sides. A missing batch capability produces an actionable version
 failure. There is no new mixed-version fallback.
 
 Use one storage-owned repeatable read snapshot for PostgreSQL, and the
 existing SQLite read transaction. Recheck durable Worker registration
 and load and validate the current Team history once. Reuse the
-placement and report authorization checks. Use a narrow callback for
-pure per-Task policy and ordered page selection. SQL and transaction
-handles stay in storage. Build pages in one pass over report Events
+placement and report authorization checks. The authorization point is the
+first registry read that establishes the snapshot. Revocation or seating
+changes committed before it reject the affected read. Changes committed
+after it affect the next read. No extra durable query is needed. Keep
+SQL and transaction handles in storage. Build pages in one pass over report Events
 above the applicable positions, excluding unrequested or unauthorized
 targets. Return report metadata and a continuation indication only.
-Keep encoded responses within the existing unary budget. If needed
+Cap the encoded batch at 1 MiB, below the unary transport budget. If needed
 return an ordered prefix and leave the rest unvisited, with a typed
 bounded-response failure if the first page cannot fit.
 
 A request-wide transport, credential, placement, or storage failure
 returns no observations. A per-Task refusal or invalid position stops
 the authorized prefix and returns the first typed item failure in
-visit order. No data for the refused target or suffix is included.
+visit order. No data for the refused target or suffix is included. Identify
+the failed Task, include the consumed progress cursor and offer a wait for the
+remaining targets with that cursor when Progress mode accepts it.
 Keep existing local binding verification and check the same live
 Worker observation before disclosing the batch. Do not acquire the
 writer fence for a batch read or hold a database snapshot across polls.

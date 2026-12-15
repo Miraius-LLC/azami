@@ -48,14 +48,21 @@ Without a cursor, existing progress counts as unseen. Results always match;
 remove a Task whose Result you already handled before waiting for others.
 New targets start at zero; removed targets are dropped. Cursors are scoped to
 Team and Member, not credentials, and must not be edited or used across deployments.
-There is no server subscription or durable wait state.
+There is no server subscription or durable wait state. The prepared reader
+visits a group of up to eight Tasks in one authorized snapshot and fetches
+only report metadata. Changes committed after that snapshot apply to the
+next read. Each invocation retains its consumed pages, while the server
+reloads the Team history to authorize each batch.
 
 `observed_progress` contains at most the latest observed progress per requested
 Task, without bodies. It is not a complete report inventory. Timeout (exit 7),
 interruption (exit 130), and read failures include observation metadata and
 `next_cursor` in their JSON diagnostics on stderr. Read/authentication errors
 retain their classification; a missing target is not silently skipped. A
-successful wait does not claim every unconfirmed target was authorized or read.
+successful wait does not claim every unconfirmed target was authorized or read. When a
+prepared batch rejects a Task, the failure identifies it and includes the
+cursor from consumed reports. Remove that Task and follow the supplied wait
+command for the remaining Tasks.
 The finite overall deadline includes Member preparation, pagination, retries
 and polling delays. No Operator credential fallback is used.
 

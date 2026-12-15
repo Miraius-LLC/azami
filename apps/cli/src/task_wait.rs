@@ -110,7 +110,38 @@ impl TaskWaitState {
     }
 
     pub fn request(&self) -> ListAssignmentReportsRequest {
-        let position = &self.pages[self.next];
+        self.page_request(self.next)
+    }
+
+    pub fn batch_request(
+        &self,
+        limit: usize,
+    ) -> azami_client::formation_entry::ReadWaitReportBatch {
+        use azami_client::formation_entry::{ReadWaitReportBatch, WaitReportVisit};
+        let count = self.pages.len().min(limit);
+        let visits = (0..count)
+            .map(|offset| {
+                let request = self.page_request((self.next + offset) % self.pages.len());
+                WaitReportVisit {
+                    task_id: request.assignment_id,
+                    page_token: request.page_token,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        ReadWaitReportBatch {
+            team_id: self.args.actor.run.clone(),
+            visits,
+            ..Default::default()
+        }
+    }
+
+    pub fn current_task(&self) -> &str {
+        &self.args.tasks[self.next]
+    }
+
+    fn page_request(&self, index: usize) -> ListAssignmentReportsRequest {
+        let position = &self.pages[index];
         let page_token = match position.next_page.as_deref() {
             Some(token) if !token.is_empty() => token.to_owned(),
             _ if position.last_sequence != 0 => position.last_sequence.to_string(),
@@ -118,7 +149,7 @@ impl TaskWaitState {
         };
         ListAssignmentReportsRequest {
             run_id: self.args.actor.run.clone(),
-            assignment_id: self.args.tasks[self.next].clone(),
+            assignment_id: self.args.tasks[index].clone(),
             page_token,
             page_size: 100,
             ..Default::default()
@@ -143,11 +174,16 @@ impl TaskWaitState {
     }
 
     pub fn repeat_command(&self) -> String {
+        self.wait_command(None)
+    }
+
+    fn wait_command(&self, excluded: Option<&str>) -> String {
         format!(
             "azami task wait {} --team={} --timeout={}{}",
             self.args
                 .tasks
                 .iter()
+                .filter(|id| Some(id.as_str()) != excluded)
                 .map(|id| quote_shell_word(id))
                 .collect::<Vec<_>>()
                 .join(" "),
@@ -273,6 +309,20 @@ impl TaskWaitState {
             error: Box::new(error),
             observed_progress: self.observed(),
             next_cursor: self.cursor(),
+            rejected_task: None,
+        }
+    }
+
+    pub fn rejected(&self, error: Failure) -> Failure {
+        let task = self.current_task();
+        Failure::TaskWaitContext {
+            error: Box::new(error),
+            observed_progress: self.observed(),
+            next_cursor: self.cursor(),
+            rejected_task: Some((
+                task.to_owned(),
+                (self.args.tasks.len() > 1).then(|| self.wait_command(Some(task))),
+            )),
         }
     }
 }
