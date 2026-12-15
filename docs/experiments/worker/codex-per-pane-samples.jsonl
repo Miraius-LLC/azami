@@ -1,0 +1,78 @@
+{"trial":"discovery","plan":"two real isolated Herdr panes; 5 native queue deliveries each using a loopback unauthenticated model, shell and packaged hook identity, native controls and failure isolation; compare quiescent RSS with one standalone pane","load":[37.4775390625,29.15771484375,23.47412109375]}
+{"trial":"discovery","failure":"SyntaxError: JSON Parse error: Unexpected EOF"}
+{"trial":"discovery","cleanup":true,"launchFailure":true,"authHeader":false,"authFiles":false}
+{"trial":"discovery-2","plan":"two real isolated Herdr panes; 5 native queue deliveries each using a loopback unauthenticated model, shell and packaged hook identity, native controls and failure isolation; compare quiescent RSS with one standalone pane","load":[36.34521484375,29.3388671875,23.63916015625]}
+{"trial":"discovery-2","failure":"Error: timeout: history store"}
+{"trial":"discovery-2","cleanup":true,"launchFailure":true,"authHeader":false,"authFiles":false}
+{"trial":"discovery-3","plan":"two real isolated Herdr panes; 5 native queue deliveries each using a loopback unauthenticated model, shell and packaged hook identity, native controls and failure isolation; compare quiescent RSS with one standalone pane","load":[29.90625,28.52099609375,23.5439453125]}
+{"trial":"discovery-3","failure":"Error: timeout: history store"}
+{"trial":"discovery-3","cleanup":true,"launchFailure":true,"authHeader":false,"authFiles":false}
+{"trial":"discovery-4","plan":"two real isolated Herdr panes; 5 native queue deliveries each using a loopback unauthenticated model, shell and packaged hook identity, native controls and failure isolation; compare quiescent RSS with one standalone pane","load":[27.462890625,28.03466796875,23.5107421875]}
+{"trial":"discovery-4","hookDiscovery":"A"}
+{"trial":"discovery-4","hookDiscovery":"B"}
+{"trial":"discovery-4","failure":"Error: timeout: history store"}
+{"trial":"discovery-4","cleanup":true,"launchFailure":true,"authHeader":false,"authFiles":false}
+{"trial":"full","plan":"two real isolated Herdr panes; 5 native queue deliveries each using a loopback unauthenticated model, shell and packaged hook identity, native controls and failure isolation; compare quiescent RSS with one standalone pane","load":[33.1591796875,28.55615234375,23.99755859375]}
+{"trial":"full","hookTrusted":"A"}
+{"trial":"full","hookTrusted":"B"}
+{"trial":"full","case":"queue","pane":"A","sample":1,"invocationMs":315.291,"afterExitMs":-0.042,"receiptMatched":true}
+{"trial":"full","case":"queue","pane":"A","sample":2,"invocationMs":38.821,"afterExitMs":2.563,"receiptMatched":true}
+{"trial":"full","case":"queue","pane":"A","sample":3,"invocationMs":34.327,"afterExitMs":2.478,"receiptMatched":true}
+{"trial":"full","case":"queue","pane":"A","sample":4,"invocationMs":259.903,"afterExitMs":3.602,"receiptMatched":true}
+{"trial":"full","case":"queue","pane":"A","sample":5,"invocationMs":315.175,"afterExitMs":19.109,"receiptMatched":true}
+{"trial":"full","case":"identity","pane":"A","shellMatches":true,"hookPaneMatches":true,"forwardedReceiptCount":5}
+{"trial":"full","case":"queue","pane":"B","sample":1,"invocationMs":137.603,"afterExitMs":2.687,"receiptMatched":true}
+{"trial":"full","case":"queue","pane":"B","sample":2,"invocationMs":30.415,"afterExitMs":1.287,"receiptMatched":true}
+{"trial":"full","case":"queue","pane":"B","sample":3,"invocationMs":61.517,"afterExitMs":4.145,"receiptMatched":true}
+{"trial":"full","case":"queue","pane":"B","sample":4,"invocationMs":97.448,"afterExitMs":11.256,"receiptMatched":true}
+{"trial":"full","case":"queue","pane":"B","sample":5,"invocationMs":236.263,"afterExitMs":5.224,"receiptMatched":true}
+{"trial":"full","case":"identity","pane":"B","shellMatches":true,"hookPaneMatches":true,"forwardedReceiptCount":5}
+{"trial":"full","failure":"Error: codex queue --remote: Error: failed to queue session message: thread/queue/add failed: failed to read thread: invalid thread-store request: no rollout found for thread id <fixture-thread> (code -32603)\n"}
+{"trial":"full","cleanup":true,"launchFailure":true,"authHeader":false,"authFiles":false}
+{"trial":"controls","plan":"two real isolated Herdr panes; 5 native queue deliveries each using a loopback unauthenticated model, shell and packaged hook identity, native controls and failure isolation; compare quiescent RSS with one standalone pane","load":[38.20703125,30.1533203125,24.70703125]}
+{"trial":"controls","hookTrusted":"A"}
+{"trial":"controls","hookTrusted":"B"}
+{"trial":"controls","case":"wrongSocket","rejected":true}
+{"trial":"controls","case":"memory","rss":[{"A":{"processes":2,"rssKiB":187264,"appServerKiB":112704},"B":{"processes":2,"rssKiB":186784,"appServerKiB":112400},"embedded":{"processes":1,"rssKiB":142416,"appServerKiB":0}},{"A":{"processes":2,"rssKiB":187264,"appServerKiB":112704},"B":{"processes":2,"rssKiB":186784,"appServerKiB":112400},"embedded":{"processes":1,"rssKiB":142448,"appServerKiB":0}},{"A":{"processes":2,"rssKiB":187264,"appServerKiB":112704},"B":{"processes":2,"rssKiB":186800,"appServerKiB":112416},"embedded":{"processes":1,"rssKiB":142448,"appServerKiB":0}}],"load":[38.20703125,30.1533203125,24.70703125]}
+{"trial":"controls","case":"approval","prompted":true,"completed":true}
+{"trial":"controls","case":"compact","completed":true,"item":"contextCompaction"}
+{"trial":"controls","case":"clear-resume","failure":"Error: timeout: old thread visible in /status"}
+{"trial":"controls","case":"tuiOnly","serverStopped":true,"otherWindow":223.931}
+{"trial":"controls","failure":"Error: timeout: pane startup A"}
+{"trial":"controls","cleanup":true,"launchFailure":true,"authHeader":false,"authFiles":false}
+{"trial":"final","plan":"two real isolated Herdr panes; 5 native queue deliveries each using a loopback unauthenticated model, shell and packaged hook identity, native controls and failure isolation; compare quiescent RSS with one standalone pane","load":[31.67529296875,30.39013671875,25.259765625]}
+{"trial":"final","hookTrusted":"A"}
+{"trial":"final","failure":"Error: unexpected hook trust"}
+{"trial":"final","cleanup":true,"launchFailure":true,"authHeader":false,"authFiles":false}
+{"trial":"final-2","plan":"two real isolated Herdr panes; 5 native queue deliveries each using a loopback unauthenticated model, shell and packaged hook identity, native controls and failure isolation; compare quiescent RSS with one standalone pane","load":[22.37939453125,28.0732421875,24.69384765625]}
+{"trial":"final-2","hookTrusted":"A"}
+{"trial":"final-2","hookTrusted":"B"}
+{"trial":"final-2","failure":"Error: timeout: Herdr session observation"}
+{"trial":"final-2","cleanup":true,"launchFailure":true,"authHeader":false,"authFiles":false}
+{"trial":"final-3","plan":"two real isolated Herdr panes; 5 native queue deliveries each using a loopback unauthenticated model, shell and packaged hook identity, native controls and failure isolation; compare quiescent RSS with one standalone pane","load":[19.60302734375,26.75146484375,24.34716796875]}
+{"trial":"final-3","hookTrusted":"A"}
+{"trial":"final-3","hookTrusted":"B"}
+{"trial":"final-3","failure":"Error: timeout: Herdr session observation"}
+{"trial":"final-3","cleanup":true,"launchFailure":true,"authHeader":false,"authFiles":false}
+{"trial":"final-4","plan":"two real isolated Herdr panes; 5 native queue deliveries each using a loopback unauthenticated model, shell and packaged hook identity, native controls and failure isolation; compare quiescent RSS with one standalone pane","load":[18.4970703125,25.66064453125,24.04443359375]}
+{"trial":"final-4","hookTrusted":"A"}
+{"trial":"final-4","hookTrusted":"B"}
+{"trial":"final-4","case":"herdrSession","pane":"A","matched":false}
+{"trial":"final-4","case":"queue","pane":"A","sample":1,"invocationMs":18.152,"afterExitMs":0.771,"receiptMatched":true}
+{"trial":"final-4","case":"identity","pane":"A","shellMatches":true,"hookPaneMatches":true,"forwardedReceiptCount":1}
+{"trial":"final-4","case":"herdrSession","pane":"B","matched":false}
+{"trial":"final-4","case":"queue","pane":"B","sample":1,"invocationMs":18.619,"afterExitMs":0.64,"receiptMatched":true}
+{"trial":"final-4","case":"identity","pane":"B","shellMatches":true,"hookPaneMatches":true,"forwardedReceiptCount":1}
+{"trial":"final-4","case":"wrongSocket","rejected":true}
+{"trial":"final-4","case":"memory","rss":[{"A":{"processes":2,"rssKiB":201040,"appServerKiB":123136},"B":{"processes":2,"rssKiB":200608,"appServerKiB":123024},"embedded":{"processes":1,"rssKiB":142224,"appServerKiB":0}},{"A":{"processes":2,"rssKiB":201072,"appServerKiB":123168},"B":{"processes":2,"rssKiB":200608,"appServerKiB":123024},"embedded":{"processes":1,"rssKiB":142224,"appServerKiB":0}},{"A":{"processes":2,"rssKiB":201072,"appServerKiB":123168},"B":{"processes":2,"rssKiB":200608,"appServerKiB":123024},"embedded":{"processes":1,"rssKiB":142224,"appServerKiB":0}}],"load":[18.857421875,25.6162109375,24.0380859375]}
+{"trial":"final-4","case":"approval","prompted":true,"completed":true}
+{"trial":"final-4","case":"compact","completed":true,"item":"contextCompaction"}
+{"trial":"final-4","case":"clear","newThread":true}
+{"trial":"final-4","case":"clear-resume","newThread":true,"previousThreadVisible":true}
+{"trial":"final-4","case":"serverOnly","originalTuiStillPresent":true,"reconnectShown":true,"elapsedMs":909.19,"otherWindow":21.705}
+{"trial":"final-4","case":"paneClose","bothStopped":true,"socketGone":true}
+{"trial":"final-4","case":"fullTrial","passed":true}
+{"trial":"final-4","cleanup":true,"launchFailure":false,"authHeader":false,"authFiles":false}
+{"trial":"native-id","plan":"two real isolated Herdr panes; 5 native queue deliveries each using a loopback unauthenticated model, shell and packaged hook identity, native controls and failure isolation; compare quiescent RSS with one standalone pane","load":[16.05712890625,24.1103515625,23.5615234375]}
+{"trial":"native-id","failure":"Error: unexpected hook trust"}
+{"trial":"native-id","cleanup":true,"launchFailure":true,"authHeader":false,"authFiles":false}
