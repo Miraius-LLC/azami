@@ -1970,13 +1970,35 @@ fn config_explain_shortens_home_in_repository_inspection_failures() {
 #[cfg(unix)]
 fn unseated_reads_offer_only_supported_operator_forms() {
     let fixture = ServerConfigFixture::new("unseated-reads");
-    for (args, next) in [
-        (["team", "list"], "azami team list --operator"),
-        (["pane", "list"], "azami pane list --operator"),
-        (["team", "show"], "azami team show --help"),
-        (["member", "show"], "azami member show --help"),
-        (["member", "list"], "azami member list --help"),
-        (["task", "list"], "azami member show"),
+    for (args, next, operator_guidance) in [
+        (
+            &["team", "list"][..],
+            "azami team list --operator",
+            Some("specify --operator"),
+        ),
+        (
+            &["pane", "list"][..],
+            "azami pane list --operator",
+            Some("specify --operator"),
+        ),
+        (
+            &["team", "show"][..],
+            "azami team show --help",
+            Some("--operator and an explicit Team"),
+        ),
+        (&["member", "show"][..], "azami member show", None),
+        (&["member", "show", "self"][..], "azami member show", None),
+        (
+            &["member", "show", "coordinator"][..],
+            "azami member show --help",
+            Some("a Member other than self"),
+        ),
+        (
+            &["member", "list"][..],
+            "azami member list --help",
+            Some("--operator and an explicit Team"),
+        ),
+        (&["task", "list"][..], "azami member show", None),
     ] {
         let output = fixture.azami().arg("--json").args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(15), "{args:?}: {output:?}");
@@ -1989,13 +2011,13 @@ fn unseated_reads_offer_only_supported_operator_forms() {
             "member_pane_context_missing"
         );
         assert_eq!(diagnostic["next_commands"][0], next);
-        assert_eq!(
-            diagnostic["message"]
-                .as_str()
-                .unwrap()
-                .contains("--operator"),
-            args[0] != "task"
-        );
+        let message = diagnostic["message"].as_str().unwrap();
+        if let Some(expected) = operator_guidance {
+            assert!(message.contains(expected), "{args:?}: {message}");
+        } else {
+            assert!(message.contains("seated agent pane"), "{args:?}: {message}");
+            assert!(!message.contains("--operator"), "{args:?}: {message}");
+        }
     }
     let output = fixture
         .azami()
@@ -2008,6 +2030,25 @@ fn unseated_reads_offer_only_supported_operator_forms() {
         guidance.contains("azami team list --operator"),
         "{guidance}"
     );
+    for args in [
+        &["team", "list"][..],
+        &["pane", "list"][..],
+        &["team", "show", "--team", "run:fixture"][..],
+        &["member", "list", "--team", "run:fixture"][..],
+        &["member", "show", "coordinator", "--team", "run:fixture"][..],
+    ] {
+        let output = fixture
+            .azami()
+            .env("AZAMI_SERVER_URL", "http://127.0.0.1:1")
+            .arg("--json")
+            .args(args)
+            .arg("--operator")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(12), "{args:?}: {output:?}");
+        let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(failure["diagnostic"]["reason"], "missing_local_credential");
+    }
 }
 
 #[test]
@@ -2857,6 +2898,12 @@ mod worker_connection {
                     "標準入力で渡された Operator トークンはサーバーに送信されませんでした",
                     true,
                 ),
+                (
+                    "ja",
+                    "synthetic-operator-denied",
+                    "サーバーが標準入力で渡された Operator トークンを拒否しました",
+                    false,
+                ),
             ] {
                 let mut terminal = Terminal::new();
                 let mut child = fixture
@@ -2882,6 +2929,66 @@ mod worker_connection {
                     "{guidance}"
                 );
                 assert!(!guidance.contains("azami worker join"), "{guidance}");
+            }
+        })
+        .await
+        .unwrap();
+        server.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pairing_hides_tty_stdin_and_restores_it_on_rejection_and_interrupt() {
+        use super::pairing_terminal::{Terminal, finish};
+        use rustix::process::{Pid, Signal, kill_process};
+        use std::process::Stdio;
+
+        let fixture = ServerFixture::new("pairing-hidden-operator-input");
+        let server = fixture.start().await;
+        tokio::task::spawn_blocking(move || {
+            for interrupt in [false, true] {
+                let mut terminal = Terminal::new();
+                let mut child = fixture
+                    .directory
+                    .azami()
+                    .args(["--lang", "en", "worker", "pairing", &fixture.origin])
+                    .stdin(terminal.slave.try_clone().unwrap())
+                    .stdout(terminal.slave.try_clone().unwrap())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                terminal.wait_hidden(&mut child);
+                terminal.send(b"synthetic-operator-denied");
+                if interrupt {
+                    let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+                    kill_process(pid, Signal::INT).unwrap();
+                } else {
+                    terminal.send(b"\n");
+                }
+                let output = finish(child);
+                terminal.assert_restored();
+                assert!(terminal.output().is_empty());
+                assert_eq!(
+                    output.status.code(),
+                    Some(if interrupt { 130 } else { 12 }),
+                    "{output:?}"
+                );
+                let guidance = String::from_utf8(output.stderr).unwrap();
+                assert!(guidance.contains("input is hidden"), "{guidance}");
+                assert!(
+                    !guidance.contains("synthetic-operator-denied"),
+                    "{guidance}"
+                );
+                let expected = if interrupt {
+                    "No pairing request was sent"
+                } else {
+                    "The server rejected the Operator token"
+                };
+                assert!(guidance.contains(expected), "{guidance}");
+                assert!(
+                    guidance.contains("azami worker pairing --help"),
+                    "{guidance}"
+                );
             }
         })
         .await

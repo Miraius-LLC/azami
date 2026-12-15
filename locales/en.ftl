@@ -248,6 +248,8 @@ cli-error-missing-formation-server-origin = Set server_url to the Formation serv
 cli-error-member-preparation-timeout = Verifying the Member seat timed out before the binding could be confirmed. Check the local Herdr session and Worker connection, then run azami member show.
 cli-member-no-pane = This terminal has no Herdr pane context for a Member seat, so verification stopped before observation. Use the command from your seated agent pane.
 cli-read-unseated-operator = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator from a terminal configured with the Operator credential.
+cli-read-unseated-operator-team = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator and an explicit Team from a terminal configured with the Operator credential.
+cli-read-unseated-operator-member = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator, an explicit Team, and a Member other than self from a terminal configured with the Operator credential.
 cli-member-observation-unavailable = Member seat verification stopped at observation because no usable pane and agent session observation is available. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then interact with the agent in that pane once and run azami member show.
 cli-member-binding-changed = Member seat verification stopped because the observed binding changed during the check. Interact with the agent in that pane once, then run azami member show to verify your seat.
 cli-member-preparation-expired = Member credential exchange stopped because the verified preparation expired. Use azami member show to check your seat before issuing the command again.
@@ -391,6 +393,10 @@ cli-pairing-input = Pairing input
 cli-pairing-next = On the Worker machine: { $command }
     When prompted, paste only the pairing input.
 cli-join-prompt = Paste the pairing input and press Enter (input is hidden):
+cli-pairing-operator-prompt = Paste the Operator token and press Enter (input is hidden):
+cli-pairing-operator-input-cancelled = Operator token entry was cancelled. No pairing request was sent.
+cli-pairing-operator-input-failed = Could not read the Operator token with echo disabled or restore the terminal. No pairing request was sent. Check your terminal settings, then use hidden terminal input or redirect standard input from a private token file. Keep standard output attached to the terminal.
+cli-error-worker-pairing-interrupted = Pairing was interrupted after token entry. The server may have issued a pairing input. Check the original request before issuing another one.
 
 cli-error-worker-input-cancelled = Worker pairing input was cancelled. No enrollment was attempted.
 cli-error-worker-input-failed = Could not read hidden Worker pairing input or restore terminal settings. Check the terminal before retrying; no enrollment was attempted.

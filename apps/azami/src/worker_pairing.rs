@@ -1,4 +1,4 @@
-//! Terminal input policy for Worker join. Operator input stays in main.
+//! Worker enrollment and pairing with cancellable hidden terminal input.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -8,12 +8,58 @@ use std::{
 };
 
 use azami_cli::{EnrollmentImpact, Failure, Language, WorkerRegistrationStatus};
-use azami_client::{Client, Credential};
+use azami_client::{Client, ClientError, Credential, WorkerPairing};
 use azami_config::{
     CredentialScope, CredentialStore, CredentialTarget, load_worker_origin, save_worker_origin,
 };
 
 const JOIN_HELP: &str = "azami worker join --help";
+const PAIRING_HELP: &str = "azami worker pairing --help";
+
+pub(crate) async fn grant_pairing(
+    origin: &str,
+    deadline_ms: u64,
+    language: Language,
+) -> Result<WorkerPairing, Failure> {
+    if !io::stdin().is_terminal() {
+        return request_pairing(origin, deadline_ms, super::input_credential(PAIRING_HELP)?).await;
+    }
+
+    let mut cancellation = Cancellation::new().map_err(|_| Failure::PairingOperatorInputFailed)?;
+    let prompt = azami_cli::worker_pairing_operator_prompt(language);
+    let input = terminal_line(Some(&prompt), &mut cancellation)
+        .await
+        .map_err(|error| match error {
+            Failure::WorkerInputCancelled => Failure::PairingOperatorInputCancelled,
+            _ => Failure::PairingOperatorInputFailed,
+        })?;
+    let token = super::validate_credential(input.as_str(), PAIRING_HELP)?;
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => Err(Failure::WorkerPairingInterrupted),
+        result = request_pairing(origin, deadline_ms, token) => result,
+    }
+}
+
+async fn request_pairing(
+    origin: &str,
+    deadline_ms: u64,
+    token: secrecy::SecretString,
+) -> Result<WorkerPairing, Failure> {
+    use secrecy::ExposeSecret as _;
+
+    let reference = token.expose_secret().starts_with("op://");
+    let client = Client::new(origin, deadline_ms, Credential::Client(token))
+        .map_err(super::worker_failure)?;
+    client
+        .grant_worker_pairing()
+        .await
+        .map_err(|error| match error {
+            ClientError::RemoteAuthenticationRejected => Failure::PairingOperatorTokenRejected,
+            ClientError::AuthenticationFailed => Failure::PairingOperatorTokenInvalid { reference },
+            other => super::worker_failure(other),
+        })
+}
 
 pub(crate) fn lock_enrollment(origin_path: &Path) -> Result<File, Failure> {
     let directory = origin_path.parent().ok_or(Failure::WorkerCredentialStore)?;
