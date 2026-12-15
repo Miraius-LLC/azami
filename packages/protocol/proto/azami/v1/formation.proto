@@ -103,12 +103,12 @@ message PrepareTeamMessage {
     string coordinator_team_id = 2;
     string own_member_id = 3;
   }
-  bytes body_sha256 = 4;
+  bytes body_sha256 = 4 [debug_redact = true];
 }
 
 message SubmitTeamMessage {
   string command_id = 1;
-  bytes body = 2;
+  bytes body = 2 [debug_redact = true];
 }
 
 message LookupTeamMessage { string command_id = 1; }
@@ -154,7 +154,7 @@ message TeamMessagePage {
 
 message TeamMessageItem {
   TeamMessageReceipt receipt = 1;
-  optional string body = 2;
+  optional string body = 2 [debug_redact = true];
 }
 
 message TeamMessageRefusal {

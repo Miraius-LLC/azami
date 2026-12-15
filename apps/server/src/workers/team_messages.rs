@@ -281,6 +281,7 @@ fn message_error(error: MessageError) -> ConnectError {
             ConnectError::failed_precondition("message_outcome_unavailable")
         }
         MessageError::NotFound => ConnectError::not_found("message_not_found"),
+        MessageError::BodyMissing => ConnectError::data_loss("message_body_missing"),
         MessageError::Page => ConnectError::invalid_argument("message_page_invalid"),
         MessageError::Rate { retry_after_ms } => ConnectError::resource_exhausted(
             "message_rate_limited",

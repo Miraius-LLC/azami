@@ -756,3 +756,4 @@ cli-message-notice-received = The Worker confirmed handoff.
 cli-message-notice-turn-started = The pane reported that a turn started.
 cli-message-notice-unknown = Native input was authorized and handoff is unconfirmed.
 cli-message-notice-unavailable = No notice evidence is available.
+cli-message-body-missing = The ledger contains the Message record, but its body is missing before the retention deadline. Ask the Server operator to check the ledger and its backup.

@@ -2185,7 +2185,7 @@ pub struct PrepareTeamMessage {
 impl ::core::fmt::Debug for PrepareTeamMessage {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("PrepareTeamMessage")
-            .field("body_sha256", &self.body_sha256)
+            .field("body_sha256", &::core::format_args!("[REDACTED]"))
             .field("destination", &self.destination)
             .finish()
     }
@@ -2361,7 +2361,7 @@ impl ::core::fmt::Debug for SubmitTeamMessage {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("SubmitTeamMessage")
             .field("command_id", &self.command_id)
-            .field("body", &self.body)
+            .field("body", &::core::format_args!("[REDACTED]"))
             .finish()
     }
 }
@@ -3554,7 +3554,7 @@ impl ::core::fmt::Debug for TeamMessageItem {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("TeamMessageItem")
             .field("receipt", &self.receipt)
-            .field("body", &self.body)
+            .field("body", &::core::format_args!("[REDACTED]"))
             .finish()
     }
 }
@@ -23412,7 +23412,7 @@ pub mod __buffa {
             type View<'a> = TeamMessageRequestView<'a>;
             type ViewHandle = TeamMessageRequestOwnedView;
         }
-        #[derive(Clone, Debug, Default)]
+        #[derive(Clone, Default)]
         pub struct PrepareTeamMessageView<'a> {
             /// Field 4: `body_sha256`
             pub body_sha256: &'a [u8],
@@ -23420,6 +23420,14 @@ pub mod __buffa {
                 super::super::__buffa::view::oneof::prepare_team_message::Destination<'a>,
             >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::core::fmt::Debug for PrepareTeamMessageView<'a> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("PrepareTeamMessageView")
+                    .field("body_sha256", &::core::format_args!("[REDACTED]"))
+                    .field("destination", &self.destination)
+                    .finish()
+            }
         }
         impl<'a> ::buffa::MessageView<'a> for PrepareTeamMessageView<'a> {
             type Owned = super::super::PrepareTeamMessage;
@@ -23759,13 +23767,21 @@ pub mod __buffa {
             type View<'a> = PrepareTeamMessageView<'a>;
             type ViewHandle = PrepareTeamMessageOwnedView;
         }
-        #[derive(Clone, Debug, Default)]
+        #[derive(Clone, Default)]
         pub struct SubmitTeamMessageView<'a> {
             /// Field 1: `command_id`
             pub command_id: &'a str,
             /// Field 2: `body`
             pub body: &'a [u8],
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::core::fmt::Debug for SubmitTeamMessageView<'a> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("SubmitTeamMessageView")
+                    .field("command_id", &self.command_id)
+                    .field("body", &::core::format_args!("[REDACTED]"))
+                    .finish()
+            }
         }
         impl<'a> ::buffa::MessageView<'a> for SubmitTeamMessageView<'a> {
             type Owned = super::super::SubmitTeamMessage;
@@ -26246,7 +26262,7 @@ pub mod __buffa {
             type View<'a> = TeamMessagePageView<'a>;
             type ViewHandle = TeamMessagePageOwnedView;
         }
-        #[derive(Clone, Debug, Default)]
+        #[derive(Clone, Default)]
         pub struct TeamMessageItemView<'a> {
             /// Field 1: `receipt`
             pub receipt: ::buffa::MessageFieldView<
@@ -26255,6 +26271,14 @@ pub mod __buffa {
             /// Field 2: `body`
             pub body: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::core::fmt::Debug for TeamMessageItemView<'a> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("TeamMessageItemView")
+                    .field("receipt", &self.receipt)
+                    .field("body", &::core::format_args!("[REDACTED]"))
+                    .finish()
+            }
         }
         impl<'a> ::buffa::MessageView<'a> for TeamMessageItemView<'a> {
             type Owned = super::super::TeamMessageItem;

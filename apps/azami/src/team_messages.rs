@@ -127,7 +127,7 @@ pub(super) async fn run(
                 };
                 let prepared = call(Action::Prepare(Box::new(PrepareTeamMessage {
                     destination: Some(destination),
-                    body_sha256: Sha256::digest(body.as_bytes()).to_vec().into(),
+                    body_sha256: Sha256::digest(body.as_bytes()).to_vec(),
                     ..Default::default()
                 })))
                 .await
@@ -151,7 +151,7 @@ pub(super) async fn run(
                 let recovery = lookup_command(&actor.run, &prepared.command_id);
                 let result = call(Action::Submit(Box::new(SubmitTeamMessage {
                     command_id: prepared.command_id,
-                    body: body.into_bytes().into(),
+                    body: body.into_bytes(),
                     ..Default::default()
                 })))
                 .await
@@ -172,6 +172,7 @@ pub(super) async fn run(
                     let next = match error {
                         MessageCallError::Source => "azami member show",
                         MessageCallError::NotFound | MessageCallError::Page => &read_command,
+                        MessageCallError::BodyMissing => "",
                         _ => READ_HELP,
                     };
                     message_failure(error, next)

@@ -116,6 +116,7 @@ impl MessageFailure {
             Error::Unknown => ("client_outcome_unknown", false, 9),
             Error::OutcomeUnavailable => ("message_outcome_unavailable", false, 9),
             Error::NotFound => ("message_not_found", false, 5),
+            Error::BodyMissing => ("message_body_missing", false, 1),
             Error::Rate { .. } => ("message_rate_limited", false, 5),
             Error::Capacity => ("message_capacity_exhausted", false, 5),
             Error::Pending { .. } => ("message_outcome_pending", true, 9),
@@ -151,6 +152,7 @@ impl MessageFailure {
             Error::Unknown => "cli-message-unknown",
             Error::OutcomeUnavailable => "cli-message-unavailable-outcome",
             Error::NotFound => "cli-message-not-found",
+            Error::BodyMissing => "cli-message-body-missing",
             Error::Page => "cli-message-page-invalid",
             Error::Rate {
                 retry_after_ms: Some(_),
@@ -183,6 +185,24 @@ pub fn escape_body(body: &str) -> String {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn missing_live_body_reports_data_loss_in_both_languages() {
+        let failure = message_failure(MessageCallError::BodyMissing, "");
+        let report = failure.report();
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["code"], "message_body_missing");
+        assert_eq!(json["exit_code"], 1);
+        assert_eq!(json["retry_safe"], false);
+        assert_eq!(json["next_commands"], serde_json::json!([]));
+        assert!(report.message.contains("before the retention deadline"));
+        assert!(
+            failure
+                .terminal_report(Language::Japanese)
+                .message
+                .contains("保存期限前")
+        );
+    }
 
     #[test]
     fn routes_and_help_use_the_same_command_tree() {

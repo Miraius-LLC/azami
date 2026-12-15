@@ -595,6 +595,11 @@ and adds `delivery` and `next_commands` to the result.
 
 ### Team Messages
 
+An authorized read reports `message_body_missing` with exit 1 when the ledger
+contains a live Message but has lost its body. Ask the Server operator to
+check the ledger and backup before trying again. Expired bodies are displayed
+as expired. Unavailable Message IDs use the separate `message_not_found` code.
+
 Use `azami message write coordinator` for the current Team's coordinator,
 `azami message write member --member MEMBER_ID` for a Member on the same Team,
 or `azami message write TEAM_ID` as coordinator to contact another Team's
