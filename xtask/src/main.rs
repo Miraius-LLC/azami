@@ -250,6 +250,10 @@ const POSTGRES_TEST_ARGS: &[&str] = &[
 // Every other ignored case must be accounted for by its exact nextest identity.
 const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     (
+        "azami-config::credentials",
+        "disposable_native_credential_round_trip",
+    ),
+    (
         "azami::bin/azami",
         "worker_service::tests::disposable_launchd_lifecycle_and_binary_replacement",
     ),

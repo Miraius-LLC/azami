@@ -14,7 +14,7 @@ are marked below. MCP tools are planned after v0.0.2.
    the behavior of the executable.
 4. On every failure, return an enum code, whether retrying is safe, and the
    next command or commands to run. Use distinct exit codes for different
-   kinds of failure. See the [CLI failure contract](../../openspec/changes/define-cli-failures/specs/cli-failures/spec.md)
+   kinds of failure. See the [CLI failure contract](../../openspec/specs/cli-failures/spec.md)
    for stable codes and exit statuses.
 5. Add commands for distinct useful operations, not to meet a command-count target.
    Use the defined configuration layers
@@ -161,9 +161,14 @@ Ask these three questions in every review of a failure or refusal path:
 | `server_failed` | 1 | No | Check the server log and see `azami server --help`. |
 | `ledger_migration_required` | 1 | No | Back up the Ledger and run the suggested explicit migration with the original server settings. |
 | `ledger_migration_timeout` | 1 | When the original command is supplied | Check availability and wait for competing Ledger operations to finish before repeating the original command. |
+| `ledger_fresh_required` | 1 | No | Select a new SQLite file or empty PostgreSQL database for v0.0.3. Keep the prior Ledger with its original release. |
 | `ledger_generation_incompatible`, `ledger_migration_policy_missing` | 1 | No | Use a release compatible with the Ledger or a release that declares a policy for every migration. |
 | `ledger_metadata_invalid`, `ledger_history_invalid`, `ledger_schema_incomplete`, `ledger_migration_failed` | 1 | No | Follow the recovery guidance in the diagnostic and the [server deployment guide](../operations/server.md#startup-migrations). |
 | `ledger_unavailable` | 1 | Depends on `cause` | Check the Ledger settings or retry the supplied server command according to the cause. JSON diagnostics and server logs include the cause without exposing the URL or driver message. |
+| `team_target_id_required` | 2 | No | Inspect the Team by immutable ID. Recover an earlier command using only that attempt's original Team ID and Command ID. |
+| `team_name_conflict` | 5 | No | Choose a name available among this Operator's active Teams. See create or rename help. |
+| `team_name_not_found` | 5 | No | Inspect verified own seats with `azami member show` or the Operator directory with `azami team list --operator`. |
+| `team_name_ambiguous` | 5 | No | Replace the existing Team selector with one of the authorized candidate IDs. Make simultaneous target forms agree. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Team help is available through `azami pane list --help`, `azami team create --help`, `azami member add --help`, and `azami team close --help`. Status uses `azami team show --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
 | `task_id_prefix_required` | 2 | No | Use the complete Task ID returned by the current deployment, such as `task:example`. See the supplied Task command help. |
 | `source_formation_mismatch` | 5 | No | Inspect the source Team with the supplied `azami team show` command. Supply a Formation file with the source Team's Formation ID. |
@@ -579,8 +584,8 @@ commands have no compatibility redirect or special migration hint.
 ### Selectors and authority
 
 The shared selectors are `--team`, `--member`, `--task`, `--machine` and
-`--operator`. Stage 1 uses immutable IDs; readable Team/machine names, rename,
-Task titles and independent messages are Stage 2, absent from executable help.
+`--operator`. Team names are available on the v0.0.3 Team surface. Machine names,
+Task titles and independent messages have separate changes.
 Existing `run:` Team IDs remain unchanged, including newly created Team IDs.
 
 Member authority is the default. The Worker verifies the acting pane;
@@ -601,7 +606,13 @@ positional/flag inputs agree, conflicting ones fail before mutation.
 `team list` and `pane list` reject `--team`. Their authorized scope spans Nodes;
 `--machine` filters by immutable Node ID. Team list is limited to active Teams
 of the same Operator owner and is denied to ordinary Members. Member list is
-same-Team only. `member show coordinator` is a read, not communication.
+same-Team only. `member show coordinator` reads the current seat.
+
+A coordinator can use `azami team list` from their verified seat to record
+another Team's immutable ID. The listed coordinator Node ID identifies a
+machine. For future communication, a Team ID is an unambiguous destination,
+including for Teams named `coordinator` or `member`. The messaging feature will
+resolve the destination Team's current coordinator.
 
 Membership batches are add (`ROLE@LABEL`), delete (Member IDs), or move
 (`ROLE=MEMBER`). They are atomic within one verb; mixing operations or a plan

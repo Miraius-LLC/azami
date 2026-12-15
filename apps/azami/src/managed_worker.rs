@@ -356,6 +356,26 @@ enum InstallResult {
     ChildUnavailable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum InstallOutcome {
+    Unchanged,
+    Switched,
+    Unconfirmed,
+    LeftStopped,
+}
+
+impl InstallOutcome {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Unchanged => "install-unchanged",
+            Self::Switched => "install-switched",
+            Self::Unconfirmed => "install-unconfirmed",
+            Self::LeftStopped => "install-left-stopped",
+        }
+    }
+}
+
 async fn recv<T: DeserializeOwned>(
     stream: &mut (impl tokio::io::AsyncRead + Unpin),
 ) -> io::Result<T> {
@@ -526,12 +546,14 @@ pub(crate) async fn install(
     receipt: &Path,
     host_pid: u32,
     executable: &Path,
-) -> Result<bool, Error> {
+) -> Result<InstallOutcome, Error> {
     let socket = installer_socket(receipt);
     let target = fingerprint(executable)?;
     let mut stream = match UnixStream::connect(socket).await {
         Ok(stream) => stream,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(InstallOutcome::Unconfirmed);
+        }
         Err(error) => return Err(error.into()),
     };
     if !same_user(&stream) {
@@ -547,7 +569,8 @@ pub(crate) async fn install(
         send(&mut stream, &request).await?;
         let result: InstallResult = recv(&mut stream).await?;
         match result {
-            InstallResult::Unchanged | InstallResult::Activated => Ok(true),
+            InstallResult::Unchanged => Ok(InstallOutcome::Unchanged),
+            InstallResult::Activated => Ok(InstallOutcome::Switched),
             InstallResult::Busy => Err(Error::Busy),
             InstallResult::TargetChanged => Err(Error::TargetChanged),
             InstallResult::ChildUnavailable => Err(Error::Refused),

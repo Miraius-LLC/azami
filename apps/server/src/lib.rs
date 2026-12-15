@@ -208,15 +208,17 @@ async fn renew_ledger_reader(reader: &LedgerReaderLease) -> io::Result<()> {
     loop {
         tokio::time::sleep(reader.renewal_interval()).await;
         let started = Instant::now();
-        if let Err(failure) = reader.renew_with_evidence().await {
+        if let Err(failure) = reader.renew_with_retry().await {
             tracing::error!(
                 event = "ledger_reader_renewal_failed",
                 code = failure.code(),
+                reason = failure.error.code(),
                 stage = failure.stage.code(),
                 elapsed_ms = failure.elapsed.as_secs_f64() * 1_000.0,
                 budget_ms = failure.budget.map(|budget| budget.as_secs_f64() * 1_000.0),
                 transaction_error = failure.transaction_error,
-                "Ledger reader renewal failed"
+                next_action = failure.next_action(),
+                "Ledger reader renewal failed; stopping server"
             );
             return Err(io::Error::other(failure));
         }

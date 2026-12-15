@@ -15,7 +15,7 @@ pub(super) fn command(language: Language) -> Command {
 }
 
 const OBJECTS: &[(&str, &[&str])] = &[
-    ("team", &["create", "show", "list", "close"]),
+    ("team", &["create", "show", "list", "close", "rename"]),
     ("member", &["show", "list", "add", "delete", "move"]),
     (
         "task",
@@ -143,6 +143,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
     let example_key = match (parent, name.as_str()) {
         (None, "azami") => Some("cli-root-short"),
         (Some("task"), "create") => Some("cli-example-task-create"),
+        (Some("team"), "create") => Some("cli-example-team-create"),
         (Some("team"), "show") => Some("cli-example-status"),
         _ => None,
     };
@@ -205,7 +206,8 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             .and_then(|names| names.first())
             .map(|name| name.as_str());
         let suffix = match target {
-            Some("TEAM") => "team",
+            Some("NAME-OR-ID" | "TEAM") => "team",
+            Some("TEAM-ID") => "run",
             Some("MEMBER") => "member",
             Some("TASK") => "task",
             Some("ROLE@LABEL") if id == "entries" => "add",
@@ -253,6 +255,27 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn team_create_help_shows_the_delegated_operator_command() {
+        let example =
+            "azami team create example --operator --formation formation.toml --seat lead=lead@lead";
+        for (language, direction) in [
+            (Language::English, "run the command yourself"),
+            (Language::Japanese, "自分で実行してください"),
+        ] {
+            let cli = command(language);
+            let help = cli
+                .clone()
+                .try_get_matches_from(["azami", "team", "create", "--help"])
+                .unwrap_err()
+                .to_string();
+            assert!(help.contains(direction), "{help}");
+            assert!(help.contains(example), "{help}");
+            cli.try_get_matches_from(example.split_whitespace())
+                .unwrap();
+        }
+    }
+
     #[test]
     fn object_help_and_root_inventory_follow_the_same_verb_order() {
         for language in [Language::English, Language::Japanese] {

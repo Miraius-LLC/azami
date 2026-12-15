@@ -131,7 +131,7 @@ such as `jdx/usage` during CLI implementation.
 | `toml` | Parse TOML configuration. |
 | `serde_spanned` | Keep source spans for configuration validation errors. |
 | `thiserror` | Define typed errors that map to stable error codes. |
-| `keyring` 3 | Use the operating system credential store where available. |
+| `keyring` 4 | Use the `v1` adapter for macOS Keychain and Linux Secret Service. |
 | `cargo-deny` | Check dependency licenses and security advisories. |
 | `cargo-dist` | Build release archives and checksums. See the [release guide](../release.md). |
 

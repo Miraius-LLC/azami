@@ -893,6 +893,7 @@ impl WorkerService for WorkerTransport {
                 .into_iter()
                 .map(|seat| DiscoveredMemberSeat {
                     run_id: seat.run.0,
+                    team_name: seat.team_name.map(Into::into),
                     member_id: seat.member.0,
                     role: seat.role.0,
                     ..Default::default()

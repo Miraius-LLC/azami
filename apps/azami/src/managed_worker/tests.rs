@@ -452,3 +452,25 @@ async fn unknown_commit_blocks_reconnecting_old_child_with_a_pending_receipt() {
     assert!(!current.opened && current.committing.is_some());
     assert!(fixture.receipts.claim(&identity).unwrap().is_some());
 }
+
+#[tokio::test]
+async fn install_reports_the_acknowledged_outcome() {
+    let fixture = Fixture::new();
+    let receipt = fixture.plan.state.join("receipt.sock");
+    let installer = Socket::bind(installer_socket(&receipt)).unwrap();
+    let executable = Path::new("/bin/sh");
+    for (reply, expected) in [
+        (InstallResult::Unchanged, InstallOutcome::Unchanged),
+        (InstallResult::Activated, InstallOutcome::Switched),
+    ] {
+        let peer = async {
+            let mut stream = installer.accept().await.unwrap();
+            let request = recv::<Install>(&mut stream).await.unwrap();
+            assert_eq!(request.host_pid, std::process::id());
+            assert!(!request.inspect);
+            send(&mut stream, &reply).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(install(&receipt, std::process::id(), executable), peer);
+        assert_eq!(result.unwrap(), expected);
+    }
+}

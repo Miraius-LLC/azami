@@ -33,11 +33,11 @@ pub use azami_protocol::azami::v1::{
     ObservationSnapshot, ObservedPane, ObservedSession, PickerPaneObservation, PickerSeat,
     PickerSeating, ReadInboxRequest, ReadInboxResponse, ReadPickerViewRequest,
     ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource,
-    ReceiptStage, RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest,
-    ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer,
-    SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction,
-    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
-    TaskCreateDeliveryStatus, WorkerHandshake, WorkerResources,
+    ReceiptStage, RecordDeliveryReceiptRequest, RenameTeamRequest, RenameTeamResponse,
+    ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat,
+    SeatTarget, SeatTransfer, SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason,
+    SeatingRecoveryAction, StartRunRequest, StartRunResponse, SubmitReportRequest,
+    SubmitReportResponse, TaskCreateDeliveryStatus, WorkerHandshake, WorkerResources,
     report_observations_request::Report as WorkerObservationReport, seating_change,
     worker_retirement::Action as WorkerRetirementAction,
 };
@@ -236,6 +236,7 @@ impl RunRejection {
         (ErrorCode::NotFound, "run_not_found", 5),
         (ErrorCode::PermissionDenied, "run_actor_required", 6),
         (ErrorCode::InvalidArgument, "invalid_arguments", 2),
+        (ErrorCode::InvalidArgument, "team_target_id_required", 2),
         (ErrorCode::InvalidArgument, "reserved_member_id", 2),
         (ErrorCode::InvalidArgument, "ledger_contains_secret", 2),
         (ErrorCode::InvalidArgument, "invalid_task_list_cursor", 2),
@@ -244,6 +245,9 @@ impl RunRejection {
     const IDENTITY_PENDING: &'static str = "seat_identity_pending";
 
     const PRECONDITION_CODES: &[&'static str] = &[
+        "team_name_conflict",
+        "team_name_not_found",
+        "team_name_ambiguous",
         "member_pane_unseated",
         "member_selection_no_match",
         "member_selection_ambiguous",
@@ -1663,6 +1667,28 @@ impl Client {
         .await
     }
 
+    /// Rename an explicitly identified Team through the selected credential.
+    ///
+    /// # Errors
+    /// Returns a classified authority, intent or transport failure.
+    pub async fn rename_team(
+        &self,
+        request: azami_protocol::azami::v1::RenameTeamRequest,
+    ) -> Result<azami_protocol::azami::v1::RenameTeamResponse, ClientError> {
+        self.formation_unary(
+            ReplayPolicy::Mutation,
+            None,
+            |error| self.classify_run_rpc_error(error),
+            async |client, options| {
+                client
+                    .rename_team_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
+        .await
+    }
+
     /// Apply a confirmed seating plan using the authenticated caller's credential.
     pub async fn apply_seating_plan(
         &self,
@@ -2108,7 +2134,18 @@ impl Client {
             .await?;
 
         let seating = view.seating.as_option();
-        if seating.map(|seating| seating.run_id.as_str()) != request.run_id.as_deref()
+        let target_matches = if let Some(name) = &request.team_name {
+            seating.is_some_and(|seating| {
+                seating.team_name.as_ref() == Some(name)
+                    && seating
+                        .run_id
+                        .strip_prefix("run:")
+                        .is_some_and(|suffix| !suffix.is_empty())
+            })
+        } else {
+            seating.map(|seating| seating.run_id.as_str()) == request.run_id.as_deref()
+        };
+        if !target_matches
             || seating.is_some_and(|seating| seating.seating_plan_revision.is_empty())
         {
             return Err(ClientError::ProtocolIncompatible);

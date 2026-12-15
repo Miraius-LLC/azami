@@ -30,5 +30,5 @@ they can discover and call.
 Implementation touches the MCP and CLI libraries and their composition
 in the Azami executable. It depends on the corresponding CLI operations,
 central API methods, and the
-[CLI failure](../define-cli-failures/specs/cli-failures/spec.md) and
+[CLI failure](../../specs/cli-failures/spec.md) and
 [Run ledger](../../specs/run-ledger/spec.md) contracts.

@@ -225,6 +225,7 @@ cli-error-ledger-connect-permission-denied = Access to the Ledger was denied. Ch
 cli-error-ledger-connect-unknown = The Ledger connection failed. Check database_url and the database service before retrying. { -cli-ledger-deployment-source }
 cli-error-ledger-migration-required = The Ledger requires an explicit migration. Back it up, then run the migration with the same server settings. { -cli-server-repeat-environment }
 cli-error-ledger-migration-timeout = The Ledger migration timed out. Check database availability and wait for competing operations to finish, then repeat the original command with the same server settings. { -cli-server-repeat-environment }
+cli-error-ledger-fresh-required = v0.0.3 starts with a fresh Ledger. Select a new SQLite file or an empty PostgreSQL database and keep the existing Ledger with its original release.
 cli-error-ledger-generation-incompatible = This Server release cannot open the Ledger generation. Switch to a compatible release before starting the Server or migrating with the same settings.
 cli-error-ledger-metadata-invalid = The Ledger compatibility metadata is invalid. Follow the Ledger recovery procedure and verify the metadata before starting the Server again.
 cli-error-ledger-history-invalid = The Ledger migration history is invalid. Follow the Ledger recovery procedure and verify the history before starting the Server again.
@@ -245,7 +246,9 @@ cli-error-readiness-listener-unreachable = The readiness listener could not be r
 cli-service-readiness-ready = Server ready. This check confirmed a current Ledger reader lease and a successful database probe.
 cli-service-connection-log-evidence = Check the Worker logs for worker_connection_lost and worker_reconnected. Match events to the same process and incident.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
-cli-error-worker-credential-store = Use an owner-only Worker credential file and directory, or enroll this Worker again.
+cli-error-worker-credential-store = The Worker credential store could not be accessed. Check the Worker account's HOME or XDG_DATA_HOME and ensure that the credential file and directory are owner-only.
+cli-error-worker-enrollment-missing = No saved Worker enrollment is available for startup. Check the configured server and this account's HOME or XDG_DATA_HOME, then get fresh pairing input from the Operator and run azami worker join SERVER.
+cli-error-worker-saved-credential-rejected = The server rejected this Worker's saved credential. If you are switching deployments, finish the server cutover and check the configured server in the Worker's environment. For the intended server, get fresh pairing input from the Operator and run azami worker join SERVER. See azami worker join --help before replacing an existing enrollment.
 cli-error-worker-credential-save-failed = The server enrolled Node { $node_id }, but this machine could not save its new Worker credential. The pairing input has been used. Fix the local credential store and have an Operator revoke that Node with their token on standard input before issuing fresh pairing input.
 cli-error-worker-enrollment-origin-save-failed = The server enrolled Node { $node_id } and its Worker credential was saved, but this machine could not save its server origin. Fix the Worker configuration directory and use the recovery command for the same server.
 cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami worker recover with the same server.
@@ -392,7 +395,7 @@ cli-repair-value = An argument requires a valid value: { $arguments }.
 cli-repair-integer = { $option } requires an integer from { $minimum } through { $maximum }.
 cli-repair-equals = If the intended value begins with a hyphen, use equals syntax, for example { $option }='--example' (replace the example text with your actual text). Quoting a separate value is insufficient.
 cli-repair-candidate = Did you mean { $candidate }?
-cli-repair-local-credential = No local Operator credential is configured. A Member seat does not supply Operator credentials. Ask the Operator to perform this operation from a terminal with their configured credentials; use configuration help to inspect local setup. Do not copy credentials into the agent conversation.
+cli-repair-local-credential = Azami found no configured Operator credential here. A Member seat does not supply Operator credentials. Ask the Operator once to run the prepared command in their configured terminal. For Team creation, include the name, Formation file and initial seats. Never look for, request, display or transfer credentials.
 cli-repair-remote-credential = The server rejected the supplied credential. Ask the Operator to verify its enrollment and permissions using their configured terminal.
 cli-worker-pairing-operator-rejected = The server rejected the Operator token supplied on standard input. Check that it is the Operator token for this server, then supply it on standard input.
 cli-worker-pairing-operator-reference = The Operator token supplied on standard input was not sent. You passed a 1Password reference without resolving it. Resolve it and supply the token value on standard input.
@@ -563,10 +566,15 @@ cli-self-default = Omit selectors to use your own seat. For multiple seats, use 
 
 cli-command-team = Manage a Team.
 
-cli-command-team-create = Create a Team with initial seating.
+cli-command-team-create = Create a named Team with initial seating.
+cli-example-team-create =
+    If the user asks you to start a Team with Operator authority, run the command yourself. Azami uses its configured Operator credentials.
+    Example: azami team create example --operator --formation formation.toml --seat lead=lead@lead
+    Use the intended Team name, Formation file and all required seats. If Azami cannot use the credential here, give the Operator the complete command once. Never look for, request, display or transfer credentials.
 
 cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member.
 
+cli-command-team-rename = Rename a Team using its immutable Team ID.
 cli-command-team-close = Close an explicit Team that satisfies its closure conditions.
 
 cli-command-team-list = List active same-owner Teams across machines.
@@ -670,7 +678,7 @@ cli-error-conflicting-target = The targets specified by position and { $flag } d
 
 cli-error-task-create-stdin-not-supported = Put Task details in --summary and leave standard input empty.
 
-cli-option-team = Select the Team by its ID.
+cli-option-team = Select an active Team by its exact name or select a Team by its immutable ID.
 
 cli-option-move-entry = Move a Member to the destination Role using ROLE=MEMBER.
 
@@ -681,7 +689,7 @@ cli-option-machine = Filter by immutable machine ID.
 cli-repair-missing-subcommand = Choose a verb listed in this command’s help.
 
 cli-root-shape = azami <object> <verb>
-cli-details-team = Targets and authority: --team selects an ID. Member commands default to your verified seat; close requires an explicit Team. Use --operator only for commands that support it. List spans authorized Teams and can filter by machine.
+cli-details-team = Targets and authority: --team accepts an active name or an immutable ID. Member commands default to your verified seat. Rename, close, and abandon-input require an immutable Team ID. Use --operator only for commands that support it. List spans authorized Teams and can filter by machine.
 cli-details-member = Targets and authority: --member selects the person, not the acting seat. Show defaults to your verified seats. --team narrows to one Team. Add, delete and move require explicit entries.
 cli-details-task = Targets and authority: --team selects your verified seat's Team. List shows your assigned work. Write and read can omit --task only for one currently held open Task. Create requires a recipient; wait, close and cancel require explicit Tasks.
 cli-details-pane = Targets and authority: list uses authorized panes across your verified seats. --machine filters by machine ID. Use --operator to inspect as the Operator.
@@ -751,6 +759,19 @@ cli-delivery-check-socket = On the destination machine, use { $command } to insp
 cli-hook-settings-removed = { $provider }: Removed the managed receipt hook.
 cli-hook-settings-absent = { $provider }: No managed receipt hook found.
 
+cli-error-invalid-team-selector = Use an exact active Team name or an immutable Team ID beginning with run:.
+cli-error-team-create-inspect-owner = If you have no verified seat in the new Team, ask its owning Operator to inspect the same Team ID in their own terminal with --operator.
+cli-error-team-name-invalid = Use 1 to 63 lowercase ASCII letters or digits with single hyphens between segments.
+cli-error-team-name-conflict = Another active Team owned by this Operator already uses that name. Choose a different name.
+cli-error-team-name-not-found = No authorized active Team matches that name.
+cli-error-team-name-ambiguous = More than one authorized Team matches. Replace the positional target or --team value with one of these IDs. If both are present, make them agree or keep one.
+cli-error-team-name-ambiguous-candidates = More than one authorized Team matches. Replace the positional target or --team value with one of these IDs. If both are present, make them agree or keep one. Candidates: { $candidates }
+cli-error-team-target-id-required = The write was not submitted. Inspect the Team by ID. To recover an earlier attempt, use only its original verified Team ID and Command ID. If the original ID is unknown, inspect the original records.
+cli-error-team-rename-authority-lost = The original coordinator placement is no longer authorized. Ask the owning Operator to run the inspection in their own terminal.
+cli-error-team-rename-unknown = The outcome of Command ID { $command } is unconfirmed. Use its original Team ID, Command ID, actor mode, and new name to reconcile. The current Team name alone does not confirm this command committed.
+cli-team-name = Team name: { $name }
+cli-run-renamed = Team { $run } renamed (command { $command }).
+cli-named-team-recorded = Team { $name } ({ $run }) recorded with Command ID { $command }.
 worker-delivery-input-refused = The Worker stopped before submitting input at { $stage } ({ $reason }). Check Delivery evidence with { $command } before taking further action.
 worker-delivery-admission-unconfirmed = Do not resend. Check { $command }. Input permission was not confirmed at { $stage } ({ $reason }).
 worker-delivery-outcome-recorded = Do not resend. Check { $command }. This Delivery already has a recorded outcome.
@@ -826,3 +847,11 @@ herdr-picker-operator = Operator
 herdr-picker-operator-missing = Operator setup needed
 herdr-picker-keyless = Open without a binding: herdr plugin action invoke azami.open
 herdr-picker-binding = To add a shortcut, bind azami.open to an unused key in Herdr.
+cli-error-task-close-input-unresolved =
+    This Task cannot be closed yet. Azami has not confirmed that it reached the member's window. Check the Receipt with the command below, then run the same command again once it is recorded.
+    If it is never recorded, ask the Operator to follow azami team abandon-input --help.
+cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
+cli-service-install-unchanged = The Worker is already running the selected executable.
+cli-service-install-switched = Switched the Worker to the selected executable.
+cli-service-install-unconfirmed = Could not confirm the Worker switch. Check azami worker status.
+cli-service-install-left-stopped = The Worker is still stopped.

@@ -110,7 +110,34 @@ impl RunLifecycle {
         initial: InitialSeating,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.start_with_optional_name(command, initial, None, binding_is_current)
+            .await
+    }
+
+    /// Creates a named Team and its initial seats in one ledger command.
+    ///
+    /// # Errors
+    /// Returns an error when the command, seats, or name reservation cannot commit.
+    pub async fn start_named_with_seating(
+        &self,
+        command: &SeatingCommand<'_>,
+        initial: InitialSeating,
+        name: azami_formation::TeamName,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.start_with_optional_name(command, initial, Some(name), binding_is_current)
+            .await
+    }
+
+    async fn start_with_optional_name(
+        &self,
+        command: &SeatingCommand<'_>,
+        initial: InitialSeating,
+        name: Option<azami_formation::TeamName>,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         let header = RunTransition::StartWithSeating {
+            name,
             start: initial.start,
             operator_id: initial.operator_id,
             communication_tag: initial.communication_tag,
@@ -130,6 +157,96 @@ impl RunLifecycle {
             binding_is_current,
         )
         .await
+    }
+
+    /// Load the active Team addressed by the owning Operator.
+    ///
+    /// # Errors
+    /// Rejects access to names outside the authenticated Operator's scope.
+    pub async fn load_operator_named_team(
+        &self,
+        principal: &RunPrincipal,
+        name: &azami_formation::TeamName,
+    ) -> Result<Option<(Run, Vec<azami_storage::LedgerEvent>)>, LoadRunError> {
+        let RunPrincipal::Operator { operator_id } = principal else {
+            return Err(RunAuthorizationError::Denied.into());
+        };
+        let events = self
+            .storage
+            .read_operator_team_by_name(operator_id, name)
+            .await?;
+        if events.is_empty() {
+            return Ok(None);
+        }
+        let history: Vec<_> = events.iter().map(|row| row.entry.event.clone()).collect();
+        let run = Run::replay(&history)?;
+        Ok((!run.is_ended()
+            && run.operator_id() == Some(operator_id.as_str())
+            && run.name() == Some(name))
+        .then_some((run, events)))
+    }
+
+    /// Rename using the original authenticated Team and placement.
+    ///
+    /// # Errors
+    /// Rejects authority changes, invalid intent, and occupied names.
+    pub async fn rename_team(
+        &self,
+        principal: &RunPrincipal,
+        run: &RunId,
+        command_id: &str,
+        occurred_at: i64,
+        name: &azami_formation::TeamName,
+        confirm_live: impl Fn() -> Result<(), LedgerError> + Send,
+    ) -> Result<azami_formation::TeamName, LedgerError> {
+        principal
+            .check_run_scope(run)
+            .map_err(|_| LedgerError::RunActorRequired)?;
+        let (actor, binding) = match principal {
+            RunPrincipal::Operator { operator_id } => (
+                SeatingActor::Operator {
+                    operator_id: operator_id.clone(),
+                },
+                None,
+            ),
+            RunPrincipal::Member {
+                member,
+                role,
+                binding,
+                ..
+            } => (
+                SeatingActor::Member {
+                    member: member.clone(),
+                    role: role.clone(),
+                    session_id: binding.session_id.clone(),
+                },
+                Some(binding),
+            ),
+            RunPrincipal::Worker => return Err(LedgerError::RunActorRequired),
+        };
+        let event_id = if let Some(binding) = binding {
+            confirm_live()?;
+            Some(
+                self.storage
+                    .team_rename_placement(run, &actor, binding)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        self.storage
+            .rename_team(
+                azami_storage::TeamRename {
+                    run,
+                    command_id,
+                    occurred_at,
+                    name,
+                    actor: &actor,
+                    member: binding.zip(event_id.as_deref()),
+                },
+                confirm_live,
+            )
+            .await
     }
 
     /// Applies a confirmed seating plan against its Run revision.
