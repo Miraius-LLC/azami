@@ -651,14 +651,41 @@ fn hidden_input_failures_share_typed_recovery_and_localized_messages() {
 }
 
 #[test]
-fn interrupted_enrollment_is_not_safe_to_repeat() {
-    for language in [Language::English, Language::Japanese] {
-        let report = Failure::WorkerEnrollmentInterrupted.terminal_report(language);
-        assert_eq!(report.code, "worker_enrollment_interrupted");
-        assert_eq!(report.exit_code, 130);
-        assert!(!report.retry_safe);
-        assert_eq!(report.next_commands, ["azami worker recover --help"]);
-        assert!(!report.message.is_empty());
+fn unconfirmed_enrollment_requires_recovery_before_another_attempt() {
+    for (failure, code, exit) in [
+        (
+            Failure::WorkerEnrollmentInterrupted,
+            "worker_enrollment_interrupted",
+            130,
+        ),
+        (
+            Failure::WorkerEnrollmentOutcomeUnknown,
+            "client_outcome_unknown",
+            9,
+        ),
+    ] {
+        for (language, may_be_enrolled, no_reuse) in [
+            (
+                Language::English,
+                "Enrollment may have completed",
+                "Do not reuse the pairing input",
+            ),
+            (
+                Language::Japanese,
+                "登録が完了した可能性",
+                "ペアリング入力は使い回さないでください",
+            ),
+        ] {
+            let report = failure.terminal_report(language);
+            assert_eq!(report.code, code);
+            assert_eq!(report.exit_code, exit);
+            assert!(!report.retry_safe);
+            assert_eq!(report.next_commands, ["azami worker recover --help"]);
+            assert!(report.message.contains(may_be_enrolled));
+            assert!(report.message.contains(no_reuse));
+            assert!(report.message.contains("azami worker recover SERVER"));
+            assert!(report.message.contains("azami worker revoke SERVER NODE"));
+        }
     }
 }
 

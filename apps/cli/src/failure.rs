@@ -197,13 +197,19 @@ pub enum Failure {
         next_command: &'static str,
     },
     WorkerPairingTerminalRequired,
-    PairingOperatorInputCancelled,
-    PairingOperatorInputFailed,
+    OperatorTokenInputCancelled {
+        next_command: &'static str,
+    },
+    OperatorTokenInputFailed {
+        next_command: &'static str,
+    },
     WorkerPairingInterrupted,
+    WorkerRevocationInterrupted,
     InvalidWorkerNodeId,
     WorkerInputCancelled,
     WorkerInputFailed,
     WorkerEnrollmentInterrupted,
+    WorkerEnrollmentOutcomeUnknown,
     WorkerReplacementRequired {
         previous: Vec<crate::worker_pairing::EnrollmentImpact>,
     },
@@ -681,6 +687,11 @@ impl Failure {
                 "azami worker recover --help",
                 130,
             ),
+            Self::WorkerEnrollmentOutcomeUnknown => client_classification(
+                ClientError::OutcomeUnknown,
+                None,
+                |_| "azami worker recover --help",
+            ),
             Self::WorkerReplacementRequired { .. } => (
                 "worker_replacement_required",
                 false,
@@ -706,22 +717,22 @@ impl Failure {
             Self::WorkerPairingTerminalRequired => {
                 ("invalid_arguments", false, "azami worker pairing --help", 2)
             }
-            Self::PairingOperatorInputCancelled => (
-                "worker_input_cancelled",
-                true,
-                "azami worker pairing --help",
-                130,
-            ),
-            Self::PairingOperatorInputFailed => (
-                "worker_input_failed",
-                true,
-                "azami worker pairing --help",
-                74,
-            ),
+            Self::OperatorTokenInputCancelled { next_command } => {
+                ("worker_input_cancelled", true, *next_command, 130)
+            }
+            Self::OperatorTokenInputFailed { next_command } => {
+                ("worker_input_failed", true, *next_command, 74)
+            }
             Self::WorkerPairingInterrupted => (
                 "worker_pairing_interrupted",
                 false,
                 "azami worker pairing --help",
+                130,
+            ),
+            Self::WorkerRevocationInterrupted => (
+                "worker_revocation_interrupted",
+                false,
+                "azami worker revoke --help",
                 130,
             ),
             Self::InvalidWorkerNodeId => client_classification(
@@ -994,10 +1005,13 @@ impl Failure {
                 "cli-worker-pairing-operator-invalid".to_owned()
             }
             Self::UnseatedRead { operator_read, .. } => operator_read.message_key().to_owned(),
-            Self::PairingOperatorInputCancelled => {
-                "cli-pairing-operator-input-cancelled".to_owned()
+            Self::OperatorTokenInputCancelled { .. } => {
+                "cli-operator-token-input-cancelled".to_owned()
             }
-            Self::PairingOperatorInputFailed => "cli-pairing-operator-input-failed".to_owned(),
+            Self::OperatorTokenInputFailed { .. } => "cli-operator-token-input-failed".to_owned(),
+            Self::WorkerEnrollmentOutcomeUnknown => {
+                "cli-error-worker-enrollment-outcome-unknown".to_owned()
+            }
             Self::InvalidTaskCommandId => "cli-error-invalid-task-command-id".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::LedgerUnavailable { cause, .. } => {

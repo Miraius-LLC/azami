@@ -1277,7 +1277,7 @@ impl Client {
         .map_err(|error| {
             let unsent = connect_failed_before_dispatch(&error);
             let failure = client.classify_rpc_error(error);
-            if failure.retry_safe() && !unsent {
+            if !unsent && (failure.retry_safe() || failure == ClientError::ServerErrorUnknown) {
                 ClientError::OutcomeUnknown
             } else {
                 failure
@@ -1291,13 +1291,13 @@ impl Client {
                 let node_id = enrollment
                     .node_id
                     .filter(|id| !id.is_empty())
-                    .ok_or(ClientError::ProtocolIncompatible)?;
+                    .ok_or(ClientError::OutcomeUnknown)?;
                 let credential = headers
                     .get(ENROLLMENT_CREDENTIAL_HEADER)
                     .and_then(|value| value.to_str().ok())
                     .filter(|value| !value.is_empty())
                     .map(SecretString::from)
-                    .ok_or(ClientError::ProtocolIncompatible)?;
+                    .ok_or(ClientError::OutcomeUnknown)?;
                 Ok(WorkerEnrollment {
                     node_id,
                     credential,
@@ -1310,10 +1310,10 @@ impl Client {
                     Some(Code::PairingExpired) => ClientError::WorkerPairingExpired,
                     Some(Code::PairingRevoked) => ClientError::WorkerPairingRevoked,
                     Some(Code::ScopeMismatch) => ClientError::WorkerPairingScopeMismatch,
-                    _ => ClientError::ProtocolIncompatible,
+                    _ => ClientError::OutcomeUnknown,
                 })
             }
-            _ => Err(ClientError::ProtocolIncompatible),
+            _ => Err(ClientError::OutcomeUnknown),
         }
     }
 

@@ -399,14 +399,17 @@ cli-pairing-next = On the Worker machine: { $command }
     When prompted, paste only the pairing input.
 cli-join-prompt = Paste the pairing input and press Enter (input is hidden):
 cli-pairing-operator-prompt = Paste the Operator token and press Enter (input is hidden):
-cli-pairing-operator-input-cancelled = Operator token entry was cancelled. No pairing request was sent.
-cli-pairing-operator-input-failed = Could not read the Operator token with echo disabled or restore the terminal. No pairing request was sent. Check your terminal settings, then use hidden terminal input or redirect standard input from a private token file. Keep standard output attached to the terminal.
+cli-operator-token-input-cancelled = Operator token entry was cancelled. No request was sent.
+cli-operator-token-input-failed = Could not read the Operator token with echo disabled or restore the terminal. No request was sent. Check your terminal settings, then use hidden terminal input or redirect standard input from a private token file.
 cli-error-worker-pairing-interrupted = Pairing was interrupted while awaiting confirmation from the server. The server may have issued a pairing input. If none was displayed, run azami worker pairing again to get a fresh one. Any unseen pairing input expires on the server.
 
 cli-error-worker-input-cancelled = Worker pairing input was cancelled. No enrollment was attempted.
 cli-error-worker-input-failed = Could not read hidden Worker pairing input or restore terminal settings. Check the terminal before retrying; no enrollment was attempted.
 
-cli-error-worker-enrollment-interrupted = Worker enrollment was interrupted and may have completed on the server. No new credential was saved. Verify any previously saved credential with azami worker recover SERVER; that does not confirm this attempt. If still unresolved, ask the Operator to use azami worker revoke SERVER NODE for the Node from the pairing output before issuing fresh pairing input.
+cli-error-worker-enrollment-interrupted = The wait for Worker enrollment was interrupted. { -worker-enrollment-recovery }
+cli-error-worker-enrollment-outcome-unknown = The server did not confirm the result of Worker enrollment. { -worker-enrollment-recovery }
+-worker-enrollment-recovery = Enrollment may have completed on the server. No new credential was saved. Do not reuse the pairing input. Verify any previously saved credential with azami worker recover SERVER. This only checks that saved credential. Before attempting enrollment again, ask the Operator to revoke the Node ID from the pairing output with azami worker revoke SERVER NODE, then issue fresh pairing input.
+cli-error-worker-revocation-interrupted = The wait for Worker revocation was interrupted. The server may have revoked the Node. Use azami worker revoke --help to verify the server and Node before repeating the revocation.
 
 cli-heading-advanced = Advanced
 cli-command-pane = Inspect observed panes.

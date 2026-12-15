@@ -2980,7 +2980,7 @@ mod worker_connection {
                     "{guidance}"
                 );
                 let expected = if interrupt {
-                    "No pairing request was sent"
+                    "No request was sent"
                 } else {
                     "The server rejected the Operator token"
                 };
@@ -7837,7 +7837,48 @@ mod worker_connection {
                 .err(),
             Some(ClientError::WorkerPairingInvalid),
         );
-        operator.revoke_worker(&pairing.node_id).await.unwrap();
+        let revoke = report["next_commands"][0].as_str().unwrap();
+        let args = revoke.strip_prefix("azami ").unwrap();
+        let mut revoke = fixture.directory.azami_at(std::path::Path::new("/bin/sh"));
+        revoke.args([
+            "-c",
+            &format!("exec \"$1\" --lang en {args}"),
+            "revoke",
+            env!("CARGO_BIN_EXE_azami"),
+        ]);
+        let output = tokio::task::spawn_blocking(move || {
+            let mut terminal = Terminal::new();
+            let mut child = revoke
+                .stdin(terminal.slave.try_clone().unwrap())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            terminal.wait_hidden(&mut child);
+            terminal.send(format!("{OPERATOR}\n").as_bytes());
+            let output = finish(child);
+            terminal.assert_restored();
+            assert!(terminal.output().is_empty());
+            output
+        })
+        .await
+        .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stdout = std::str::from_utf8(&output.stdout).unwrap();
+        let stderr = std::str::from_utf8(&output.stderr).unwrap();
+        assert!(stderr.contains("Paste the Operator token and press Enter (input is hidden)"));
+        for text in [stdout, stderr] {
+            assert!(!text.contains(OPERATOR));
+        }
+        let storage = azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap();
+        assert!(
+            !storage
+                .revoke_worker_registration(&pairing.node_id)
+                .await
+                .unwrap()
+        );
         server.abort();
     }
 
