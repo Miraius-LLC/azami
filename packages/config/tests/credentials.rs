@@ -75,9 +75,57 @@ fn unconfirmed_native_write_does_not_save_a_fallback_copy() {
     assert!(!directory.exists());
 }
 
+#[cfg(target_os = "macos")]
+fn require_disposable_macos_keychain() {
+    use std::{env, path::Path, process::Command};
+
+    assert!(
+        env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+            && env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+            && env::var("RUNNER_OS").as_deref() == Ok("macOS"),
+        "The native Keychain fixture requires GitHub-hosted macOS CI"
+    );
+    let runner_temp = fs::canonicalize(env::var_os("RUNNER_TEMP").expect("Missing runner temp"))
+        .expect("Could not resolve runner temp");
+    let expected = fs::canonicalize(
+        env::var_os("AZAMI_TEST_KEYRING_PATH").expect("Run the CI Keychain setup first"),
+    )
+    .expect("Could not resolve the temporary Keychain");
+    assert!(
+        expected.is_file()
+            && expected
+                .file_name()
+                .is_some_and(|name| name == "fixture.keychain-db")
+            && expected.parent().is_some_and(|parent| {
+                parent.parent() == Some(runner_temp.as_path())
+                    && parent
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with("azami-keyring."))
+            }),
+        "Expected this run's temporary Keychain under RUNNER_TEMP"
+    );
+
+    let output = Command::new("/usr/bin/security")
+        .args(["default-keychain", "-d", "user"])
+        .output()
+        .expect("Could not inspect the default Keychain");
+    let default_path = std::str::from_utf8(&output.stdout)
+        .ok()
+        .map(str::trim)
+        .and_then(|path| path.strip_prefix('"'))
+        .and_then(|path| path.strip_suffix('"'))
+        .filter(|path| !path.contains('"') && Path::new(path).is_absolute())
+        .and_then(|path| fs::canonicalize(path).ok());
+    assert!(
+        output.status.success() && default_path.as_ref() == Some(&expected),
+        "The default Keychain is not this run's temporary Keychain"
+    );
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-#[ignore = "requires a disposable OS login keyring or headless Linux guest"]
+#[ignore = "requires hosted macOS CI or a disposable Linux session"]
 fn disposable_native_credential_round_trip() {
     const CHILD: &str = "AZAMI_TEST_KEYRING_CHILD";
     const OVERWRITTEN: &str = "fixture-overwritten";
@@ -88,6 +136,9 @@ fn disposable_native_credential_round_trip() {
             panic!("Set AZAMI_TEST_DISPOSABLE_KEYRING only inside a disposable keyring environment")
         }
     };
+    #[cfg(target_os = "macos")]
+    require_disposable_macos_keychain();
+
     let setup = std::env::var_os(CHILD).is_none();
     let root = setup.then(|| {
         tempfile::Builder::new()
@@ -163,6 +214,8 @@ fn disposable_native_credential_round_trip() {
             assert_eq!(loaded.source, source);
             assert!(loaded.secret.expose_secret() == expected);
         }
+        #[cfg(target_os = "macos")]
+        require_disposable_macos_keychain();
         assert_eq!(
             store.save_enrollment(&new, Ok(OVERWRITTEN.into())).unwrap(),
             source
