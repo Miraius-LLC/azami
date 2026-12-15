@@ -10,7 +10,7 @@ azami-origin = { path = "../origin" }
 azami-protocol = { path = "../protocol" }
 base64 = "0.23"
 buffa = "0.9.2"
-connectrpc = { version = "0.9.1", default-features = false, features = ["client"] }
+connectrpc = { version = "0.10", default-features = false, features = ["client"] }
 http = "1"
 hyper = "1"
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "ring", "tls12"] }

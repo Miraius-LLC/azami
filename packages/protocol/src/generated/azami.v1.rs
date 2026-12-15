@@ -55978,7 +55978,7 @@ pub const HANDSHAKE_SERVICE_HANDSHAKE_SPEC: ::connectrpc::Spec = ::connectrpc::S
 /// [`PreEncoded`](::connectrpc::PreEncoded) — see its `# Streaming
 /// example` doc.
 #[allow(clippy::type_complexity)]
-pub trait HandshakeService: Send + Sync + 'static {
+pub trait HandshakeService: ::std::marker::Send + ::std::marker::Sync + 'static {
     /// Exchange version ranges and advertised capabilities on connection.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -55994,9 +55994,11 @@ pub trait HandshakeService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, HandshakeRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<HandshakeResponse> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                HandshakeResponse,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
 }
 /// Extension trait for registering a service implementation with a Router.
 ///
@@ -56093,7 +56095,7 @@ impl<T: HandshakeService> HandshakeServiceServer<T> {
         Self { inner }
     }
 }
-impl<T> Clone for HandshakeServiceServer<T> {
+impl<T> ::std::clone::Clone for HandshakeServiceServer<T> {
     fn clone(&self) -> Self {
         Self {
             inner: ::std::sync::Arc::clone(&self.inner),
@@ -56105,16 +56107,16 @@ impl<T: HandshakeService> ::connectrpc::Dispatcher for HandshakeServiceServer<T>
     fn lookup(
         &self,
         path: &str,
-    ) -> Option<::connectrpc::dispatcher::codegen::MethodDescriptor> {
+    ) -> ::std::option::Option<::connectrpc::dispatcher::codegen::MethodDescriptor> {
         let method = path.strip_prefix("azami.v1.HandshakeService/")?;
         match method {
             "Handshake" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(HANDSHAKE_SERVICE_HANDSHAKE_SPEC),
                 )
             }
-            _ => None,
+            _ => ::std::option::Option::None,
         }
     }
     fn call_unary(
@@ -56124,14 +56126,15 @@ impl<T: HandshakeService> ::connectrpc::Dispatcher for HandshakeServiceServer<T>
         request: ::connectrpc::Payload,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
-        let Some(method) = path.strip_prefix("azami.v1.HandshakeService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.HandshakeService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
         };
         let _ = (&ctx, &request, &format);
         match method {
             "Handshake" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         HandshakeRequest,
                     >(request.encoded()?, format)?;
@@ -56155,7 +56158,8 @@ impl<T: HandshakeService> ::connectrpc::Dispatcher for HandshakeServiceServer<T>
         request: ::buffa::bytes::Bytes,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
-        let Some(method) = path.strip_prefix("azami.v1.HandshakeService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.HandshakeService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
         };
         let _ = (&ctx, &request, &format);
@@ -56170,7 +56174,8 @@ impl<T: HandshakeService> ::connectrpc::Dispatcher for HandshakeServiceServer<T>
         requests: ::connectrpc::dispatcher::codegen::RequestStream,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
-        let Some(method) = path.strip_prefix("azami.v1.HandshakeService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.HandshakeService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
         };
         let _ = (&ctx, &requests, &format);
@@ -56185,7 +56190,8 @@ impl<T: HandshakeService> ::connectrpc::Dispatcher for HandshakeServiceServer<T>
         requests: ::connectrpc::dispatcher::codegen::RequestStream,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
-        let Some(method) = path.strip_prefix("azami.v1.HandshakeService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.HandshakeService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
         };
         let _ = (&ctx, &requests, &format);
@@ -56196,10 +56202,14 @@ impl<T: HandshakeService> ::connectrpc::Dispatcher for HandshakeServiceServer<T>
 }
 /// Client for this service.
 ///
-/// Generic over `T: ClientTransport`. For **gRPC** (HTTP/2), use
-/// `Http2Connection` — it has honest `poll_ready` and composes with
-/// `tower::balance` for multi-connection load balancing. For **Connect
-/// over HTTP/1.1** (or unknown protocol), use `HttpClient`.
+/// Generic over `T: ClientTransport` whose response body error type
+/// converts into `Box<dyn std::error::Error + Send + Sync>` (both built-in
+/// transports qualify; a function generic over this client must repeat that
+/// bound as `<T::ResponseBody as connectrpc::http_body::Body>::Error:
+/// Into<Box<dyn std::error::Error + Send + Sync>>`). For
+/// **gRPC** (HTTP/2), use `Http2Connection` — it has honest `poll_ready`
+/// and composes with `tower::balance` for multi-connection load balancing.
+/// For **Connect over HTTP/1.1** (or unknown protocol), use `HttpClient`.
 ///
 /// # Example (gRPC / HTTP/2)
 ///
@@ -56259,7 +56269,11 @@ pub struct HandshakeServiceClient<T> {
 impl<T> HandshakeServiceClient<T>
 where
     T: ::connectrpc::client::ClientTransport,
-    <T::ResponseBody as ::connectrpc::http_body::Body>::Error: ::std::fmt::Display,
+    <T::ResponseBody as ::connectrpc::http_body::Body>::Error: ::std::convert::Into<
+        ::std::boxed::Box<
+            dyn ::std::error::Error + ::std::marker::Send + ::std::marker::Sync,
+        >,
+    >,
 {
     /// Create a new client with the given transport and configuration.
     pub fn new(transport: T, config: ::connectrpc::client::ClientConfig) -> Self {
@@ -56277,7 +56291,7 @@ where
     pub async fn handshake(
         &self,
         request: HandshakeRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::HandshakeResponseView<'static>>,
         >,
@@ -56294,7 +56308,7 @@ where
         &self,
         request: HandshakeRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::HandshakeResponseView<'static>>,
         >,
@@ -56370,7 +56384,7 @@ pub const ENROLLMENT_SERVICE_ENROLL_SPEC: ::connectrpc::Spec = ::connectrpc::Spe
 /// [`PreEncoded`](::connectrpc::PreEncoded) — see its `# Streaming
 /// example` doc.
 #[allow(clippy::type_complexity)]
-pub trait EnrollmentService: Send + Sync + 'static {
+pub trait EnrollmentService: ::std::marker::Send + ::std::marker::Sync + 'static {
     /// A negotiated caller presents the pairing input as an Authorization bearer.
     /// A successful response carries the new credential in the sensitive
     /// Azami-Enrollment-Credential response header. Redact both headers.
@@ -56388,9 +56402,11 @@ pub trait EnrollmentService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, EnrollRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<EnrollResponse> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                EnrollResponse,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
 }
 /// Extension trait for registering a service implementation with a Router.
 ///
@@ -56485,7 +56501,7 @@ impl<T: EnrollmentService> EnrollmentServiceServer<T> {
         Self { inner }
     }
 }
-impl<T> Clone for EnrollmentServiceServer<T> {
+impl<T> ::std::clone::Clone for EnrollmentServiceServer<T> {
     fn clone(&self) -> Self {
         Self {
             inner: ::std::sync::Arc::clone(&self.inner),
@@ -56497,16 +56513,16 @@ impl<T: EnrollmentService> ::connectrpc::Dispatcher for EnrollmentServiceServer<
     fn lookup(
         &self,
         path: &str,
-    ) -> Option<::connectrpc::dispatcher::codegen::MethodDescriptor> {
+    ) -> ::std::option::Option<::connectrpc::dispatcher::codegen::MethodDescriptor> {
         let method = path.strip_prefix("azami.v1.EnrollmentService/")?;
         match method {
             "Enroll" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(ENROLLMENT_SERVICE_ENROLL_SPEC),
                 )
             }
-            _ => None,
+            _ => ::std::option::Option::None,
         }
     }
     fn call_unary(
@@ -56516,14 +56532,15 @@ impl<T: EnrollmentService> ::connectrpc::Dispatcher for EnrollmentServiceServer<
         request: ::connectrpc::Payload,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
-        let Some(method) = path.strip_prefix("azami.v1.EnrollmentService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.EnrollmentService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
         };
         let _ = (&ctx, &request, &format);
         match method {
             "Enroll" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         EnrollRequest,
                     >(request.encoded()?, format)?;
@@ -56547,7 +56564,8 @@ impl<T: EnrollmentService> ::connectrpc::Dispatcher for EnrollmentServiceServer<
         request: ::buffa::bytes::Bytes,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
-        let Some(method) = path.strip_prefix("azami.v1.EnrollmentService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.EnrollmentService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
         };
         let _ = (&ctx, &request, &format);
@@ -56562,7 +56580,8 @@ impl<T: EnrollmentService> ::connectrpc::Dispatcher for EnrollmentServiceServer<
         requests: ::connectrpc::dispatcher::codegen::RequestStream,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
-        let Some(method) = path.strip_prefix("azami.v1.EnrollmentService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.EnrollmentService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
         };
         let _ = (&ctx, &requests, &format);
@@ -56577,7 +56596,8 @@ impl<T: EnrollmentService> ::connectrpc::Dispatcher for EnrollmentServiceServer<
         requests: ::connectrpc::dispatcher::codegen::RequestStream,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
-        let Some(method) = path.strip_prefix("azami.v1.EnrollmentService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.EnrollmentService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
         };
         let _ = (&ctx, &requests, &format);
@@ -56588,10 +56608,14 @@ impl<T: EnrollmentService> ::connectrpc::Dispatcher for EnrollmentServiceServer<
 }
 /// Client for this service.
 ///
-/// Generic over `T: ClientTransport`. For **gRPC** (HTTP/2), use
-/// `Http2Connection` — it has honest `poll_ready` and composes with
-/// `tower::balance` for multi-connection load balancing. For **Connect
-/// over HTTP/1.1** (or unknown protocol), use `HttpClient`.
+/// Generic over `T: ClientTransport` whose response body error type
+/// converts into `Box<dyn std::error::Error + Send + Sync>` (both built-in
+/// transports qualify; a function generic over this client must repeat that
+/// bound as `<T::ResponseBody as connectrpc::http_body::Body>::Error:
+/// Into<Box<dyn std::error::Error + Send + Sync>>`). For
+/// **gRPC** (HTTP/2), use `Http2Connection` — it has honest `poll_ready`
+/// and composes with `tower::balance` for multi-connection load balancing.
+/// For **Connect over HTTP/1.1** (or unknown protocol), use `HttpClient`.
 ///
 /// # Example (gRPC / HTTP/2)
 ///
@@ -56651,7 +56675,11 @@ pub struct EnrollmentServiceClient<T> {
 impl<T> EnrollmentServiceClient<T>
 where
     T: ::connectrpc::client::ClientTransport,
-    <T::ResponseBody as ::connectrpc::http_body::Body>::Error: ::std::fmt::Display,
+    <T::ResponseBody as ::connectrpc::http_body::Body>::Error: ::std::convert::Into<
+        ::std::boxed::Box<
+            dyn ::std::error::Error + ::std::marker::Send + ::std::marker::Sync,
+        >,
+    >,
 {
     /// Create a new client with the given transport and configuration.
     pub fn new(transport: T, config: ::connectrpc::client::ClientConfig) -> Self {
@@ -56669,7 +56697,7 @@ where
     pub async fn enroll(
         &self,
         request: EnrollRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::EnrollResponseView<'static>>,
         >,
@@ -56683,7 +56711,7 @@ where
         &self,
         request: EnrollRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::EnrollResponseView<'static>>,
         >,
@@ -56830,7 +56858,7 @@ pub const WORKER_SERVICE_INSPECT_WORKER_ENROLLMENT_SPEC: ::connectrpc::Spec = ::
 /// [`PreEncoded`](::connectrpc::PreEncoded) — see its `# Streaming
 /// example` doc.
 #[allow(clippy::type_complexity)]
-pub trait WorkerService: Send + Sync + 'static {
+pub trait WorkerService: ::std::marker::Send + ::std::marker::Sync + 'static {
     /// Open an outbound subscription from a Worker to the server.
     ///
     /// `request` is borrowed from the request body and is valid for the
@@ -56845,10 +56873,10 @@ pub trait WorkerService: Send + Sync + 'static {
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
             ::connectrpc::ServiceStream<
-                impl ::connectrpc::Encodable<Delivery> + Send + use<Self>,
+                impl ::connectrpc::Encodable<Delivery> + ::std::marker::Send + use<Self>,
             >,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Renew the lease for the current authenticated Worker connection.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -56864,9 +56892,11 @@ pub trait WorkerService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, WorkerHeartbeatRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<WorkerHeartbeatResponse> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                WorkerHeartbeatResponse,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Control reservations for an authenticated retiring generation.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -56884,9 +56914,9 @@ pub trait WorkerService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 RetireWorkerGenerationResponse,
-            > + Send + use<'a, Self>,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Read the current revision for a Member binding before verifying it locally.
     /// This does not replace the authenticated Worker's current connection.
     ///
@@ -56903,9 +56933,11 @@ pub trait WorkerService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, MemberCredentialBinding>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<MemberCredentialRevision> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                MemberCredentialRevision,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Exchange a freshly verified local binding for a Member credential.
     /// The server derives the Node from the Worker bearer. The response carries
     /// the new bearer in the sensitive Azami-Member-Credential header.
@@ -56925,9 +56957,9 @@ pub trait WorkerService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 ExchangeMemberCredentialResponse,
-            > + Send + use<'a, Self>,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Update the authenticated Node's observation view. Requires
     /// worker.connection-generation and worker.observations.
     ///
@@ -56946,9 +56978,9 @@ pub trait WorkerService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 ReportObservationsResponse,
-            > + Send + use<'a, Self>,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Remember the session and token digest before sending input.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -56966,9 +56998,9 @@ pub trait WorkerService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 BindDeliverySessionResponse,
-            > + Send + use<'a, Self>,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Consume the sole native input admission after the durable Bind ACK.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -56986,9 +57018,9 @@ pub trait WorkerService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 BeginDeliveryInputResponse,
-            > + Send + use<'a, Self>,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Record a verified pre-input deferral from the offered Worker generation.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -57006,9 +57038,9 @@ pub trait WorkerService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 ReportDeliveryRecoveryResponse,
-            > + Send + use<'a, Self>,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Handle the ReportDeliveryDeferral RPC.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -57026,9 +57058,9 @@ pub trait WorkerService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 ReportDeliveryDeferralResponse,
-            > + Send + use<'a, Self>,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Record Worker handoff evidence or an agent-side Receipt.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -57046,9 +57078,9 @@ pub trait WorkerService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 RecordDeliveryReceiptResponse,
-            > + Send + use<'a, Self>,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Read active seats for the authenticated Worker and verified local binding.
     /// Requires worker.member_identity; does not mint credentials.
     ///
@@ -57067,9 +57099,9 @@ pub trait WorkerService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 DiscoverMemberSeatsResponse,
-            > + Send + use<'a, Self>,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Read only the active seats on the authenticated Node, without a generation.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -57087,9 +57119,9 @@ pub trait WorkerService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 InspectWorkerEnrollmentResponse,
-            > + Send + use<'a, Self>,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
 }
 /// Extension trait for registering a service implementation with a Router.
 ///
@@ -57487,7 +57519,7 @@ impl<T: WorkerService> WorkerServiceServer<T> {
         Self { inner }
     }
 }
-impl<T> Clone for WorkerServiceServer<T> {
+impl<T> ::std::clone::Clone for WorkerServiceServer<T> {
     fn clone(&self) -> Self {
         Self {
             inner: ::std::sync::Arc::clone(&self.inner),
@@ -57499,88 +57531,88 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
     fn lookup(
         &self,
         path: &str,
-    ) -> Option<::connectrpc::dispatcher::codegen::MethodDescriptor> {
+    ) -> ::std::option::Option<::connectrpc::dispatcher::codegen::MethodDescriptor> {
         let method = path.strip_prefix("azami.v1.WorkerService/")?;
         match method {
             "SubscribeDeliveries" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::server_streaming()
                         .with_spec(WORKER_SERVICE_SUBSCRIBE_DELIVERIES_SPEC),
                 )
             }
             "WorkerHeartbeat" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(WORKER_SERVICE_WORKER_HEARTBEAT_SPEC),
                 )
             }
             "RetireWorkerGeneration" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(WORKER_SERVICE_RETIRE_WORKER_GENERATION_SPEC),
                 )
             }
             "PrepareMemberCredential" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(WORKER_SERVICE_PREPARE_MEMBER_CREDENTIAL_SPEC),
                 )
             }
             "ExchangeMemberCredential" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(WORKER_SERVICE_EXCHANGE_MEMBER_CREDENTIAL_SPEC),
                 )
             }
             "ReportObservations" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(WORKER_SERVICE_REPORT_OBSERVATIONS_SPEC),
                 )
             }
             "BindDeliverySession" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(WORKER_SERVICE_BIND_DELIVERY_SESSION_SPEC),
                 )
             }
             "BeginDeliveryInput" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(WORKER_SERVICE_BEGIN_DELIVERY_INPUT_SPEC),
                 )
             }
             "ReportDeliveryRecovery" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(WORKER_SERVICE_REPORT_DELIVERY_RECOVERY_SPEC),
                 )
             }
             "ReportDeliveryDeferral" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(WORKER_SERVICE_REPORT_DELIVERY_DEFERRAL_SPEC),
                 )
             }
             "RecordDeliveryReceipt" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(WORKER_SERVICE_RECORD_DELIVERY_RECEIPT_SPEC),
                 )
             }
             "DiscoverMemberSeats" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(WORKER_SERVICE_DISCOVER_MEMBER_SEATS_SPEC),
                 )
             }
             "InspectWorkerEnrollment" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(WORKER_SERVICE_INSPECT_WORKER_ENROLLMENT_SPEC),
                 )
             }
-            _ => None,
+            _ => ::std::option::Option::None,
         }
     }
     fn call_unary(
@@ -57590,14 +57622,15 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
         request: ::connectrpc::Payload,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
-        let Some(method) = path.strip_prefix("azami.v1.WorkerService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.WorkerService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
         };
         let _ = (&ctx, &request, &format);
         match method {
             "WorkerHeartbeat" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         WorkerHeartbeatRequest,
                     >(request.encoded()?, format)?;
@@ -57615,7 +57648,7 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
             }
             "RetireWorkerGeneration" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         RetireWorkerGenerationRequest,
                     >(request.encoded()?, format)?;
@@ -57633,7 +57666,7 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
             }
             "PrepareMemberCredential" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         MemberCredentialBinding,
                     >(request.encoded()?, format)?;
@@ -57651,7 +57684,7 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
             }
             "ExchangeMemberCredential" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         ExchangeMemberCredentialRequest,
                     >(request.encoded()?, format)?;
@@ -57669,7 +57702,7 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
             }
             "ReportObservations" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         ReportObservationsRequest,
                     >(request.encoded()?, format)?;
@@ -57687,7 +57720,7 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
             }
             "BindDeliverySession" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         BindDeliverySessionRequest,
                     >(request.encoded()?, format)?;
@@ -57705,7 +57738,7 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
             }
             "BeginDeliveryInput" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         BeginDeliveryInputRequest,
                     >(request.encoded()?, format)?;
@@ -57723,7 +57756,7 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
             }
             "ReportDeliveryRecovery" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         ReportDeliveryRecoveryRequest,
                     >(request.encoded()?, format)?;
@@ -57741,7 +57774,7 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
             }
             "ReportDeliveryDeferral" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         ReportDeliveryDeferralRequest,
                     >(request.encoded()?, format)?;
@@ -57759,7 +57792,7 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
             }
             "RecordDeliveryReceipt" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         RecordDeliveryReceiptRequest,
                     >(request.encoded()?, format)?;
@@ -57777,7 +57810,7 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
             }
             "DiscoverMemberSeats" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         DiscoverMemberSeatsRequest,
                     >(request.encoded()?, format)?;
@@ -57795,7 +57828,7 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
             }
             "InspectWorkerEnrollment" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         InspectWorkerEnrollmentRequest,
                     >(request.encoded()?, format)?;
@@ -57821,14 +57854,15 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
         request: ::buffa::bytes::Bytes,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
-        let Some(method) = path.strip_prefix("azami.v1.WorkerService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.WorkerService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
         };
         let _ = (&ctx, &request, &format);
         match method {
             "SubscribeDeliveries" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         SubscribeDeliveriesRequest,
                     >(request, format)?;
@@ -57840,7 +57874,7 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
                         SubscribeDeliveriesRequest,
                     >::from_parts(&req, &body);
                     let resp = svc.subscribe_deliveries(ctx, req).await?;
-                    Ok(
+                    ::std::result::Result::Ok(
                         resp
                             .map_body(|s| ::connectrpc::dispatcher::codegen::encode_response_stream::<
                                 Delivery,
@@ -57860,7 +57894,8 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
         requests: ::connectrpc::dispatcher::codegen::RequestStream,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
-        let Some(method) = path.strip_prefix("azami.v1.WorkerService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.WorkerService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
         };
         let _ = (&ctx, &requests, &format);
@@ -57875,7 +57910,8 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
         requests: ::connectrpc::dispatcher::codegen::RequestStream,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
-        let Some(method) = path.strip_prefix("azami.v1.WorkerService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.WorkerService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
         };
         let _ = (&ctx, &requests, &format);
@@ -57886,10 +57922,14 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
 }
 /// Client for this service.
 ///
-/// Generic over `T: ClientTransport`. For **gRPC** (HTTP/2), use
-/// `Http2Connection` — it has honest `poll_ready` and composes with
-/// `tower::balance` for multi-connection load balancing. For **Connect
-/// over HTTP/1.1** (or unknown protocol), use `HttpClient`.
+/// Generic over `T: ClientTransport` whose response body error type
+/// converts into `Box<dyn std::error::Error + Send + Sync>` (both built-in
+/// transports qualify; a function generic over this client must repeat that
+/// bound as `<T::ResponseBody as connectrpc::http_body::Body>::Error:
+/// Into<Box<dyn std::error::Error + Send + Sync>>`). For
+/// **gRPC** (HTTP/2), use `Http2Connection` — it has honest `poll_ready`
+/// and composes with `tower::balance` for multi-connection load balancing.
+/// For **Connect over HTTP/1.1** (or unknown protocol), use `HttpClient`.
 ///
 /// # Example (gRPC / HTTP/2)
 ///
@@ -57949,7 +57989,11 @@ pub struct WorkerServiceClient<T> {
 impl<T> WorkerServiceClient<T>
 where
     T: ::connectrpc::client::ClientTransport,
-    <T::ResponseBody as ::connectrpc::http_body::Body>::Error: ::std::fmt::Display,
+    <T::ResponseBody as ::connectrpc::http_body::Body>::Error: ::std::convert::Into<
+        ::std::boxed::Box<
+            dyn ::std::error::Error + ::std::marker::Send + ::std::marker::Sync,
+        >,
+    >,
 {
     /// Create a new client with the given transport and configuration.
     pub fn new(transport: T, config: ::connectrpc::client::ClientConfig) -> Self {
@@ -57967,7 +58011,7 @@ where
     pub async fn subscribe_deliveries(
         &self,
         request: SubscribeDeliveriesRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::ServerStream<
             T::ResponseBody,
             __buffa::view::DeliveryView<'static>,
@@ -57985,7 +58029,7 @@ where
         &self,
         request: SubscribeDeliveriesRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::ServerStream<
             T::ResponseBody,
             __buffa::view::DeliveryView<'static>,
@@ -58006,7 +58050,7 @@ where
     pub async fn worker_heartbeat(
         &self,
         request: WorkerHeartbeatRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::WorkerHeartbeatResponseView<'static>>,
         >,
@@ -58023,7 +58067,7 @@ where
         &self,
         request: WorkerHeartbeatRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::WorkerHeartbeatResponseView<'static>>,
         >,
@@ -58043,7 +58087,7 @@ where
     pub async fn retire_worker_generation(
         &self,
         request: RetireWorkerGenerationRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::RetireWorkerGenerationResponseView<'static>,
@@ -58062,7 +58106,7 @@ where
         &self,
         request: RetireWorkerGenerationRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::RetireWorkerGenerationResponseView<'static>,
@@ -58084,7 +58128,7 @@ where
     pub async fn prepare_member_credential(
         &self,
         request: MemberCredentialBinding,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::MemberCredentialRevisionView<'static>,
@@ -58103,7 +58147,7 @@ where
         &self,
         request: MemberCredentialBinding,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::MemberCredentialRevisionView<'static>,
@@ -58125,7 +58169,7 @@ where
     pub async fn exchange_member_credential(
         &self,
         request: ExchangeMemberCredentialRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::ExchangeMemberCredentialResponseView<'static>,
@@ -58144,7 +58188,7 @@ where
         &self,
         request: ExchangeMemberCredentialRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::ExchangeMemberCredentialResponseView<'static>,
@@ -58166,7 +58210,7 @@ where
     pub async fn report_observations(
         &self,
         request: ReportObservationsRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::ReportObservationsResponseView<'static>,
@@ -58185,7 +58229,7 @@ where
         &self,
         request: ReportObservationsRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::ReportObservationsResponseView<'static>,
@@ -58207,7 +58251,7 @@ where
     pub async fn bind_delivery_session(
         &self,
         request: BindDeliverySessionRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::BindDeliverySessionResponseView<'static>,
@@ -58226,7 +58270,7 @@ where
         &self,
         request: BindDeliverySessionRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::BindDeliverySessionResponseView<'static>,
@@ -58248,7 +58292,7 @@ where
     pub async fn begin_delivery_input(
         &self,
         request: BeginDeliveryInputRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::BeginDeliveryInputResponseView<'static>,
@@ -58267,7 +58311,7 @@ where
         &self,
         request: BeginDeliveryInputRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::BeginDeliveryInputResponseView<'static>,
@@ -58289,7 +58333,7 @@ where
     pub async fn report_delivery_recovery(
         &self,
         request: ReportDeliveryRecoveryRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::ReportDeliveryRecoveryResponseView<'static>,
@@ -58308,7 +58352,7 @@ where
         &self,
         request: ReportDeliveryRecoveryRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::ReportDeliveryRecoveryResponseView<'static>,
@@ -58330,7 +58374,7 @@ where
     pub async fn report_delivery_deferral(
         &self,
         request: ReportDeliveryDeferralRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::ReportDeliveryDeferralResponseView<'static>,
@@ -58349,7 +58393,7 @@ where
         &self,
         request: ReportDeliveryDeferralRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::ReportDeliveryDeferralResponseView<'static>,
@@ -58371,7 +58415,7 @@ where
     pub async fn record_delivery_receipt(
         &self,
         request: RecordDeliveryReceiptRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::RecordDeliveryReceiptResponseView<'static>,
@@ -58390,7 +58434,7 @@ where
         &self,
         request: RecordDeliveryReceiptRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::RecordDeliveryReceiptResponseView<'static>,
@@ -58412,7 +58456,7 @@ where
     pub async fn discover_member_seats(
         &self,
         request: DiscoverMemberSeatsRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::DiscoverMemberSeatsResponseView<'static>,
@@ -58431,7 +58475,7 @@ where
         &self,
         request: DiscoverMemberSeatsRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::DiscoverMemberSeatsResponseView<'static>,
@@ -58453,7 +58497,7 @@ where
     pub async fn inspect_worker_enrollment(
         &self,
         request: InspectWorkerEnrollmentRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::InspectWorkerEnrollmentResponseView<'static>,
@@ -58472,7 +58516,7 @@ where
         &self,
         request: InspectWorkerEnrollmentRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::InspectWorkerEnrollmentResponseView<'static>,
@@ -58627,7 +58671,7 @@ pub const FORMATION_SERVICE_LIST_ACTIVE_TEAMS_SPEC: ::connectrpc::Spec = ::conne
 /// [`PreEncoded`](::connectrpc::PreEncoded) — see its `# Streaming
 /// example` doc.
 #[allow(clippy::type_complexity)]
-pub trait FormationService: Send + Sync + 'static {
+pub trait FormationService: ::std::marker::Send + ::std::marker::Sync + 'static {
     /// Validate a TOML Formation and start a Run when it is valid.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -58643,9 +58687,11 @@ pub trait FormationService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, StartRunRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<StartRunResponse> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                StartRunResponse,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Create a bounded Assignment and schedule its Message for Delivery.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -58661,9 +58707,11 @@ pub trait FormationService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, CreateAssignmentRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<CreateAssignmentResponse> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                CreateAssignmentResponse,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Record a progress or result report from the assigned Member.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -58679,9 +58727,11 @@ pub trait FormationService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, SubmitReportRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<SubmitReportResponse> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                SubmitReportResponse,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Accept a result and close a non-code Assignment as the current coordinator.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -58697,9 +58747,11 @@ pub trait FormationService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, CloseAssignmentRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<CloseAssignmentResponse> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                CloseAssignmentResponse,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Handle the CancelAssignment RPC.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -58715,9 +58767,11 @@ pub trait FormationService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, CancelAssignmentRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<CancelAssignmentResponse> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                CancelAssignmentResponse,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Apply a confirmed batch of seating changes to an existing Run.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -58733,9 +58787,11 @@ pub trait FormationService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, ApplySeatingPlanRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<ApplySeatingPlanResponse> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                ApplySeatingPlanResponse,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// End a Run once the lifecycle permits closure.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -58751,9 +58807,11 @@ pub trait FormationService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, EndRunRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<EndRunResponse> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                EndRunResponse,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Record an unknown input outcome once the admission has expired.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -58771,9 +58829,9 @@ pub trait FormationService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 AbandonDeliveryInputResponse,
-            > + Send + use<'a, Self>,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Read a Run's committed state visible to the authenticated caller.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -58789,9 +58847,11 @@ pub trait FormationService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, ReadRunStatusRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<ReadRunStatusResponse> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                ReadRunStatusResponse,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Read a bounded page of the authenticated Member's inbox.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -58807,9 +58867,11 @@ pub trait FormationService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, ReadInboxRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<ReadInboxResponse> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                ReadInboxResponse,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Read reports for an Assignment from the server's ledger.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -58827,9 +58889,9 @@ pub trait FormationService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 ListAssignmentReportsResponse,
-            > + Send + use<'a, Self>,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Minimal deployment inventory for a verified active Member.
     /// Requires formation.member-pane-list.
     ///
@@ -58846,9 +58908,11 @@ pub trait FormationService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, ListMemberPanesRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<ListMemberPanesResponse> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                ListMemberPanesResponse,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Read visible pane observations and optional Run seating for a picker.
     /// Requires formation.picker-view.
     ///
@@ -58865,9 +58929,11 @@ pub trait FormationService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, ReadPickerViewRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<ReadPickerViewResponse> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                ReadPickerViewResponse,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
     /// Minimal active directory across the authenticated caller context set.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -58883,9 +58949,11 @@ pub trait FormationService: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, ListActiveTeamsRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<ListActiveTeamsResponse> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<
+                ListActiveTeamsResponse,
+            > + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
 }
 /// Extension trait for registering a service implementation with a Router.
 ///
@@ -59307,7 +59375,7 @@ impl<T: FormationService> FormationServiceServer<T> {
         Self { inner }
     }
 }
-impl<T> Clone for FormationServiceServer<T> {
+impl<T> ::std::clone::Clone for FormationServiceServer<T> {
     fn clone(&self) -> Self {
         Self {
             inner: ::std::sync::Arc::clone(&self.inner),
@@ -59319,94 +59387,94 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
     fn lookup(
         &self,
         path: &str,
-    ) -> Option<::connectrpc::dispatcher::codegen::MethodDescriptor> {
+    ) -> ::std::option::Option<::connectrpc::dispatcher::codegen::MethodDescriptor> {
         let method = path.strip_prefix("azami.v1.FormationService/")?;
         match method {
             "StartRun" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(FORMATION_SERVICE_START_RUN_SPEC),
                 )
             }
             "CreateAssignment" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC),
                 )
             }
             "SubmitReport" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(FORMATION_SERVICE_SUBMIT_REPORT_SPEC),
                 )
             }
             "CloseAssignment" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC),
                 )
             }
             "CancelAssignment" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC),
                 )
             }
             "ApplySeatingPlan" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC),
                 )
             }
             "EndRun" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(FORMATION_SERVICE_END_RUN_SPEC),
                 )
             }
             "AbandonDeliveryInput" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(FORMATION_SERVICE_ABANDON_DELIVERY_INPUT_SPEC),
                 )
             }
             "ReadRunStatus" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(FORMATION_SERVICE_READ_RUN_STATUS_SPEC),
                 )
             }
             "ReadInbox" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(FORMATION_SERVICE_READ_INBOX_SPEC),
                 )
             }
             "ListAssignmentReports" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC),
                 )
             }
             "ListMemberPanes" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC),
                 )
             }
             "ReadPickerView" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(FORMATION_SERVICE_READ_PICKER_VIEW_SPEC),
                 )
             }
             "ListActiveTeams" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(FORMATION_SERVICE_LIST_ACTIVE_TEAMS_SPEC),
                 )
             }
-            _ => None,
+            _ => ::std::option::Option::None,
         }
     }
     fn call_unary(
@@ -59416,14 +59484,15 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
         request: ::connectrpc::Payload,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
-        let Some(method) = path.strip_prefix("azami.v1.FormationService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.FormationService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
         };
         let _ = (&ctx, &request, &format);
         match method {
             "StartRun" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         StartRunRequest,
                     >(request.encoded()?, format)?;
@@ -59439,7 +59508,7 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
             }
             "CreateAssignment" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         CreateAssignmentRequest,
                     >(request.encoded()?, format)?;
@@ -59457,7 +59526,7 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
             }
             "SubmitReport" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         SubmitReportRequest,
                     >(request.encoded()?, format)?;
@@ -59475,7 +59544,7 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
             }
             "CloseAssignment" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         CloseAssignmentRequest,
                     >(request.encoded()?, format)?;
@@ -59493,7 +59562,7 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
             }
             "CancelAssignment" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         CancelAssignmentRequest,
                     >(request.encoded()?, format)?;
@@ -59511,7 +59580,7 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
             }
             "ApplySeatingPlan" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         ApplySeatingPlanRequest,
                     >(request.encoded()?, format)?;
@@ -59529,7 +59598,7 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
             }
             "EndRun" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         EndRunRequest,
                     >(request.encoded()?, format)?;
@@ -59545,7 +59614,7 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
             }
             "AbandonDeliveryInput" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         AbandonDeliveryInputRequest,
                     >(request.encoded()?, format)?;
@@ -59563,7 +59632,7 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
             }
             "ReadRunStatus" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         ReadRunStatusRequest,
                     >(request.encoded()?, format)?;
@@ -59581,7 +59650,7 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
             }
             "ReadInbox" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         ReadInboxRequest,
                     >(request.encoded()?, format)?;
@@ -59597,7 +59666,7 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
             }
             "ListAssignmentReports" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         ListAssignmentReportsRequest,
                     >(request.encoded()?, format)?;
@@ -59615,7 +59684,7 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
             }
             "ListMemberPanes" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         ListMemberPanesRequest,
                     >(request.encoded()?, format)?;
@@ -59633,7 +59702,7 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
             }
             "ReadPickerView" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         ReadPickerViewRequest,
                     >(request.encoded()?, format)?;
@@ -59651,7 +59720,7 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
             }
             "ListActiveTeams" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         ListActiveTeamsRequest,
                     >(request.encoded()?, format)?;
@@ -59677,7 +59746,8 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
         request: ::buffa::bytes::Bytes,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
-        let Some(method) = path.strip_prefix("azami.v1.FormationService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.FormationService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
         };
         let _ = (&ctx, &request, &format);
@@ -59692,7 +59762,8 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
         requests: ::connectrpc::dispatcher::codegen::RequestStream,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
-        let Some(method) = path.strip_prefix("azami.v1.FormationService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.FormationService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
         };
         let _ = (&ctx, &requests, &format);
@@ -59707,7 +59778,8 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
         requests: ::connectrpc::dispatcher::codegen::RequestStream,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
-        let Some(method) = path.strip_prefix("azami.v1.FormationService/") else {
+        let ::std::option::Option::Some(method) = path
+            .strip_prefix("azami.v1.FormationService/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
         };
         let _ = (&ctx, &requests, &format);
@@ -59718,10 +59790,14 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
 }
 /// Client for this service.
 ///
-/// Generic over `T: ClientTransport`. For **gRPC** (HTTP/2), use
-/// `Http2Connection` — it has honest `poll_ready` and composes with
-/// `tower::balance` for multi-connection load balancing. For **Connect
-/// over HTTP/1.1** (or unknown protocol), use `HttpClient`.
+/// Generic over `T: ClientTransport` whose response body error type
+/// converts into `Box<dyn std::error::Error + Send + Sync>` (both built-in
+/// transports qualify; a function generic over this client must repeat that
+/// bound as `<T::ResponseBody as connectrpc::http_body::Body>::Error:
+/// Into<Box<dyn std::error::Error + Send + Sync>>`). For
+/// **gRPC** (HTTP/2), use `Http2Connection` — it has honest `poll_ready`
+/// and composes with `tower::balance` for multi-connection load balancing.
+/// For **Connect over HTTP/1.1** (or unknown protocol), use `HttpClient`.
 ///
 /// # Example (gRPC / HTTP/2)
 ///
@@ -59781,7 +59857,11 @@ pub struct FormationServiceClient<T> {
 impl<T> FormationServiceClient<T>
 where
     T: ::connectrpc::client::ClientTransport,
-    <T::ResponseBody as ::connectrpc::http_body::Body>::Error: ::std::fmt::Display,
+    <T::ResponseBody as ::connectrpc::http_body::Body>::Error: ::std::convert::Into<
+        ::std::boxed::Box<
+            dyn ::std::error::Error + ::std::marker::Send + ::std::marker::Sync,
+        >,
+    >,
 {
     /// Create a new client with the given transport and configuration.
     pub fn new(transport: T, config: ::connectrpc::client::ClientConfig) -> Self {
@@ -59799,7 +59879,7 @@ where
     pub async fn start_run(
         &self,
         request: StartRunRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::StartRunResponseView<'static>>,
         >,
@@ -59816,7 +59896,7 @@ where
         &self,
         request: StartRunRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::StartRunResponseView<'static>>,
         >,
@@ -59836,7 +59916,7 @@ where
     pub async fn create_assignment(
         &self,
         request: CreateAssignmentRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::CreateAssignmentResponseView<'static>,
@@ -59855,7 +59935,7 @@ where
         &self,
         request: CreateAssignmentRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::CreateAssignmentResponseView<'static>,
@@ -59877,7 +59957,7 @@ where
     pub async fn submit_report(
         &self,
         request: SubmitReportRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::SubmitReportResponseView<'static>>,
         >,
@@ -59894,7 +59974,7 @@ where
         &self,
         request: SubmitReportRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::SubmitReportResponseView<'static>>,
         >,
@@ -59914,7 +59994,7 @@ where
     pub async fn close_assignment(
         &self,
         request: CloseAssignmentRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::CloseAssignmentResponseView<'static>>,
         >,
@@ -59931,7 +60011,7 @@ where
         &self,
         request: CloseAssignmentRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::CloseAssignmentResponseView<'static>>,
         >,
@@ -59951,7 +60031,7 @@ where
     pub async fn cancel_assignment(
         &self,
         request: CancelAssignmentRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::CancelAssignmentResponseView<'static>,
@@ -59970,7 +60050,7 @@ where
         &self,
         request: CancelAssignmentRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::CancelAssignmentResponseView<'static>,
@@ -59992,7 +60072,7 @@ where
     pub async fn apply_seating_plan(
         &self,
         request: ApplySeatingPlanRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::ApplySeatingPlanResponseView<'static>,
@@ -60011,7 +60091,7 @@ where
         &self,
         request: ApplySeatingPlanRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::ApplySeatingPlanResponseView<'static>,
@@ -60033,7 +60113,7 @@ where
     pub async fn end_run(
         &self,
         request: EndRunRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::EndRunResponseView<'static>>,
         >,
@@ -60047,7 +60127,7 @@ where
         &self,
         request: EndRunRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::EndRunResponseView<'static>>,
         >,
@@ -60067,7 +60147,7 @@ where
     pub async fn abandon_delivery_input(
         &self,
         request: AbandonDeliveryInputRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::AbandonDeliveryInputResponseView<'static>,
@@ -60086,7 +60166,7 @@ where
         &self,
         request: AbandonDeliveryInputRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::AbandonDeliveryInputResponseView<'static>,
@@ -60108,7 +60188,7 @@ where
     pub async fn read_run_status(
         &self,
         request: ReadRunStatusRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::ReadRunStatusResponseView<'static>>,
         >,
@@ -60125,7 +60205,7 @@ where
         &self,
         request: ReadRunStatusRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::ReadRunStatusResponseView<'static>>,
         >,
@@ -60145,7 +60225,7 @@ where
     pub async fn read_inbox(
         &self,
         request: ReadInboxRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::ReadInboxResponseView<'static>>,
         >,
@@ -60162,7 +60242,7 @@ where
         &self,
         request: ReadInboxRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::ReadInboxResponseView<'static>>,
         >,
@@ -60182,7 +60262,7 @@ where
     pub async fn list_assignment_reports(
         &self,
         request: ListAssignmentReportsRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::ListAssignmentReportsResponseView<'static>,
@@ -60201,7 +60281,7 @@ where
         &self,
         request: ListAssignmentReportsRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<
                 __buffa::view::ListAssignmentReportsResponseView<'static>,
@@ -60223,7 +60303,7 @@ where
     pub async fn list_member_panes(
         &self,
         request: ListMemberPanesRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::ListMemberPanesResponseView<'static>>,
         >,
@@ -60240,7 +60320,7 @@ where
         &self,
         request: ListMemberPanesRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::ListMemberPanesResponseView<'static>>,
         >,
@@ -60260,7 +60340,7 @@ where
     pub async fn read_picker_view(
         &self,
         request: ReadPickerViewRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::ReadPickerViewResponseView<'static>>,
         >,
@@ -60277,7 +60357,7 @@ where
         &self,
         request: ReadPickerViewRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::ReadPickerViewResponseView<'static>>,
         >,
@@ -60297,7 +60377,7 @@ where
     pub async fn list_active_teams(
         &self,
         request: ListActiveTeamsRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::ListActiveTeamsResponseView<'static>>,
         >,
@@ -60314,7 +60394,7 @@ where
         &self,
         request: ListActiveTeamsRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::ListActiveTeamsResponseView<'static>>,
         >,

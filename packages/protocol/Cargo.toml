@@ -8,11 +8,11 @@ publish.workspace = true
 [dependencies]
 buffa = "0.9.2"
 buffa-types = "0.9"
-connectrpc = { version = "0.9.1", default-features = false, features = ["axum", "client", "server"] }
+connectrpc = { version = "0.10", default-features = false, features = ["axum", "client", "server"] }
 
 [dev-dependencies]
-connectrpc-build = "0.9"
-protoc-bin-vendored = "=3.2.0"
+connectrpc-build = "0.10"
+protoc-bin-vendored = "=3.3.0"
 tempfile = "3"
 
 [lints]
