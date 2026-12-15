@@ -51,10 +51,15 @@ for file in "${files[@]}"; do
     exit 1
   fi
 done
-for file in "${missing[@]}"; do
-  # No --clobber: a concurrently appearing asset causes a failure, never replacement.
-  gh release upload "$RELEASE_TAG" "$file"
-done
+uploaded=0
+# Bash 3.2 treats an empty array as unset under nounset.
+if [[ -n ${missing[0]:-} ]]; then
+  for file in "${missing[@]}"; do
+    # No --clobber: a concurrently appearing asset causes a failure, never replacement.
+    gh release upload "$RELEASE_TAG" "$file"
+  done
+  uploaded=${#missing[@]}
+fi
 # Verify responses too; an uncertain upload is resolved by the next approved retry.
 release=$(gh api "$repo/releases/tags/$RELEASE_TAG")
 for file in "${files[@]}"; do
@@ -63,4 +68,4 @@ for file in "${files[@]}"; do
     'any(.assets[]; .name == $name and .state == "uploaded" and .digest == $digest)' <<< "$release" >/dev/null
 done
 test "$(gh api "$repo/releases/latest" --jq .id)" = "$latest_before"
-printf 'Verified candidate %s; uploaded %s missing assets; stable latest unchanged.\n' "$RELEASE_TAG" "${#missing[@]}"
+printf 'Verified candidate %s; uploaded %s missing assets; stable latest unchanged.\n' "$RELEASE_TAG" "$uploaded"
