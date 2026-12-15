@@ -161,6 +161,16 @@ fn member_targets_never_expand_authorized_rows_or_guess_coordinator_roles() {
             .len(),
         2
     );
+    for legacy_member in ["self", "coordinator"] {
+        let mut historical = status.clone();
+        historical.member_overview.as_option_mut().unwrap().members[0].member_id =
+            legacy_member.into();
+        let own = super::select_overview(&historical, Some(legacy_member), Some("self")).unwrap();
+        assert_eq!(own.members[0].member_id, legacy_member);
+        let lead =
+            super::select_overview(&historical, Some(legacy_member), Some("coordinator")).unwrap();
+        assert_eq!(lead.members[0].member_id, "member-1");
+    }
     let overview = status.member_overview.as_option_mut().unwrap();
     overview.scope = "self".into();
     overview.members.truncate(1);

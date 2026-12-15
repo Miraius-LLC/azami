@@ -1034,6 +1034,7 @@ fn seating_ledger_error(
 fn ledger_error(error: LedgerError) -> ConnectError {
     match error {
         LedgerError::InvalidCommand
+        | LedgerError::ReservedMemberId
         | LedgerError::ReportBodyTooLarge
         | LedgerError::ContainsSecret => ConnectError::invalid_argument(error.code()),
         LedgerError::InvalidSeatingPlan(_) if error.code() == "invalid_arguments" => {
@@ -1335,6 +1336,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn run_rpcs_validate_seating_and_record_one_end_for_the_operator() {
+        const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n";
         let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let _reader = storage.register_ledger_reader().await.unwrap();
@@ -1353,10 +1355,7 @@ pub(crate) mod tests {
                 },
                 InitialSeating {
                     start: RunStart {
-                        definition: FormationDefinition::from_toml(
-                            "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n",
-                        )
-                        .unwrap(),
+                        definition: FormationDefinition::from_toml(FORMATION).unwrap(),
                         definition_digest: "fixture-digest".into(),
                         azami_version: "0.0.2".into(),
                         policy_version: "1".into(),
@@ -1394,6 +1393,54 @@ pub(crate) mod tests {
                 .unwrap()
         });
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let rejected_start_id = "reserved-start";
+        let rejected_start = http
+            .post(format!(
+                "{origin}{}",
+                FORMATION_SERVICE_START_RUN_SPEC.procedure
+            ))
+            .bearer_auth("fixture-operator")
+            .header("content-type", "application/proto")
+            .header("connect-protocol-version", "1")
+            .body(
+                connectrpc::codec::encode_proto(&StartRunRequest {
+                    command_id: rejected_start_id.into(),
+                    formation_toml: FORMATION.into(),
+                    initial_seats: vec![SeatAdd {
+                        role_id: "coordinator".into(),
+                        member_id: "sELf".into(),
+                        target: SeatTarget {
+                            node_id: "node-fixture".into(),
+                            pane_id: "coordinator-pane".into(),
+                            session_id: "coordinator-session".into(),
+                            binding_revision: "former-revision".into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected_start.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(
+            rejected_start
+                .text()
+                .await
+                .unwrap()
+                .contains("reserved_member_id")
+        );
+        assert!(
+            storage
+                .read_run_events(&RunId(start_run_id(rejected_start_id)))
+                .await
+                .unwrap()
+                .is_empty()
+        );
         let body = connectrpc::codec::encode_proto(&EndRunRequest {
             run_id: run.0.clone(),
             command_id: "end-fixture".into(),
@@ -1440,7 +1487,7 @@ pub(crate) mod tests {
             member: MemberId("tester-member".into()),
             binding: target.clone(),
         };
-        let response = seat_request(ApplySeatingPlanRequest {
+        let request_to_add = ApplySeatingPlanRequest {
             command_id: "ineligible-fixture".into(),
             run_id: run.0.clone(),
             seating_plan_revision: seating_revision_token(
@@ -1464,10 +1511,24 @@ pub(crate) mod tests {
                 ..Default::default()
             }],
             ..Default::default()
-        })
-        .send()
-        .await
-        .unwrap();
+        };
+        let mut reserved = request_to_add.clone();
+        reserved.command_id = "reserved-add".into();
+        let Some(Action::Add(add)) = &mut reserved.changes[0].action else {
+            unreachable!("fixture fills a vacant Role");
+        };
+        add.member_id = "cOoRdInAtOr".into();
+        let rejection = seat_request(reserved).send().await.unwrap();
+        assert_eq!(rejection.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(
+            rejection
+                .text()
+                .await
+                .unwrap()
+                .contains("reserved_member_id")
+        );
+
+        let response = seat_request(request_to_add).send().await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
         assert!(
             response
