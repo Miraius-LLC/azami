@@ -2,7 +2,8 @@
 
 ## Purpose
 
-TBD - created by archiving change record-native-route-deferrals. Update Purpose after archive.
+Record why a native Delivery did not send input, and preserve input evidence
+when an attempt may already have reached its destination.
 
 ## Requirements
 
