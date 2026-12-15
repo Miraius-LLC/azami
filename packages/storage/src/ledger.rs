@@ -298,6 +298,7 @@ pub enum LedgerError {
     InvalidSeatingPlan(SeatingPlanError),
     RunActorRequired,
     SeatBindingChanged,
+    MemberObservationUnavailable,
     WorkerCredentialRejected,
     WorkerDeliveryConnectionExpired,
     RunEnded,
@@ -332,6 +333,7 @@ impl LedgerError {
             Self::InvalidSeatingPlan(error) => error.reason.code(),
             Self::RunActorRequired => "run_actor_required",
             Self::SeatBindingChanged => "seat_binding_changed",
+            Self::MemberObservationUnavailable => "member_observation_unavailable",
             Self::WorkerCredentialRejected => "worker_credential_rejected",
             Self::WorkerDeliveryConnectionExpired => "worker_delivery_connection_expired",
             Self::RunEnded => "run_ended",
@@ -407,6 +409,9 @@ impl std::fmt::Display for LedgerError {
             }
             Self::SeatBindingChanged => {
                 f.write_str("The Member's current seating binding changed.")
+            }
+            Self::MemberObservationUnavailable => {
+                f.write_str("The current Member observation is temporarily unavailable.")
             }
             Self::WorkerCredentialRejected => f.write_str("Worker credential rejected."),
             Self::WorkerDeliveryConnectionExpired => {

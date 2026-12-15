@@ -993,6 +993,14 @@ impl WorkerTransport {
         }
     }
 
+    fn confirm_wait_observation(&self, pending: &PreparedEntry) -> Result<(), LedgerError> {
+        match self.formation_observation(&pending.binding) {
+            Ok(Some(observation)) if observation == pending.observation => Ok(()),
+            Ok(None) => Err(LedgerError::MemberObservationUnavailable),
+            _ => Err(LedgerError::SeatBindingChanged),
+        }
+    }
+
     async fn consume_prepared_read(
         &self,
         pending: &PreparedEntry,
@@ -1206,12 +1214,19 @@ impl WorkerTransport {
                 &prepared_principal(pending, placement),
                 &placement.seat.run,
                 &visits,
-                read_scope(pending, placement, &|| self.confirm_entry_live(pending)),
+                read_scope(pending, placement, &|| {
+                    self.confirm_wait_observation(pending)
+                }),
             )
             .await
             .map_err(crate::formation_reads::read_error)?;
-        self.confirm_entry_live(pending)
-            .map_err(|_| EntryError::Rejected.rpc_error())?;
+        self.confirm_wait_observation(pending)
+            .map_err(|error| match error {
+                LedgerError::MemberObservationUnavailable => {
+                    ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+                }
+                _ => EntryError::Rejected.rpc_error(),
+            })?;
         let mut result = WaitReportBatch::default();
         let mut remaining = WAIT_BATCH_RESPONSE_BYTES - 6;
         for ((task, _), page) in visits.into_iter().zip(pages) {
