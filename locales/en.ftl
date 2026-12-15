@@ -370,7 +370,7 @@ cli-repair-value = An argument requires a valid value: { $arguments }.
 cli-repair-integer = { $option } requires an integer from { $minimum } through { $maximum }.
 cli-repair-equals = If the intended value begins with a hyphen, use equals syntax, for example { $option }='--example' (replace the example text with your actual text). Quoting a separate value is insufficient.
 cli-repair-candidate = Did you mean { $candidate }?
-cli-repair-local-credential = No local Operator credential is configured. A Member seat does not supply Operator credentials. Ask the Operator to perform this operation from a terminal with their configured credentials; use configuration help to inspect local setup. Do not copy credentials into the agent conversation.
+cli-repair-local-credential = Azami found no configured Operator credential here. Ask the Operator once to run the prepared command in their configured terminal. For Team creation, include the name, Formation file and initial seats. Never look for, request, display or transfer credentials.
 cli-repair-remote-credential = The server rejected the supplied credential. Ask the Operator to verify its enrollment and permissions using their configured terminal.
 cli-repair-missing-command = A required command or argument is missing. See the command help.
 
@@ -524,7 +524,11 @@ cli-self-default = Omit selectors to use your own seat. For multiple seats, use 
 
 cli-command-team = Manage a Team.
 
-cli-command-team-create = Create a Team with initial seating.
+cli-command-team-create = Create a named Team with initial seating.
+cli-example-team-create =
+    If the user asks you to start a Team with Operator authority, run the command yourself. Azami uses its configured Operator credentials.
+    Example: azami team create example --operator --formation formation.toml --seat lead=lead@lead
+    Use the intended Team name, Formation file and all required seats. If Azami cannot use the credential here, give the Operator the complete command once. Never look for, request, display or transfer credentials.
 
 cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member.
 
