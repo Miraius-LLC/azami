@@ -72,8 +72,17 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     let principal = RunPrincipal::Member {
         run: run.clone(),
         member: member.clone(),
-        role,
+        role: role.clone(),
         binding: binding.clone(),
+    };
+    let stale_member = RunPrincipal::Member {
+        run: run.clone(),
+        member: member.clone(),
+        role,
+        binding: SeatBinding {
+            session_id: "stale-session".into(),
+            ..binding.clone()
+        },
     };
     let assignment_id = TaskId("task".into());
     let create_task = RunCommand {
@@ -135,6 +144,10 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .nest(
             "/member",
             formation_reads::router(Arc::clone(&lifecycle)).layer(Extension(principal.clone())),
+        )
+        .nest(
+            "/stale-member",
+            formation_reads::router(Arc::clone(&lifecycle)).layer(Extension(stale_member)),
         )
         .nest(
             "/operator",
@@ -242,6 +255,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         ("operator", "run", StatusCode::FORBIDDEN),
         ("worker", "run", StatusCode::FORBIDDEN),
         ("member", "elsewhere", StatusCode::FORBIDDEN),
+        ("stale-member", "run", StatusCode::FORBIDDEN),
         ("untrusted", "run", StatusCode::UNAUTHORIZED),
     ] {
         let response = read(caller, "ReadRunStatus", recipient_request(team))
