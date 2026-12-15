@@ -28,9 +28,8 @@ command table. Each goes through research, need reviews, design and reviews.
 
 ### Finish shipped changes
 
-- [ ] Archive the changes shipped since v0.0.2 (Stage 1, help, status rows,
-  cancellation, recovery, reader shutdown, seats, discovery, skills). Close
-  when each task list matches the code and real-agent checks are recorded.
+- [ ] Archive the remaining shipped changes. Close when their task lists match
+  the code and their real-agent checks are recorded.
 
 ### Compatibility cleanup
 
@@ -50,10 +49,9 @@ compatibility waits until azami matures. Do these in order
 
 ### Dependencies
 
-- [ ] Move credential storage from keyring 3.6 to 4.x without migrating stored
-  credentials; users enroll again after upgrading to v0.0.3. Close when
-  enrollment and restart pass on macOS and Linux and the upgrade guide
-  explains the new enrollment.
+- [ ] Verify the keyring 4 cutover. Close after the hosted macOS Keychain test
+  passes and the documented Worker enrollment and restart checks pass on
+  macOS and Linux.
 
 ### Error explanations
 
