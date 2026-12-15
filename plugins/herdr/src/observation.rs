@@ -217,22 +217,18 @@ async fn read_snapshot(socket: &Path) -> Result<SessionSnapshot, ContinuityLost>
 ///
 /// # Errors
 /// A stale binding or an unconfirmed Herdr response is reported without retry.
-pub async fn prompt_opening_pane(
+pub(crate) async fn prompt_opening_pane(
     socket: &Path,
     pane: &str,
     session: &str,
     text: &str,
 ) -> Result<(), HostUnavailable> {
     tokio::time::timeout(OBSERVATION_SNAPSHOT_BUDGET, async {
-        let observed = read_snapshot(socket)
-            .await?
-            .panes
-            .into_iter()
-            .find(|observed| observed.pane_id == pane)
-            .ok_or(ContinuityLost::Gap)?;
-        if observed.into_observation()?.session.map(|agent| agent.id)
-            != Some(SessionId(session.into()))
-        {
+        let panes = snapshot(socket).await?;
+        let observed = panes
+            .get(pane)
+            .and_then(|observed| observed.session.as_ref());
+        if !observed.is_some_and(|agent| agent.id.0 == session) {
             return Err(ContinuityLost::Gap);
         }
         let mut wire = Wire::connect(socket).await?;

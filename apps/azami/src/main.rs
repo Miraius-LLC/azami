@@ -1860,7 +1860,7 @@ async fn configured_member_connection(
     let (host, binding) = configured_member_binding(pane, settings, verified_binding).await?;
     formation_member_client(
         settings,
-        host.as_ref(),
+        &host,
         &actor.run,
         &actor.as_member,
         &binding.pane,
@@ -1874,7 +1874,7 @@ async fn configured_member_binding(
     pane: &TargetId,
     settings: &ResolvedSettings<'_>,
     verified_binding: &mut Option<MemberConnectionBinding>,
-) -> Result<(Box<dyn WorkerHost>, MemberConnectionBinding), Failure> {
+) -> Result<(azami_plugin_herdr::HerdrWorkerHost, MemberConnectionBinding), Failure> {
     let (host, binding) = observe_member_connection(pane, settings).await?;
     verify_selected_binding(verified_binding.as_ref(), &binding)?;
     // Pin the first locally verified binding before making any Server calls.
@@ -1935,7 +1935,7 @@ fn selected_binding_cannot_follow_the_same_seat_into_another_session() {
 async fn observe_member_connection(
     pane: &TargetId,
     settings: &ResolvedSettings<'_>,
-) -> Result<(Box<dyn azami_plugin::WorkerHost>, MemberConnectionBinding), Failure> {
+) -> Result<(azami_plugin_herdr::HerdrWorkerHost, MemberConnectionBinding), Failure> {
     let no_observation = || {
         Failure::MemberConnection(ClientError::MemberBinding(
             MemberBindingFailure::ObservationMissing,
@@ -1955,9 +1955,14 @@ async fn observe_member_connection(
         None
     }
     .unwrap_or_default();
-    let host = azami_worker::activate_provider(Some(&provider), settings)
-        .map_err(|_| unavailable())?
-        .ok_or_else(no_observation)?;
+    let host = provider
+        .host(
+            settings
+                .worker_provider_socket
+                .as_ref()
+                .map(|socket| socket.value.as_path()),
+        )
+        .map_err(|_| unavailable())?;
     let deadline = member_phase_deadline(settings)?;
     let observation = tokio::time::timeout_at(deadline, host.observe())
         .await
@@ -2002,7 +2007,7 @@ async fn configured_member_seats_with_binding(
             settings.non_replayable_unary_deadline_ms().get(),
         )?;
         azami_worker::discover_member_seats(
-            host.as_ref(),
+            &host,
             &worker,
             &binding.pane,
             &binding.session,
