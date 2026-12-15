@@ -182,9 +182,16 @@ async fn require_current_reader(
     State(reader): State<Arc<LedgerReaderLease>>,
     request: Request,
     next: Next,
-) -> Result<Response, StatusCode> {
+) -> Response {
     if !reader.is_current() {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({
+                "code": "unavailable",
+                "message": azami_protocol::LEDGER_READER_UNAVAILABLE,
+            })),
+        )
+            .into_response();
     }
     use azami_protocol::azami::v1 as wire;
     let procedure = request.uri().path();
@@ -201,7 +208,7 @@ async fn require_current_reader(
         command_entry,
         worker_heartbeat = procedure == wire::WORKER_SERVICE_WORKER_HEARTBEAT_SPEC.procedure
     );
-    Ok(next.run(request).instrument(span).await)
+    next.run(request).instrument(span).await
 }
 
 async fn renew_ledger_reader(reader: &LedgerReaderLease) -> io::Result<()> {

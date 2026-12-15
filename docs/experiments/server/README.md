@@ -35,6 +35,13 @@ Experiments for `apps/server` and its interfaces with Workers.
 | 2026-12-12 | Latency | Primary Linux lost-Report reply recovery cohorts | On hold | Deferred before timing due to host load. | [Record](../server/report-recovery-deadline.md#trial-linux-report-recovery) |
 | 2026-12-12 | Diagnosis | Diagnose the hosted SQLite additive-startup watchdog | On hold | The hosted watchdog expired and the log has no phase timings to identify the pending operation. | [Record](../server/sqlite-startup-deadline-under-contention.md#trial-hosted-sqlite-watchdog) |
 
+## In progress
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | Latency | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
+| 2026-12-15 | Latency | Qualify command recovery with 67-operation Server swaps | In progress | The repeated HTTP, isolated TLS and rollback samples are preregistered. | [Record](../server/develop-server-swap-stage-one.md#67-operation-qualification) |
+
 ## Unmeasurable
 
 | Date | Category | Title | Decision | Reason | Details |

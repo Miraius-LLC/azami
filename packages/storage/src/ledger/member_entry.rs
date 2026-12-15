@@ -70,16 +70,53 @@ impl Storage {
         distinguish_unseated: bool,
         confirm: impl FnOnce(Vec<MemberPlacement>, bool) -> Result<T, LedgerError> + Send,
     ) -> Result<T, LedgerError> {
+        self.with_member_entry_authority(
+            query,
+            credential,
+            distinguish_unseated,
+            |_, _| true,
+            |placements, unseated, _| confirm(placements, unseated),
+        )
+        .await
+    }
+
+    /// Evaluate operation authority against the same Ledger view as the placements.
+    ///
+    /// # Errors
+    /// Returns a storage or Worker registration failure.
+    pub async fn with_member_entry_authority<T: Send>(
+        &self,
+        query: MemberEntryQuery<'_>,
+        credential: (&str, &[u8; 32]),
+        distinguish_unseated: bool,
+        mut authorized: impl FnMut(&Run, &MemberPlacement) -> bool + Send,
+        confirm: impl FnOnce(Vec<MemberPlacement>, bool, bool) -> Result<T, LedgerError> + Send,
+    ) -> Result<T, LedgerError> {
         let mut transaction = self.begin_ledger_write().await?;
         let result = async {
-            let placements = read_member_placements(&mut transaction, query, credential).await?;
+            let mut unauthorized = std::collections::HashSet::new();
+            let placements = read_member_placements_inspecting(
+                &mut transaction,
+                query,
+                credential,
+                |run, placement| {
+                    if !authorized(run, placement) {
+                        unauthorized
+                            .insert((placement.seat.run.clone(), placement.seat.member.clone()));
+                    }
+                },
+            )
+            .await?;
             let unseated = distinguish_unseated
                 && (query.team.is_some() || query.team_name.is_some())
                 && placements.is_empty()
                 && read_discovery_seats(transaction.connection(), query.binding)
                     .await?
                     .is_empty();
-            confirm(placements, unseated)
+            let all_authorized = placements.iter().all(|placement| {
+                !unauthorized.contains(&(placement.seat.run.clone(), placement.seat.member.clone()))
+            });
+            confirm(placements, unseated, all_authorized)
         }
         .await;
         transaction.finish(result).await
@@ -89,7 +126,16 @@ impl Storage {
 pub(super) async fn read_member_placements(
     transaction: &mut LedgerWriteTx,
     query: MemberEntryQuery<'_>,
+    credential: (&str, &[u8; 32]),
+) -> Result<Vec<MemberPlacement>, LedgerError> {
+    read_member_placements_inspecting(transaction, query, credential, |_, _| {}).await
+}
+
+async fn read_member_placements_inspecting(
+    transaction: &mut LedgerWriteTx,
+    query: MemberEntryQuery<'_>,
     (origin, digest): (&str, &[u8; 32]),
+    mut inspect: impl FnMut(&Run, &MemberPlacement) + Send,
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
     crate::workers::require_worker(transaction, &query.binding.node_id, origin, digest).await?;
     let mut placements = Vec::new();
@@ -128,7 +174,7 @@ pub(super) async fn read_member_placements(
                         }
                         _ => &mut placements,
                     };
-                    selected.push(MemberPlacement {
+                    let placement = MemberPlacement {
                         seat: ActiveMemberSeat {
                             run: run.id().clone(),
                             team_name: run.name().cloned(),
@@ -144,7 +190,9 @@ pub(super) async fn read_member_placements(
                                 Err(_) => MemberTaskSelection::Ambiguous,
                             }
                         }),
-                    });
+                    };
+                    inspect(&run, &placement);
+                    selected.push(placement);
                 }
             }
             Ok(())

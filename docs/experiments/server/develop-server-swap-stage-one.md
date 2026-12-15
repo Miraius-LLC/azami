@@ -1,0 +1,241 @@
++++
+[[trials]]
+
+date = "2026-12-15"
+topic = "server"
+trial_kind = "latency"
+title = "Screen client recovery during a development Server handoff"
+status = "In progress"
+reason = "Check the first client-only change against the previous 66-operation replacement screen."
+
+[[trials]]
+date = "2026-12-15"
+topic = "server"
+trial_kind = "latency"
+title = "Qualify command recovery with 67-operation Server swaps"
+status = "In progress"
+reason = "The repeated HTTP, isolated TLS and rollback samples are preregistered."
+anchor = "67-operation-qualification"
++++
+
+# Stage 1 Server replacement recovery
+
+## Preregistration
+
+Follow the [initial swap fixture](develop-server-swap.md#preregistration),
+using fresh disposable PostgreSQL 19/SCRAM databases and the same
+synthetic Worker and hook workload. First isolate the client-only change
+with a baseline using the merged development binary and a candidate CLI
+built from the first implementation commit. Keep both Server binaries
+and the Worker code fixed across clients. Replace `549c63a0` with the
+merged development Server at one loopback origin, run one baseline and
+one candidate in that order, and compare the prior 66-operation screen
+with the actual probe counts if reconnect timing changes the count. No
+warm-up replacement. Record accepted outcomes, duplicates, failed
+writes without a record, monotonic interruption and recovery timing.
+Retain preflight and partial attempts. This checkpoint does not qualify
+remote TLS, full Stage 1 acceptance, or Event activation rollback.
+
+Bound each command by the fixture's original eight-second cap and each
+run by 45 seconds. Use the existing 250 ms workload cadence, one second
+of probes before SIGTERM and two seconds after Worker replacement
+recovery. No manual replay of failed writes. Check build identities,
+fixture/checksum, toolchain, machine load, and endpoint isolation before
+starting. Count the held hook's local acceptance independently of
+Ledger reconciliation.
+
+## Stage 1 qualification plan
+
+Run the same-build and old-to-new cohorts five times each on local HTTP
+and on remote HTTPS with certificate verification enabled. Use
+PostgreSQL 19 with SCRAM and a fresh Ledger in every trial. Preserve
+the Worker and the Team on the same origin across each swap.
+
+In addition to the checkpoint workload, run Member list and show from a
+pane with seats in two Teams and Operator Team show with its original
+selector. Keep a Result pending through a replacement, then confirm it
+from the first unconsumed wait cursor. Exercise lost read and write
+responses and a swap between preparation and execution in separate
+fault trials. Record the existing deadline, final diagnostic, and
+any operator action taken. Record TLS authority or validation failures
+separately from connection failures.
+
+On the fixture's monotonic clock record the stop signal, Worker loss,
+replacement readiness, the Worker subscription, the first accepted
+new-generation snapshot, the first successful verification of the
+original seat, and the durable Receipt acknowledgement. Report the
+local hook request-to-acknowledgement interval separately and verify the
+original Receipt in the Ledger. Report the largest gap between successful
+client responses and the number of failures, duplicate effects, missing
+effects and manual recovery actions in each run.
+
+Compare an early first reconnect and parallel provider snapshot
+acquisition only after the baseline phase timings are recorded. Reuse
+the same fixture, workload and deadline under each condition. Retain
+long-outage backoff and verify that input waits for a current snapshot
+from the newly issued generation. A routine cohort qualifies only with
+zero failures, duplicates, missing effects and manual recovery.
+
+Apply [the qualification fixture patch](develop-server-swap-stage-one-fixture.patch)
+to a disposable copy of the original experiment fixture before adding it
+to the receipt test target. Keep the checkpoint fixture unchanged.
+The patch uses Worker lifecycle observations for subscription, snapshot
+acceptance and receipt acknowledgement and adds separate seat and
+scope probes. Attribute the held hook's interval by matching its
+Delivery ID with the local intake and the final Ledger record.
+
+For verified HTTPS, use two disposable network namespaces connected by
+a private veth pair. Set `AZAMI_SWAP_API_BIND` to the Server-side address
+and `AZAMI_SWAP_TLS_ORIGIN` to the HTTPS origin with `{port}` for the
+fixture's selected port. Keep `api.pem` and `api-key.pem` in the fixture's
+private directory. Add the temporary CA to the bundled WebPKI roots
+only in the disposable build, leaving certificate and name verification
+enabled. Report this as isolated TLS recovery with a test trust root.
+The deployed route using the default client roots is a separate check.
+Keep the readiness listener local and verify the fixtures cannot reach
+a regular deployment.
+
+## Checkpoint attempt with reused build artifacts
+
+Both local HTTP samples ran on macOS with disposable PostgreSQL 19.0
+and TCP SCRAM. Both replaced Server `549c63a0` with `c9784805` and kept
+the same Worker fixture. The control CLI was `c9784805` and the
+client-only candidate was labeled `499b1ca3`. The fixture had SHA-256
+`9179520fe1b4dbeb8d375bfa1bee9f24fb7fddcb56c0968c9e9178855bb79b3f`.
+The targeted client test and both fixture invocations exited 0.
+The fixtures record failed user operations rather than treating them as
+test-process failures.
+
+The two archived source trees incorrectly shared a Cargo build directory.
+The candidate's CLI binary build log did not rebuild `azami-client`,
+the crate containing the change. The targeted test used a test artifact
+and does not establish the contents of that CLI binary. Retain this
+attempt and exclude it from candidate comparisons and release decisions.
+For each repeat assign separate, empty Cargo target and intermediate
+build directories to the exact archived source.
+
+| CLI | Failed operations | Duplicate effects | Missing acknowledged effects | Largest successful-response gap | Worker interruption to new subscription |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Merged control](develop-server-swap-stage-one-control.jsonl) | 3 / 66 | 0 | 0 | 589.5 ms | 143.1 ms |
+| [Client-only label, binary unverified](develop-server-swap-stage-one-client-only.jsonl) | 3 / 66 | 0 | 0 | 491.7 ms | 158.3 ms |
+
+The counts cover the four CLI probe families and 14 hook commands per
+sample. For each CLI family the gap brackets the failed exits, or
+brackets SIGTERM if that family had no failure. All six failures were
+`client_unavailable` (exit 8) from create, read and wait. They completed
+after the old process exited and before the replacement reported ready.
+Each failed create had no Ledger record. The held hook finished within
+40.8 ms in the control and 24.7 ms in the candidate, measured from its
+local invocation, and each had one matching Ledger Receipt. Neither
+sample used manual command recovery. Both rollback checks retained the
+existing Event-activation refusal.
+
+The matched command failures guide reproduction. The unverified binary
+prevents attributing the outcomes to the proposed retry.
+The response gaps include the probe interval. The checkpoint did not observe snapshot acceptance or
+positive seat re-verification separately. The next candidate retries
+classified infrastructure unavailability during proof preparation,
+which cannot execute the write, and retains the original deadline.
+
+For the isolation repeat, run the original 66-operation workload with
+three CLI configurations. Use the same reviewed Worker and the same
+fixture in all three. Keep `549c63a0` → `c9784805` for the control and
+first client-only change. Use `549c63a0` → the reviewed candidate for the
+end-to-end sample. Build each changed CLI in its own empty target and
+intermediate build directories, and retain the build logs. A single
+sample of each is a screen before the qualification cohorts.
+
+The first isolated-build attempt stopped before compilation when the
+toolchain shim rejected the archived checkout's local configuration.
+It produced no operational samples. The repeat uses the already
+selected Cargo and Nextest executables directly and leaves the
+operator's toolchain trust configuration alone.
+
+## Verified local screening repeat
+
+The repeat used PostgreSQL 19.0 with TCP SCRAM, the original fixture,
+and a Worker built from `bb5141b3` in all three samples. Both changed
+clients were built from verified archives in separate empty Cargo
+target and intermediate directories. Both build logs included the
+`azami-client` build from the matching archive. No attempt was manually
+resent. No product trust settings or regular deployment were used.
+
+| Sample | CLI revision | Server swap | Failed operations | Duplicate effects | Missing acknowledged effects | Manual recovery | Largest CLI response gap |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| [Control](develop-server-swap-stage-one-verified-control.jsonl) | `c9784805` | `549c63a0` → `c9784805` | 3 / 66 | 0 | 0 | 0 | 585.5 ms |
+| [Client-only](develop-server-swap-stage-one-verified-client-only.jsonl) | `499b1ca3` | `549c63a0` → `c9784805` | 3 / 66 | 0 | 0 | 0 | 533.1 ms |
+| [Reviewed](develop-server-swap-stage-one-verified-reviewed.jsonl) | `bb5141b3` | `549c63a0` → `bb5141b3` | 0 / 67 | 0 | 0 | 0 | 477.7 ms |
+
+The three samples each completed 52 CLI probe attempts. The reviewed
+sample recorded one additional Hook because the create during
+replacement succeeded. The control and client-only samples each failed
+create, read and wait with `client_unavailable` (exit 8). Their failed
+create attempts each had no matching Ledger record. The reviewed
+sample returned success for all 52 CLI probes and all 15 Hooks.
+
+The control ran first. A fixture output directory collided with the
+client-only binary path before that sample started. The runner was
+corrected to keep binaries and sample directories separate, and the
+two remaining samples ran under a new admission against fresh
+disposable PostgreSQL databases. Keep all three traces. A single local
+sample per condition screens command recovery and does not attribute
+latency changes or qualify the repeated HTTP and TLS cohorts.
+
+| Phase on the fixture's monotonic clock | Control | Client-only | Reviewed |
+| --- | ---: | ---: | ---: |
+| SIGTERM to new readiness | 133.6 ms | 73.5 ms | 71.3 ms |
+| SIGTERM to Worker loss detection | 10.0 ms | 2.5 ms | 3.5 ms |
+| SIGTERM to new subscription | 193.5 ms | 149.1 ms | 149.9 ms |
+| SIGTERM to first accepted new-generation snapshot | 195.3 ms | 150.7 ms | 151.2 ms |
+| SIGTERM to first durable Receipt acknowledgement | 254.6 ms | 165.4 ms | 162.4 ms |
+| Held hook invocation to successful exit | 21.2 ms | 17.4 ms | 17.0 ms |
+
+The held Hook produced one matching Ledger Receipt in every sample.
+This fixture used the original probe workload and did not isolate
+seat re-verification. The Worker reconnect policy remained the same.
+The namespace TLS preflight checked the disposable route and its test
+certificate with OpenSSL. It did not exercise the Azami TLS workload
+or the deployed route under the default product trust.
+
+<a id="67-operation-qualification"></a>
+
+## 67-operation qualification
+
+Preregister three sequential local HTTP replacements and, if all three
+pass, one HTTPS replacement between isolated Linux network and mount
+namespaces. Each run starts a fresh PostgreSQL 19 ledger with SCRAM,
+starts Server `549c63a0`, and replaces it with `bb5141b3` after a clean
+drain. Keep the `bb5141b3` CLI and Worker running. The local executable
+SHA-256 values are
+`d0e78366634e214ab9d1842f861bbe93d66f0b509a9dfbf4a34aa2af8fe43649`
+and `b141bc8af70f1195002f1f750d20585bbdcbd7b090b8681d0c0f976b73876acf`
+respectively. These are development builds. Record the Linux executable
+digests when built. Only the Linux disposable client build adds the
+fixture CA to the bundled roots. Certificate and IP name verification
+remain enabled. This qualification uses a test trust root. The default
+trust path and the deployed network route remain separate checks.
+
+Apply the [repeat fixture patch](develop-server-swap-repeat-fixture.patch)
+to [the original fixture](develop-server-swap-fixture.rs). The resulting
+SHA-256 is `54f7a6b262cb20de2a55728784564e8711b7984921793e5bed463b5844089c2a`.
+Use the same `worker_receipts` test target and synthetic provider, and run
+`develop_server_swap::measure_develop_server_swap` exactly once per
+sample. Fix each of the four CLI probe families at 13 attempts, matching
+the successful screening sample. Keep the 250 ms cadence, one-second
+pre-swap trigger, three-second wait budget and 45-second fixture cap.
+Expect 15 Hooks when all creates succeed. Treat an unexpected Hook
+diagnostic as a failure even if its process exits zero. On the third
+local sample, also try opening the post-swap ledger with the original
+Server after the candidate has exited. Rollback refusal is a distinct
+compatibility outcome.
+
+Require 67 completed operations, zero failed exits or Hook diagnostics,
+one durable effect per accepted create, write and Hook, and zero manual
+recovery. Preserve a failed or incomplete trace and stop the series at
+the first failed sample. Record response gaps and Worker recovery in
+milliseconds on the fixture's monotonic clock. Use the local Apple
+Silicon host (18 logical CPUs) and the disposable Linux test host one at
+a time under their shared heavy-check queues, with no additional warm-up.
+This is an acceptance repeat against the fixed A/B pair, with the
+earlier A/A and screening traces retained as context. Four samples can
+demonstrate the checked boundaries for this pair and workload.

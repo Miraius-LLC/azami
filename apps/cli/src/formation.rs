@@ -1352,10 +1352,7 @@ impl ReportArgs {
                     retry_command: retry_command(),
                 }
             }
-            Failure::MemberConnection(error)
-                if !id.trim().is_empty()
-                    && (error.retry_safe() || error == ClientError::OutcomeUnknown) =>
-            {
+            Failure::MemberConnection(error) if !id.trim().is_empty() && error.retry_safe() => {
                 Failure::ReportRetry {
                     error,
                     retry_command: retry_command(),
@@ -1365,7 +1362,13 @@ impl ReportArgs {
                 error,
                 subcommand: "report",
                 command_id: Some(id.clone()),
-                inspect_command: Some(if error.code() == "assignment_already_closed" {
+                inspect_command: Some(if error == ClientError::OutcomeUnknown {
+                    format!(
+                        "azami task read {} --team={}",
+                        quote_shell_word(&self.task),
+                        quote_shell_word(&self.actor.run)
+                    )
+                } else if error.code() == "assignment_already_closed" {
                     format!(
                         "azami task list --team={}",
                         quote_shell_word(&self.actor.run)

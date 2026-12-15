@@ -276,6 +276,8 @@ cli-member-prepare-rpc-timeout = Member 資格情報の準備の応答を期限�
 cli-member-exchange-rpc-timeout = Member 資格情報の交換の応答を期限内に確認できませんでした。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
 cli-error-client-deadline-exceeded = サーバー呼び出しが期限を超えました。
 cli-error-client-unavailable = サーバーは一時的に利用できません。
+cli-error-client-ledger-reader-unavailable = サーバーが台帳を読めることを確かめられず、処理を始める前に要求を断りました。同じ要求をやり直してください。
+cli-error-client-ledger-reader-deadline-exceeded = サーバーは期限までに台帳を読めることを確かめられず、処理を始める前に要求を断りました。同じ要求をやり直してください。
 cli-error-client-outcome-unknown = サーバーが操作を適用した可能性があります。記録された結果を確認してください。
 cli-error-report-retry-stdin = 再試行するときは、元と同じ Report 本文を標準入力で渡してください。
 cli-error-client-endpoint-rejected = サーバーの接続先が拒否されました。
@@ -854,3 +856,5 @@ cli-service-install-unchanged = Worker は選択済みの実行ファイルで�
 cli-service-install-switched = Worker を選択した実行ファイルに切り替えました。
 cli-service-install-unconfirmed = Worker の切り替えを確認できませんでした。azami worker status を実行してください。
 cli-service-install-left-stopped = Worker は停止したままです。
+
+formation-recovery-waiting = Azami サーバーの応答を待っています。
