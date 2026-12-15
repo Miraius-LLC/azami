@@ -14,7 +14,7 @@ promotion. Do not replace missing evidence with expected behavior.
 - Workspace/focused/platform checks, run URLs and exact checkout SHAs: unexecuted
 - Schema generation and activated Event versions: unexecuted
 - RC-to-final SQLite/PostgreSQL reader evidence: unexecuted
-- RC-to-0.0.2 policy: backup-only unless target-reader evidence is recorded
+- RC-to-v0.0.2 policy: separate v0.0.2 Ledger and matching deployment
 - Verified backup and configuration restore; data-loss cutoff: unexecuted
 - Public prerelease, stable latest/tap unchanged, no installer, RC image skipped: unexecuted
 - Partial channel outcomes and recovery history: unexecuted

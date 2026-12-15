@@ -74,16 +74,22 @@ Azami never adopts them automatically.
 
 ## Replace a daily development build
 
-For a compatible update at the same stable executable entry:
+Use matching server, Worker, and CLI builds. To restart the service on the
+same build, verify the selected executable before restarting:
 
 ```sh
 azami worker status
-# Build or install the compatible replacement at the same entry.
-azami worker install
+azami worker restart
 azami worker status
 ```
 
-The managed host stays up and keeps the hook receipt socket open while it
+To switch development builds, follow the
+[coordinated replacement procedure](operations/upgrade-v0-0-3.md#replace-a-development-build).
+Check the candidate's Ledger reuse decision and bring the matching server
+up before restarting Workers or resuming CLI sessions.
+
+During a supported local delivery child replacement, the managed host
+stays up and keeps the hook receipt socket open while it
 pauses new delivery and drains the old delivery child. The server must
 confirm that unresolved reservations can safely be offered again before the
 host commits the switch. A receipt saved during the gap is forwarded by the
@@ -93,9 +99,8 @@ not authorize another launch. Status reports the managed host and delivery
 child separately when the control connection is available.
 
 An older single-process registration needs an explicit `azami worker restart`
-once to enter this mode. This restart stops the receipt listener. A live
-upgrade from an older artifact without managed control still requires the
-coordinated upgrade procedure. Keep old hook executables available as long
+once the matching components are staged. This restart stops the receipt listener.
+Keep old hook executables available as long
 as the installed hook configuration invokes them.
 
 Restart checks the executable, sends SIGTERM to the owned job, waits up to
@@ -266,9 +271,10 @@ This procedure is for the person using the daily Mac, after the integrated
 4. If Herdr is not running yet, confirm provider availability is unavailable,
    then start Herdr at the saved socket. Confirm availability returns and
    the normal Formation workflow works without exports or re-enrollment.
-5. For the next compatible daily build, replace the selected executable,
-   inspect both versions, restart, and confirm the running build changed.
-   Test uninstall/reinstall when convenient; enrollment must remain usable.
+5. For the next daily build, follow the coordinated replacement procedure.
+   Confirm the running server and Worker and the selected CLI match the
+   candidate. Test uninstall and reinstall on that build and verify that
+   the enrollment remains usable.
 
 Record outcomes, failures and skipped steps in the release acceptance
 record. Do not mark reboot or end-to-end acceptance complete based only on
