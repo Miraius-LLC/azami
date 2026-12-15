@@ -510,6 +510,7 @@ dependencies = [
  "connectrpc",
  "connectrpc-build",
  "protoc-bin-vendored",
+ "sha2 0.11.3",
  "tempfile",
 ]
 
@@ -536,6 +537,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "subtle",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",

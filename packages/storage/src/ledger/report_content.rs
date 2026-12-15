@@ -182,12 +182,12 @@ impl Storage {
     }
 }
 
-fn retention_cutoff() -> Option<i64> {
+pub(super) fn retention_cutoff() -> Option<i64> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
     Some(i64::try_from(now.as_millis()).ok()? - REPORT_RETENTION_MS)
 }
 
-async fn read_bodies(
+pub(super) async fn read_bodies(
     connection: LedgerConnection<'_>,
     run: &RunId,
     sequences: &[i64],

@@ -1,0 +1,16 @@
+fixture outcome task create: successful, marker=task:count-task
+fixture outcome task write: successful, marker=report:count-report
+fixture outcome task read: successful, marker=Marker
+fixture outcome task list: successful, marker=task:count-task
+fixture outcome member show: successful, marker=reviewer
+fixture outcome team show: successful, marker=run:member-cli
+fixture outcome team show --operator: successful, marker=run:member-cli
+fixture outcome task wait: successful, marker=report:count-report
+fixture outcome task create: successful, marker=task:count-task
+fixture outcome task write: successful, marker=report:count-report
+fixture outcome task read: successful, marker=Marker
+fixture outcome task list: successful, marker=task:count-task
+fixture outcome member show: successful, marker=reviewer
+fixture outcome team show: successful, marker=run:member-cli
+fixture outcome team show --operator: successful, marker=run:member-cli
+fixture outcome task wait: successful, marker=report:count-report
