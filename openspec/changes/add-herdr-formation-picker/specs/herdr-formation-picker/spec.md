@@ -28,18 +28,19 @@ the launch binding. Herdr SHALL own host focus and the popup lifecycle.
 ### Requirement: Create a named Team from one confirmed draft
 
 Picker SHALL use one explicitly selected Formation TOML, its declared Role order
-and a required Team name. Only explicit Operator authority SHALL submit the
-confirmed draft. The initial seats and Team creation SHALL commit as one command.
+and a required Team name. Picker SHALL submit the confirmed draft under the
+existing enrolled Worker's create authority. The initial seats and Team
+creation SHALL commit as one command.
 
 #### Scenario: Review and create a Team
 
-- **WHEN** the Operator supplies a valid definition and name, selects eligible panes and confirms the placements
+- **WHEN** the user supplies a valid definition and name on an enrolled machine, selects eligible panes and confirms the placements
 - **THEN** Picker submits one create request with the full initial seating and shows the resulting Team name and ID
 - **AND** it uses the binding revision for each target and writes no partial seating if validation fails
 
 #### Scenario: Keep Role choices while navigating
 
-- **WHEN** the Operator moves between pane rows or tabs
+- **WHEN** the user moves between pane rows or tabs
 - **THEN** Picker retains choices and cycles each eligible pane through Unassigned and the Roles in declaration order with Left and Right
 - **AND** the reverse order is available and the coordinator Role keeps its declared label
 
@@ -50,7 +51,7 @@ confirmed draft. The initial seats and Team creation SHALL commit as one command
 
 #### Scenario: Cancel before submission
 
-- **WHEN** the Operator exits the draft before confirming a create request
+- **WHEN** the user exits the draft before confirming a create request
 - **THEN** Picker discards it and the server receives no write
 
 #### Scenario: Name conflict preserves the draft
@@ -81,9 +82,10 @@ The Worker SHALL own native observation I/O.
 ### Requirement: Recover creation under the original authority
 
 Before dispatch, Picker SHALL save one protected recovery record outside the
-popup, scoped to the server and original Operator, with the immutable Team ID
-and Command ID. The record SHALL durably contain the complete confirmed
-intent for exact replay and SHALL omit credentials and other secrets.
+popup, scoped to the original Server, enrolled Node and source pane, with
+the immutable Team ID and Command ID. The record SHALL durably contain the
+complete confirmed intent for exact replay and SHALL omit credentials and
+other secrets.
 Picker SHALL resolve pending recovery before a new create.
 
 #### Scenario: Stop when recovery cannot be saved
@@ -100,7 +102,7 @@ Picker SHALL resolve pending recovery before a new create.
 #### Scenario: Reopen after a create response is lost
 
 - **WHEN** the popup closes with an uncertain create outcome and reopens
-- **THEN** Picker first inspects the original Team and command under the recorded server and Operator authority
+- **THEN** Picker first inspects the original Team and command under the recorded Server and enrolled Node authority
 - **AND** an empty read, refusal to read, or failed read leaves the outcome uncertain
 - **AND** Picker blocks a new create and offers a manual retry only after inspection and with the exact original intent, authority and IDs
 - **AND** a retry after a committed create returns the original result and leaves exactly one Team for that command
@@ -112,17 +114,64 @@ Picker SHALL resolve pending recovery before a new create.
 - **AND** the server returns a matching committed result before rechecking live bindings or name availability
 - **AND** only a definitive pre-commit refusal can return the operation to an editable draft
 
-#### Scenario: The Operator credential or permission is unavailable
+#### Scenario: The Worker credential or create authority is unavailable
 
 - **WHEN** the selected authority cannot perform creation or local policy disallows it
-- **THEN** Picker identifies the applicable setup or policy check and submits no write
+- **THEN** Picker identifies the enrollment or pane check, preserves the draft and submits no write after a definitive pre-dispatch refusal
 - **AND** it does not switch credentials
 
-#### Scenario: A registered Worker opens the popup without Operator authorization
+### Requirement: Authorize a fresh Team through an existing Worker enrollment
 
-- **WHEN** a Herdr action or popup confirmation comes from a machine without authorized Operator credentials
-- **THEN** the popup preserves the draft and points to existing Operator setup
-- **AND** an enrolled Worker, verified pane or programmatic invocation does not confer create authority
+The Server SHALL authorize a fresh Team and its initial seats from a
+valid durable Worker registration at the current origin and a verified
+source pane. The owning Operator SHALL come from the enrollment. No
+Operator token, additional approval or repeat pairing SHALL be required.
+This authority SHALL be limited to creation and its scoped reads.
+
+#### Scenario: Use Picker or an unseated CLI pane without an Operator token
+
+- **WHEN** a verified invoking pane uses Picker, or a verified unseated agent runs `team create NAME` without an Operator flag or source Team and selects its own pane as coordinator
+- **THEN** the existing enrollment authorizes fresh creation, including for registrations issued before this feature on the same admitted Ledger
+- **AND** explicit Operator and Member follow-on paths keep their current authority and do not fall back into Worker create
+
+#### Scenario: A Worker requests authority outside the enrollment
+
+- **WHEN** the credential is missing, revoked, unjoined, for a different origin, or an unenrolled shared credential
+- **THEN** the Server rejects creation without writing
+- **AND** Worker create credentials confer no authority to change another Team, revoke an enrollment or administer the Ledger
+
+### Requirement: Verify same-owner vacant panes and record the creating window
+
+Worker-authorized creation SHALL recheck same-owner enrollment, current
+bindings and vacancy across active Teams under the create transaction's
+writer fence. It SHALL record the owning Operator separately from the
+creating Node and verified pane, and expose the source through authorized
+`team list` output.
+
+#### Scenario: Seat panes on several machines
+
+- **WHEN** a valid draft selects current vacant panes on other enrolled Nodes of the same Operator
+- **THEN** the Server may seat them in the same commit, including a remote coordinator selected in Picker
+- **AND** a stale, occupied, revoked or foreign selection rejects the whole create without exposing other Team membership
+
+#### Scenario: Two creates race for one pane
+
+- **WHEN** concurrent Worker-authorized creates select the same vacant pane
+- **THEN** the writer fence permits at most one create to seat that pane
+- **AND** a new native session in an already occupied pane does not bypass vacancy
+
+#### Scenario: A same-user agent invokes creation
+
+- **WHEN** a programmatic caller under the enrolled OS account submits a valid create with a verified source pane
+- **THEN** the same authorization rules apply and the Server records the observed Node and pane
+- **AND** existing directory authorization still governs access to that attribution and does not treat it as proof of human presence
+
+#### Scenario: Replay after a successful create now occupies the original pane
+
+- **WHEN** the original enrolled authority retries the same request and Command ID after a commit
+- **THEN** matching outcome recovery precedes current vacancy and binding validation for fresh writes
+- **AND** it leaves the original Team, seats and initial notice unchanged
+- **AND** CLI reconciliation for that explicit ID cannot silently become a fresh follow-on create
 
 ### Requirement: Register one initial coordinator notice with Team creation
 
@@ -221,7 +270,7 @@ local configuration or Herdr.
 ### Requirement: Document one first-install path through Team creation
 
 The release SHALL document the verified Herdr version, install source and
-command, keyless open action, existing Operator and Worker setup, and a
+command, keyless open action, existing Worker enrollment or initial pairing, and a
 sample Formation file in one procedure available outside the popup.
 
 #### Scenario: Create the first Team from an uninstalled environment
@@ -231,6 +280,12 @@ sample Formation file in one procedure available outside the popup.
 - **AND** Teams shows the resulting Team and seat
 - **AND** the procedure offers recovery for installation, launch and configuration without requiring changes to Auto Title
 - **AND** the initial coordinator receives the first notice and can follow it using Member authority
+
+#### Scenario: Public cutover uses a fresh Ledger
+
+- **WHEN** a deployment starts on the fresh public v0.0.3 Ledger
+- **THEN** the documented setup lets the Operator prepare one pairing link per Node and complete joining and origin verification in one pass per machine
+- **AND** existing deployments continuing on the same admitted Ledger need no new pairing for this feature
 
 ### Requirement: Keep typed data and localized diagnostics at the UI boundary
 
