@@ -239,6 +239,8 @@ pub enum Failure {
     },
     WorkerEnrollmentBusy,
     WorkerCredentialStore,
+    WorkerEnrollmentMissing,
+    WorkerSavedCredentialRejected,
     WorkerEnrollmentCredentialSaveFailed {
         node_id: String,
         revoke_command: String,
@@ -803,6 +805,12 @@ impl Failure {
                 "azami worker join --help",
                 78,
             ),
+            Self::WorkerEnrollmentMissing | Self::WorkerSavedCredentialRejected => (
+                ClientError::AuthenticationFailed.code(),
+                false,
+                "azami worker join --help",
+                ClientError::AuthenticationFailed.exit_code(),
+            ),
             Self::WorkerEnrollmentCredentialSaveFailed { revoke_command, .. } => (
                 "worker_credential_save_failed",
                 false,
@@ -1095,6 +1103,9 @@ impl Failure {
                 Self::PairingOperatorTokenRejected => Some(crate::Diagnostic::credential(
                     crate::DiagnosticReason::RemoteCredentialRejected,
                 )),
+                Self::WorkerSavedCredentialRejected => Some(crate::Diagnostic::credential(
+                    crate::DiagnosticReason::RemoteCredentialRejected,
+                )),
                 _ if self.remote_credential_rejected() => Some(crate::Diagnostic::credential(
                     crate::DiagnosticReason::RemoteCredentialRejected,
                 )),
@@ -1236,6 +1247,10 @@ impl Failure {
                 ..
             } => "cli-error-client-role-addition-unsupported".to_owned(),
             Self::WorkerCredentialStore => "cli-error-worker-credential-store".to_owned(),
+            Self::WorkerEnrollmentMissing => "cli-error-worker-enrollment-missing".to_owned(),
+            Self::WorkerSavedCredentialRejected => {
+                "cli-error-worker-saved-credential-rejected".to_owned()
+            }
             Self::RunEnd {
                 error: ClientError::OutcomeUnknown,
                 ..

@@ -17,6 +17,7 @@ const ORIGINAL: &str = "test-credential-original";
 #[derive(Default)]
 struct FakeKeyring {
     unavailable: bool,
+    write_unconfirmed: bool,
     entry: RefCell<Option<(String, SecretString)>>,
 }
 
@@ -48,8 +49,177 @@ impl CredentialKeyring for FakeKeyring {
         if self.unavailable {
             return Err(KeyringError::Unavailable);
         }
+        if self.write_unconfirmed {
+            return Err(KeyringError::WriteUnconfirmed);
+        }
         *self.entry.borrow_mut() = Some((target.origin().to_string(), secret.clone()));
         Ok(())
+    }
+}
+
+#[test]
+fn unconfirmed_native_write_does_not_save_a_fallback_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("credentials");
+    let store = CredentialStore::new(
+        Some(directory.clone()),
+        FakeKeyring {
+            write_unconfirmed: true,
+            ..FakeKeyring::default()
+        },
+    );
+    assert!(matches!(
+        store.save_enrollment(&target(CredentialScope::Client), Ok(ORIGINAL.into())),
+        Err(CredentialError::Keyring(KeyringError::WriteUnconfirmed))
+    ));
+    assert!(!directory.exists());
+}
+
+#[cfg(target_os = "macos")]
+fn require_disposable_macos_keychain() {
+    use std::{env, path::Path, process::Command};
+
+    assert!(
+        env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+            && env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+            && env::var("RUNNER_OS").as_deref() == Ok("macOS"),
+        "The native Keychain fixture requires GitHub-hosted macOS CI"
+    );
+    let runner_temp = fs::canonicalize(env::var_os("RUNNER_TEMP").expect("Missing runner temp"))
+        .expect("Could not resolve runner temp");
+    let expected = fs::canonicalize(
+        env::var_os("AZAMI_TEST_KEYRING_PATH").expect("Run the CI Keychain setup first"),
+    )
+    .expect("Could not resolve the temporary Keychain");
+    assert!(
+        expected.is_file()
+            && expected
+                .file_name()
+                .is_some_and(|name| name == "fixture.keychain-db")
+            && expected.parent().is_some_and(|parent| {
+                parent.parent() == Some(runner_temp.as_path())
+                    && parent
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with("azami-keyring."))
+            }),
+        "Expected this run's temporary Keychain under RUNNER_TEMP"
+    );
+
+    let output = Command::new("/usr/bin/security")
+        .args(["default-keychain", "-d", "user"])
+        .output()
+        .expect("Could not inspect the default Keychain");
+    let default_path = std::str::from_utf8(&output.stdout)
+        .ok()
+        .map(str::trim)
+        .and_then(|path| path.strip_prefix('"'))
+        .and_then(|path| path.strip_suffix('"'))
+        .filter(|path| !path.contains('"') && Path::new(path).is_absolute())
+        .and_then(|path| fs::canonicalize(path).ok());
+    assert!(
+        output.status.success() && default_path.as_ref() == Some(&expected),
+        "The default Keychain is not this run's temporary Keychain"
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+#[ignore = "requires hosted macOS CI or a disposable Linux session"]
+fn disposable_native_credential_round_trip() {
+    const CHILD: &str = "AZAMI_TEST_KEYRING_CHILD";
+    const OVERWRITTEN: &str = "fixture-overwritten";
+    let source = match std::env::var("AZAMI_TEST_DISPOSABLE_KEYRING").as_deref() {
+        Ok("keyring") => CredentialSource::Keyring,
+        Ok("protected_file") if cfg!(target_os = "linux") => CredentialSource::ProtectedFile,
+        _ => {
+            panic!("Set AZAMI_TEST_DISPOSABLE_KEYRING only inside a disposable keyring environment")
+        }
+    };
+    #[cfg(target_os = "macos")]
+    require_disposable_macos_keychain();
+
+    let setup = std::env::var_os(CHILD).is_none();
+    let root = setup.then(|| {
+        tempfile::Builder::new()
+            .prefix("azami-keyring-")
+            .tempdir()
+            .unwrap()
+    });
+    let directory = root.as_ref().map_or_else(
+        || std::path::PathBuf::from(std::env::var_os(CHILD).unwrap()),
+        |root| root.path().join("credentials"),
+    );
+    let namespace = directory
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let target_for = |label: &str| {
+        CredentialTarget::new(
+            &format!("https://{label}-{namespace}.example.test"),
+            CredentialScope::Client,
+        )
+        .unwrap()
+    };
+    let old = target_for("old");
+    let new = target_for("new");
+    let store = CredentialStore::new(Some(directory.clone()), azami_config::OsKeyring);
+    if setup {
+        assert_eq!(
+            store.save_enrollment(&old, Ok(ORIGINAL.into())).unwrap(),
+            source
+        );
+        assert!(store.resolve(&new, None, None, true).unwrap().is_none());
+        assert_eq!(
+            store
+                .save_enrollment(&new, Ok("fixture-replacement".into()))
+                .unwrap(),
+            source
+        );
+        if source == CredentialSource::ProtectedFile {
+            assert_eq!(
+                fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            for file in fs::read_dir(&directory).unwrap() {
+                assert_eq!(
+                    file.unwrap().metadata().unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+        } else {
+            assert!(!directory.exists());
+        }
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "disposable_native_credential_round_trip"
+                ])
+                .env(CHILD, &directory)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let loaded = store.resolve(&new, None, None, true).unwrap().unwrap();
+        assert_eq!(loaded.source, source);
+        assert!(loaded.secret.expose_secret() == OVERWRITTEN);
+    } else {
+        for (target, expected) in [(&old, ORIGINAL), (&new, "fixture-replacement")] {
+            let loaded = store.resolve(target, None, None, true).unwrap().unwrap();
+            assert_eq!(loaded.source, source);
+            assert!(loaded.secret.expose_secret() == expected);
+        }
+        #[cfg(target_os = "macos")]
+        require_disposable_macos_keychain();
+        assert_eq!(
+            store.save_enrollment(&new, Ok(OVERWRITTEN.into())).unwrap(),
+            source
+        );
     }
 }
 

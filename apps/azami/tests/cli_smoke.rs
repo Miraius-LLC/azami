@@ -952,8 +952,8 @@ fn json_diagnostics_remain_english_across_display_languages() {
         String::from_utf8(output.stderr).unwrap()
     };
 
-    let english = "The Client or Worker credential could not be used.";
-    let japanese = "Client または Worker の資格情報を利用できませんでした。";
+    let english = "No saved Worker enrollment is available for startup.";
+    let japanese = "起動に使える保存済みの Worker 登録がありません。";
     let en = run("en", true);
     assert_eq!(en, run("ja", true));
     assert!(en.starts_with('{'), "{en}");
@@ -2871,6 +2871,109 @@ mod worker_connection {
             }
             self.listeners.start(&self.config).await
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fresh_origin_uses_the_new_operator_token_and_distinguishes_worker_rejection() {
+        use azami_config::{
+            CredentialScope, CredentialStore, CredentialTarget, ExposeSecret as _, OsKeyring,
+        };
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let fixture = ServerFixture::new("credential-cutover");
+        let server = fixture.start().await;
+        let runtime = tempfile::tempdir_in("/tmp").unwrap();
+        std::fs::set_permissions(runtime.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let invoke = |args: &[&str], token: Option<&str>| {
+            let mut command = fixture.directory.azami();
+            command
+                .args(["--lang", "en", "--json"])
+                .args(args)
+                .env("AZAMI_SERVER_URL", &fixture.origin)
+                .env("XDG_RUNTIME_DIR", runtime.path());
+            if let Some(token) = token {
+                command.env("AZAMI_TOKEN", token);
+            }
+            async move {
+                timeout(
+                    Duration::from_secs(10),
+                    tokio::process::Command::from(command)
+                        .kill_on_drop(true)
+                        .output(),
+                )
+                .await
+                .unwrap()
+                .unwrap()
+            }
+        };
+        let old_token = "synthetic-operator-from-old-server";
+        let output = invoke(&["team", "list", "--operator"], Some(old_token)).await;
+        assert_eq!(output.status.code(), Some(12), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(old_token));
+        let output = invoke(&["config", "explain"], Some(OPERATOR)).await;
+        assert!(output.status.success(), "{output:?}");
+        let explanation: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            explanation["result"]["settings"]["server_url"]["value"],
+            format!("{}/", fixture.origin)
+        );
+        assert_eq!(explanation["result"]["credential_source"], "environment");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(OPERATOR));
+        let output = invoke(&["team", "list", "--operator"], Some(OPERATOR)).await;
+        assert!(output.status.success(), "{output:?}");
+
+        let store = CredentialStore::new(
+            Some(fixture.directory.0.join("data/azami/credentials")),
+            OsKeyring,
+        );
+        let old =
+            CredentialTarget::new("https://old.example.test", CredentialScope::Worker).unwrap();
+        let selected = CredentialTarget::new(&fixture.origin, CredentialScope::Worker).unwrap();
+        let stale = "synthetic-worker-from-old-server";
+        store.save_enrollment(&old, Ok(stale.into())).unwrap();
+        let output = invoke(&["worker", "start"], None).await;
+        assert_eq!(output.status.code(), Some(12), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(report["code"], "client_authentication_failed");
+        assert!(
+            report["message"]
+                .as_str()
+                .unwrap()
+                .contains("No saved Worker enrollment")
+        );
+        assert_eq!(report["next_commands"][0], "azami worker join --help");
+        assert!(report["diagnostic"].is_null());
+
+        // A stale credential present at the selected origin is a different failure.
+        store.save_enrollment(&selected, Ok(stale.into())).unwrap();
+        let output = invoke(&["worker", "start"], None).await;
+        assert_eq!(output.status.code(), Some(12), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!stderr.contains(stale));
+        let report: serde_json::Value =
+            serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "client_authentication_failed");
+        assert_eq!(report["diagnostic"]["reason"], "remote_credential_rejected");
+        assert!(
+            report["message"]
+                .as_str()
+                .unwrap()
+                .contains("server rejected this Worker's saved credential")
+        );
+        assert_eq!(report["next_commands"][0], "azami worker join --help");
+        for target in [old, selected] {
+            assert!(
+                store
+                    .resolve(&target, None, None, false)
+                    .unwrap()
+                    .unwrap()
+                    .secret
+                    .expose_secret()
+                    == stale
+            );
+        }
+        server.abort();
     }
 
     // Forward one loopback HTTP request per connection. For the armed route,
