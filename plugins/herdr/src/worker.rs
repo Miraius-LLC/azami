@@ -38,12 +38,12 @@ impl HerdrWorkerProvider {
         self.diagnostic = Some(sink);
         self
     }
-}
-
-impl WorkerProvider for HerdrWorkerProvider {
-    fn activate(&self, settings: ProviderSettings) -> Result<Box<dyn WorkerHost>, HostUnavailable> {
-        let socket = settings
-            .socket_path()
+    /// Open a host with the same socket selection as Worker activation.
+    ///
+    /// # Errors
+    /// Returns an error if no local socket path can be resolved.
+    pub fn host(&self, socket: Option<&Path>) -> Result<HerdrWorkerHost, HostUnavailable> {
+        let socket = socket
             .map(|path| Arc::new(path.to_owned()))
             .or_else(|| self.socket.clone())
             .or_else(|| {
@@ -58,11 +58,17 @@ impl WorkerProvider for HerdrWorkerProvider {
                 .map(Arc::new)
             })
             .ok_or(HostUnavailable)?;
-        Ok(Box::new(HerdrWorkerHost {
+        Ok(HerdrWorkerHost {
             socket,
             #[cfg(target_os = "macos")]
             diagnostic: self.diagnostic.unwrap_or(default_diagnostic),
-        }))
+        })
+    }
+}
+
+impl WorkerProvider for HerdrWorkerProvider {
+    fn activate(&self, settings: ProviderSettings) -> Result<Box<dyn WorkerHost>, HostUnavailable> {
+        Ok(Box::new(self.host(settings.socket_path())?))
     }
 }
 
@@ -85,10 +91,26 @@ fn herdr_socket_path(
         })
 }
 
-struct HerdrWorkerHost {
+/// A local Herdr host with a fixed socket path.
+pub struct HerdrWorkerHost {
     socket: Arc<PathBuf>,
     #[cfg(target_os = "macos")]
     diagnostic: fn(&str),
+}
+
+impl HerdrWorkerHost {
+    /// Offer a setup prompt using this host's captured socket.
+    ///
+    /// # Errors
+    /// Returns an error if the session changed or Herdr acceptance is unconfirmed.
+    pub async fn prompt_opening_pane(
+        &self,
+        pane: &str,
+        session: &str,
+        text: &str,
+    ) -> Result<(), HostUnavailable> {
+        crate::observation::prompt_opening_pane(&self.socket, pane, session, text).await
+    }
 }
 
 impl WorkerHost for HerdrWorkerHost {
