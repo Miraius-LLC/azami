@@ -244,6 +244,38 @@ enum Action<'a> {
     Uninstall(&'a str),
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsFailure {
+    #[error("invalid JSON at line {line}, column {column}")]
+    Json { line: usize, column: usize },
+    #[error("unsupported settings structure")]
+    Structure,
+    #[error("permission denied")]
+    Permission,
+    #[error("settings could not be read")]
+    Read,
+    #[error("settings could not be written")]
+    Write,
+    #[error("settings lock is held")]
+    Locked,
+    #[error("settings changed during the edit")]
+    Changed,
+}
+
+impl SettingsFailure {
+    pub(super) fn message_key(&self) -> &'static str {
+        match self {
+            Self::Json { .. } => "cli-error-hook-json",
+            Self::Structure => "cli-error-hook-structure",
+            Self::Permission => "cli-error-hook-permission",
+            Self::Read => "cli-error-hook-read",
+            Self::Write => "cli-error-hook-write",
+            Self::Locked => "cli-error-hook-locked",
+            Self::Changed => "cli-error-hook-changed",
+        }
+    }
+}
+
 impl Action<'_> {
     fn failure(self, partial: bool) -> Failure {
         match (self, partial) {
@@ -254,17 +286,32 @@ impl Action<'_> {
         }
     }
 
-    fn publish_failure(self, error: PublishError, partial: bool) -> Failure {
-        match (error, self, partial) {
-            (PublishError::Conflict, Self::Install(_), false) => Failure::HookInstallConflict,
-            (PublishError::Conflict, Self::Install(_), true) => {
+    fn settings_failure(
+        self,
+        provider: &'static str,
+        cause: SettingsFailure,
+        partial: bool,
+    ) -> Failure {
+        let failure = match (&cause, self, partial) {
+            (SettingsFailure::Locked | SettingsFailure::Changed, Self::Install(_), false) => {
+                Failure::HookInstallConflict
+            }
+            (SettingsFailure::Locked | SettingsFailure::Changed, Self::Install(_), true) => {
                 Failure::CodexHookInstallConflictAfterClaude
             }
-            (PublishError::Conflict, Self::Uninstall(_), false) => Failure::HookUninstallConflict,
-            (PublishError::Conflict, Self::Uninstall(_), true) => {
+            (SettingsFailure::Locked | SettingsFailure::Changed, Self::Uninstall(_), false) => {
+                Failure::HookUninstallConflict
+            }
+            (SettingsFailure::Locked | SettingsFailure::Changed, Self::Uninstall(_), true) => {
                 Failure::CodexHookUninstallConflictAfterClaude
             }
-            (PublishError::Io(_), _, _) => self.failure(partial),
+            _ => self.failure(partial),
+        };
+        Failure::HookSettings {
+            failure: Box::new(failure),
+            provider,
+            cause,
+            partial,
         }
     }
 }
@@ -534,20 +581,32 @@ fn legacy_hook_warning(language: Language, path: &Path) -> String {
 
 fn prepare(
     path: &Path,
+    provider: &'static str,
     action: Action<'_>,
     executable: Option<&Path>,
     result: &mut HookSettingsResult,
 ) -> Result<Option<Change>, Failure> {
-    let failure = || action.failure(false);
-    let original = read_settings(path).map_err(|_| failure())?;
+    let failure = |cause| action.settings_failure(provider, cause, false);
+    let original = read_settings(path).map_err(|error| {
+        failure(if error.kind() == io::ErrorKind::PermissionDenied {
+            SettingsFailure::Permission
+        } else {
+            SettingsFailure::Read
+        })
+    })?;
     let settings = match &original {
-        Some(bytes) => serde_json::from_slice(bytes).map_err(|_| failure())?,
+        Some(bytes) => serde_json::from_slice(bytes).map_err(|error| {
+            failure(SettingsFailure::Json {
+                line: error.line(),
+                column: error.column(),
+            })
+        })?,
         None if matches!(action, Action::Uninstall(_)) => return Ok(None),
         None => json!({}),
     };
     let edit =
         edit(settings, action, executable, RELEASE_EXECUTABLES).map_err(|error| match error {
-            EditError::Invalid(_) => failure(),
+            EditError::Invalid(_) => failure(SettingsFailure::Structure),
             EditError::OwnershipConflict => Failure::HookOwnershipConflict {
                 path: format!("{path:?}"),
             },
@@ -558,7 +617,8 @@ fn prepare(
     let Some(settings) = edit.replacement else {
         return Ok(None);
     };
-    let mut replacement = serde_json::to_vec_pretty(&settings).map_err(|_| failure())?;
+    let mut replacement =
+        serde_json::to_vec_pretty(&settings).map_err(|_| failure(SettingsFailure::Write))?;
     replacement.push(b'\n');
     Ok(Some(Change {
         original,
@@ -568,10 +628,25 @@ fn prepare(
 
 #[derive(Debug, thiserror::Error)]
 enum PublishError {
-    #[error("hook settings changed or another writer holds the settings lock")]
+    #[error("hook settings changed during the edit")]
     Conflict,
+    #[error("another writer holds the settings lock")]
+    Locked,
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+
+impl From<PublishError> for SettingsFailure {
+    fn from(error: PublishError) -> Self {
+        match error {
+            PublishError::Conflict => Self::Changed,
+            PublishError::Locked => Self::Locked,
+            PublishError::Io(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                Self::Permission
+            }
+            PublishError::Io(_) => Self::Write,
+        }
+    }
 }
 
 fn lock_settings(path: &Path) -> Result<File, PublishError> {
@@ -592,7 +667,7 @@ fn lock_settings(path: &Path) -> Result<File, PublishError> {
     let lock = options.open(path.with_file_name(name))?;
     match lock.try_lock() {
         Ok(()) => Ok(lock),
-        Err(TryLockError::WouldBlock) => Err(PublishError::Conflict),
+        Err(TryLockError::WouldBlock) => Err(PublishError::Locked),
         Err(TryLockError::Error(error)) => Err(error.into()),
     }
 }
@@ -641,15 +716,19 @@ fn apply_to_files(
     executable: Option<&Path>,
     mut publish: impl FnMut(&Path, &Change) -> Result<(), PublishError>,
 ) -> Result<HookSettingsResult, Failure> {
+    const CLAUDE: &str = "Claude Code settings.json";
+    const CODEX: &str = "Codex hooks.json";
     let mut result = HookSettingsResult::default();
-    let claude_change = prepare(claude, claude_action, executable, &mut result)?;
-    let codex_change = prepare(codex, codex_action, executable, &mut result)?;
+    let claude_change = prepare(claude, CLAUDE, claude_action, executable, &mut result)?;
+    let codex_change = prepare(codex, CODEX, codex_action, executable, &mut result)?;
     if let Some(change) = &claude_change {
-        publish(claude, change).map_err(|error| claude_action.publish_failure(error, false))?;
+        publish(claude, change)
+            .map_err(|error| claude_action.settings_failure(CLAUDE, error.into(), false))?;
     }
     if let Some(change) = &codex_change {
-        publish(codex, change)
-            .map_err(|error| codex_action.publish_failure(error, claude_change.is_some()))?;
+        publish(codex, change).map_err(|error| {
+            codex_action.settings_failure(CODEX, error.into(), claude_change.is_some())
+        })?;
     }
     for (provider, path, action, changed) in [
         (
@@ -730,6 +809,29 @@ mod tests {
     use azami_i18n::Language;
 
     use super::*;
+
+    #[test]
+    fn malformed_codex_settings_name_provider_and_json_position() {
+        let directory = tempfile::tempdir().unwrap();
+        let claude = directory.path().join("settings.json");
+        let codex = directory.path().join("hooks.json");
+        std::fs::write(&codex, "{\n  secret_fixture\n}").unwrap();
+        let failure = apply_to_files(
+            &claude,
+            &codex,
+            [Action::Install(LEGACY_COMMAND); 2],
+            None,
+            persist,
+        )
+        .unwrap_err();
+        let report = failure.report();
+        assert_eq!(report.code, "hook_install_failed");
+        assert_eq!(report.next_commands, ["azami hooks install"]);
+        assert!(report.message.contains("Codex"));
+        assert!(report.message.contains("line 2"));
+        assert!(!report.message.contains("secret_fixture"));
+        assert!(!claude.exists());
+    }
 
     #[cfg(unix)]
     #[test]
@@ -1048,6 +1150,12 @@ exit 0
         assert_eq!(std::fs::read(&claude).unwrap(), edited);
         assert!(!codex.exists());
         assert_eq!(failure.report().code, "hook_settings_conflict");
+        assert!(
+            failure
+                .report()
+                .message
+                .contains("Claude Code settings.json changed during the edit")
+        );
     }
 
     #[test]
@@ -1068,10 +1176,15 @@ exit 0
             None,
             persist,
         );
-        assert!(matches!(
-            result,
-            Err(Failure::CodexHookInstallConflictAfterClaude)
-        ));
+        let failure = result.unwrap_err();
+        let report = failure.report();
+        assert_eq!(report.code, "hook_settings_conflict");
+        assert!(report.message.contains("Claude Code"));
+        assert!(
+            report
+                .message
+                .contains("holds the lock for Codex hooks.json")
+        );
         assert!(std::fs::read_to_string(&claude).unwrap().contains(&command));
         assert_eq!(std::fs::read(&codex).unwrap(), codex_original);
     }
@@ -1099,18 +1212,22 @@ exit 0
         .unwrap_err();
         assert!(matches!(
             failure,
-            Failure::CodexHookInstallFailedAfterClaude
+            Failure::HookSettings {
+                cause: SettingsFailure::Permission,
+                partial: true,
+                ..
+            }
         ));
         let english = failure.report();
         assert_eq!(english.code, "hook_install_failed");
         assert_eq!(english.exit_code, 1);
         assert_eq!(
             english.message,
-            "The Claude Code hook is configured. The Codex hook could not be installed."
+            "The Claude Code hook is configured. The Codex hook could not be installed. Permission denied for Codex hooks.json. Check access to the settings file and its directory."
         );
         assert_eq!(
             failure.terminal_report(Language::Japanese).message,
-            "Claude Code のフックは設定済みです。Codex のフックはインストールできませんでした。"
+            "Claude Code のフックは設定済みです。Codex のフックはインストールできませんでした。 Codex hooks.json にアクセスする権限がありません。設定ファイルとディレクトリの権限を確認してください。"
         );
         assert!(std::fs::read_to_string(&claude).unwrap().contains(&command));
         assert!(!codex.exists());
@@ -1137,18 +1254,22 @@ exit 0
         .unwrap_err();
         assert!(matches!(
             failure,
-            Failure::CodexHookUninstallFailedAfterClaude
+            Failure::HookSettings {
+                cause: SettingsFailure::Permission,
+                partial: true,
+                ..
+            }
         ));
         let english = failure.report();
         assert_eq!(english.code, "hook_uninstall_failed");
         assert_eq!(english.exit_code, 1);
         assert_eq!(
             english.message,
-            "The Claude Code receipt hook was removed. The Codex receipt hook could not be removed."
+            "The Claude Code receipt hook was removed. The Codex receipt hook could not be removed. Permission denied for Codex hooks.json. Check access to the settings file and its directory."
         );
         assert_eq!(
             failure.terminal_report(Language::Japanese).message,
-            "Claude Code の受領フックは削除されました。Codex の受領フックは削除できませんでした。"
+            "Claude Code の受領フックは削除されました。Codex の受領フックは削除できませんでした。 Codex hooks.json にアクセスする権限がありません。設定ファイルとディレクトリの権限を確認してください。"
         );
         assert_eq!(std::fs::read_to_string(&claude).unwrap(), "{}\n");
         assert!(std::fs::read_to_string(&codex).unwrap().contains(&command));

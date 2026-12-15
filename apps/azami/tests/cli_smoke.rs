@@ -6003,6 +6003,37 @@ mod worker_connection {
         let replay = invoke("lead-pane", &cancel_args, None).await.unwrap();
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(replay.stdout, canceled.stdout);
+        if addition == Addition::Vacant {
+            use std::{os::fd::OwnedFd, os::unix::net::UnixStream};
+
+            let result: serde_json::Value = serde_json::from_slice(&canceled.stdout).unwrap();
+            let command_id = result["result"]["command_id"].as_str().unwrap();
+            let (writer, reader) = UnixStream::pair().unwrap();
+            drop(reader);
+            let mut command = fixture.directory.azami();
+            command
+                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
+                .env("HERDR_PANE_ID", "lead-pane")
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .arg("--json")
+                .args(cancel_args)
+                .stdout(Stdio::from(OwnedFd::from(writer)));
+            let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(output.status.code(), Some(74), "{output:?}");
+            let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(failure["code"], "output_failed");
+            assert_eq!(failure["retry_safe"], false);
+            assert_eq!(failure["actor"]["mode"], "member");
+            let message = failure["message"].as_str().unwrap();
+            assert!(message.contains("Canceled Task task:assign-cancel-fixture"));
+            assert!(message.contains(command_id));
+            assert_eq!(
+                failure["next_commands"],
+                serde_json::json!([format!("azami team show --team='{run}'")])
+            );
+        }
         let status = operator_status().await;
         let cancellation =
             r#"{"task_id":"task:assign-cancel-fixture","reason":"No further work is needed"}"#;
