@@ -5,8 +5,9 @@ prompt to its captured opening pane. The prompt names the Team and ID,
 points to `azami skills show coordinator`, and asks the coordinator to wait
 for the user's work before checking the roster and creating the first Task.
 
-Use the popup's Herdr socket and the existing provider connection. Check the
-captured session against the current snapshot just before sending.
+Reuse the provider connection layer with the popup's Herdr socket. Check
+the captured session on one connection, then submit on a fresh connection
+to the same socket.
 [Herdr's socket API](https://herdr.dev/tui/docs/socket-api/) provides
 `agent.prompt`. The installed 0.9.5 schema has no expected-session parameter
 for this operation, so the snapshot check is separate from submission.

@@ -205,10 +205,6 @@ async fn snapshot(socket: &Path) -> Result<Panes, ContinuityLost> {
 
 async fn read_snapshot(socket: &Path) -> Result<SessionSnapshot, ContinuityLost> {
     let mut wire = Wire::connect(socket).await?;
-    snapshot_on(&mut wire).await
-}
-
-async fn snapshot_on(wire: &mut Wire) -> Result<SessionSnapshot, ContinuityLost> {
     wire.request(SNAPSHOT_ID, "session.snapshot", json!({}))
         .await?;
     let response = wire.response(SNAPSHOT_ID, "session_snapshot").await?;
@@ -228,8 +224,7 @@ pub async fn prompt_opening_pane(
     text: &str,
 ) -> Result<(), HostUnavailable> {
     tokio::time::timeout(OBSERVATION_SNAPSHOT_BUDGET, async {
-        let mut wire = Wire::connect(socket).await?;
-        let observed = snapshot_on(&mut wire)
+        let observed = read_snapshot(socket)
             .await?
             .panes
             .into_iter()
@@ -240,6 +235,7 @@ pub async fn prompt_opening_pane(
         {
             return Err(ContinuityLost::Gap);
         }
+        let mut wire = Wire::connect(socket).await?;
         let id = "coordinator-prompt";
         wire.request(id, "agent.prompt", json!({"target": pane, "text": text}))
             .await?;
@@ -521,6 +517,7 @@ mod tests {
             ).as_bytes()).await.unwrap();
             line.clear();
             assert_eq!(stream.read_line(&mut line).await.unwrap(), 0);
+            listener
         });
         assert!(
             prompt_opening_pane(
@@ -532,7 +529,11 @@ mod tests {
             .await
             .is_err()
         );
-        mock.await.unwrap();
+        let listener = mock.await.unwrap().into_std().unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]

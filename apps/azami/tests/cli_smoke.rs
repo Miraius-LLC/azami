@@ -3850,22 +3850,12 @@ mod worker_connection {
                     let mut stream = BufReader::new(stream);
                     let mut request = String::new();
                     stream.read_line(&mut request).await.unwrap();
-                    let reply = if request.contains("events.subscribe") {
-                        r#"{"id":"observations","result":{"type":"subscription_started"}}"#
-                    } else {
-                        assert!(request.contains("session.snapshot"), "{request}");
-                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}}]}}}"#
-                    };
-                    stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
-                    stream.get_mut().write_all(b"\n").await.unwrap();
-                    request.clear();
-                    if stream.read_line(&mut request).await.unwrap() != 0 {
-                        let request: serde_json::Value = serde_json::from_str(&request).unwrap();
-                        assert_eq!(request["method"], "agent.prompt");
-                        captured.lock().unwrap().push(request.clone());
+                    let frame: serde_json::Value = serde_json::from_str(&request).unwrap();
+                    if frame["method"] == "agent.prompt" {
+                        captured.lock().unwrap().push(frame.clone());
                         if !withhold_prompt_reply {
                             let reply = serde_json::json!({
-                                "id": request["id"],
+                                "id": frame["id"],
                                 "result": {"type": "agent_prompted", "agent": {"pane_id": "lead-pane"}}
                             });
                             stream
@@ -3874,6 +3864,18 @@ mod worker_connection {
                                 .await
                                 .unwrap();
                         }
+                        return;
+                    }
+                    let reply = if request.contains("events.subscribe") {
+                        r#"{"id":"observations","result":{"type":"subscription_started"}}"#
+                    } else {
+                        assert!(request.contains("session.snapshot"), "{request}");
+                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}}]}}}"#
+                    };
+                    stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                    stream.get_mut().write_all(b"\n").await.unwrap();
+                    if frame["method"] == "events.subscribe" {
+                        let _ = stream.read_line(&mut request).await;
                     }
                 });
             }
