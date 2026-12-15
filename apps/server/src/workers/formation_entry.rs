@@ -335,7 +335,7 @@ fn select_named_team(
 }
 
 impl WorkerTransport {
-    fn formation_observation(
+    pub(super) fn formation_observation(
         &self,
         binding: &SeatBinding,
     ) -> Result<Option<(String, String)>, ConnectError> {
