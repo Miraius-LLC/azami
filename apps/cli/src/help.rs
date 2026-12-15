@@ -222,6 +222,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             _ if id == "page_size" && parent == Some("team") => "team-page-size",
             _ if id == "page_size" && parent == Some("message") => "message-page-size",
             _ if id == "after" && parent == Some("task") && name == "list" => "task-list-after",
+            _ if id == "all" && parent == Some("task") && name == "list" => "task-list-all",
             _ => id,
         };
         let key = format!("cli-option-{}", suffix.replace('_', "-"));

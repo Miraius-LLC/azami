@@ -415,8 +415,13 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         .await
         .unwrap();
     assert_eq!(first.entries.len(), 50);
-    assert!(!first.task_details.contains_key(&canceled));
-    assert_eq!(first.task_details[&task], ("open", successor.clone()));
+    assert!(!first.entries.iter().any(|entry| entry.task == canceled));
+    let transferred = first
+        .entries
+        .iter()
+        .find(|entry| entry.task == task)
+        .unwrap();
+    assert_eq!(transferred.task_details, Some(("open", successor.clone())));
     let second = lifecycle
         .read_inbox_with_entry(
             &coordinator,
@@ -443,12 +448,18 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         .unwrap();
     assert!(
         !member_page
-            .task_details
-            .contains_key(&TaskId("task-51".into()))
+            .entries
+            .iter()
+            .any(|entry| entry.task.0 == "task-51")
     );
     let history = lifecycle
         .read_inbox(&coordinator, &run, &lead, None)
         .await
         .unwrap();
-    assert_eq!(history.task_details[&canceled], ("canceled", lead));
+    let archived = history
+        .entries
+        .iter()
+        .find(|entry| entry.task == canceled)
+        .unwrap();
+    assert_eq!(archived.task_details, Some(("canceled", lead)));
 }

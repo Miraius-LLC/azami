@@ -2006,7 +2006,7 @@ impl InboxArgs {
                 command,
             });
         }
-        Self::render_page(page, &restart, self.all, output, json, language)
+        Self::render_page(page, &restart, self.all, continuing, output, json, language)
     }
 
     /// Render the same inbox representation regardless of the entry route.
@@ -2014,6 +2014,7 @@ impl InboxArgs {
         page: azami_client::ReadInboxResponse,
         restart: &str,
         all: bool,
+        continuing: bool,
         mut output: impl Write,
         json: bool,
         language: Language,
@@ -2053,7 +2054,14 @@ impl InboxArgs {
             render_run_message(language, key, &[]).unwrap_or_else(|| fallback.to_owned())
         };
         if !all && page.entries.is_empty() {
-            let empty = heading("cli-task-list-empty", "No open Tasks.");
+            let empty = if continuing {
+                heading(
+                    "cli-task-list-continuation-empty",
+                    "No open Tasks after this cursor. Remove --after to start from the beginning.",
+                )
+            } else {
+                heading("cli-task-list-empty", "No open Tasks.")
+            };
             writeln!(output, "{empty}").map_err(Failure::OutputFailed)?;
         }
         for entry in page.entries {

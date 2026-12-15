@@ -139,12 +139,12 @@ Delivery in the pane or choose a different inbound policy for that
 Claude Code session.
 [Claude Code inbound messaging controls](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages)
 
-| Inbound policy for a bypass pane | Claude Code pane | `azami team show`, `azami task list`, and Receipts |
+| Inbound policy for a bypass pane | Claude Code pane | `azami team show`, `azami task list --all`, and Receipts |
 | --- | --- | --- |
 | Default, with approval for each Delivery | An approval dialog holds the original message. Approve it once while it is visible. Claude Code drops it when the dialog expires, after five minutes by default. | The Delivery can stay pending with approval guidance while no Receipt is available. Approval can produce a matching `turn_started` Receipt. A message discarded before it reaches Claude produces no such Receipt. |
-| User-selected `crossSessionInbound: accept` | An eligible inbound message reaches Claude without the approval dialog. | A Delivery can still appear pending until its Receipt arrives. For a test Delivery, check the pane for the absence of an approval dialog, then use `azami team show` or `azami task list` to verify a matching `turn_started` Receipt and that the pending guidance cleared. |
+| User-selected `crossSessionInbound: accept` | An eligible inbound message reaches Claude without the approval dialog. | A Delivery can still appear pending until its Receipt arrives. For a test Delivery, check the pane for the absence of an approval dialog, then use `azami team show` or `azami task list --all` to verify a matching `turn_started` Receipt and that the pending guidance cleared. |
 
-Check `azami team show` or the coordinator's `azami task list` for Receipts
+Check `azami team show` or the coordinator's `azami task list --all` for Receipts
 for that Delivery. A socket write leaves the handoff outcome unknown
 until a matching Receipt or explicit reconciliation resolves it.
 Silence alone does not make resending safe.
@@ -165,8 +165,10 @@ acknowledgement failure after saving leaves the evidence available for
 forwarding. If no hook ran, there is no attempt to log. Check the hook
 installation for the provider used by that pane.
 
-If work is still needed, the Assignee can open the same Task with
-`azami task list`, do the work manually, and submit `azami task write`.
+Use `azami task list` for current work and `azami task list --json` for scope
+and acceptance criteria. Use `azami task list --all` for cancellation and
+Delivery history. If work is still needed, the assignee can do it manually
+and submit `azami task write`.
 See [CLI recovery](../conventions/cli.md#failure-codes-and-recovery).
 
 Claude Code users can choose `"crossSessionInbound": "accept"` for a
@@ -362,7 +364,7 @@ Use `azami team show --team <team> --json` or the corresponding
 `azami task list --team <team> --all --json` to inspect `delivery_recovery`.
 Waiting, retrying, recovered, blocked and uncertain are distinct. The original
 `deferred_deliveries` count is historical; current recovery counts are separate.
-A recorded handoff does not imply a turn-start Receipt. The Task list preserves
+A recorded handoff does not imply a turn-start Receipt. The Task history preserves
 the original deferrals and later state changes. Follow its pagination cursor for
 all notices. Team status JSON sets `recovery_details_in_task_list` when recovery
 details exceed its summary limit.

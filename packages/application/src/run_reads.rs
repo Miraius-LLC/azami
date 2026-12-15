@@ -99,6 +99,8 @@ pub struct InboxEntry {
     pub delivery_recovery: Vec<azami_formation::DeliveryRecoverySummary>,
     pub sequence: i64,
     pub task: TaskId,
+    /// Current status and assignee when visible to the reader.
+    pub task_details: Option<(&'static str, MemberId)>,
     pub kind: InboxKind,
     pub command_id: Option<String>,
     pub summary: String,
@@ -115,8 +117,6 @@ pub struct InboxEntry {
 pub struct InboxPage {
     pub entries: Vec<InboxEntry>,
     pub next_after: Option<i64>,
-    /// Current status and assignee for each Task represented on the page.
-    pub task_details: HashMap<TaskId, (&'static str, MemberId)>,
     cursor_scope: String,
 }
 
@@ -456,13 +456,24 @@ impl RunLifecycle {
         let recovery = run.delivery_recovery_summaries();
         let notices = run.cancellation_notice_summaries();
         for entry in &mut page {
+            if let Some(task) = run.task(&entry.task)
+                && (coordinator || &task.task().member == recipient)
+            {
+                let status = if task.cancellation_reason().is_some() {
+                    "canceled"
+                } else if task.is_closed() {
+                    "closed"
+                } else if task.has_current_result() {
+                    "result_submitted"
+                } else {
+                    "open"
+                };
+                entry.task_details = Some((status, task.task().member.clone()));
+            }
             entry.cancellation_notices = notices
                 .iter()
                 .filter(|n| {
-                    n.task_id == entry.task.0
-                        && (n.member_id == recipient.0
-                            || run.occupant(&run.start_facts().definition.coordinator)
-                                == Some(recipient))
+                    n.task_id == entry.task.0 && (n.member_id == recipient.0 || coordinator)
                 })
                 .cloned()
                 .collect();
@@ -485,25 +496,6 @@ impl RunLifecycle {
             }
         }
         Ok(InboxPage {
-            task_details: page
-                .iter()
-                .filter_map(|entry| {
-                    let task = run.task(&entry.task)?;
-                    if !coordinator && &task.task().member != recipient {
-                        return None;
-                    }
-                    let status = if task.cancellation_reason().is_some() {
-                        "canceled"
-                    } else if task.is_closed() {
-                        "closed"
-                    } else if task.has_current_result() {
-                        "result_submitted"
-                    } else {
-                        "open"
-                    };
-                    Some((entry.task.clone(), (status, task.task().member.clone())))
-                })
-                .collect(),
             entries: page,
             next_after,
             cursor_scope,
@@ -852,6 +844,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
             delivery_recovery: Vec::new(),
             sequence: event.sequence,
             task: TaskId(notice.task_id),
+            task_details: None,
             kind: InboxKind::CancellationNotice,
             command_id: event.entry.command_id.clone(),
             summary: String::new(),
@@ -873,6 +866,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
                 sequence: event.sequence,
                 task: task.clone(),
                 kind: InboxKind::TaskCanceled,
+                task_details: None,
                 command_id: event.entry.command_id.clone(),
                 summary: String::new(),
                 touching: Vec::new(),
@@ -909,6 +903,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
                 sequence: event.sequence,
                 task: task.clone(),
                 kind: InboxKind::DeliveryRecovery,
+                task_details: None,
                 command_id: event.entry.command_id.clone(),
                 summary: String::new(),
                 touching: Vec::new(),
@@ -943,6 +938,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
                 sequence: event.sequence,
                 task: task.clone(),
                 kind,
+                task_details: None,
                 command_id: event.entry.command_id.clone(),
                 summary: String::new(),
                 touching: Vec::new(),
@@ -1002,6 +998,7 @@ fn inbox_assignment_entry(
         sequence: event.sequence,
         task: task.clone(),
         kind,
+        task_details: None,
         command_id: event.entry.command_id.clone(),
         summary: work.summary.clone(),
         touching: work.touching.clone(),
