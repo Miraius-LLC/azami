@@ -64,6 +64,7 @@ verified reader renewal within the invocation.
 - **WHEN** a new invocation receives a public progress cursor
 - **THEN** previously consumed Progress is neither displayed nor included in observed progress in either wait mode
 - **AND** a stored Result can still satisfy it, including when that Result's body has expired
+- **AND** help explains that `--after` works in either mode
 
 ### Requirement: Preserve deadline, fairness and idle backoff
 
