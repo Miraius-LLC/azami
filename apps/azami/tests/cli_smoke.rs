@@ -2751,6 +2751,8 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
+    mod picker;
+    #[cfg(unix)]
     mod running;
 
     use std::{net::TcpListener, path::PathBuf, time::Duration};
@@ -3742,7 +3744,7 @@ mod worker_connection {
     #[cfg(unix)]
     #[tokio::test]
     async fn enrolled_team_create_uses_saved_origin() {
-        enrolled_team_create_fixture(ServerFixture::new("enrolled-team-create")).await;
+        enrolled_team_create_fixture(ServerFixture::new("enrolled-team-create"), None).await;
     }
 
     #[cfg(unix)]
@@ -3750,15 +3752,15 @@ mod worker_connection {
     #[ignore = "requires the disposable PostgreSQL database supplied by CI"]
     async fn postgres_enrolled_team_create_uses_saved_origin() {
         let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-        enrolled_team_create_fixture(ServerFixture::with_database_url(
-            "postgres-enrolled-team-create",
-            Some(&url),
-        ))
+        enrolled_team_create_fixture(
+            ServerFixture::with_database_url("postgres-enrolled-team-create", Some(&url)),
+            None,
+        )
         .await;
     }
 
     #[cfg(unix)]
-    async fn enrolled_team_create_fixture(fixture: ServerFixture) {
+    async fn enrolled_team_create_fixture(fixture: ServerFixture, popup_language: Option<&str>) {
         use azami_client::{
             ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationReport,
         };
@@ -3766,7 +3768,7 @@ mod worker_connection {
 
         fixture.directory.write(
             "formation.toml",
-            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'verify'\n",
         );
         let server = fixture.start().await;
         let operator =
@@ -3797,25 +3799,38 @@ mod worker_connection {
             .await
             .unwrap();
         let _delivery = worker.subscribe_deliveries().await.unwrap();
-        worker
-            .report_observations(
-                1,
-                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
-                    panes: vec![ObservedPane {
-                        pane_id: "lead-pane".into(),
-                        label: Some("lead desk".into()),
-                        session: ObservedSession {
-                            session_id: r#"["fixture","claude","lead-session"]"#.into(),
-                            ..Default::default()
-                        }
-                        .into(),
+        let report_panes = |sequence, verification_session: &'static str| {
+            let worker = &worker;
+            async move {
+                let panes = [
+                    ("lead-pane", "lead desk", "lead-session"),
+                    ("verify-pane", "verify desk", verification_session),
+                ]
+                .into_iter()
+                .map(|(pane, label, session)| ObservedPane {
+                    pane_id: pane.into(),
+                    label: Some(label.into()),
+                    session: ObservedSession {
+                        session_id: format!(r#"["fixture","claude","{session}"]"#),
                         ..Default::default()
-                    }],
+                    }
+                    .into(),
                     ..Default::default()
-                })),
-            )
-            .await
-            .unwrap();
+                })
+                .collect();
+                worker
+                    .report_observations(
+                        sequence,
+                        WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                            panes,
+                            ..Default::default()
+                        })),
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+        report_panes(1, "verify-session").await;
 
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
@@ -3840,6 +3855,15 @@ mod worker_connection {
                 });
             }
         });
+        if let Some(language) = popup_language {
+            picker::exercise(&fixture, &socket, &operator, language, || async {
+                report_panes(2, "replacement-session").await;
+            })
+            .await;
+            herdr.abort();
+            server.abort();
+            return;
+        }
         let invoke = |prefix: &[&str], name: &str, id: &str| {
             let mut command = fixture.directory.azami();
             command

@@ -1,0 +1,219 @@
+use std::{
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    os::unix::ffi::OsStrExt,
+    path::Path,
+    process::Child,
+    time::{Duration, Instant},
+};
+
+use azami_client::{Client, ListActiveTeamsRequest, ReadRunStatusRequest};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::{FdFlags, fcntl_setfd},
+    pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
+    termios::{Winsize, tcsetwinsize},
+};
+
+use super::{ServerFixture, enrolled_team_create_fixture};
+
+struct Popup {
+    child: Child,
+    terminal: File,
+}
+
+impl Popup {
+    fn open(fixture: &ServerFixture, socket: &Path, language: &str) -> Self {
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let path = ptsname(&master, Vec::new()).unwrap();
+        let slave = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())))
+            .unwrap();
+        tcsetwinsize(
+            &slave,
+            Winsize {
+                ws_row: 29,
+                ws_col: 92,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )
+        .unwrap();
+        let child = fixture
+            .directory
+            .azami()
+            .env_remove("AZAMI_SERVER_URL")
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env("HERDR_PANE_ID", "not-the-launching-window")
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
+            .env(
+                "HERDR_PLUGIN_CONTEXT_JSON",
+                serde_json::json!({
+                    "focused_pane_id": "lead-pane",
+                    "focused_pane_cwd": fixture.directory.0,
+                })
+                .to_string(),
+            )
+            .args(["--lang", language, "herdr-picker-popup"])
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(slave)
+            .spawn()
+            .unwrap();
+        Self {
+            child,
+            terminal: master.into(),
+        }
+    }
+
+    fn press(&mut self, keys: &[u8]) {
+        self.terminal.write_all(keys).unwrap();
+    }
+
+    fn frame(&mut self, expected: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut output = Vec::new();
+        let mut buffer = [0; 8192];
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "missing {expected:?}: {}",
+                String::from_utf8_lossy(&output)
+            );
+            let timeout = Timespec {
+                tv_sec: remaining.as_secs() as i64,
+                tv_nsec: remaining.subsec_nanos().into(),
+            };
+            let mut fds = [PollFd::new(&self.terminal, PollFlags::IN)];
+            if poll(&mut fds, Some(&timeout)).unwrap() == 0 {
+                continue;
+            }
+            let count = self.terminal.read(&mut buffer).unwrap_or_else(|error| {
+                panic!(
+                    "popup ended before {expected}: {error}; {}",
+                    String::from_utf8_lossy(&output)
+                )
+            });
+            assert!(count > 0);
+            output.extend_from_slice(&buffer[..count]);
+            let rendered = String::from_utf8_lossy(&output);
+            if let Some(start) = rendered.rfind("\x1b[2J")
+                && rendered[start..].contains(expected)
+                && rendered[start..].contains("Esc")
+            {
+                return rendered[start..].into();
+            }
+        }
+    }
+}
+
+impl Drop for Popup {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enrolled_popup_creates_with_the_reviewed_seats_in_english() {
+    enrolled_team_create_fixture(ServerFixture::new("popup-create-en"), Some("en")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enrolled_popup_explains_a_stale_seat_and_preserves_the_draft_in_japanese() {
+    enrolled_team_create_fixture(ServerFixture::new("popup-create-ja"), Some("ja")).await;
+}
+
+pub(super) async fn exercise(
+    fixture: &ServerFixture,
+    socket: &Path,
+    operator: &Client,
+    language: &str,
+    change_window: impl AsyncFnOnce(),
+) {
+    let ja = language == "ja";
+    let mut popup = Popup::open(fixture, socket, language);
+    let ready = if ja { "この窓" } else { "This window" };
+    let review = if ja {
+        "最初の着席を確認"
+    } else {
+        "Review initial seating"
+    };
+    let created = if ja {
+        "チームを作成しました"
+    } else {
+        "Team created"
+    };
+    let teams = async || {
+        operator
+            .list_active_teams(ListActiveTeamsRequest::default())
+            .await
+            .unwrap()
+            .teams
+    };
+    let initial = tokio::task::block_in_place(|| popup.frame(ready));
+    assert!(
+        initial.contains("formation.toml")
+            && initial.contains("lead desk")
+            && initial.contains("verify desk"),
+        "{initial}"
+    );
+    assert!(!initial.contains("lead-session"));
+
+    // Name the Team, assign both roles, and review. All inputs fit on the opening screen.
+    popup.press(b"ndemo\r\x1b[C\x1b[B\x1b[D\r");
+    let reviewed = tokio::task::block_in_place(|| popup.frame(review));
+    assert!(reviewed.contains("lead  →  lead desk"), "{reviewed}");
+    assert!(reviewed.contains("verify  →  verify desk"), "{reviewed}");
+    assert!(teams().await.is_empty());
+
+    if ja {
+        // The reviewed binding changes before C. The original draft must stay editable.
+        change_window().await;
+        popup.press(b"c");
+        let refused = tokio::task::block_in_place(|| popup.frame("窓が変わったか使用中"));
+        assert!(refused.contains("demo") && refused.contains("R を押し"));
+        assert!(teams().await.is_empty());
+        println!("refusal {language}: {refused}");
+        popup.press(b"r");
+        let refreshed = tokio::task::block_in_place(|| popup.frame("選んだ席の観測が変わりました"));
+        assert!(refreshed.contains("demo") && refreshed.contains("lead"));
+        popup.press(b"\x1b[D\r");
+        tokio::task::block_in_place(|| popup.frame(review));
+    } else {
+        // Escape returns to the draft without dispatch. A fresh review is required.
+        popup.press(b"\x1b");
+        tokio::task::block_in_place(|| popup.frame(ready));
+        assert!(teams().await.is_empty());
+        popup.press(b"\r");
+        tokio::task::block_in_place(|| popup.frame(review));
+    }
+    popup.press(b"c");
+    let success = tokio::task::block_in_place(|| popup.frame(created));
+    let listed = teams().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].team_name.as_deref(), Some("demo"));
+    assert!(success.contains(&listed[0].team_id), "{success}");
+    let status = operator
+        .read_run_status(ReadRunStatusRequest {
+            run_id: listed[0].team_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(status.seated_roles, 2);
+    assert!(
+        !fixture
+            .directory
+            .0
+            .join("home/.local/state/azami/herdr-picker")
+            .exists()
+    );
+    println!("review {language}: {reviewed}\ncreated {language}: {success}");
+}
