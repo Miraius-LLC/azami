@@ -140,6 +140,8 @@ pub enum ClientError {
     WorkerPairingRevoked,
     WorkerPairingScopeMismatch,
     MemberCredentialRejected,
+    /// The enrolled Server rejected this invocation's proof before dispatch after replacement.
+    FormationIssuerChanged,
     MemberBinding(MemberBindingFailure),
     ProtocolIncompatible,
     /// The server negotiated a wire version but lacks support for adding Roles.
@@ -268,6 +270,7 @@ impl RunRejection {
     const IDENTITY_PENDING: &'static str = "seat_identity_pending";
 
     const PRECONDITION_CODES: &[&'static str] = &[
+        "member_pane_unseated",
         "member_selection_no_match",
         "member_selection_ambiguous",
         "task_selection_no_match",
@@ -487,7 +490,9 @@ impl ClientError {
             Self::WorkerPairingExpired => "client_worker_pairing_expired",
             Self::WorkerPairingRevoked => "client_worker_pairing_revoked",
             Self::WorkerPairingScopeMismatch => "client_worker_pairing_scope_mismatch",
-            Self::MemberCredentialRejected => "client_member_credential_rejected",
+            Self::MemberCredentialRejected | Self::FormationIssuerChanged => {
+                "client_member_credential_rejected"
+            }
             Self::MemberBinding(stage) => stage.classification().code(),
             Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => {
                 "client_protocol_incompatible"
@@ -528,7 +533,7 @@ impl ClientError {
             Self::WorkerRetirement(_) => 5,
             Self::ServerErrorUnknown => 14,
             Self::RunRejected(rejection) => rejection.exit_code,
-            Self::MemberCredentialRejected => 15,
+            Self::MemberCredentialRejected | Self::FormationIssuerChanged => 15,
             Self::MemberBinding(stage) => stage.classification().exit_code(),
         }
     }
@@ -544,7 +549,9 @@ impl ClientError {
             | Self::WorkerPairingExpired
             | Self::WorkerPairingRevoked
             | Self::WorkerPairingScopeMismatch => RecoveryAction::RestoreEnrollment,
-            Self::MemberCredentialRejected => RecoveryAction::RestoreMember,
+            Self::MemberCredentialRejected | Self::FormationIssuerChanged => {
+                RecoveryAction::RestoreMember
+            }
             Self::MemberBinding(stage) => stage.classification().next_action(),
             Self::ProtocolIncompatible => RecoveryAction::UpdateClient,
             Self::RoleAdditionUnsupported | Self::ServerErrorUnknown => {
@@ -1388,7 +1395,7 @@ impl Client {
         .map_err(|error| {
             let unsent = connect_failed_before_dispatch(&error);
             let failure = client.classify_rpc_error(error);
-            if failure.retry_safe() && !unsent {
+            if !unsent && (failure.retry_safe() || failure == ClientError::ServerErrorUnknown) {
                 ClientError::OutcomeUnknown
             } else {
                 failure
@@ -1402,13 +1409,13 @@ impl Client {
                 let node_id = enrollment
                     .node_id
                     .filter(|id| !id.is_empty())
-                    .ok_or(ClientError::ProtocolIncompatible)?;
+                    .ok_or(ClientError::OutcomeUnknown)?;
                 let credential = headers
                     .get(ENROLLMENT_CREDENTIAL_HEADER)
                     .and_then(|value| value.to_str().ok())
                     .filter(|value| !value.is_empty())
                     .map(SecretString::from)
-                    .ok_or(ClientError::ProtocolIncompatible)?;
+                    .ok_or(ClientError::OutcomeUnknown)?;
                 Ok(WorkerEnrollment {
                     node_id,
                     credential,
@@ -1421,10 +1428,10 @@ impl Client {
                     Some(Code::PairingExpired) => ClientError::WorkerPairingExpired,
                     Some(Code::PairingRevoked) => ClientError::WorkerPairingRevoked,
                     Some(Code::ScopeMismatch) => ClientError::WorkerPairingScopeMismatch,
-                    _ => ClientError::ProtocolIncompatible,
+                    _ => ClientError::OutcomeUnknown,
                 })
             }
-            _ => Err(ClientError::ProtocolIncompatible),
+            _ => Err(ClientError::OutcomeUnknown),
         }
     }
 
@@ -1510,9 +1517,11 @@ impl Client {
         let deadline = deadline_after(self.unary_budget)?;
         let (transport, config, bearer) = self.prepare()?;
         let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
-        let negotiated = self
-            .handshake(&handshake, &bearer, deadline, Some(capability))
-            .await;
+        let negotiated = retry_unavailable(deadline, async |deadline| {
+            self.handshake(&handshake, &bearer, deadline, Some(capability))
+                .await
+        })
+        .await;
         if negotiated == Err(ClientError::RemoteAuthenticationRejected) {
             // Older peers verify enrolled Workers only when opening a
             // generation. Use their enrollment discovery to tell unsupported
@@ -2400,12 +2409,14 @@ async fn retry_unavailable_with_backoff<T>(
     max_delay: Duration,
     mut attempt: impl AsyncFnMut(Instant) -> Result<T, ClientError>,
 ) -> Result<T, ClientError> {
+    let mut recovery = None;
     loop {
         if Instant::now() >= deadline {
             return Err(ClientError::DeadlineExceeded);
         }
         match attempt(deadline).await {
             Err(ClientError::Unavailable) => {
+                recovery.get_or_insert_with(formation_entry::begin_recovery);
                 let pause = delay.min(deadline.saturating_duration_since(Instant::now()));
                 sleep(pause).await;
                 delay = (delay * 2).min(max_delay);
@@ -2531,6 +2542,29 @@ fn connect_failed_before_dispatch(error: &ConnectError) -> bool {
     while let Some(error) = cause {
         if let Some(error) = error.downcast_ref::<hyper_util::client::legacy::Error>() {
             return error.is_connect();
+        }
+        cause = error.source();
+    }
+    false
+}
+
+fn transient_connect_failure(error: &ConnectError) -> bool {
+    if !connect_failed_before_dispatch(error) {
+        return false;
+    }
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        if let Some(error) = error.downcast_ref::<std::io::Error>()
+            && matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::NotConnected
+                    | std::io::ErrorKind::TimedOut
+            )
+        {
+            return true;
         }
         cause = error.source();
     }

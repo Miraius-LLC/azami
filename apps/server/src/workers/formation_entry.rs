@@ -46,9 +46,7 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             || (!request.team_id.is_empty() && !valid_id(&request.team_id))
             || (writes && !valid_id(&request.command_id))
             || (!writes && !request.command_id.is_empty())
-            || (request.reconcile_only
-                && !(matches!(route, Route::TaskWrite) && request.target_ids.is_empty()
-                    || matches!(route, Route::TaskCreate) && request.team_id.is_empty()))
+            || (request.reconcile_only && !writes)
         {
             return Err(EntryError::InvalidScope);
         }
@@ -111,6 +109,7 @@ pub(super) enum EntryError {
 
 pub(super) struct FormationPreparations {
     capacity: usize,
+    issuer: Option<HeaderValue>,
     proofs: HashMap<[u8; 32], PendingEntry>,
     readers: HashMap<[u8; 32], PendingEntry>,
 }
@@ -130,6 +129,9 @@ impl FormationPreparations {
     pub(super) fn new(capacity: usize) -> Self {
         Self {
             capacity,
+            issuer: super::random_identifier()
+                .ok()
+                .and_then(|id| HeaderValue::from_str(&id).ok()),
             proofs: HashMap::new(),
             readers: HashMap::new(),
         }
@@ -209,10 +211,14 @@ fn token_digest(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
 }
 
+fn looks_like_formation_proof(token: &str) -> bool {
+    token.len() == 64 && token.as_bytes().iter().all(u8::is_ascii_hexdigit)
+}
+
 use axum::http::{HeaderValue, header};
 use azami_formation::RunId;
 use azami_protocol::{
-    FORMATION_ENTRY_CAPABILITY, FORMATION_PREPARATION_HEADER,
+    FORMATION_ENTRY_CAPABILITY, FORMATION_ISSUER_HEADER, FORMATION_PREPARATION_HEADER,
     azami::v1::{FormationEntryActor, PrepareFormationEntryResponse},
     formation_entry::Authority,
 };
@@ -235,6 +241,45 @@ impl EntryError {
 }
 
 impl WorkerTransport {
+    fn formation_observation(
+        &self,
+        binding: &SeatBinding,
+    ) -> Result<Option<(String, String)>, ConnectError> {
+        use crate::observations::PaneView;
+
+        self.connections
+            .with_active_projection(&binding.node_id, |generation, projection| match projection
+                .pane(&binding.pane_id)
+            {
+                PaneView::Current(pane) => {
+                    if pane
+                        .observation
+                        .session
+                        .as_ref()
+                        .map(|session| session.session_id.as_str())
+                        != Some(binding.session_id.as_str())
+                    {
+                        return Err(super::member_binding_rejected());
+                    }
+                    Ok(Some((generation.to_owned(), pane.revision.opaque_token())))
+                }
+                PaneView::Stale(pane)
+                    if pane
+                        .observation
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.session_id != binding.session_id) =>
+                {
+                    Err(super::member_binding_rejected())
+                }
+                PaneView::Unavailable if projection.is_current() => {
+                    Err(super::member_binding_rejected())
+                }
+                _ => Ok(None),
+            })
+            .unwrap_or(Ok(None))
+    }
+
     pub(super) async fn prepare_formation_scope(
         &self,
         ctx: &RequestContext,
@@ -247,16 +292,6 @@ impl WorkerTransport {
             pane_id: request.pane_id,
             session_id: request.session_id,
         };
-        let observation_ready = self
-            .connections
-            .with_active_projection(&binding.node_id, |_, projection| projection.is_current());
-        if observation_ready != Some(true) {
-            return Err(ConnectError::unavailable(
-                "The Worker observation is not ready",
-            ));
-        }
-        let observation = discovery_revision(&self.connections, &binding)
-            .ok_or_else(super::member_binding_rejected)?;
         let selected_team = scope.team.as_ref().map(|value| RunId(value.clone()));
         let query = MemberEntryQuery {
             binding: &binding,
@@ -270,12 +305,31 @@ impl WorkerTransport {
             .reconcile_only
             .then(|| scope.command_id.clone())
             .flatten();
-        let issue = |mut scope: RequestedEntry, placements| {
-            if discovery_revision(&self.connections, &binding).as_ref() != Some(&observation) {
-                return Err(LedgerError::SeatBindingChanged);
+        let issue = |mut scope: RequestedEntry,
+                     mut placements: Vec<MemberPlacement>,
+                     unseated,
+                     authorized| {
+            let observation = match self.formation_observation(&binding) {
+                Ok(observation) => observation,
+                Err(error) => return Ok(Err(error)),
+            };
+            if unseated {
+                return Ok(Err(ConnectError::failed_precondition(
+                    "member_pane_unseated",
+                )));
             }
+            if let Err(error) = resolve_entry_targets(&mut scope, &mut placements) {
+                return Ok(Err(error));
+            }
+            let Some(observation) = observation else {
+                return Ok(Err(if authorized && !placements.is_empty() {
+                    ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+                } else {
+                    super::member_binding_rejected()
+                }));
+            };
             Ok(self.prepare_observed_scope(
-                &mut scope,
+                scope,
                 placements,
                 origin,
                 digest,
@@ -302,65 +356,39 @@ impl WorkerTransport {
                             if let RecordedMemberCommand::Report { task, .. } = record {
                                 scope.targets = vec![task.0];
                             }
-                            issue(scope, vec![placement])
+                            issue(scope, vec![placement], false, true)
                         },
                     )
                     .await
             }
             None => {
+                let distinguish_unseated =
+                    matches!(scope.route, Route::TeamShow | Route::MemberShow);
                 self.storage
-                    .with_member_entry(query, (origin, &digest), |placements| {
-                        issue(scope, placements)
-                    })
+                    .with_member_entry_authority(
+                        query,
+                        (origin, &digest),
+                        distinguish_unseated,
+                        |run, placement| operation_authorized(&scope, run, placement, &binding),
+                        |placements, unseated, authorized| {
+                            issue(scope.clone(), placements, unseated, authorized)
+                        },
+                    )
                     .await
             }
         }
-        .map_err(|error| {
-            crate::formation_reads::ledger_read_diagnostic(&error.clone().into())
-                .unwrap_or_else(|| entry_storage_error(error))
-        })?
+        .map_err(preparation_storage_error)?
     }
 
     fn prepare_observed_scope(
         &self,
-        scope: &mut RequestedEntry,
-        mut placements: Vec<MemberPlacement>,
+        scope: RequestedEntry,
+        placements: Vec<MemberPlacement>,
         origin: &str,
         digest: [u8; 32],
         binding: &SeatBinding,
         observation: (String, String),
     ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
-        let authority = scope
-            .route
-            .authority(false)
-            .ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
-        if placements.is_empty() && !(scope.route == Route::MemberShow && scope.team.is_none()) {
-            return Err(ConnectError::failed_precondition(
-                "member_selection_no_match",
-            ));
-        }
-        if matches!(authority, Authority::SingleSeat | Authority::ReportReader)
-            && placements.len() > 1
-        {
-            return Err(ConnectError::failed_precondition(
-                "member_selection_ambiguous",
-            ));
-        }
-        if scope.targets.is_empty() && matches!(scope.route, Route::TaskRead | Route::TaskWrite) {
-            match placements[0].inferred_task.take() {
-                Some(MemberTaskSelection::One(task)) => scope.targets.push(task.0),
-                Some(MemberTaskSelection::None) => {
-                    return Err(ConnectError::failed_precondition("task_selection_no_match"));
-                }
-                Some(MemberTaskSelection::Ambiguous) => {
-                    return Err(ConnectError::failed_precondition(
-                        "task_selection_ambiguous",
-                    ));
-                }
-                None => return Err(EntryError::InvalidScope.rpc_error()),
-            }
-        }
-
         let actors = placements
             .iter()
             .map(|placement| FormationEntryActor {
@@ -370,35 +398,135 @@ impl WorkerTransport {
                 ..Default::default()
             })
             .collect();
-        let proof = self
-            .formation_preparations
-            .lock()
-            .expect("Formation preparation mutex")
-            .issue(
-                PreparedEntry {
-                    request: scope.clone(),
-                    origin: origin.to_owned(),
-                    worker_digest: digest,
-                    binding: binding.clone(),
-                    observation,
-                    placements,
-                },
-                Instant::now(),
-                self.lifetimes.member_credential(),
-            )
-            .map_err(EntryError::rpc_error)?;
+        let (proof, issuer) = {
+            let mut preparations = self
+                .formation_preparations
+                .lock()
+                .expect("Formation preparation mutex");
+            let proof = preparations
+                .issue(
+                    PreparedEntry {
+                        request: scope.clone(),
+                        origin: origin.to_owned(),
+                        worker_digest: digest,
+                        binding: binding.clone(),
+                        observation,
+                        placements,
+                    },
+                    Instant::now(),
+                    self.lifetimes.member_credential(),
+                )
+                .map_err(EntryError::rpc_error)?;
+            (proof, preparations.issuer.clone())
+        };
         let mut header = HeaderValue::from_str(proof.expose_secret())
             .map_err(|_| EntryError::Unavailable.rpc_error())?;
         header.set_sensitive(true);
-        Ok(Response::new(PrepareFormationEntryResponse {
+        let mut response = Response::new(PrepareFormationEntryResponse {
             version: 1,
             actors,
             target_ids: scope.targets.clone(),
-            capabilities: vec![FORMATION_ENTRY_CAPABILITY.to_owned()],
+            capabilities: if scope.route == Route::TaskWait {
+                vec![
+                    FORMATION_ENTRY_CAPABILITY.to_owned(),
+                    azami_protocol::formation_entry::WAIT_BATCH_CAPABILITY.to_owned(),
+                ]
+            } else {
+                vec![FORMATION_ENTRY_CAPABILITY.to_owned()]
+            },
             ..Default::default()
         })
         .with_header(FORMATION_PREPARATION_HEADER, header)
-        .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
+        .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if let Some(issuer) = issuer {
+            response = response.with_header(FORMATION_ISSUER_HEADER, issuer);
+        }
+        Ok(response)
+    }
+}
+
+fn resolve_entry_targets(
+    scope: &mut RequestedEntry,
+    placements: &mut [MemberPlacement],
+) -> Result<(), ConnectError> {
+    let authority = scope
+        .route
+        .authority(false)
+        .ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
+    if placements.is_empty() && !(scope.route == Route::MemberShow && scope.team.is_none()) {
+        return Err(member_selection_no_match());
+    }
+    if matches!(authority, Authority::SingleSeat | Authority::ReportReader) && placements.len() > 1
+    {
+        return Err(ConnectError::failed_precondition(
+            "member_selection_ambiguous",
+        ));
+    }
+    if scope.targets.is_empty() && matches!(scope.route, Route::TaskRead | Route::TaskWrite) {
+        match placements[0].inferred_task.take() {
+            Some(MemberTaskSelection::One(task)) => scope.targets.push(task.0),
+            Some(MemberTaskSelection::None) => {
+                return Err(ConnectError::failed_precondition("task_selection_no_match"));
+            }
+            Some(MemberTaskSelection::Ambiguous) => {
+                return Err(ConnectError::failed_precondition(
+                    "task_selection_ambiguous",
+                ));
+            }
+            None => return Err(EntryError::InvalidScope.rpc_error()),
+        }
+    }
+    Ok(())
+}
+
+fn operation_authorized(
+    scope: &RequestedEntry,
+    run: &azami_formation::Run,
+    placement: &MemberPlacement,
+    binding: &SeatBinding,
+) -> bool {
+    use azami_application::RunIntent;
+    use azami_formation::{MemberId, TaskId};
+
+    let seat = &placement.seat;
+    let principal = RunPrincipal::Member {
+        run: seat.run.clone(),
+        member: seat.member.clone(),
+        role: seat.role.clone(),
+        binding: binding.clone(),
+    };
+    let permits = |intent| principal.authorize(run, intent).is_ok();
+    match scope.route {
+        Route::TaskCreate => permits(RunIntent::CreateTask {
+            assignee: &MemberId(scope.targets[0].clone()),
+        }),
+        Route::TaskRead | Route::TaskWrite => {
+            let target = match (scope.targets.as_slice(), &placement.inferred_task) {
+                ([task], _) => TaskId(task.clone()),
+                ([], Some(MemberTaskSelection::One(task))) => task.clone(),
+                _ => return false,
+            };
+            if scope.route == Route::TaskWrite {
+                permits(RunIntent::Report { task: &target })
+            } else {
+                permits(RunIntent::ReadReports { task: &target })
+            }
+        }
+        Route::TaskWait => scope.targets.iter().all(|target| {
+            principal
+                .authorize(
+                    run,
+                    RunIntent::ReadReports {
+                        task: &TaskId(target.clone()),
+                    },
+                )
+                .is_ok()
+        }),
+        Route::TaskList => permits(RunIntent::Inbox {
+            recipient: &seat.member,
+        }),
+        Route::TeamShow if placement.ended => permits(RunIntent::ReadLateDeliveryReceipts),
+        Route::TeamShow | Route::MemberShow => permits(RunIntent::Status),
     }
 }
 
@@ -415,6 +543,24 @@ use azami_storage::MemberWriteAdmission;
 use connectrpc::{Encodable, ServiceRequest, ServiceResult};
 
 impl WorkerTransport {
+    async fn reject_formation_proof(&self, origin: &str, digest: &[u8; 32]) -> ConnectError {
+        if let Err(error) = self.authenticate_credential(origin, digest).await {
+            return error;
+        }
+        let mut rejection = EntryError::Rejected.rpc_error();
+        if let Some(issuer) = &self
+            .formation_preparations
+            .lock()
+            .expect("Formation preparation mutex")
+            .issuer
+        {
+            rejection
+                .response_headers_mut()
+                .insert(FORMATION_ISSUER_HEADER, issuer.clone());
+        }
+        rejection
+    }
+
     pub(super) async fn prepare_formation_entry<'a>(
         &'a self,
         ctx: RequestContext,
@@ -437,34 +583,46 @@ impl WorkerTransport {
         if let Some(reader) = ctx.header(azami_protocol::FORMATION_REPORT_READER_HEADER) {
             let reader = reader
                 .to_str()
-                .map_err(|_| EntryError::Rejected.rpc_error())?;
+                .ok()
+                .filter(|reader| looks_like_formation_proof(reader))
+                .ok_or_else(|| EntryError::Rejected.rpc_error())?;
             let pending = self
                 .formation_preparations
                 .lock()
                 .expect("Formation preparation mutex")
                 .reader(reader, Instant::now())
-                .filter(|pending| pending.origin == origin && pending.worker_digest == digest)
-                .ok_or_else(|| EntryError::Rejected.rpc_error())?;
-            let WireCommand::ReadTask(request) = command else {
-                return Err(EntryError::InvalidScope.rpc_error());
+                .filter(|pending| pending.origin == origin && pending.worker_digest == digest);
+            let Some(pending) = pending else {
+                return Err(self.reject_formation_proof(origin, &digest).await);
             };
-            let result = self.prepared_report_page(&pending, *request).await?;
+            let result = match command {
+                WireCommand::ReadTask(request) => WireResult::TaskReports(Box::new(
+                    self.prepared_report_page(&pending, *request).await?,
+                )),
+                WireCommand::ReadWaitBatch(request) => WireResult::WaitBatch(Box::new(
+                    self.prepared_wait_batch(&pending, *request).await?,
+                )),
+                _ => return Err(EntryError::InvalidScope.rpc_error()),
+            };
             return Response::ok(ExecuteFormationEntryResponse {
-                result: Some(WireResult::TaskReports(Box::new(result))),
+                result: Some(result),
                 ..Default::default()
             });
         }
         let token = ctx
             .header(FORMATION_PREPARATION_HEADER)
             .and_then(|value| value.to_str().ok())
+            .filter(|token| looks_like_formation_proof(token))
             .ok_or_else(|| EntryError::Rejected.rpc_error())?;
         let pending = self
             .formation_preparations
             .lock()
             .expect("Formation preparation mutex")
             .inspect(token, Instant::now())
-            .filter(|pending| pending.origin == origin && pending.worker_digest == digest)
-            .ok_or_else(|| EntryError::Rejected.rpc_error())?;
+            .filter(|pending| pending.origin == origin && pending.worker_digest == digest);
+        let Some(pending) = pending else {
+            return Err(self.reject_formation_proof(origin, &digest).await);
+        };
         let result = if matches!(pending.request.route, Route::TaskCreate | Route::TaskWrite) {
             self.execute_prepared_write(command, &pending, token, origin, &digest)
                 .await?
@@ -724,11 +882,12 @@ impl WorkerTransport {
             )
             .await
             .map_err(|error| match error {
-                LedgerError::WorkerCredentialRejected | LedgerError::SeatBindingChanged => {
-                    EntryError::Rejected.rpc_error()
-                }
-                error => crate::formation_reads::ledger_read_diagnostic(&error.into())
-                    .unwrap_or_else(super::registry_unavailable),
+                LedgerError::WorkerCredentialRejected
+                | LedgerError::SeatBindingChanged
+                | LedgerError::Read
+                | LedgerError::InvalidEvent
+                | LedgerError::UnsupportedSchemaVersion(_) => EntryError::Rejected.rpc_error(),
+                _ => super::registry_unavailable(),
             })
     }
 
@@ -854,6 +1013,96 @@ impl WorkerTransport {
         }))
     }
 
+    async fn prepared_wait_batch(
+        &self,
+        pending: &PreparedEntry,
+        request: azami_protocol::azami::v1::ReadWaitReportBatch,
+    ) -> Result<azami_protocol::azami::v1::WaitReportBatch, ConnectError> {
+        use azami_application::WaitReportItemError;
+        use azami_formation::TaskId;
+        use azami_protocol::{
+            azami::v1::{
+                WaitReportBatch, WaitReportRejection, WaitReportVisitResult,
+                wait_report_visit_result::Outcome,
+            },
+            formation_entry::{WAIT_BATCH_RESPONSE_BYTES, WAIT_BATCH_SIZE, wait_visit_size},
+        };
+
+        let [placement] = pending.placements.as_slice() else {
+            return Err(EntryError::Rejected.rpc_error());
+        };
+        if pending.request.route != Route::TaskWait
+            || request.team_id != placement.seat.run.0
+            || request.visits.is_empty()
+            || request.visits.len() > WAIT_BATCH_SIZE
+        {
+            return Err(EntryError::Rejected.rpc_error());
+        }
+        let mut ids = std::collections::HashSet::new();
+        let mut visits = Vec::with_capacity(request.visits.len());
+        for visit in &request.visits {
+            if !pending.request.targets.contains(&visit.task_id) || !ids.insert(&visit.task_id) {
+                return Err(EntryError::Rejected.rpc_error());
+            }
+            let after = if visit.page_token.is_empty() {
+                Some(0)
+            } else {
+                visit.page_token.parse().ok()
+            };
+            visits.push((TaskId(visit.task_id.clone()), after));
+        }
+        let pages = self
+            .lifecycle
+            .read_wait_report_batch(
+                &prepared_principal(pending, placement),
+                &placement.seat.run,
+                &visits,
+                read_scope(pending, placement, &|| self.confirm_entry_live(pending)),
+            )
+            .await
+            .map_err(crate::formation_reads::read_error)?;
+        self.confirm_entry_live(pending)
+            .map_err(|_| EntryError::Rejected.rpc_error())?;
+        let mut result = WaitReportBatch::default();
+        let mut remaining = WAIT_BATCH_RESPONSE_BYTES - 6;
+        for ((task, _), page) in visits.into_iter().zip(pages) {
+            let task_id = task.0.clone();
+            let outcome = match page {
+                Ok(page) => Outcome::Page(Box::new(crate::formation_reads::report_page(
+                    task, page, 0,
+                )?)),
+                Err(WaitReportItemError::Denied) => {
+                    Outcome::Rejection(WaitReportRejection::Denied.into())
+                }
+                Err(WaitReportItemError::InvalidPosition) => {
+                    Outcome::Rejection(WaitReportRejection::InvalidPosition.into())
+                }
+            };
+            let mut visit = WaitReportVisitResult {
+                task_id,
+                outcome: Some(outcome),
+                ..Default::default()
+            };
+            let size = wait_visit_size(&visit);
+            if size > remaining {
+                if result.visits.is_empty() {
+                    visit.outcome =
+                        Some(Outcome::Rejection(WaitReportRejection::PageTooLarge.into()));
+                    if wait_visit_size(&visit) > remaining {
+                        return Err(ConnectError::resource_exhausted(
+                            "Wait response limit exceeded",
+                        ));
+                    }
+                    result.visits.push(visit);
+                }
+                break;
+            }
+            remaining -= size;
+            result.visits.push(visit);
+        }
+        Ok(result)
+    }
+
     async fn prepared_report_page(
         &self,
         pending: &PreparedEntry,
@@ -953,6 +1202,19 @@ fn validate_recorded_intent(
     Err(ConnectError::failed_precondition(
         LedgerError::CommandConflict.code(),
     ))
+}
+
+fn member_selection_no_match() -> ConnectError {
+    ConnectError::failed_precondition("member_selection_no_match")
+}
+
+fn preparation_storage_error(error: LedgerError) -> ConnectError {
+    match error {
+        LedgerError::Read
+        | LedgerError::InvalidEvent
+        | LedgerError::UnsupportedSchemaVersion(_) => member_selection_no_match(),
+        error => entry_storage_error(error),
+    }
 }
 
 fn entry_storage_error(error: LedgerError) -> ConnectError {

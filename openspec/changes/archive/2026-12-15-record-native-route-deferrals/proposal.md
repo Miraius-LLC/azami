@@ -8,6 +8,8 @@ can also stop recovery for an otherwise eligible Delivery.
 
 - Report an expired native route probe through the existing Delivery deferral
   and non-submission fields.
+- Report an expired macOS socket setup or final observation after input
+  admission when the Worker can establish that it sent no input.
 - Treat transient foreground observations as retryable during read-only
   recovery checks. Preserve refusal for a changed destination.
 

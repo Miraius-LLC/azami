@@ -112,7 +112,7 @@ pub(crate) fn ledger_read_diagnostic(error: &LoadRunError) -> Option<ConnectErro
     }
 }
 
-fn read_error(error: ReadRunError) -> ConnectError {
+pub(super) fn read_error(error: ReadRunError) -> ConnectError {
     match error {
         ReadRunError::NotFound => ConnectError::not_found("Run not found"),
         ReadRunError::InvalidCursor => ConnectError::invalid_argument("Invalid ledger cursor"),
@@ -476,10 +476,18 @@ pub(super) async fn list_reports_with_entry(
         .read_task_reports_with_entry(principal, &id, &task, after, entry)
         .await
         .map_err(read_error)?;
-    let limit = if request.page_size == 0 {
+    Response::ok(report_page(task, page, request.page_size)?)
+}
+
+pub(super) fn report_page(
+    task: TaskId,
+    page: azami_application::TaskReportPage,
+    page_size: u32,
+) -> Result<ListAssignmentReportsResponse, ConnectError> {
+    let limit = if page_size == 0 {
         page.entries.len()
     } else {
-        request.page_size as usize
+        page_size as usize
     };
     let has_more = page.next_after.is_some() || page.entries.len() > limit;
     let reports = page
@@ -513,7 +521,7 @@ pub(super) async fn list_reports_with_entry(
     } else {
         String::new()
     };
-    Response::ok(ListAssignmentReportsResponse {
+    Ok(ListAssignmentReportsResponse {
         reports,
         next_page_token,
         ..ListAssignmentReportsResponse::default()

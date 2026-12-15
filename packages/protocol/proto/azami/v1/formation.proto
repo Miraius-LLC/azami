@@ -1339,10 +1339,41 @@ message ExecuteFormationEntryRequest {
     ReadRunStatusRequest show = 5;
     // Wait starts a scoped report reader on the pinned actor and target set.
     OpenPreparedReportReader open_report_reader = 6;
+    ReadWaitReportBatch read_wait_batch = 7;
   }
 }
 
 message OpenPreparedReportReader {}
+
+// One visit per distinct Task, in the caller's cyclic order.
+message ReadWaitReportBatch {
+  string team_id = 1;
+  repeated WaitReportVisit visits = 2;
+}
+
+message WaitReportVisit {
+  string task_id = 1;
+  string page_token = 2;
+}
+
+enum WaitReportRejection {
+  WAIT_REPORT_REJECTION_UNSPECIFIED = 0;
+  WAIT_REPORT_REJECTION_DENIED = 1;
+  WAIT_REPORT_REJECTION_INVALID_POSITION = 2;
+  WAIT_REPORT_REJECTION_PAGE_TOO_LARGE = 3;
+}
+
+message WaitReportVisitResult {
+  string task_id = 1;
+  oneof outcome {
+    ListAssignmentReportsResponse page = 2;
+    WaitReportRejection rejection = 3;
+  }
+}
+
+message WaitReportBatch {
+  repeated WaitReportVisitResult visits = 1;
+}
 
 message FormationEntryInboxes {
   repeated ReadInboxResponse contexts = 1;
@@ -1361,5 +1392,6 @@ message ExecuteFormationEntryResponse {
     FormationEntryStatuses statuses = 5;
     // Reader credentials use a sensitive response header.
     OpenPreparedReportReader report_reader = 6;
+    WaitReportBatch wait_batch = 7;
   }
 }

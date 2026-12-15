@@ -38,8 +38,8 @@ v0.0.3 starts with a fresh Ledger and matching builds; backward
 compatibility waits until azami matures. Do these in order
 ([need reviews](docs/reviews/), `compat-cleanup-need-member-2.md` and `-member-6.md`).
 
-- [ ] Stage 1: align the rules and cutover documents, and guard startup
-  against an unknown existing Ledger (`guard-ledger-startup`). Close when the
+- [ ] Stage 1: cutover policy and documentation are complete. Implement the startup guard
+  for unknown existing Ledgers (`guard-ledger-startup`). Close when the
   guard ships and no existing database is ever emptied on startup.
 - [ ] Stage 2: remove release-only v0.0.2 fixtures and tests and old-peer
   branches; refuse unsupported peers with a typed reason. Close when no check
@@ -57,29 +57,26 @@ compatibility waits until azami matures. Do these in order
 
 ### Error explanations
 
-- [ ] Finish Do 5–11 and 14–16 in the
+- [ ] Finish Do 6, 8 and 9 in the
   [consolidated decisions](docs/research/error-explanations-2026-12-15.md#do-in-order).
   Close when each refusal says what happened, why, and what to do next.
-- [ ] `worker pairing` names the rejected input: the Operator token read from
-  stdin, flagging `op://` references, instead of a generic Client or Worker
-  credential and a `worker join --help` hint.
-- [ ] `team list` and other seat-scoped reads from an unseated terminal say
-  the terminal is not a seated window and offer `--operator`, instead of
-  pointing at Worker and session binding.
 
 ### Database round trips
 
-- [ ] Batch `task wait` reads after the shared command entry. Close when the
-  batch meets the round-trip budget and retains authorization and idle backoff.
 - [ ] Pre-register and measure time per round trip and TLS reconnects, then try
   warm pools, keeping fences and commits. Close when results, decisions and
   adopted changes are on develop.
 
 ### Updates without manual work
 
+- [ ] Replace the server during normal work without anyone noticing
+  ([trial](docs/experiments/server/README.md)). Close when a replacement under
+  load completes with no failed command, no missing or duplicate effect and no
+  manual step, including over TLS, and the fallback build is verified.
 - [ ] Deliver automatic updates by default ([converge-local-installations](openspec/changes/converge-local-installations/tasks.md)
   stages 2–3). Close when a stable upgrade switches the live Worker, hooks
-  and skills without user commands and passes mixed-version acceptance.
+  and skills without user commands and passes acceptance with matching builds.
+  Verify a clear refusal when an unsupported peer connects.
 - [ ] Complete [publish-release-candidates](openspec/changes/publish-release-candidates/proposal.md).
   Close when numbered RCs publish as opt-in prereleases and stable channels
   stay unchanged.
@@ -108,11 +105,6 @@ compatibility waits until azami matures. Do these in order
   meets its revisit conditions.
 - [ ] Complete the [Phase 1 acceptance Team](docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance)
   across three Nodes and two clients.
-- [ ] Record why every withheld delivery waits (review Do 4). Close when a
-  native route timeout records a deferral reason and a transient foreground
-  change cannot block safe recovery for good.
-- [ ] Stop `task wait` from rereading consumed history (review Do 6). Close
-  when a long Team wait reads each page once and keeps its idle backoff.
 - [ ] Run the two drafted slow-test trials in the shared queue (review Do 9).
   Close when both decisions are recorded in the experiment index.
 - [ ] Decide on `azami doctor` after Stage 2. Close when a need review

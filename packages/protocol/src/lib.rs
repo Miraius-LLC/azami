@@ -6,9 +6,8 @@
 //! includes the Protobuf well-known types it ships with, so regeneration
 //! also works without a system compiler.
 //!
-//! Protocol v1 names are compatibility contracts, independent of internal
-//! domain vocabulary. Release fixtures in `tests/fixtures/v0.0.2` pin existing
-//! declarations and wire messages while allowing additive protocol work.
+//! Protocol v1 names and field numbers define the wire contract independently
+//! of internal domain vocabulary. The current schema lives under `proto/`.
 //!
 //! Run `cargo run --locked -p azami-protocol --example regenerate` after
 //! editing the schema or updating code generation dependencies. The
@@ -84,6 +83,9 @@ pub const FORMATION_ENTRY_CAPABILITY: &str = "formation.shared-entry-v1";
 
 /// Sensitive, issuer-local proof for one prepared Formation invocation.
 pub const FORMATION_PREPARATION_HEADER: &str = "azami-formation-preparation";
+
+/// Authenticated instance marker for distinguishing rejected proofs after replacement.
+pub const FORMATION_ISSUER_HEADER: &str = "azami-formation-issuer";
 
 /// Sensitive, issuer-local credential for the prepared Task wait reader.
 pub const FORMATION_REPORT_READER_HEADER: &str = "azami-formation-report-reader";

@@ -492,3 +492,68 @@ async fn pending_receipt_reports_a_confirmed_release_without_replacing_the_child
     assert!(child.committing.is_none());
     assert!(recovery.is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn replacement_admission_waits_without_opening_on_missing_confirmation() {
+    let fixture = Fixture::new();
+    let (mut child, mut peer) = fixture.child();
+    child.opened = false;
+    child
+        .admission
+        .observe(AdmissionProgress::RetirementCheckWaiting);
+    let activation = fixture.activation();
+
+    let result = await_replacement_ready(&mut child, &activation)
+        .await
+        .unwrap();
+    assert_eq!(result, InstallResult::ReplacementWaiting);
+    assert!(!child.opened);
+    assert_eq!(
+        child.admission.snapshot().state,
+        AdmissionState::RetirementCheckWaiting
+    );
+    assert!(
+        timeout(Duration::from_millis(50), recv::<ToChild>(&mut peer))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn replacement_admission_opens_after_a_short_wait_and_verified_check() {
+    let fixture = Fixture::new();
+    let (mut child, mut peer) = fixture.child();
+    child.opened = false;
+    child
+        .admission
+        .observe(AdmissionProgress::RetirementCheckWaiting);
+    let activation = fixture.activation();
+
+    let (result, ()) = tokio::join!(await_replacement_ready(&mut child, &activation), async {
+        assert!(
+            timeout(Duration::from_millis(20), recv::<ToChild>(&mut peer))
+                .await
+                .is_err()
+        );
+        send(
+            &mut peer,
+            &FromChild::Ready {
+                origin: fixture.origin.clone(),
+                node: "test-node".into(),
+                generation: "new-generation".into(),
+                retirement_ready: true,
+            },
+        )
+        .await
+        .unwrap();
+        let ToChild::Open { generation } = recv(&mut peer).await.unwrap() else {
+            panic!("expected Open after readiness");
+        };
+        assert_eq!(generation, "new-generation");
+        send(&mut peer, &FromChild::Opened { generation })
+            .await
+            .unwrap();
+    },);
+    assert_eq!(result.unwrap(), InstallResult::Activated);
+    assert!(child.opened);
+}

@@ -144,6 +144,11 @@ pub fn worker_join_prompt(language: Language) -> String {
     render(language, "cli-join-prompt", &[])
 }
 
+/// Prompt for the Operator token after terminal echo is disabled.
+pub fn worker_pairing_operator_prompt(language: Language) -> String {
+    render(language, "cli-pairing-operator-prompt", &[])
+}
+
 /// Confirm that the existing enrollment was verified and its server origin saved.
 ///
 /// # Errors

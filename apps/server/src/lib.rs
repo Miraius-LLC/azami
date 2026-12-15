@@ -133,12 +133,7 @@ fn connect_unary_error(status: StatusCode, error: connectrpc::ConnectError) -> R
 
 fn member_authorization_response(error: workers::MemberAuthFailure) -> Response {
     let status = error.status();
-    if matches!(
-        error,
-        workers::MemberAuthFailure::HistoryUnreadable
-            | workers::MemberAuthFailure::LedgerReadFailed
-            | workers::MemberAuthFailure::RunEnded
-    ) {
+    if matches!(error, workers::MemberAuthFailure::RunEnded) {
         connect_unary_error(status, error.rpc_error())
     } else {
         status.into_response()

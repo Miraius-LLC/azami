@@ -30,7 +30,7 @@ When a compatible server handshake omits the required Role addition capability, 
 
 ### Requirement: Classify Team read failures
 
-Team reads SHALL distinguish ledger I/O failure, unreadable history, and an unavailable server ledger reader from authorization failure. An ended Team diagnostic SHALL require verified authority. Diagnostics SHALL omit raw storage errors.
+Team reads SHALL distinguish ledger I/O, unreadable history and an unavailable reader after verifying authority. Before verification, a history failure SHALL use the same refusal as an unmatched Team or seat. Safe reads SHALL wait for a transient reader-gate response within the Server replacement retry budget and preserve that reason when the budget expires. Diagnostics SHALL omit raw storage errors.
 
 #### Scenario: A Team read cannot proceed
 
@@ -48,7 +48,7 @@ After coordinator or Operator authority is verified, target seating failures SHA
 
 ### Requirement: Explain Worker retirement refusals
 
-A definitive Worker retirement refusal SHALL identify the failing retirement stage or unfinished Delivery evidence. Transient connection loss SHALL remain eligible for existing reconnect behavior. The CLI SHALL direct the caller to inspect Worker status when replacement could not proceed safely.
+A definitive Worker retirement refusal SHALL identify the failing retirement stage or unfinished Delivery evidence. Transient connection loss SHALL remain eligible for existing reconnect behavior. When the old delivery child is retired, the CLI SHALL distinguish a replacement waiting for its generation check from a definitive unsupported retirement capability. The CLI SHALL direct the caller to inspect Worker status when replacement could not proceed safely.
 
 #### Scenario: An unresolved Delivery blocks retirement
 
