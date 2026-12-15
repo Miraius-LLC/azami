@@ -1046,16 +1046,10 @@ pub mod native_input {
             if recovery_check {
                 return report_recovery(worker, offer, RecoveryOutcome::PayloadTooLarge).await;
             }
+            let diagnostic = oversized_payload_diagnostic(&catalog.messages, &offer.run_id);
             crate::diagnostics::emit(
-                crate::diagnostics::Priority::Routine,
-                format_args!(
-                    "{}",
-                    serde_json::json!({
-                        "event": "native_delivery_deferred",
-                        "stage": "before_input",
-                        "reason": "payload_too_large",
-                    })
-                ),
+                crate::diagnostics::Priority::Cause,
+                format_args!("{diagnostic}"),
             );
             if worker.supports_payload_size_deferral() {
                 return OfferDeferralReason::PayloadTooLarge
@@ -1119,7 +1113,7 @@ pub mod native_input {
                         &offer.run_id,
                         "before_input",
                         reason,
-                        true,
+                        InputOutcome::RefusedBeforeInput,
                     );
                 }
                 disposition.persist_deferral(worker).await?;
@@ -1188,10 +1182,68 @@ pub mod native_input {
             }
         }
 
-        fn is_refused(&self) -> bool {
-            matches!(self, Self::Rpc(error)
-                if delivery_refused(error) && error.code() != "delivery_input_already_admitted")
+        fn outcome(&self) -> InputOutcome {
+            match self {
+                Self::Rpc(error) if error.code() == "delivery_outcome_recorded" => {
+                    InputOutcome::AlreadyRecorded
+                }
+                Self::Rpc(error)
+                    if delivery_refused(error)
+                        && error.code() != "delivery_input_already_admitted" =>
+                {
+                    InputOutcome::RefusedBeforeInput
+                }
+                _ => InputOutcome::AdmissionUnconfirmed,
+            }
         }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum InputOutcome {
+        RefusedBeforeInput,
+        AdmissionUnconfirmed,
+        AlreadyRecorded,
+    }
+
+    impl InputOutcome {
+        fn code_and_message(self) -> (&'static str, &'static str) {
+            match self {
+                Self::RefusedBeforeInput => {
+                    ("refused_before_input", "worker-delivery-input-refused")
+                }
+                Self::AdmissionUnconfirmed => (
+                    "admission_unconfirmed",
+                    "worker-delivery-admission-unconfirmed",
+                ),
+                Self::AlreadyRecorded => ("outcome_recorded", "worker-delivery-outcome-recorded"),
+            }
+        }
+    }
+
+    fn team_show_command(run: &str) -> String {
+        format!("azami team show --team={}", shell_argument(run))
+    }
+
+    fn oversized_payload_diagnostic(catalog: &Catalog, run: &str) -> serde_json::Value {
+        let command = team_show_command(run);
+        let worker = "azami worker status";
+        let message = catalog
+            .render(
+                "worker-delivery-payload-too-large",
+                &[
+                    ("command", MessageValue::Text(&command)),
+                    ("worker", MessageValue::Text(worker)),
+                ],
+            )
+            .ok();
+        serde_json::json!({
+            "event": "native_delivery_deferred",
+            "stage": "before_input",
+            "reason": "payload_too_large",
+            "retry_safe": false,
+            "next_commands": [command, worker],
+            "message": message,
+        })
     }
 
     fn input_diagnostic(
@@ -1199,14 +1251,10 @@ pub mod native_input {
         run: &str,
         step: &'static str,
         reason: &'static str,
-        refused: bool,
+        outcome: InputOutcome,
     ) -> serde_json::Value {
-        let command = format!("azami team show --team={}", shell_argument(run));
-        let key = if refused {
-            "worker-delivery-input-refused"
-        } else {
-            "worker-delivery-admission-unconfirmed"
-        };
+        let command = team_show_command(run);
+        let (outcome, key) = outcome.code_and_message();
         let stage = catalog
             .render(
                 "worker-delivery-input-stage",
@@ -1239,7 +1287,7 @@ pub mod native_input {
             "event": "native_delivery_input",
             "stage": step,
             "reason": reason,
-            "outcome": if refused { "refused_before_input" } else { "admission_unconfirmed" },
+            "outcome": outcome,
             "retry_safe": false,
             "next_commands": [command],
             "message": message,
@@ -1251,9 +1299,9 @@ pub mod native_input {
         run: &str,
         step: &'static str,
         reason: &'static str,
-        refused: bool,
+        outcome: InputOutcome,
     ) {
-        let diagnostic = input_diagnostic(catalog, run, step, reason, refused);
+        let diagnostic = input_diagnostic(catalog, run, step, reason, outcome);
         crate::diagnostics::emit(
             crate::diagnostics::Priority::Cause,
             format_args!("{diagnostic}"),
@@ -1272,7 +1320,7 @@ pub mod native_input {
                 run,
                 step.code(),
                 failure.reason(),
-                failure.is_refused(),
+                failure.outcome(),
             );
             failure.client_error()
         })
@@ -1832,21 +1880,21 @@ pub mod native_input {
                 AdmissionFailure::resolve::<()>(AdmissionStep::BindSession, None).unwrap_err();
             assert_eq!(expired.reason(), "delivery_deadline_expired");
             assert_eq!(expired.client_error(), ClientError::OutcomeUnknown);
-            assert!(!expired.is_refused());
+            assert_eq!(expired.outcome(), InputOutcome::AdmissionUnconfirmed);
 
             let lost = AdmissionFailure::resolve::<()>(
                 AdmissionStep::BeginInput,
                 Some(Err(ClientError::OutcomeUnknown)),
             )
             .unwrap_err();
-            assert!(!lost.is_refused());
+            assert_eq!(lost.outcome(), InputOutcome::AdmissionUnconfirmed);
             let catalog = runtime_catalog(Language::English).unwrap();
             let unknown = input_diagnostic(
                 &catalog.messages,
                 "run:fixture",
                 AdmissionStep::BeginInput.code(),
                 lost.reason(),
-                lost.is_refused(),
+                lost.outcome(),
             );
             assert_eq!(unknown["stage"], "begin_input");
             assert_eq!(unknown["reason"], "client_outcome_unknown");
@@ -1860,7 +1908,7 @@ pub mod native_input {
                 unknown["message"]
                     .as_str()
                     .unwrap()
-                    .contains("Do not resend")
+                    .starts_with("Do not resend.")
             );
 
             let refused = input_diagnostic(
@@ -1868,7 +1916,7 @@ pub mod native_input {
                 "run:fixture",
                 "before_input",
                 "session_mismatch",
-                true,
+                InputOutcome::RefusedBeforeInput,
             );
             assert_eq!(refused["outcome"], "refused_before_input");
             assert_eq!(refused["reason"], "session_mismatch");
@@ -1884,9 +1932,14 @@ pub mod native_input {
                 "run:fixture",
                 AdmissionStep::BindSession.code(),
                 expired.reason(),
-                expired.is_refused(),
+                expired.outcome(),
             );
-            assert!(unknown_ja["message"].as_str().unwrap().contains("再送せず"));
+            assert!(
+                unknown_ja["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("再送せず、")
+            );
         }
 
         #[test]
@@ -2326,6 +2379,95 @@ exit 1
                 "application/proto",
                 b"\x10\x88\x27\x0a\x09admission".to_vec(),
             )
+        }
+
+        #[tokio::test]
+        async fn existing_receipt_outcome_and_oversized_payload_keep_safe_guidance() {
+            for (recorded, language) in [
+                (true, Language::English),
+                (true, Language::Japanese),
+                (false, Language::English),
+                (false, Language::Japanese),
+            ] {
+                // Model the Server's BeginDeliveryInput reply when a Receipt
+                // already exists. The other peer cannot persist a size reason.
+                let responses = if recorded {
+                    vec![
+                        bind_ack(),
+                        (
+                            "/azami.v1.WorkerService/BeginDeliveryInput",
+                            "400 Bad Request",
+                            "application/json",
+                            br#"{"code":"failed_precondition","message":"delivery_outcome_recorded"}"#
+                                .to_vec(),
+                        ),
+                    ]
+                } else {
+                    vec![]
+                };
+                let (worker, server) = connect_fixture_worker(responses).await;
+                assert!(!worker.supports_payload_size_deferral());
+                let dir = tempfile::tempdir().unwrap();
+                let program = queue_fixture(dir.path());
+                let mut offer = offer();
+                if !recorded {
+                    offer.message.get_or_insert_default().body = "private body".repeat(128 * 1024);
+                }
+                let gate = DeliveryInputGate::for_offer(&offer, "generation");
+                let host = Host {
+                    agent: "codex",
+                    socket: None,
+                    changes: AtomicUsize::new(0),
+                    replace_after_selection: false,
+                    failed_lookups: 0,
+                    lookup_delay: Duration::ZERO,
+                };
+                let (send, mut logs) = tokio::sync::mpsc::unbounded_channel();
+                crate::diagnostics::with_sink(
+                    move |_, log| send.send(log).unwrap(),
+                    handle_offer_with(
+                        &host,
+                        &runtime_catalog(language).unwrap(),
+                        &worker,
+                        &gate,
+                        offer,
+                        Duration::from_secs(3),
+                        async |_, _| Ok(program.clone()),
+                    ),
+                )
+                .await
+                .unwrap();
+                assert_eq!(server.await.unwrap().len(), if recorded { 2 } else { 0 });
+                assert!(!dir.path().join("transcript").exists());
+                let line = logs.try_recv().unwrap();
+                assert!(!line.contains("private body"));
+                let diagnostic: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(diagnostic["retry_safe"], false);
+                assert_eq!(
+                    diagnostic["next_commands"][0],
+                    "azami team show --team='run:fixture'"
+                );
+                let message = diagnostic["message"].as_str().unwrap();
+                if recorded {
+                    assert_eq!(diagnostic["outcome"], "outcome_recorded");
+                    assert_eq!(diagnostic["stage"], "begin_input");
+                    assert!(message.starts_with(match language {
+                        Language::English => "Do not resend.",
+                        Language::Japanese => "再送せず、",
+                    }));
+                    assert!(message.contains(match language {
+                        Language::English => "already has a recorded outcome",
+                        Language::Japanese => "結果は記録済み",
+                    }));
+                } else {
+                    assert_eq!(diagnostic["reason"], "payload_too_large");
+                    assert_eq!(diagnostic["next_commands"][1], "azami worker status");
+                    assert!(message.contains(match language {
+                        Language::English => "on the destination machine",
+                        Language::Japanese => "届け先の機械",
+                    }));
+                }
+            }
         }
 
         #[tokio::test]

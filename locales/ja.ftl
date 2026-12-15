@@ -712,7 +712,9 @@ cli-hook-settings-removed = { $provider }: 管理対象の受領フックを削�
 cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見つかりませんでした。
 
 worker-delivery-input-refused = Worker は { $stage }（{ $reason }）で入力前に停止しました。次の操作の前に { $command } で配送記録を確認してください。
-worker-delivery-admission-unconfirmed = Worker は { $stage }（{ $reason }）で入力の許可を確認できませんでした。配送結果の照合を待ってください。再送せず、{ $command } で確認してください。
+worker-delivery-admission-unconfirmed = 再送せず、{ $command } で確認してください。{ $stage }（{ $reason }）で入力の許可を確認できませんでした。
+worker-delivery-outcome-recorded = 再送せず、{ $command } で確認してください。この配送の結果は記録済みです。
+worker-delivery-payload-too-large = メッセージが Codex の入力サイズ上限を超えています。{ $command } で配送記録を確認し、届け先の機械で { $worker } を実行してください。
 worker-delivery-input-stage = { $stage ->
     [bind_session] セッションの関連付け
     [begin_input] 入力許可の取得
