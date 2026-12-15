@@ -152,9 +152,9 @@ deployment and origin continues to use its existing credentials.
 - Check the effective `database_url` and any `AZAMI_DATABASE_URL`
   override in the service or container. Resolve relative paths in that
   process's working directory. Compare the effective destination with
-  the archived deployment and stop if the destinations match. Startup
-  and explicit migration reject an existing Ledger with pre-naming migration
-  history. Verify the destination even when another v0.0.3 Ledger is present.
+  the archived deployment and stop if the destinations match. A v0.0.2
+  Ledger can pass startup checks when its migration versions and checksums
+  match. Readiness alone cannot verify this separation.
 
 Install the staged server artifact and the matching Worker and CLI on
 every client host. Update launchers to `server start` and `worker start`

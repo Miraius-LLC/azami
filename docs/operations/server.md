@@ -26,8 +26,8 @@ For the public v0.0.3 [cutover](upgrade-v0-0-3.md), use a fresh Ledger and
 matching server, Worker, and CLI builds. Archive the old deployment first.
 Only reuse a development Ledger when the candidate explicitly supports it.
 Verify a backup before switching and use a separate empty database if
-reuse is uncertain. An existing database needs a recognized Ledger marker.
-Use a new destination for the v0.0.3 cutover.
+reuse is uncertain. Startup recognizes existing Ledgers from their migration
+versions and checksums.
 
 For a development Server-only replacement with approved Ledger reuse:
 
@@ -91,6 +91,10 @@ For `ledger_unrecognized`, check the configured file or schema and preserve
 the existing data. To start a fresh Ledger, select a new SQLite file path
 or an empty PostgreSQL schema. For `ledger_target_changed`, verify the
 destination in the deployment settings before restarting.
+For `ledger_generation_incompatible`, use the Server release that wrote the
+newer history. For `ledger_history_invalid`, verify the database setting and
+recover from a verified backup if the history has changed. SQLite performs
+normal journal recovery when opening a database.
 
 If a release requires an explicit migration, review its upgrade instructions
 and back up the ledger first. Use the same deployment configuration for
@@ -506,9 +510,8 @@ compose_server exec -T server azami server check-ready
 
 Stop the original Server and Workers and preserve the original Ledger and
 Worker state. Restore a complete backup to a separate destination and use
-the compatible build. Preserve the SQLite file header or PostgreSQL table
-comments because they carry the Ledger format marker. Verify the restored
-records while Workers remain stopped. Compare Command IDs and receiver-side
+the compatible build. Verify the restored records while Workers remain
+stopped. Compare Command IDs and receiver-side
 evidence for work after the backup cutoff before reconnecting Workers. If
 evidence is missing, keep the restored Ledger for inspection and start a
 fresh deployment for work known to be needed. Avoid replaying unresolved

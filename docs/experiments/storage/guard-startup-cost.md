@@ -9,6 +9,10 @@ reason = "Median added storage startup time was 0.056 ms for SQLite and 1.969 ms
 
 # Ledger startup guard
 
+This trial measured the marker-based candidate. The version-and-checksum
+guard replaced that candidate, so these measurements describe the earlier
+implementation.
+
 ## Preregistration
 
 Compare the storage startup boundary on an idle, initialized Ledger with all

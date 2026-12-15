@@ -122,10 +122,10 @@ macro_rules! ledger_cases {
             .await
             .unwrap();
 
-        // The previous image accepts the unknown migration only while compatible.
-        $run(pool, baseline, startup())
-            .await
-            .expect("the older image can start with the verified minimum");
+        assert_eq!(
+            $run(pool, baseline, startup()).await,
+            Err(MigrationFailure::IncompatibleGeneration)
+        );
         // Apply a generation-changing migration to an existing record. A
         // failed migration must roll back the compatibility floor as well.
         let broken_generation_change = with_upgrade(
@@ -137,9 +137,9 @@ macro_rules! ledger_cases {
             $run(pool, &broken_generation_change, None).await,
             Err(MigrationFailure::Apply),
         );
-        $run(pool, baseline, startup())
+        $run(pool, &upgrade, startup())
             .await
-            .expect("a failed generation change must leave the old image compatible");
+            .expect("a failed generation change leaves the last successful history usable");
         let generation_change = with_upgrade(&upgrade, 1000, sqlx::SqlStr::from_static("SELECT 1"));
         assert_eq!(
             $run(pool, &generation_change, startup()).await,
@@ -283,9 +283,10 @@ macro_rules! additive_startup_cases {
         $run(pool, &new, startup())
             .await
             .expect("the new image starts without explicit migration");
-        $run(pool, &old, startup())
-            .await
-            .expect("the old image also starts after a successful expansion");
+        assert_eq!(
+            $run(pool, &old, startup()).await,
+            Err(MigrationFailure::IncompatibleGeneration)
+        );
         sqlx::query("INSERT INTO azami_old (id) VALUES (43)")
             .execute(pool)
             .await

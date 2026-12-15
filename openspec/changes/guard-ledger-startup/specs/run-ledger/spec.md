@@ -2,30 +2,20 @@
 
 ### Requirement: Recognize the Ledger before startup changes
 
-Server startup and explicit migration SHALL verify the selected SQLite
-file or PostgreSQL schema before persistent changes. They SHALL use the
-existing migration lock and history checks. Initialization SHALL mark
-only a fresh destination and publish the marker with its initial schema.
+Server startup and explicit migration SHALL initialize an empty destination or
+verify an existing Ledger's migration versions and checksums under the
+migration lock. The Server SHALL refuse unrecognized, mismatched, or newer
+histories before applying migrations. SQLite MAY perform normal journal
+recovery.
 
-#### Scenario: Refuse an unrecognized Ledger
+#### Scenario: Initialize or resume a Team
 
-- **WHEN** the destination is an existing Ledger without a recognized marker
-- **THEN** the Server refuses before writing Ledger or migration records
-- **AND** the diagnostic identifies the refusal and directs the Operator to verify the target and select a fresh destination if intended
+- **WHEN** the destination is empty or its Ledger history matches this build
+- **THEN** the Server initializes it or opens it under the ordinary migration policy
+- **AND** an existing compatible Team can continue without Operator intervention
 
-#### Scenario: Refuse an ambiguous or changed target
+#### Scenario: Refuse an unsuitable destination
 
-- **WHEN** a later PostgreSQL schema masks an existing Ledger or the verified file or schema changes before admission
-- **THEN** the Server refuses before writing
-- **AND** serving connections use the admitted schema on successful startup
-
-#### Scenario: Restart or upgrade a recognized Ledger
-
-- **WHEN** the Server reopens a recognized Ledger with acceptable migration history
-- **THEN** it can start and apply supported migrations without approval or scanning all Ledger rows
-- **AND** SQLite can recover its own hot journal during normal startup
-
-#### Scenario: Interrupt fresh SQLite initialization
-
-- **WHEN** initialization is interrupted before the new SQLite file is published
-- **THEN** startup can retry and no existing file at the configured name is replaced
+- **WHEN** a destination contains unrecognized data or its Ledger history is mismatched or newer
+- **THEN** the Server refuses before applying migrations
+- **AND** the diagnostic distinguishes the reason and gives case-specific recovery guidance
