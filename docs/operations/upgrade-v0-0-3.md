@@ -137,12 +137,16 @@ On the server host, copy the deployment configuration for v0.0.3 and
 select a **different, empty database** explicitly. Preserve the old
 configuration and database for v0.0.2.
 
-Give the public v0.0.3 deployment a different server origin. Use a new
-hostname or port and configure TLS and client trust for that origin when
-required. Worker credentials are stored by origin, including the port.
-Changing a URL path alone would reuse the same credential entry. Record
-both origins for each Worker host and retain the old enrollment and its
-original user and XDG data context.
+Give the public v0.0.3 deployment a different server origin. Before
+selecting credentials, compare the effective old and new scheme, host,
+and port, including configuration and environment overrides. Hostname
+case, a trailing slash, or an explicit default port do not make a new
+origin. If the origins are equal, stop the cutover and select a different
+hostname or port. Configure TLS and client trust for the new origin when
+required. Record both origins and retain the old deployment's saved
+Client credentials, Worker enrollment, and original user and XDG data
+context. A development replacement that deliberately keeps the same
+deployment and origin continues to use its existing credentials.
 
 - For SQLite, use a new absolute file path in a directory owned by the
   server account, for example `sqlite:///absolute/new/azami-v0.0.3.db?mode=rwc`.
@@ -207,8 +211,23 @@ Check that the running build reported in the startup log matches the staged
 artifact.
 
 [Set the effective client origin](#verify-client-destinations) to the new
-deployment in every Worker and CLI context, then enroll Workers with fresh
-pairing inputs.
+deployment in every Worker and CLI context. Prepare the Operator terminal
+before pairing any Worker.
+
+1. Obtain the Client token provisioned for the new Server. Use the
+   deployment's protected Operator token source.
+2. Replace the old `AZAMI_TOKEN` in the Operator terminal or launcher.
+   For commands that read the token from standard input, including
+   `worker pairing` and `worker revoke`, switch to the new protected input
+   source too. Keep the token out of command arguments and shell history.
+3. Run `azami --json config explain` in that context and verify the
+   effective `server_url` and `credential_source`. The explanation never
+   reads the separate standard input used by pairing or revocation, so
+   check that input source separately. Verify the new token and origin with
+   a successful `azami --json team list --operator`.
+
+Then enroll Workers with fresh pairing inputs. Worker join does not save
+the Operator's Client token.
 Follow [Worker enrollment](../getting-started.md#enroll-and-start-a-worker) and the
 [replacement rules](../conventions/cli.md#setup-and-remote-access) if the
 client already holds an enrollment. Verify the saved server origin and

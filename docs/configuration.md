@@ -95,8 +95,10 @@ moving the separate v0.0.1 working-directory deployment file.
 ### Keep credentials separate
 
 Keep Client and Worker token values out of both configuration files.
-Saved Client credentials use the operating system keyring when available.
-Workers and machines without a usable keyring use owner-only files under
+Interactive Clients can use the login Keychain on macOS or Secret Service
+on Linux. Workers use owner-only files, independent of a desktop session.
+An interactive Client without a usable keyring can use an existing owner-only
+file for the configured origin. These files are under
 `$XDG_DATA_HOME/azami/credentials` when `XDG_DATA_HOME` is absolute,
 or `$HOME/.local/share/azami/credentials` otherwise. There is no
 credential path to configure. The protected store binds saved credentials
@@ -106,6 +108,13 @@ When the CLI can select a credential for the configured server, the JSON
 explanation reports its kind in `result.credential_source`. For example,
 `environment` indicates a Client credential supplied by `AZAMI_TOKEN`.
 The explanation omits the token, storage path, and credential identifier.
+On headless Linux, `protected_file` confirms the Client selected an
+existing protected file. If the origin has no saved Client credential,
+use its Operator token through `AZAMI_TOKEN` or the documented standard
+input for the command that accepts it. Config explanation and explicit
+token use leave saved files unchanged. Workers on the same host save
+their own credential through `azami worker join SERVER` and use the same
+account and data directory on restart.
 
 ### Share the local Herdr endpoint
 
