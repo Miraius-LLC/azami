@@ -181,7 +181,9 @@ For containers, use the staged image and fresh database configuration to
 Check that the running build reported in the startup log matches the staged
 artifact.
 
-Enroll Workers against the new origin with fresh pairing inputs.
+[Set the effective client origin](#verify-client-destinations) to the new
+deployment in every Worker and CLI context, then enroll Workers with fresh
+pairing inputs.
 Follow [Worker enrollment](../getting-started.md#enroll-and-start-a-worker) and the
 [replacement rules](../conventions/cli.md#setup-and-remote-access) if the
 client already holds an enrollment. Verify the saved server origin and
@@ -193,9 +195,30 @@ through exactly one of the foreground or
 
 Install hooks and refresh bundled skills on each client. Use the
 [pane setup and first Team procedure](../getting-started.md) to verify
-Worker connection, pane readiness, and seating. Create new Teams from the
-updated Formation definitions for the new deployment. Resume agents with
-the new instructions and confirmed seats.
+pane readiness and seating. Confirm the new server logs a connection for
+each Node ID reported by pairing and that `azami --json pane list --operator`
+in the configured Operator terminal shows the expected Nodes and panes.
+Create new Teams from the updated Formation definitions for the new
+deployment. Resume agents with the new instructions and confirmed seats.
+
+## Verify client destinations
+
+Set an explicit `server_url` for the intended origin in the shared
+configuration read by each Worker and CLI. Check both the user and system
+configuration. Remove or update any `AZAMI_SERVER_URL` override in the
+Worker launch context, management service or wrapper, Operator terminal,
+and agent panes. The environment overrides shared files. An explicit
+setting takes precedence over the saved Worker origin, even after a
+successful `worker join` or `worker recover`.
+[Configuration precedence](../configuration.md)
+
+Use the intended binary and the actual user, HOME, and XDG context on each
+host. Run `azami config explain` in each CLI context and check the
+`server_url` value and source. For a managed Worker, verify the new
+registration uses the intended shared files and launch environment.
+Confirm the effective Worker destination after startup by matching its
+Node ID to a fresh connection on the intended server. Use an authorized
+read on that deployment to verify the CLI before resuming agent commands.
 
 ## Replace a development build
 
@@ -226,11 +249,15 @@ server, Workers, and CLI. Restore its verified backup into a separate
 destination if the original Ledger is unavailable. Verify the recovery
 cutoff and obtain acceptance of any records lost since that backup before
 restoring. Start the old server on its original origin and check readiness
-with the old binary. On each Worker host, run
+with the old binary. [Set the effective client origin](#verify-client-destinations)
+back to the original origin in the Worker and CLI contexts, including
+explicit settings and overrides. On each Worker host, run
 `azami worker recover OLD_ORIGIN` with the v0.0.2 executable under the
 original user account and HOME/XDG settings. Require exit 0 before
 continuing. This verifies the preserved credential against the old server
 and restores the saved origin. If recovery fails, stop and inspect that
 version's diagnostics before doing any enrollment. Start the Workers with
-the v0.0.2 foreground command and verify the expected Nodes and panes in
-the original deployment before resuming agent commands.
+the v0.0.2 foreground command. Check a fresh connection for each expected
+old Node in the old server log. Use the v0.0.2 CLI to run
+`azami --json run panes` in the configured Operator terminal and verify
+the expected Nodes and panes before resuming agent commands.

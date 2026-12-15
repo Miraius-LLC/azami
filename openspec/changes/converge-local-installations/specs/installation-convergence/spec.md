@@ -138,8 +138,8 @@ child. Unsupported host, endpoint, or wire compatibility SHALL cause refusal
 before stopping a running Worker.
 
 #### Scenario: Retained previous-release executable during replacement
-- **WHEN** a v0.0.2 hook targeting the same supported receipt address fires after the old delivery child exits and before the replacement is ready
-- **THEN** the unchanged listener accepts the legacy request and acknowledges it after durable retention
+- **WHEN** a supported transition expressly retains a previous-release hook and that hook fires at the supported address after the old delivery child exits and before the replacement is ready
+- **THEN** the unchanged listener accepts the request and acknowledges it after durable retention
 - **AND** the replacement submits it for the correct delivery without duplicate input
 
 #### Scenario: Unsupported existing registration or receipt endpoint

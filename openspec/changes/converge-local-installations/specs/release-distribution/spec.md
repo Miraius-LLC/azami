@@ -36,7 +36,7 @@ Automatic updates SHALL also require separate activation tests covering admissio
 - **THEN** only the live host completes the committed switch, verifies the replacement identity, and install leaves the user-stopped service stopped
 
 #### Scenario: Retained hook fires while no delivery child is running
-- **WHEN** the previous-release hook executable targets the preserved listener after the old delivery child exits, before the replacement is ready
+- **WHEN** a supported transition expressly retains a previous-release hook and the hook targets the preserved listener after the old delivery child exits, before the replacement is ready
 - **THEN** acceptance verifies durable acknowledgement at the original address and receipt delivery through the replacement
 - **AND** the test runs the actual previous-release executable without retargeting it or replacing it with the candidate
 
