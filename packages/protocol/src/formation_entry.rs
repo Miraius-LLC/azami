@@ -200,7 +200,10 @@ fn hash_field(digest: &mut Sha256, bytes: &[u8]) {
 }
 
 /// The fixed number of distinct page visits accepted by a v1 wait batch.
-pub const WAIT_BATCH_SIZE: usize = 8;
+pub const WAIT_BATCH_SIZE: usize = 16;
+
+/// Maximum duration of a held Task wait batch in milliseconds.
+pub const WAIT_HOLD_MS: u32 = 5_000;
 
 /// Bound a batch response below the unary transport limit.
 pub const WAIT_BATCH_RESPONSE_BYTES: u32 = 1024 * 1024;

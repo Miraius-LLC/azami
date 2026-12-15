@@ -3100,94 +3100,140 @@ async fn run_task_wait(
     };
     #[cfg(not(unix))]
     let batch_size = 1;
+    use azami_client::formation_entry::{
+        execute_formation_entry_request::Command as ReadCommand,
+        execute_formation_entry_response::Result as ReadResult,
+    };
     let mut reader = initial_reader;
+    let mut read = async |request: ReadCommand,
+                          args: &azami_cli::task_wait::TaskWaitArgs,
+                          command: String| {
+        task_wait_read(
+            &mut reader,
+            deadline,
+            &command,
+            async || {
+                #[cfg(unix)]
+                if let Some(expected) = placement.as_deref() {
+                    let (actor, reader) =
+                        formation_entry::wait_reader(args, &mut binding, Some(expected), deadline)
+                            .await?
+                            .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+                    if actor.as_member != args.actor.as_member {
+                        return Err(Failure::MemberConnection(
+                            ClientError::MemberCredentialRejected,
+                        ));
+                    }
+                    return Ok(TaskWaitReader {
+                        reader: TaskWaitChannel::Prepared(reader),
+                        binding: binding.clone().expect("verified binding"),
+                    });
+                }
+                #[cfg(unix)]
+                let client = {
+                    configured_member_connection(
+                        &args.actor,
+                        &configuration.pane,
+                        &configuration.resolve()?,
+                        &mut binding,
+                    )
+                    .await?
+                };
+                #[cfg(not(unix))]
+                let client = configured_member_client(&args.actor, &mut binding).await?;
+                let reader = client
+                    .into_report_reader()
+                    .await
+                    .map_err(Failure::MemberConnection)?;
+                Ok(TaskWaitReader {
+                    reader: TaskWaitChannel::Legacy(reader),
+                    #[cfg(unix)]
+                    binding: binding.clone().expect("verified binding"),
+                })
+            },
+            async |reader: &TaskWaitReader| {
+                #[cfg(unix)]
+                {
+                    let (_, observed) =
+                        observe_member_connection(&configuration.pane, &configuration.resolve()?)
+                            .await?;
+                    verify_selected_binding(Some(&reader.binding), &observed)?;
+                }
+                let response = match request.clone() {
+                    ReadCommand::ReadWaitBatch(request) => reader
+                        .reader
+                        .read(*request, deadline)
+                        .await
+                        .map(|batch| ReadResult::WaitBatch(Box::new(batch))),
+                    ReadCommand::ReadTask(request) => reader
+                        .reader
+                        .read_body(*request)
+                        .await
+                        .map(|page| ReadResult::TaskReports(Box::new(page))),
+                    _ => unreachable!("wait reads metadata or its matched body"),
+                };
+                response.map_err(|error| {
+                    #[cfg(unix)]
+                    if matches!(reader.reader, TaskWaitChannel::Prepared(_))
+                        && error == ClientError::MemberCredentialRejected
+                    {
+                        return Failure::MemberConnection(error);
+                    }
+                    Failure::TaskWaitReportsRead {
+                        error,
+                        command: command.clone(),
+                    }
+                })
+            },
+        )
+        .await
+    };
     let matched = run_task_wait_batches(
         &mut state,
         batch_size,
         deadline,
         json,
         language,
-        async |request, args, command: String| {
-            task_wait_read(
-                &mut reader,
-                deadline,
-                &command,
-                async || {
-                    #[cfg(unix)]
-                    if let Some(expected) = placement.as_deref() {
-                        let (actor, reader) = formation_entry::wait_reader(
-                            args,
-                            &mut binding,
-                            Some(expected),
-                            deadline,
-                        )
-                        .await?
-                        .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
-                        if actor.as_member != args.actor.as_member {
-                            return Err(Failure::MemberConnection(
-                                ClientError::MemberCredentialRejected,
-                            ));
-                        }
-                        return Ok(TaskWaitReader {
-                            reader: TaskWaitChannel::Prepared(reader),
-                            binding: binding.clone().expect("verified binding"),
-                        });
-                    }
-                    #[cfg(unix)]
-                    let client = {
-                        configured_member_connection(
-                            &args.actor,
-                            &configuration.pane,
-                            &configuration.resolve()?,
-                            &mut binding,
-                        )
-                        .await?
-                    };
-                    #[cfg(not(unix))]
-                    let client = configured_member_client(&args.actor, &mut binding).await?;
-                    let reader = client
-                        .into_report_reader()
-                        .await
-                        .map_err(Failure::MemberConnection)?;
-                    Ok(TaskWaitReader {
-                        reader: TaskWaitChannel::Legacy(reader),
-                        #[cfg(unix)]
-                        binding: binding.clone().expect("verified binding"),
-                    })
-                },
-                async |reader: &TaskWaitReader| {
-                    #[cfg(unix)]
-                    {
-                        let (_, observed) = observe_member_connection(
-                            &configuration.pane,
-                            &configuration.resolve()?,
-                        )
-                        .await?;
-                        verify_selected_binding(Some(&reader.binding), &observed)?;
-                    }
-                    reader
-                        .reader
-                        .read(request.clone(), deadline)
-                        .await
-                        .map_err(|error| {
-                            #[cfg(unix)]
-                            if matches!(reader.reader, TaskWaitChannel::Prepared(_))
-                                && error == ClientError::MemberCredentialRejected
-                            {
-                                return Failure::MemberConnection(error);
-                            }
-                            Failure::TaskWaitReportsRead {
-                                error,
-                                command: command.clone(),
-                            }
-                        })
-                },
-            )
-            .await
+        async |request, args, command| match read(ReadCommand::from(request), args, command).await?
+        {
+            ReadResult::WaitBatch(batch) => Ok(*batch),
+            _ => Err(Failure::MemberConnection(ClientError::ProtocolIncompatible)),
         },
     )
     .await?;
-    state.write_match(&matched, output, json, language)
+    let request = azami_client::ListAssignmentReportsRequest {
+        run_id: state.args.actor.run.clone(),
+        assignment_id: matched.task_id.clone(),
+        page_token: matched.previous_sequence.to_string(),
+        page_size: 1,
+        ..Default::default()
+    };
+    let command = state.repeat_command();
+    let response = task_wait_step(
+        deadline,
+        read(ReadCommand::from(request), &state.args, command.clone()),
+        tokio::signal::ctrl_c(),
+        command,
+    )
+    .await
+    .map_err(|error| state.failure(error))?;
+    let ReadResult::TaskReports(page) = response else {
+        return Err(state.failure(Failure::MemberConnection(ClientError::ProtocolIncompatible)));
+    };
+    let report = page
+        .reports
+        .into_iter()
+        .next()
+        .filter(|report| {
+            report.assignment_id == matched.task_id
+                && report.sequence == matched.sequence
+                && report.report_id == matched.report_id
+        })
+        .ok_or_else(|| {
+            state.failure(Failure::MemberConnection(ClientError::ProtocolIncompatible))
+        })?;
+    state.accept_match(&matched);
+    state.write_match(&matched, report.body.as_deref(), output, json, language)
 }
 
 async fn run_task_wait_batches(
@@ -3204,10 +3250,14 @@ async fn run_task_wait_batches(
 ) -> Result<azami_cli::task_wait::TaskProgress, Failure> {
     use azami_client::formation_entry::{WaitReportRejection, wait_report_visit_result::Outcome};
 
+    let can_hold = batch_size == azami_client::formation_entry::WAIT_BATCH_SIZE
+        && state.args.tasks.len() <= batch_size;
+    let mut hold_ms = 0;
     let mut polling = TaskWaitPolling::new(state.args.tasks.len());
     let mut delay = std::time::Duration::ZERO;
     loop {
-        let request = state.batch_request(batch_size);
+        let mut request = state.batch_request(batch_size);
+        request.hold_ms = std::mem::take(&mut hold_ms);
         let command = state.repeat_command();
         let batch = task_wait_step(
             deadline,
@@ -3256,6 +3306,10 @@ async fn run_task_wait_batches(
         }
         if state.at_sweep_boundary() && !delay.is_zero() {
             let sweep_delay = std::mem::take(&mut delay);
+            if can_hold && (request.hold_ms == 0 || batch.held) {
+                hold_ms = u32::try_from(sweep_delay.as_millis()).unwrap_or_default();
+                continue;
+            }
             task_wait_step(
                 deadline,
                 async {
@@ -3284,6 +3338,17 @@ enum TaskWaitChannel {
 }
 
 impl TaskWaitChannel {
+    async fn read_body(
+        &self,
+        request: azami_client::ListAssignmentReportsRequest,
+    ) -> Result<azami_client::ListAssignmentReportsResponse, ClientError> {
+        match self {
+            Self::Legacy(reader) => reader.read(request).await,
+            #[cfg(unix)]
+            Self::Prepared(reader) => reader.read(request).await,
+        }
+    }
+
     async fn read(
         &self,
         request: azami_client::formation_entry::ReadWaitReportBatch,

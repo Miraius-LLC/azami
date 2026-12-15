@@ -8,7 +8,7 @@
   existing idle-then-replace exit-6 regression before timing the candidate.
 - [ ] 1.2 Add the short/held behavior to the existing batch RPC and regenerate
   protocol bindings. Reuse the common successful Report submit boundary,
-  Tokio watches and Server-phase receiver. Verify both submission entry
+  one broadcast channel per Team and the Server-phase receiver. Verify both submission entry
   points, commit before subscription, commit between snapshot and sleep,
   burst coalescing, deliberately omitted signal, and rollback. Check that
   an empty batch caused by exhausted capacity does not spin or block

@@ -27,7 +27,7 @@ use azami_protocol::{
 use azami_storage::{DeliveryReoffer, LedgerError, Storage};
 use connectrpc::{ConnectError, ErrorDetail, ServiceStream};
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{broadcast, mpsc, watch},
     time::{Instant, sleep, sleep_until},
 };
 
@@ -42,6 +42,8 @@ use super::{delivery_receipt_error, now_ms};
 pub struct WorkerConnections {
     pub(crate) create_observations: tokio::sync::RwLock<()>,
     nodes: Mutex<HashMap<String, Node>>,
+    report_wakes: Mutex<HashMap<String, broadcast::Sender<String>>>,
+    pub(super) report_wait_slots: tokio::sync::Semaphore,
     input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
     recovery_checks: Mutex<HashMap<String, RecoveryCheck>>,
     #[cfg(test)]
@@ -163,6 +165,8 @@ impl WorkerConnections {
         Self {
             create_observations: tokio::sync::RwLock::new(()),
             nodes: Mutex::default(),
+            report_wakes: Mutex::default(),
+            report_wait_slots: tokio::sync::Semaphore::new(64),
             recovery_checks: Mutex::default(),
             #[cfg(test)]
             recovery_commit_pause: Mutex::default(),
@@ -174,6 +178,21 @@ impl WorkerConnections {
             recovery_clock: Mutex::default(),
             #[cfg(test)]
             recovery_waiting_for_admission: tokio::sync::Notify::new(),
+        }
+    }
+
+    pub(super) fn subscribe_reports(&self, team: &str) -> broadcast::Receiver<String> {
+        let mut wakes = self.report_wakes.lock().unwrap();
+        wakes.retain(|_, sender| sender.receiver_count() != 0);
+        wakes
+            .entry(team.to_owned())
+            .or_insert_with(|| broadcast::channel(16).0)
+            .subscribe()
+    }
+
+    pub(crate) fn report_committed(&self, team: &str, task: &str) {
+        if let Some(sender) = self.report_wakes.lock().unwrap().get(team) {
+            let _ = sender.send(task.to_owned());
         }
     }
 

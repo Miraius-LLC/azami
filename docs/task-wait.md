@@ -10,7 +10,9 @@ azami --json task wait 'task:a' 'task:b' --team 'run:work' --timeout 300
 
 The default returns on the first observed Result, including stored Results
 whose body has expired. It never closes or cancels work. Other targets are
-unconfirmed, not necessarily unfinished. Read bodies with `azami task read`.
+unconfirmed and may already have finished. Wait includes the selected Report's
+body. JSON exposes it in result.body. An expired body is unavailable. If
+the rendered body is too large, follow the command in result.body_read_command.
 Cancelled Tasks without a matching report may time out. One invocation selects
 one Team and Member; use separate invocations for two Teams.
 
@@ -22,13 +24,14 @@ JSON stream. Text mode notifies newly observed progress on stderr.
 Example JSON (identifiers are illustrative):
 
 ```json
-{"result":{"task_id":"task:a","member_id":"member-2","report_id":"report:10","kind":"progress","sequence":10,"unconfirmed_task_ids":["task:b"],"observed_progress":[{"task_id":"task:a","member_id":"member-2","report_id":"report:10","sequence":10,"kind":"progress"}],"next_cursor":"{\"version\":1,\"run\":\"run:work\",\"member\":\"lead\",\"consumed\":{\"task:a\":10}}"}}
+{"result":{"task_id":"task:a","member_id":"member-2","report_id":"report:10","kind":"progress","sequence":10,"body":"The build is ready.","body_read_command":null,"unconfirmed_task_ids":["task:b"],"observed_progress":[{"task_id":"task:a","member_id":"member-2","report_id":"report:10","sequence":10,"kind":"progress"}],"next_cursor":"{\"version\":1,\"run\":\"run:work\",\"member\":\"lead\",\"consumed\":{\"task:a\":10}}"}}
 ```
 
 Text mode labels the observation, for example:
 
 ```text
 progress (not completion): "task:a" / "member-2" / "report:10"
+The build is ready.
 Unconfirmed: ["task:b"]
 --after='{"version":1,"run":"run:work","member":"lead","consumed":{"task:a":10}}'
 ```
@@ -48,11 +51,12 @@ Without a cursor, existing progress counts as unseen. Results always match;
 remove a Task whose Result you already handled before waiting for others.
 New targets start at zero; removed targets are dropped. Cursors are scoped to
 Team and Member, not credentials, and must not be edited or used across deployments.
-There is no server subscription or durable wait state. The prepared reader
-visits a group of up to eight Tasks in one authorized snapshot and fetches
-only report metadata. Changes committed after that snapshot apply to the
-next read. Each invocation retains its consumed pages, while the server
-reloads the Team history to authorize each batch.
+For up to 16 Tasks, a prepared reader can hold one authorized request open
+for up to five seconds. A relevant committed Report wakes it. If that
+notification is missing, the next request checks the Ledger. Larger waits
+use paced short reads. The Server releases held reads when it begins
+shutting down and the CLI resumes within its original deadline.
+A failed body read preserves the cursor from before the selected Report.
 
 `observed_progress` contains at most the latest observed progress per requested
 Task, without bodies. It is not a complete report inventory. Timeout (exit 7),
@@ -83,24 +87,15 @@ Argument failures before observation starts may have no cursor. Inspect the
 error code and next commands before resuming; a cursor does not repair a denied
 seat. `--after` suppresses consumed progress only, never a stored Result.
 
-Idle polling backs off to a five-second sweep across the requested Tasks,
-excluding time spent in RPCs. A sweep can take several batches and sleeps
-only after visiting every Task. A negotiated read channel and its Member credential
-are reused while valid. Eight empty Tasks over five minutes require fewer than
-500 RPCs in a healthy, immediate-response fixture (including preparation), not
-one credential exchange per poll. New pages or observations resume fast polling.
-Transient preparation and transport failures retry within the original deadline;
+Idle sweeps back off to five seconds across the requested Tasks.
+Continuation pages stay immediate. A negotiated read channel is reused
+while valid. Transient preparation and transport failures retry within the original deadline;
 reconnection renegotiates the channel. An expired cached credential is renewed
 through the pinned binding once; rejected preparation, a changed binding, or a
 rejected fresh credential ends the wait.
 
 Backoff considers every target: an unvisited target or any unread page keeps
 polling immediate, including when another target returns an empty page.
-
-The earlier fixed-polling estimate was 6,000 server calls over 300 seconds:
-300 / 0.25 polls, each with four preparation calls and one page read. This is
-an arithmetic model, not a measured baseline. The current healthy idle fixture
-uses 485 calls (481 page reads and four preparation calls).
 
 See the [controlled-clock backoff record](experiments/cli/task-wait-backoff.md)
 for the regression fixture and limits of the timing claim.

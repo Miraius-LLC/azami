@@ -174,7 +174,7 @@ pub enum TaskCommand {
     /// Read assigned work and cancellation notices.
     #[command(alias = "ls")]
     List(InboxArgs),
-    /// Wait for reports from one or more Tasks.
+    /// Wait for a report from one or more Tasks and read its body.
     Wait(task_wait::TaskWaitArgs),
     /// Give a Member a bounded Task.
     Create(CreateTaskArgs),

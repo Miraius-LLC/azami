@@ -631,7 +631,7 @@ cli-command-task-close = Accept the result and close an explicit Task.
 
 cli-command-task-cancel = Cancel an explicit Task and record the reason.
 
-cli-command-task-wait = Wait for explicit Tasks. --after resumes either wait mode. Results are never hidden.
+cli-command-task-wait = Wait for a report from explicit Tasks and read its body. --after resumes either wait mode. Results are never hidden.
 
 cli-example-member-add = Use azami pane list for window labels (no --operator from a seat). For identity_pending, ask the person in that pane to complete one turn, then inspect again.
 cli-examples-member-add =
