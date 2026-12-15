@@ -1,14 +1,14 @@
 # Reference: Rust CI and test speedups in other repositories
 
-**Date:** 2026-12-14. **Sources:** The touto and touto-data coordinators,
+**Date:** 2026-12-14. **Sources:** Coordinators of two other projects using Azami,
 summarizing their repositories' experiment and operations records.
 
 These results describe the original revisions, workloads and environments.
 No new measurements were made for this reference, and the reported effects
 do not establish expected savings in Azami. Source paths below are relative
-to the named repository.
+to the corresponding repository.
 
-## touto
+## Project A
 
 The configuration was checked against develop revision
 `ad2c07d3e46042d927e62b8fb21a0aa52b8b3044`. The observations below come from
@@ -21,7 +21,7 @@ the revisions used in each original trial.
 | Reduce dev/test debug info from level 2 to 1 | Source lines in backtraces were retained in the verified conditions. One cold build per version went from 28.480 to 21.267 s, the subsequent test build without running tests from 52.526 to 37.619 s, and apparent target size fell 31.25%. The one-line rebuild used more CPU with the candidate, but load and checkout conditions differed. The macOS source-line check was pending. | `docs/plans/bench-toolbox.md:794–816` |
 | Optimize only the NNUE crate in tests | Two runs per version with the fixed workload reduced median CPU time from 13.735 to 9.025 s and instructions by 48.57%, with the same comparisons and sessions. Cold compilation cost an extra 1.43 CPU s in one run per version. The whole workspace check was not measured. | `docs/experiments/check/nnue-test-opt-level-t882.md:7–36` |
 | Reuse identical builds inside a test run | The same helper build ran once instead of three times, or zero times with a verified warm stamp. The three affected tests passed. The reported CPU saving is descriptive because load differed. Missing or invalid stamps caused a rebuild. | `docs/experiments/improvements/README.md:226` |
-| Disable incremental compilation for a one-off cold check | Allocated space fell 51.35% across two pairs, with the same test names and results. touto keeps this as an optional space-saving check. There is no established speed saving. | `docs/experiments/bench-infra/improvement-decision-details.md:400` |
+| Disable incremental compilation for a one-off cold check | Allocated space fell 51.35% across two pairs, with the same test names and results. Project A keeps this as an optional space-saving check. There is no established speed saving. | `docs/experiments/bench-infra/improvement-decision-details.md:400` |
 
 A workspace-wide test optimization level of 1 missed the warm-run threshold
 and increased cold test-build time by 22.5 s. Sharing sccache storage across
@@ -43,7 +43,7 @@ a helper build to the start of CI had an unproven net time benefit. See
 `.github/workflows/ci.yml:65–170`, `.github/workflows/ci-develop.yml:68–163`,
 and `docs/experiments/check/test-and-ci-speedup.md:132–155,301–346`.
 
-## touto-data
+## Project B
 
 | Change | Observed effect and limits | Source |
 | --- | --- | --- |

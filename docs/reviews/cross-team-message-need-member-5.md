@@ -13,8 +13,8 @@ workaround.
 
 | Exchange | What the Task workaround added |
 | --- | --- |
-| **touto** | A liaison hello appears in the pending Delivery list. A greeting occupied the same pending work surface as a Task with an expected Result. The list establishes that a Delivery was pending when noted. |
-| **touto-data** | The liaison hello used the same route. A separate Rust CI know-how reply was preserved in the coordinator's research inbox. Task and Result gave the request a useful audit trail, but the liaison Team was still the address for sharing knowledge between the projects' existing coordinators. |
+| **Project A** | A liaison hello appears in the pending Delivery list. A greeting occupied the same pending work surface as a Task with an expected Result. The list establishes that a Delivery was pending when noted. |
+| **Project B** | The liaison hello used the same route. A separate Rust CI know-how reply was preserved in the coordinator's research inbox. Task and Result gave the request a useful audit trail, but the liaison Team was still the address for sharing knowledge between the projects' existing coordinators. |
 | **dotfiles** | Adding its coordinator to the liaison Team required Operator help. The coordinator's later confirmation that skills installation worked was a handoff update. Its value came from reaching the other coordinator without another assignment or required Result. |
 
 These are observations from coordinator records and the reported seating
