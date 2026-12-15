@@ -22,7 +22,12 @@ both failures to pairing help.
 Reuse the cancellable, echo-disabled Worker join reader for pairing's
 Operator token on terminal stdin. Keep piped and redirected input
 unchanged. Restore terminal state before sending the request. During a
-request, cancellation reports an uncertain pairing outcome.
+request, cancellation reports an uncertain pairing outcome. Treat a
+terminal suspend signal as cancellation so echo is restored before the
+command exits. On platforms without the hidden reader, reject terminal
+input while keeping redirected input available. If no input was displayed
+before interruption, the user can obtain a fresh one. Any unseen input
+expires on the server.
 
 Distinguish a missing local pane context or a verified empty current-seat
 set from a Worker or session verification failure. Reads with an Operator

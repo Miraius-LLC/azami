@@ -398,7 +398,7 @@ cli-join-prompt = ペアリング入力を貼り付けて Enter を押してく�
 cli-pairing-operator-prompt = Operator トークンを貼り付けて Enter を押してください（入力は表示されません）:
 cli-pairing-operator-input-cancelled = Operator トークンの入力を取り消しました。ペアリングの要求は送信されていません。
 cli-pairing-operator-input-failed = Operator トークンを非表示で読み取れなかったか、端末設定を復元できませんでした。ペアリングの要求は送信されていません。端末設定を確認してから非表示入力を使うか、アクセスを制限したトークンファイルを標準入力にリダイレクトしてください。標準出力は端末に接続したままにしてください。
-cli-error-worker-pairing-interrupted = Operator トークンの入力後にペアリングが中断されました。サーバーがペアリング入力を発行済みの可能性があります。再度発行する前に元の要求を確認してください。
+cli-error-worker-pairing-interrupted = サーバーからの応答を確認する前にペアリングが中断されました。サーバーはペアリング入力を発行済みの可能性があります。入力が画面に表示されなかった場合は、azami worker pairing をもう一度実行して新しい入力を取得してください。受け取っていないペアリング入力はサーバー側で期限切れになります。
 
 cli-error-worker-input-cancelled = Worker のペアリング入力を取り消しました。登録は試みていません。
 cli-error-worker-input-failed = Worker の非表示入力、または端末設定の復元に失敗しました。端末を確認してからやり直してください。登録は試みていません。

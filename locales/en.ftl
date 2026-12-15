@@ -398,7 +398,7 @@ cli-join-prompt = Paste the pairing input and press Enter (input is hidden):
 cli-pairing-operator-prompt = Paste the Operator token and press Enter (input is hidden):
 cli-pairing-operator-input-cancelled = Operator token entry was cancelled. No pairing request was sent.
 cli-pairing-operator-input-failed = Could not read the Operator token with echo disabled or restore the terminal. No pairing request was sent. Check your terminal settings, then use hidden terminal input or redirect standard input from a private token file. Keep standard output attached to the terminal.
-cli-error-worker-pairing-interrupted = Pairing was interrupted after token entry. The server may have issued a pairing input. Check the original request before issuing another one.
+cli-error-worker-pairing-interrupted = Pairing was interrupted while awaiting confirmation from the server. The server may have issued a pairing input. If none was displayed, run azami worker pairing again to get a fresh one. Any unseen pairing input expires on the server.
 
 cli-error-worker-input-cancelled = Worker pairing input was cancelled. No enrollment was attempted.
 cli-error-worker-input-failed = Could not read hidden Worker pairing input or restore terminal settings. Check the terminal before retrying; no enrollment was attempted.

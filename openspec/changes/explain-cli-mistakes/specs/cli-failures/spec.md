@@ -97,8 +97,14 @@ The diagnostic SHALL distinguish credentials absent locally from credentials rej
 
 - **WHEN** Worker pairing reads its Operator token from terminal standard input
 - **THEN** it disables echo before prompting, reads hidden input, and restores the terminal on completion or handled cancellation
-- **AND** cancellation during input sends no pairing request
+- **AND** cancellation during input, including a terminal suspend signal, sends no pairing request
+- **AND** redirected input remains available on platforms without a hidden terminal reader
 - **AND** if hidden input cannot be established, it fails without reading visible input and explains how to use redirected standard input safely
+
+#### Scenario: Interrupt pairing while awaiting its response
+
+- **WHEN** Worker pairing is interrupted after submitting a request without confirming a response
+- **THEN** the diagnostic says issuance may have happened and explains that a user who received no pairing input can request a fresh one and any unseen input expires on the server
 
 #### Scenario: Read from a terminal without a seat
 
