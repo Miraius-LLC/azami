@@ -26,3 +26,4 @@
 
 - [x] 5.1 Add localized guidance for definitive rejection of a standard-input pairing token and for seat-dependent reads without a seat. Retain public classifications and actor boundaries.
 - [x] 5.2 Verify rejected plain tokens and references, terminal and JSON guidance, and command-specific Operator alternatives without touching live credentials or seats.
+- [x] 5.3 Verify hidden terminal input and restoration after completion and interruption, and check the required selectors for Operator read guidance.

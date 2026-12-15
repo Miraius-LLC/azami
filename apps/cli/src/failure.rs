@@ -8,6 +8,36 @@ use thiserror::Error;
 use crate::catalog::cached_product_catalog;
 use crate::output::product_message;
 
+/// The Operator form that a seat-dependent read can offer.
+#[derive(Clone, Copy, Debug)]
+pub enum OperatorRead {
+    TeamList,
+    PaneList,
+    TeamShow,
+    MemberList,
+    MemberShow,
+}
+
+impl OperatorRead {
+    const fn next_command(self) -> &'static str {
+        match self {
+            Self::TeamList => "azami team list --operator",
+            Self::PaneList => "azami pane list --operator",
+            Self::TeamShow => "azami team show --help",
+            Self::MemberList => "azami member list --help",
+            Self::MemberShow => "azami member show --help",
+        }
+    }
+
+    const fn message_key(self) -> &'static str {
+        match self {
+            Self::TeamList | Self::PaneList => "cli-read-unseated-operator",
+            Self::TeamShow | Self::MemberList => "cli-read-unseated-operator-team",
+            Self::MemberShow => "cli-read-unseated-operator-member",
+        }
+    }
+}
+
 /// Failure categories shared by CLI commands.
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
@@ -35,7 +65,7 @@ pub enum Failure {
     #[error("This terminal has no verified Member seat for the read.")]
     UnseatedRead {
         missing_pane: bool,
-        operator_command: &'static str,
+        operator_read: OperatorRead,
     },
     #[error("The server rejected the Operator token supplied on standard input.")]
     PairingOperatorTokenRejected,
@@ -167,6 +197,9 @@ pub enum Failure {
         next_command: &'static str,
     },
     WorkerPairingTerminalRequired,
+    PairingOperatorInputCancelled,
+    PairingOperatorInputFailed,
+    WorkerPairingInterrupted,
     InvalidWorkerNodeId,
     WorkerInputCancelled,
     WorkerInputFailed,
@@ -350,7 +383,7 @@ impl Failure {
 
     /// Offer explicit Operator guidance for an absent seat on a supported read.
     #[must_use]
-    pub fn for_operator_read(self, operator_command: &'static str) -> Self {
+    pub fn for_operator_read(self, operator_read: OperatorRead) -> Self {
         let missing_pane = match self {
             Self::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::NoPaneContext,
@@ -360,7 +393,7 @@ impl Failure {
         };
         Self::UnseatedRead {
             missing_pane,
-            operator_command,
+            operator_read,
         }
     }
 
@@ -406,17 +439,22 @@ impl Failure {
             Self::MemberSelection(error) => (error.code(), false, "azami member show", 2),
             Self::UnseatedRead {
                 missing_pane: true,
-                operator_command,
+                operator_read,
             } => (
                 "client_member_credential_rejected",
                 false,
-                *operator_command,
+                operator_read.next_command(),
                 15,
             ),
             Self::UnseatedRead {
                 missing_pane: false,
-                operator_command,
-            } => ("member_selection_no_match", false, *operator_command, 2),
+                operator_read,
+            } => (
+                "member_selection_no_match",
+                false,
+                operator_read.next_command(),
+                2,
+            ),
             Self::PairingOperatorTokenRejected | Self::PairingOperatorTokenInvalid { .. } => (
                 "client_authentication_failed",
                 false,
@@ -641,6 +679,24 @@ impl Failure {
             Self::WorkerPairingTerminalRequired => {
                 ("invalid_arguments", false, "azami worker pairing --help", 2)
             }
+            Self::PairingOperatorInputCancelled => (
+                "worker_input_cancelled",
+                true,
+                "azami worker pairing --help",
+                130,
+            ),
+            Self::PairingOperatorInputFailed => (
+                "worker_input_failed",
+                true,
+                "azami worker pairing --help",
+                74,
+            ),
+            Self::WorkerPairingInterrupted => (
+                "worker_pairing_interrupted",
+                false,
+                "azami worker pairing --help",
+                130,
+            ),
             Self::InvalidWorkerNodeId => client_classification(
                 ClientError::InvalidConfiguration,
                 None,
@@ -905,7 +961,11 @@ impl Failure {
             Self::PairingOperatorTokenInvalid { reference: false } => {
                 "cli-worker-pairing-operator-invalid".to_owned()
             }
-            Self::UnseatedRead { .. } => "cli-read-unseated-operator".to_owned(),
+            Self::UnseatedRead { operator_read, .. } => operator_read.message_key().to_owned(),
+            Self::PairingOperatorInputCancelled => {
+                "cli-pairing-operator-input-cancelled".to_owned()
+            }
+            Self::PairingOperatorInputFailed => "cli-pairing-operator-input-failed".to_owned(),
             Self::InvalidTaskCommandId => "cli-error-invalid-task-command-id".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::LedgerUnavailable { cause, .. } => {

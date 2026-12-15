@@ -93,11 +93,20 @@ The diagnostic SHALL distinguish credentials absent locally from credentials rej
 - **THEN** the diagnostic explains that the reference was not resolved or sent and asks for the resolved token value on standard input
 - **AND** it offers `azami worker pairing --help` and displays no part of the supplied value
 
+#### Scenario: Enter a pairing Operator token in a terminal
+
+- **WHEN** Worker pairing reads its Operator token from terminal standard input
+- **THEN** it disables echo before prompting, reads hidden input, and restores the terminal on completion or handled cancellation
+- **AND** cancellation during input sends no pairing request
+- **AND** if hidden input cannot be established, it fails without reading visible input and explains how to use redirected standard input safely
+
 #### Scenario: Read from a terminal without a seat
 
 - **WHEN** a Member read has no local pane context or discovery verifies no current seats for that pane
 - **THEN** it explains that the terminal has no verified Member seat
 - **AND** if the command supports an Operator form, it offers that form to an authorized Operator
+- **AND** own-seat `member show` directs the caller to a seated pane, while Operator guidance for inspecting another Member requires explicit Team and non-self Member targets
+- **AND** Operator guidance for `team show` and `member list` requires an explicit Team
 - **AND** for a Member-only read it directs the caller to a seated pane
 - **AND** observation failures and failures to match an explicit Team after discovery retain their own diagnostic scope
 
