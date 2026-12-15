@@ -70,11 +70,26 @@ pub(super) enum Error {
     Occupied,
     #[error("the pending create cannot be saved or read completely")]
     Unreadable,
+    #[error("the pending create contains credential material")]
+    ContainsSecret,
     #[error("the pending create storage operation failed")]
     Io(#[from] io::Error),
 }
 
 pub(super) struct Slot(pub PathBuf);
+
+pub(super) fn screened_record(value: &impl Serialize) -> Result<serde_json::Value, Error> {
+    let record = serde_json::to_value(value).map_err(|_| Error::Unreadable)?;
+    check_record(&record)?;
+    Ok(record)
+}
+
+fn check_record(record: &serde_json::Value) -> Result<(), Error> {
+    if azami_storage::contains_ledger_secret(record) {
+        return Err(Error::ContainsSecret);
+    }
+    Ok(())
+}
 
 impl Slot {
     pub fn load(&self) -> Result<Option<Pending>, Error> {
@@ -104,7 +119,9 @@ impl Slot {
         if bytes.len() as u64 > MAX_RECORD {
             return Err(Error::Unreadable);
         }
-        let pending: Pending = serde_json::from_slice(&bytes).map_err(|_| Error::Unreadable)?;
+        let record = serde_json::from_slice(&bytes).map_err(|_| Error::Unreadable)?;
+        check_record(&record)?;
+        let pending: Pending = serde_json::from_value(record).map_err(|_| Error::Unreadable)?;
         if !pending.valid() {
             return Err(Error::Unreadable);
         }
@@ -115,7 +132,8 @@ impl Slot {
         if !pending.valid() {
             return Err(Error::Unreadable);
         }
-        let bytes = serde_json::to_vec(pending).map_err(|_| Error::Unreadable)?;
+        let bytes =
+            serde_json::to_vec(&screened_record(pending)?).map_err(|_| Error::Unreadable)?;
         if bytes.len() as u64 > MAX_RECORD {
             return Err(Error::Unreadable);
         }

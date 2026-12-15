@@ -23,7 +23,7 @@ mod report_content;
 pub use recovery::DeliveryRecoveryCandidate;
 mod seating;
 mod v1;
-mod write_secrets;
+pub(crate) mod write_secrets;
 
 use event_registry::{GatedEventKind, is_gated};
 use report_content::ReportContent;
