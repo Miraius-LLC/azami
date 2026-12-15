@@ -1150,13 +1150,16 @@ fn sqlite_unknown_ledger_migration_reports_typed_refusal_without_writing() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert_failure(
-        &output.stderr,
-        "ledger_unrecognized",
-        false,
-        "azami server --help",
+    let stderr = std::str::from_utf8(&output.stderr).unwrap();
+    let diagnostic: serde_json::Value = serde_json::from_str(stderr).unwrap();
+    assert_eq!(diagnostic["code"], "ledger_unrecognized");
+    assert_eq!(diagnostic["retry_safe"], false);
+    assert_eq!(
+        diagnostic["next_commands"],
+        serde_json::json!(["azami server --help"])
     );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("select_fresh_ledger"));
+    assert_eq!(diagnostic["recovery_action"], "select_fresh_ledger");
+    assert!(!stderr.contains("private-value"), "{stderr}");
     assert_eq!(
         std::fs::read(fixture.0.join("private-value.db")).unwrap(),
         b"unrecognized content"

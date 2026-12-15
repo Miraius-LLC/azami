@@ -222,8 +222,10 @@ the previous version installed and run `brew upgrade <tap>/azami` against
 the candidate formula. For each check, record the archive checksum, the
 installed version, and the CLI, server readiness, and Worker smoke results.
 Use a disposable server configuration, fresh Ledger, and Worker credentials
-for v0.0.3. The Homebrew upgrade verifies the binary installation. The data
-cutover follows the [fresh Ledger procedure](operations/upgrade-v0-0-3.md).
+for v0.0.3. The Homebrew upgrade verifies the binary installation. Start the
+public v0.0.3 release on a fresh Ledger and archive the v0.0.2 deployment.
+Identical migration histories can pass startup checks. Verify that the new
+destination is separate using the [cutover guide](operations/upgrade-v0-0-3.md).
 
 After publishing, wait for the official formula update and verify its
 versioned URLs and SHA-256 hashes against both GitHub Release archives.

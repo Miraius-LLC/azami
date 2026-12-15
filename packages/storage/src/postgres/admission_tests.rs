@@ -35,9 +35,6 @@ async fn postgres_guard_refuses_unknown_targets_and_restarts_then_upgrades() {
         .await
         .unwrap();
 
-    let schema = selected_schema(&mut pool.acquire().await.unwrap())
-        .await
-        .unwrap();
     let prefix = Migrator {
         migrations: MIGRATIONS
             .iter()
@@ -47,9 +44,7 @@ async fn postgres_guard_refuses_unknown_targets_and_restarts_then_upgrades() {
             .into(),
         ..Migrator::DEFAULT
     };
-    migrate_admitted(&pool, &prefix, None, Some(&schema))
-        .await
-        .unwrap();
+    migrate_with(&pool, &prefix, None).await.unwrap();
     sqlx::raw_sql(
         "CREATE TABLE upgrade_fixture (id INTEGER); INSERT INTO upgrade_fixture VALUES (42)",
     )
@@ -96,6 +91,25 @@ async fn postgres_guard_refuses_unknown_targets_and_restarts_then_upgrades() {
             .await
             .unwrap();
     assert!(empty);
+
+    sqlx::query(
+        "UPDATE _sqlx_migrations SET checksum = decode(repeat('00', 48), 'hex') WHERE version = 1",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        open_ledger(url.as_str(), None).await,
+        Err(StorageError::Migrate(_, MigrationFailure::InvalidHistory))
+    ));
+    let retained: (i32, bool) = sqlx::query_as(
+        "SELECT id, (SELECT checksum = decode(repeat('00', 48), 'hex')
+         FROM _sqlx_migrations WHERE version = 1) FROM upgrade_fixture",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(retained, (42, true));
     pool.close().await;
     sqlx::raw_sql("DROP SCHEMA azami_guard_empty; DROP SCHEMA azami_guard_fixture CASCADE")
         .execute(&setup)

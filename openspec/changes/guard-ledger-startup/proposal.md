@@ -1,21 +1,21 @@
 ## Why
 
-An incorrect database setting must never cause startup to initialize or
-change an unrecognized existing Ledger. The v0.0.3 cutover starts fresh.
+An incorrect database setting can point the Server at somebody else's data.
+The development Server also needs to resume active Teams after replacement.
 
 ## What Changes
 
-- Mark new Ledgers and reject unrecognized destinations before writes.
-- Use the existing migration checks and locks for startup and explicit migration.
-- Preserve unattended startup, crash recovery, and supported migration.
+- Initialize an empty destination. Recognize an existing Ledger by its
+  migration versions and checksums. Refuse other destinations before applying
+  migrations and explain the next step.
+- Use the same rules at startup and during explicit migration.
 
 ## Capabilities
 
 ### Modified Capabilities
 
-- `run-ledger`: Identify the Ledger before any application writes.
+- `run-ledger`: Recognize a Ledger from its existing migration history.
 
 ## Impact
 
-The Server, storage adapters, diagnostics, and operating guide change.
-Routine admission uses schema metadata and existing migration history.
+The Server, storage adapters, diagnostics, and cutover guidance change.

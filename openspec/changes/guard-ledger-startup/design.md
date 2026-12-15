@@ -1,22 +1,13 @@
 ## Decision
 
-Both Server startup and explicit migration enter through the same storage
-guard. Recognize freshly initialized Ledgers by a fixed format marker.
-Validate migration history using the existing migration plan. Recheck
-the target and the marker under the migration lock before applying it.
-Publish the marker as part of the first successful migration transaction.
+Initialize an empty destination. Open an existing Ledger when its migration
+history matches the known versions and checksums. Refuse other destinations
+before applying migrations, distinguishing an unrecognized database from a
+Ledger with mismatched or newer history.
 
-PostgreSQL pins the effective application schema for migration and serving
-connections. Reject an empty first schema if a later schema contains a
-Ledger. Keep the marker in the migration table's catalog metadata.
+Check inside the existing migration lock. PostgreSQL uses the selected
+schema. SQLite handles normal journal recovery when opening the file.
+Migration policy still determines which pending changes may run at startup.
 
-SQLite uses the [application ID](https://www.sqlite.org/fileformat2.html#application_id)
-to recognize its file before SQLite can write during journal recovery.
-Check the same file and marker again under the migration lock. Build a
-missing database in a private sibling temporary file, close it, and publish
-it without replacing anything at the configured path. Refuse orphan
-journals at an absent destination. An interrupted bootstrap leaves the
-configured name available for a later attempt.
-
-The marker identifies the format. Deployment selection and the decision
-to replay work after restoring a backup stay with the Operator.
+Compatible histories can belong to either v0.0.2 or a development build.
+The public v0.0.3 cutover uses a separately verified fresh destination.
