@@ -158,6 +158,21 @@ pub(crate) fn parse(
         ErrorKind::ArgumentConflict if path == ["azami", "member", "add"] => {
             DiagnosticReason::ConflictingArguments
         }
+        ErrorKind::ArgumentConflict if path == ["azami", "message", "write"] => {
+            let conflicts = |id| {
+                command.get_arguments().any(|arg| {
+                    arg.get_id() == id
+                        && strings(error, ContextKind::InvalidArg)
+                            .into_iter()
+                            .chain(strings(error, ContextKind::PriorArg))
+                            .any(|value| value == arg.to_string() || value == canonical(arg))
+                })
+            };
+            if !conflicts("command_id") || !(conflicts("destination") || conflicts("member")) {
+                return None;
+            }
+            DiagnosticReason::ConflictingArguments
+        }
         ErrorKind::MissingSubcommand | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
             DiagnosticReason::MissingSubcommand
         }
