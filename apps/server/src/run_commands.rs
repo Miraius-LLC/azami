@@ -213,7 +213,16 @@ async fn start_run(
     context: RequestContext,
     request: StartRunRequest,
 ) -> ServiceResult<StartRunResponse> {
-    let worker_create = request.worker_create.into_option();
+    let worker_create = if let Some(source) = request.worker_create.into_option() {
+        let (origin, digest) = crate::workers::request_credential(&context)?;
+        let identity = enrolled_create_source(lifecycle, origin, &digest, &source).await?;
+        if request.source_run_id.is_some() {
+            return Err(worker_create_denied());
+        }
+        Some((source, origin, digest, identity))
+    } else {
+        None
+    };
     let principal = if worker_create.is_none() {
         Some(authenticate_run_principal(hashes, &context).await?)
     } else {
@@ -250,11 +259,30 @@ async fn start_run(
             .collect(),
     )?;
     let run = RunId(start_run_id(&request.command_id));
-    // Preserve the recorded start metadata when a caller retries after an upgrade.
-    let recorded = lifecycle.load_run(&run).await.map_err(load_error)?;
-    let mut start = RunStart {
+    if let Some((source, _, _, identity)) = &worker_create
+        && !plan.changes.iter().any(|change| {
+            matches!(change,
+                SeatingChange::Add { role, binding, .. } if role == &definition.coordinator
+                    && binding.node_id == identity.node_id && binding.pane_id == identity.pane_id
+                    && binding.session_id == source.session_id
+            )
+        })
+    {
+        return Err(worker_create_denied());
+    }
+    // Preserve recorded metadata on a retry without giving Worker creation a general Team read.
+    let recorded = match &worker_create {
+        Some((_, origin, digest, identity)) => lifecycle
+            .read_enrolled_create(&run, &request.command_id, identity, (origin, digest))
+            .await
+            .map_err(ledger_error)?,
+        None => lifecycle.load_run(&run).await.map_err(load_error)?,
+    };
+    let start = RunStart {
         definition,
-        enrolled_create: None,
+        enrolled_create: worker_create
+            .as_ref()
+            .map(|(_, _, _, identity)| identity.clone()),
         definition_digest: hex::encode(Sha256::digest(request.formation_toml.as_bytes())),
         azami_version: recorded.as_ref().map_or_else(
             || env!("CARGO_PKG_VERSION").into(),
@@ -266,80 +294,68 @@ async fn start_run(
         ),
     };
     let at = now()?;
-    let outcome =
-        if let Some(source) = worker_create {
-            let (origin, digest) = crate::workers::request_credential(&context)?;
-            let identity = enrolled_create_source(lifecycle, origin, &digest, &source).await?;
-            let coordinator = start.definition.coordinator.clone();
-            if !plan.changes.iter().any(|change| matches!(change,
-            SeatingChange::Add { role, binding, .. } if role == &coordinator
-                && binding.node_id == identity.node_id && binding.pane_id == identity.pane_id
-                && binding.session_id == source.session_id
-        )) {
-            return Err(worker_create_denied());
-        }
-            let actor = SeatingActor::EnrolledWorker {
-                node_id: identity.node_id.clone(),
-            };
-            start.enrolled_create = Some(identity);
-            lifecycle
-                .start_enrolled(
-                    &SeatingCommand {
-                        run: &run,
-                        command_id: &request.command_id,
-                        occurred_at: at,
-                        actor: &actor,
-                    },
-                    InitialSeating {
-                        start,
-                        operator_id: "operator".into(),
-                        communication_tag: None,
-                        source_run: None,
-                        seats: plan.changes,
-                    },
-                    name,
-                    (origin, &digest),
-                    async {
-                        let guard = workers.create_observations.read().await;
-                        workers
-                            .check_seating_bindings(&plan.targets)
-                            .map_err(|_| LedgerError::TargetSessionIneligible)?;
-                        Ok(guard)
-                    },
-                )
-                .await
-                .map_err(ledger_error)?
-        } else {
-            let authority = principal
-                .ok_or_else(worker_create_denied)?
-                .authorize_start(&start.definition.id, source.as_ref())
-                .map_err(authorization_error)?;
-            let mut confirmed = None;
-            lifecycle
-                .start_named_with_seating(
-                    &SeatingCommand {
-                        run: &run,
-                        command_id: &request.command_id,
-                        occurred_at: at,
-                        actor: &authority.actor,
-                    },
-                    InitialSeating {
-                        start,
-                        operator_id: authority.operator_id,
-                        communication_tag: None,
-                        source_run: source_id,
-                        seats: plan.changes,
-                    },
-                    name,
-                    |_| {
-                        confirmed
-                            .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
-                            .is_ok()
-                    },
-                )
-                .await
-                .map_err(|error| seating_ledger_error(error, confirmed))?
+    let outcome = if let Some((_, origin, digest, identity)) = worker_create {
+        let actor = SeatingActor::EnrolledWorker {
+            node_id: identity.node_id,
         };
+        lifecycle
+            .start_enrolled(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: &request.command_id,
+                    occurred_at: at,
+                    actor: &actor,
+                },
+                InitialSeating {
+                    start,
+                    operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: plan.changes,
+                },
+                name,
+                (origin, &digest),
+                async {
+                    let guard = workers.create_observations.read().await;
+                    workers
+                        .check_seating_bindings(&plan.targets)
+                        .map_err(|_| LedgerError::TargetSessionIneligible)?;
+                    Ok(guard)
+                },
+            )
+            .await
+            .map_err(ledger_error)?
+    } else {
+        let authority = principal
+            .ok_or_else(worker_create_denied)?
+            .authorize_start(&start.definition.id, source.as_ref())
+            .map_err(authorization_error)?;
+        let mut confirmed = None;
+        lifecycle
+            .start_named_with_seating(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: &request.command_id,
+                    occurred_at: at,
+                    actor: &authority.actor,
+                },
+                InitialSeating {
+                    start,
+                    operator_id: authority.operator_id,
+                    communication_tag: None,
+                    source_run: source_id,
+                    seats: plan.changes,
+                },
+                name,
+                |_| {
+                    confirmed
+                        .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
+                        .is_ok()
+                },
+            )
+            .await
+            .map_err(|error| seating_ledger_error(error, confirmed))?
+    };
     Ok(Response::new(start_response(&outcome.projection)?))
 }
 
