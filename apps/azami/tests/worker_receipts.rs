@@ -174,6 +174,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
             },
             &principal,
             &task,
+            |_, _, _, _| panic!("an unused reservation must not require input lease confirmation"),
         )
         .await
         .unwrap();
