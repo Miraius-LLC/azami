@@ -501,10 +501,19 @@ is lost, keep the Ledger intact and follow the recovery procedure below.
 ### Back up an admitted Ledger
 
 For builds implementing the Ledger startup guard, collect recovery evidence
-with every backup. Stop all Ledger writers and confirm exit. Follow the
-[SQLite backup or PostgreSQL dump procedure](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement)
-using the admitted source. Keep writes paused until the backup and its
-record are saved.
+with every backup:
+
+1. Stop all Ledger writers and confirm exit. Use
+   [Create the backup artifact](upgrade-v0-0-3.md#create-the-backup-artifact)
+   to copy the admitted SQLite Ledger or dump PostgreSQL.
+2. Capture and save the recovery record as shown below while writes remain
+   paused. Keep the artifact and record in the protected backup archive.
+3. For a routine backup, resume the source once the artifact and record are
+   saved.
+4. [Restore to a disposable target](upgrade-v0-0-3.md#verify-the-backup-in-a-disposable-target)
+   and run the [read-only recovery check](#recover-a-ledger-with-the-original-build)
+   against that target. Verification ends at a successful check. For a
+   cutover, complete verification before installing the candidate.
 
 Run the original executable with its original deployment state directory
 and configuration. Set `source_config` to that configuration file,
@@ -526,20 +535,20 @@ Keep the artifact and record in the protected backup archive separately
 from the serving state directory. Retain the exact executable or pinned
 image needed to run the check again. The record binds the artifact checksum
 to the logical snapshot digest, Ledger admission ID, and executable digest
-at the backup cutoff. If capture fails, resolve the error before treating
-the backup as recoverable. After capture, resume ordinary service as needed.
-Verify the backup by restoring it to the disposable target in the linked
-procedure and running the read-only recovery check below against that
-target. Backup verification ends at a successful check.
+at the backup cutoff. If capture or disposable verification fails, resolve
+the error before treating the backup as recoverable.
 
 ### Recover a Ledger with the original build
 
-Stop writers and restore a verified backup to a separate destination. For
-same-target recovery, retire the old admission record before restoring. Set
-`restore_config` to the intended server configuration for the restored
-target. Use the original executable and set `backup` and `backup_record`
-to the archived pair from the backup procedure. The source state directory
-is unnecessary for this check.
+For an actual recovery, stop the affected deployment's writers and restore
+a verified backup to a separate destination. For same-target recovery,
+retire the old admission record before restoring. For routine verification,
+use the disposable restore from the backup procedure while the source runs.
+
+Set `restore_config` to the configuration for the restored target. Use the
+original executable and set `backup` and `backup_record` to the archived
+pair from the backup procedure. The check can run without the source state
+directory.
 
 ```sh
 azami --json server migrate --check --config "$restore_config" \

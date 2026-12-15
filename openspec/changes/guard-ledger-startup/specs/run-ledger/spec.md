@@ -62,7 +62,8 @@ procedure SHALL store the record independently of serving state.
 
 - **WHEN** the Operator completes a backup while writes are paused and checks the admitted source with the artifact
 - **THEN** the check produces a record binding the artifact to the source snapshot, admission ID, executable and cutoff for independent storage
-- **AND** the recovery check can validate a disposable restore without approving it
+- **AND** the source can resume writes after the backup and record are saved
+- **AND** the recovery check can validate a disposable restore afterwards without approving it
 
 ### Requirement: Recover a verified Ledger with its original executable
 
@@ -82,6 +83,12 @@ contents and migration history.
 
 - **WHEN** the independently recorded backup, restored contents, original executable, or approved target fails to match
 - **THEN** startup and explicit migration refuse before persistent Ledger changes
+
+#### Scenario: Reject a restore with missing durable content
+
+- **WHEN** a restored snapshot has the original Events but lacks a report body or a saved command result recorded in the backup snapshot
+- **THEN** the read-only recovery check refuses to produce an approval draft
+- **AND** admission refuses before persistent changes if the loss occurred after inspection
 
 ### Requirement: Preserve admission state across container replacement
 
