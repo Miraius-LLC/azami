@@ -105,7 +105,7 @@ A same-invocation repeat of a submission uses the identical pinned intent
 and Command ID. Check a stored receipt after verifying and matching the
 original acting endpoint and before current destination lookup or quota
 checks, then compare the recorded intent. Mismatched intent conflicts.
-A match returns the original metadata, even when the destination has changed
+A match uses the original receipt, even when the destination has changed
 or the body has expired. Verify current original-source authority before
 returning that result. Include the original source placement epoch in the
 command scope so replacement and move-back cannot claim the result.
@@ -122,34 +122,22 @@ and cannot create or reopen one. A committed write consumes the
 preparation in the same transaction as its receipt. The minting path
 must never intentionally reuse an ID.
 
-Reuse bounded Server maintenance to seal expired preparations as
-`not_recorded`. Run the sweep on startup and at least every 30 seconds
-while the Server is healthy. Scan by earliest deadline. Seal and submit
+Reuse bounded Server maintenance to close expired preparations by removing
+their open records. Run the sweep on startup and at least every 30 seconds
+while the Server is healthy. Scan by earliest deadline. Closure and submission
 take the same per-command fence in the storage transaction. Inside that
-fence submission checks the deadline and prepared state, and sealing
-tests for a committed receipt before
-recording terminal non-commit. A submission that holds the fence across
-the deadline may commit first. A sealed or removed preparation can never
-accept a delayed submission, even if the clock moves backward or the
-Server restarts. A definitive refusal can seal its preparation under
-that same fence.
+fence, a fresh submission requires the original open record and an unexpired
+deadline. A submission that has passed these checks under the fence may
+commit across the deadline. Closure removes the preparation under that same
+fence without touching any committed receipt. A definitive refusal can close
+its preparation likewise. A removed preparation cannot admit a delayed
+submission, including after restart or clock rollback. A matching receipt
+can still reconcile a previously committed submission without writing again.
 
 Limit open preparations to 4,096 per Server and 64 per source Member.
-Count a preparation against these limits until it commits or is sealed.
-Release the slot in the same transaction that records either outcome, so
-a new preparation can use it as soon as that transaction commits. When the
-open quota is full, reject before issuing a Command ID. Preparation does
-not reserve body capacity.
-
-Store sealed non-commit outcomes in a separate bounded set for lookup.
-Keep them for up to 24 hours after sealing, with independent caps of 4,096
-per Server and 64 per source Member. When retaining a new outcome would
-exceed a cap, evict the oldest sealed outcome in that scope, checking the
-Member cap first, then the Server cap. Enforce both caps atomically with
-sealing and order eviction by seal sequence. A full set
-of terminal records never rejects a preparation or prevents sealing.
-Eviction leaves committed receipts intact, and a removed preparation
-cannot accept a late submission. An evicted outcome is unavailable.
+Consuming or closing a preparation releases its slot in the same transaction.
+Reject a full open quota before issuing a Command ID. Preparation reserves no
+body capacity. Retain only committed receipts for historical reconciliation.
 
 If submission becomes uncertain, show this command:
 
@@ -157,16 +145,18 @@ If submission becomes uncertain, show this command:
 azami message write --team SOURCE-TEAM-ID --command-id ID </dev/null
 ```
 
-This form only looks up the authorized status. It checks authority, the
-preparation, and any receipt in one read snapshot. Report
-`recorded` from a matching receipt, `pending` from a still-open
-preparation, or `not_recorded` from a sealed preparation. Absence alone,
-including after terminal-record cleanup, is never proof of non-commit.
-For a missing or out-of-scope outcome return one unavailable result.
-On `not_recorded` or an unavailable outcome, stop automatic
-recovery and give no command to resend or resolve a destination again.
-An unavailable outcome must make clear that a previous commit remains
-possible. This path needs no local outbox or retained body.
+This form checks authority, the preparation and any receipt in one read
+snapshot. For an authorized matching receipt, report `recorded`, the original
+Message and endpoint IDs, and the current durable notice state from the same
+snapshot. Read that state from the notice disposition or Delivery, including
+suppression and expiry, rather than replaying the state returned at first
+write. For a still-open preparation, report `pending` and offer the same lookup.
+For a missing or out-of-scope outcome, including after closure, return one
+unavailable result. Explain that a commit remains possible, stop automatic
+recovery, and tell the caller to confirm with the intended recipient through
+an existing authorized channel before deciding whether a new send is needed.
+Supply no resend or destination-resolution command. This path needs no local
+outbox or retained body.
 
 ### Private inbox and attention
 
@@ -205,11 +195,27 @@ that authorized output can remain in tool transcripts, agent conversation
 histories, or saved files after Server expiry. Keep deduplication metadata
 without the body after expiry. No body digest is public.
 
-### Notice admission and load
+### Notice recovery, admission and load
 
-Register one Message-purpose native notice linked by Message ID, using
-existing durable reservations, admission fences, generation checks,
-correlation and Receipts. On dispatch and admission check the same
+When a native notice is registered, commit its Message ID, original Delivery
+ID, pinned endpoint and deadline with the Message. The Server's storage-backed
+Message notice scanner discovers committed, never-reserved notices at startup
+and on Worker reconnection, then follows normal dispatch wakeups and periodic
+pending scans. Discovery includes registrations before any prior scan cursor
+and does not use the Task-specific reoffer predicate. Temporary Worker absence
+or capacity leaves an eligible notice pending until its deadline.
+
+Normal dispatch and recovery share the same conditional reservation under
+the serialized storage write. Recheck that there is no prior reservation,
+admission, input evidence or terminal disposition, and verify the current
+Worker connection generation before committing exactly one initial reservation
+for the original Delivery ID. Send the offer only after that reservation
+commits. If the reservation exists, use fenced reoffer for the same ID only
+when eligible and before admission. Expiry or invalidation of the pinned Team,
+role, seat or Node terminalizes the unadmitted notice as expired or suppressed,
+including when its Worker is offline. Terminal state is durable and releases
+pending capacity. Use existing admission fences, correlation and Receipts.
+On dispatch and admission check the same
 recipient and captured placement, valid Node, active recipient Team, and
 current authority for the originally addressed role. A coordinator notice
 cannot follow a successor or a role transfer back to an old occupant.
@@ -219,15 +225,14 @@ the local binding immediately before native input, using its existing
 Codex queue or Claude socket adapter. Render only an opaque reference
 and a command such as `azami message read MESSAGE-ID --team TEAM-ID`
 with the existing Delivery correlation frame. No body or user-entered label
-travels with the notice. A notice requests no Task work or action from
-the agent beyond reading if appropriate.
+travels in any Worker-bound notice RPC. A notice asks the agent to read if
+appropriate.
 
 Use at most one native submission after admission. Recovery before
 admission keeps the same Delivery ID and existing generation fences.
 Uncertain input stays fenced and can only be reconciled by evidence.
-Retire stale or expired unadmitted notices explicitly. A pending notice
-may expire without touching its Message. Use the existing Delivery
-transition for any outstanding admission so native uncertainty remains
+A pending notice may expire without touching its Message. Use the existing
+Delivery transition for any outstanding admission so native uncertainty remains
 recorded. This change uses verified native routes only.
 
 | Limit | Initial policy |
@@ -281,13 +286,14 @@ leave automatic submission disabled once control returns to the caller.
 | Write reply lost and outcome unknown | `client_outcome_unknown` | 9 | false | Lookup. Explain that sending again may duplicate the Message. |
 | Lookup sees an open preparation | `message_outcome_pending` | 9 | true | Lookup. Explain that the write is unsettled and give the remaining time to the preparation deadline if known. |
 | Lookup temporarily cannot reach the Server or times out | `client_unavailable` or `client_deadline_exceeded` | 8 or 7 | true | Lookup. Explain the transport failure without implying a write outcome. |
-| Lookup confirms a sealed, uncommitted write | `message_not_recorded` | 5 | false | Empty. Explain that the original attempt ended without recording a Message. |
-| Lookup cannot verify the original outcome | `message_outcome_unavailable` | 9 | false | Empty. Explain that the outcome cannot be verified and do not imply non-commit. |
+| Lookup cannot verify the original outcome | `message_outcome_unavailable` | 9 | false | Empty. Explain that a commit remains possible and ask the caller to confirm with the intended recipient through an existing authorized channel before deciding whether to send again. |
 | Exact read missing or not visible | `message_not_found` | 5 | false | `azami message read --team SOURCE-TEAM-ID` for the verified reader's inbox. |
 
-A recorded write succeeds even when its notice is skipped, pending, or
-uncertain. Return the Message ID and the known notice state. The recipient
-can use `message read` independently of notice evidence.
+A recorded write or authorized receipt lookup succeeds independently of the
+notice state. Return the Message ID and report the durable notice state
+separately. Tell the sender that the recipient can use `message read` in their
+private inbox, subject to normal authorization and body retention. Notice
+evidence does not establish that the recipient read or replied.
 
 Use the fresh v0.0.3 ledger with matching CLI, Server, and Worker. Land
 `name-teams` before enabling name addresses. Update the storage
@@ -303,8 +309,8 @@ and Worker boundaries. This change specifies a new use of those contracts.
 - Endpoint-scoped privacy means a successor cannot recover private messages
   from a predecessor. A new sender can explicitly address the newly
   authorized occupant when appropriate.
-- Recovery can only prove an uncommitted attempt while its terminal record
-  is retained and visible to the original actor. An unavailable result
-  ends recovery without authorizing a new submission.
+- Defer the 24-hour history of uncommitted attempts and its per-Member and
+  per-Server eviction rules. Revisit if unavailable lookups repeatedly require
+  manual confirmation after lost submissions or responses.
 - Rate and retention limits bound body and notice load. The ledger keeps
   compact command metadata so an expired body cannot make an old send new.

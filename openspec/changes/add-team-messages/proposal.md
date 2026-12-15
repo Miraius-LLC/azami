@@ -11,13 +11,13 @@ the original Task's scope and works when a native notice cannot be delivered.
 - Add `message write` for one authorized recipient and `message read` for the
   current Member's inbox. Support same-Team questions and replies, and
   coordinator contact across Teams under one Operator on one Server.
-- Record Messages before dispatch and deliver a body-free pointer through
-  verified native routes. Keep the inbox readable independently of the
-  notification outcome.
-- Define address resolution, write reconciliation by Command ID, private
-  body retention and storage budgets, and sender, recipient, and notification
-  limits. Treat
-  delivery evidence and human or agent attention as separate facts.
+- Record Messages before dispatch and recover unreserved notices on restart
+  or Worker reconnection. Deliver a body-free pointer through verified
+  native routes. Keep the inbox readable independently of the notice outcome.
+- Define address resolution, write reconciliation by Command ID with the
+  current notice state, private body retention and storage budgets, and
+  sender, recipient, and notification limits. Treat delivery evidence and
+  human or agent attention as separate facts.
 
 ## Capabilities
 
