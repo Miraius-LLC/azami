@@ -59,8 +59,9 @@ command table. Each goes through research, need reviews, design and reviews.
   [seated-run-commands](openspec/changes/seated-run-commands/tasks.md#5-stage-b-after-stage-a):
   `member add --new-role` is implemented; run the PostgreSQL retry and
   older-CLI read checks and one native-provider delivery to an added Role.
-- [ ] Complete [guide-seated-agents](openspec/changes/guide-seated-agents/proposal.md)
-  or close it if Stage 1 help and skills already cover its goal.
+- [ ] Complete [guide-seated-agents](openspec/changes/guide-seated-agents/tasks.md)
+  with fresh Codex and Claude Code acceptance for delivery and offline role
+  guidance. See the [closeout review](docs/reviews/guide-seated-agents.md).
 - [ ] Decide whether a slow database COMMIT should stop the server. Shutdown
   reasons are now visible; close when need reviews decide on lease renewal.
 - [ ] Automate the [help discovery trial](docs/experiments/cli/help-discovery-trial.md)
