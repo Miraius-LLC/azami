@@ -9035,7 +9035,7 @@ THE SOFTWARE.
 
 
 MIT License (MIT)
-Applies to: nix 0.29.0
+Applies to: nix 0.32.0
 
 The MIT License (MIT)
 
