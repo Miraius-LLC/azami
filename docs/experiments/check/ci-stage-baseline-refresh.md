@@ -5,7 +5,7 @@ trial_kind = "ci-time"
 title = "Refresh the develop CI stage baseline"
 status = "On hold"
 result = "Seven successful Rust jobs took 235–347 s. The workspace step took 172–282 s, or 72.6–81.3% of Rust job wall."
-reason = "Workspace checks dominate active CI time. Differences in checkouts, tools and caches prevent a causal comparison."
+reason = "The workspace check took the largest share of wall time in the seven observed successful Rust jobs. Differences in checkouts, tools and caches prevent a causal comparison."
 revisit_when = "Measure same-SHA A/A with fixed coverage, then require the candidate's median Rust job wall reduction to clear both 10% and the measured A/A spread."
 +++
 
@@ -136,7 +136,8 @@ from success statistics and the registered ten-run cohort.
 | Release workflow verification | 7 | 11–15 | 13 |
 | sccache installation | 7 | 0–2 | 1 |
 | Compiler cache restore step, including the miss | 7 | 1–11 | 10 |
-| Isolated PostgreSQL fixture preparation, where present | 4 | 0–2 | 0 |
+| Isolated PostgreSQL fixture preparation for CLI and report tests | 4 | 0–2 | 0 |
+| Isolated PostgreSQL fixture preparation for report tests (earlier step name) | 3 | 1–1 | 1 |
 | Workspace check | 7 | 172–282 | 199 |
 | Compiler cache save | 7 | 4–7 | 5 |
 | Post-job Cargo cache step | 7 | 0–6 | 0 |
