@@ -1,17 +1,25 @@
-use super::member_entry::MemberEntryQuery;
+use super::member_entry::{MemberEntryQuery, MemberReadScope};
 use super::*;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_member_discovery_is_complete_scoped_and_read_only() {
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("placement.sqlite");
     let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", database.display()))
         .await
         .unwrap();
+    let Pool::Sqlite(pool) = &storage.pool else {
+        unreachable!()
+    };
+    let mode: String = sqlx::query_scalar("PRAGMA journal_mode = WAL")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(mode, "wal");
     contract(storage).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_member_discovery_is_complete_scoped_and_read_only() {
     let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
@@ -144,7 +152,110 @@ async fn contract(storage: Storage) {
         Err(LedgerError::WorkerCredentialRejected)
     ));
     member_entry_placement_contract(&storage, origin, &digest).await;
-    storage.revoke_worker_registration("node").await.unwrap();
+    let team = RunId("first".into());
+    let placement = storage
+        .with_member_entry(
+            MemberEntryQuery {
+                binding: &binding,
+                team: Some(&team),
+                allow_ended_coordinator: false,
+                infer_task: false,
+            },
+            (origin, &digest),
+            |mut placements| Ok(placements.remove(0)),
+        )
+        .await
+        .unwrap();
+    let ending_team = RunId("second".into());
+    let ending_placement = storage
+        .with_member_entry(
+            MemberEntryQuery {
+                binding: &binding,
+                team: Some(&ending_team),
+                allow_ended_coordinator: false,
+                infer_task: false,
+            },
+            (origin, &digest),
+            |mut placements| Ok(placements.remove(0)),
+        )
+        .await
+        .unwrap();
+    let ending = MemberReadScope {
+        placement: &ending_placement,
+        binding: &binding,
+        credential: (origin, &digest),
+        confirm_live: &|| {
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(async {
+                    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                        let mut transaction = storage.begin_ledger_write().await.unwrap();
+                        append_placement_history(
+                            &mut transaction,
+                            &ending_team,
+                            "end-during-wait",
+                            [RunTransition::End],
+                        )
+                        .await;
+                        transaction.finish(Ok(())).await.unwrap();
+                    })
+                    .await
+                    .unwrap();
+                });
+            });
+            Ok(())
+        },
+    };
+    let (snapshot, _) = storage
+        .read_member_entry_history(&ending_team, ending)
+        .await
+        .unwrap();
+    assert!(!snapshot.is_ended());
+    assert!(matches!(
+        storage
+            .read_member_entry_history(
+                &ending_team,
+                MemberReadScope {
+                    confirm_live: &|| panic!("ended Team must fail before live confirmation"),
+                    ..ending
+                }
+            )
+            .await,
+        Err(LedgerError::SeatBindingChanged)
+    ));
+    let scope = MemberReadScope {
+        placement: &placement,
+        binding: &binding,
+        credential: (origin, &digest),
+        confirm_live: &|| {
+            // Commit independently while the authorization snapshot is still open.
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(async {
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(3),
+                        storage.revoke_worker_registration("node"),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                });
+            });
+            Ok(())
+        },
+    };
+    let (snapshot, events) = storage
+        .read_member_entry_history(&team, scope)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.id(), &team);
+    assert_eq!(events, before);
+    let next = MemberReadScope {
+        confirm_live: &|| panic!("revoked scope must fail before live confirmation"),
+        ..scope
+    };
+    assert!(matches!(
+        storage.read_member_entry_history(&team, next).await,
+        Err(LedgerError::WorkerCredentialRejected)
+    ));
     assert!(matches!(
         read().await,
         Err(LedgerError::WorkerCredentialRejected)

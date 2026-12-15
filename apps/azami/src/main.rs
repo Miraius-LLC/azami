@@ -2524,6 +2524,7 @@ async fn run_task_wait(
     mut binding: Option<MemberConnectionBinding>,
     preparation: TaskWaitPreparation,
 ) -> Result<(), Failure> {
+    use azami_client::formation_entry::{WaitReportRejection, wait_report_visit_result::Outcome};
     let TaskWaitPreparation {
         deadline,
         reader: initial_reader,
@@ -2538,10 +2539,18 @@ async fn run_task_wait(
             TaskWaitChannel::Prepared(reader) => Some(reader.placement_event_id().to_owned()),
             TaskWaitChannel::Legacy(_) => None,
         });
+    #[cfg(unix)]
+    let batch_size = if placement.is_some() {
+        azami_client::formation_entry::WAIT_BATCH_SIZE
+    } else {
+        1
+    };
+    #[cfg(not(unix))]
+    let batch_size = 1;
     let mut reader = initial_reader;
     let mut polling = TaskWaitPolling::new(state.args.tasks.len());
     loop {
-        let request = state.request();
+        let request = state.batch_request(batch_size);
         let command = state.repeat_command();
         let read = task_wait_read(
             &mut reader,
@@ -2600,7 +2609,7 @@ async fn run_task_wait(
                 })
             },
         );
-        let page = task_wait_step(
+        let batch = task_wait_step(
             deadline,
             read,
             tokio::signal::ctrl_c(),
@@ -2608,15 +2617,51 @@ async fn run_task_wait(
         )
         .await
         .map_err(|error| state.failure(error))?;
-        let previous = state.cursor();
-        if let Some(matched) = state.consume(page, io::stderr().lock(), json, language)? {
-            return state.write_match(&matched, output, json, language);
+        if !valid_wait_batch(&request, &batch) {
+            return Err(state.failure(Failure::MemberConnection(ClientError::ProtocolIncompatible)));
         }
-        let delay = polling.delay(state.has_unread_pages() || state.cursor() != previous);
+        let unvisited_suffix = batch.visits.len() < request.visits.len();
+        let mut delay = std::time::Duration::ZERO;
+        for visit in batch.visits {
+            let page = match visit.outcome {
+                Some(Outcome::Page(page)) => page,
+                Some(Outcome::Rejection(reason)) => {
+                    let error = match reason.as_known() {
+                        Some(WaitReportRejection::Denied) => Failure::TaskWaitReportsRead {
+                            error: azami_client::formation_entry::wait_report_denied(),
+                            command: state.repeat_command(),
+                        },
+                        Some(WaitReportRejection::InvalidPosition) => Failure::InvalidArguments,
+                        Some(WaitReportRejection::PageTooLarge) => Failure::ResourceExhausted {
+                            retry_command: "azami task wait --help".into(),
+                        },
+                        _ => Failure::MemberConnection(ClientError::ProtocolIncompatible),
+                    };
+                    return Err(state.rejected(error));
+                }
+                None => unreachable!("validated batch visit"),
+            };
+            let previous = state.cursor();
+            if let Some(matched) = state
+                .consume(*page, io::stderr().lock(), json, language)
+                .map_err(|error| state.failure(error))?
+            {
+                return state.write_match(&matched, output, json, language);
+            }
+            let active = state.has_unread_pages() || state.cursor() != previous;
+            let visit_delay = polling.delay(active);
+            if active {
+                delay = std::time::Duration::ZERO;
+            } else {
+                delay = delay.saturating_add(visit_delay);
+            }
+        }
         task_wait_step(
             deadline,
             async {
-                tokio::time::sleep(delay).await;
+                if !unvisited_suffix {
+                    tokio::time::sleep(delay).await;
+                }
                 Ok(())
             },
             tokio::signal::ctrl_c(),
@@ -2642,14 +2687,77 @@ enum TaskWaitChannel {
 impl TaskWaitChannel {
     async fn read(
         &self,
-        request: azami_client::ListAssignmentReportsRequest,
-    ) -> Result<azami_client::ListAssignmentReportsResponse, ClientError> {
+        request: azami_client::formation_entry::ReadWaitReportBatch,
+    ) -> Result<azami_client::formation_entry::WaitReportBatch, ClientError> {
+        use azami_client::formation_entry::{
+            WaitReportBatch, WaitReportVisitResult, wait_report_visit_result::Outcome,
+        };
         match self {
-            Self::Legacy(reader) => reader.read(request).await,
+            Self::Legacy(reader) => {
+                let visit = request
+                    .visits
+                    .into_iter()
+                    .next()
+                    .ok_or(ClientError::ProtocolIncompatible)?;
+                let page = reader
+                    .read(azami_client::ListAssignmentReportsRequest {
+                        run_id: request.team_id,
+                        assignment_id: visit.task_id.clone(),
+                        page_token: visit.page_token,
+                        page_size: 100,
+                        ..Default::default()
+                    })
+                    .await?;
+                Ok(WaitReportBatch {
+                    visits: vec![WaitReportVisitResult {
+                        task_id: visit.task_id,
+                        outcome: Some(Outcome::Page(Box::new(page))),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+            }
             #[cfg(unix)]
-            Self::Prepared(reader) => reader.read(request).await,
+            Self::Prepared(reader) => reader.read_batch(request).await,
         }
     }
+}
+
+// Validate the entire response before advancing a cursor or printing an observation.
+fn valid_wait_batch(
+    request: &azami_client::formation_entry::ReadWaitReportBatch,
+    batch: &azami_client::formation_entry::WaitReportBatch,
+) -> bool {
+    use azami_client::formation_entry::wait_report_visit_result::Outcome;
+    !batch.visits.is_empty()
+        && batch.visits.len() <= request.visits.len()
+        && batch
+            .visits
+            .iter()
+            .zip(&request.visits)
+            .enumerate()
+            .all(|(index, (visit, expected))| {
+                if visit.task_id != expected.task_id {
+                    return false;
+                }
+                match &visit.outcome {
+                    Some(Outcome::Page(page)) => {
+                        let mut previous = expected.page_token.parse().unwrap_or(0);
+                        page.reports.iter().all(|report| {
+                            let valid = report.assignment_id == expected.task_id
+                                && report.sequence > previous;
+                            previous = report.sequence;
+                            valid
+                        }) && (page.next_page_token.is_empty()
+                            || (!page.reports.is_empty()
+                                && page.next_page_token.parse() == Ok(previous)))
+                    }
+                    Some(Outcome::Rejection(reason)) => {
+                        index + 1 == batch.visits.len() && reason.as_known().is_some()
+                    }
+                    None => false,
+                }
+            })
 }
 
 /// Distribute the idle delay over targets so one sweep takes at most five

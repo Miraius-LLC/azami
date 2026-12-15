@@ -10,8 +10,11 @@ preserving page progress and the existing bounded wait behavior.
 ### Requirement: Read a bounded group with current prepared authority
 
 Wait SHALL use the prepared reader to request ordered page visits for
-explicit Tasks in one Team. Each group SHALL use one current authorized
-read snapshot. The response SHALL carry report metadata and continuation
+at most eight distinct explicit Tasks in one Team for version 1. Each
+group SHALL use one authorization snapshot established by the first registry
+read. Revocations or seating changes committed before that snapshot SHALL
+reject the affected read. Changes committed afterward SHALL apply to the
+next read. The response SHALL carry report metadata and continuation
 information without retained bodies.
 
 #### Scenario: Observe several authorized Tasks
@@ -49,7 +52,7 @@ verified reader renewal within the invocation.
 
 - **WHEN** a qualifying report precedes unread rows, other pages or a later item error
 - **THEN** wait reports that match without advancing unread rows or pages
-- **AND** if the item error precedes the first qualifying report, wait returns that error with the cursor from consumed observations
+- **AND** if the item error precedes the first qualifying report, wait returns that error with the failed Task, the cursor from consumed observations and guidance to remove that Task before waiting again
 
 #### Scenario: Resume progress without hiding Results
 

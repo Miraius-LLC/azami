@@ -54,6 +54,7 @@ pub enum Failure {
         error: Box<Failure>,
         observed_progress: Vec<crate::task_wait::TaskProgress>,
         next_cursor: String,
+        rejected_task: Option<(String, Option<String>)>,
     },
     Skills(#[from] crate::skills::SkillsError),
     MemberAddRoleUnknown {
@@ -229,6 +230,8 @@ pub struct FailureReport<'a> {
     pub observed_progress: Option<&'a [crate::task_wait::TaskProgress]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_task_id: Option<&'a str>,
     pub code: &'static str,
     pub message: String,
     /// A redacted reason within the public failure code, when available.
@@ -355,11 +358,25 @@ impl Failure {
             error,
             observed_progress,
             next_cursor,
+            rejected_task,
         } = self
         {
             let mut report = error.terminal_report(language);
             report.observed_progress = Some(observed_progress);
             report.next_cursor = Some(next_cursor);
+            if let Some((task, remaining)) = rejected_task {
+                report.failed_task_id = Some(task);
+                report.next_commands = remaining.iter().map(String::as_str).collect();
+                let key = if remaining.is_some() {
+                    "cli-task-wait-remove-rejected"
+                } else {
+                    "cli-task-wait-last-rejected"
+                };
+                if let Some(guidance) = crate::output::product_message(language, key) {
+                    report.message.push(' ');
+                    report.message.push_str(&guidance);
+                }
+            }
             return report;
         }
         let (code, retry_safe, next_command, exit_code) = match self {
@@ -748,6 +765,7 @@ impl Failure {
             actor: None,
             observed_progress: None,
             next_cursor: None,
+            failed_task_id: None,
             code,
             log_code,
             message: self.message(code, language),
@@ -1160,6 +1178,9 @@ impl fmt::Display for FailureReport<'_> {
         }
         if let Some(delivery) = self.unresolved_delivery_id {
             write!(formatter, "\nDelivery: {}", delivery.escape_debug())?;
+        }
+        if let Some(task) = self.failed_task_id {
+            write!(formatter, "\nTask: {:?}", task)?;
         }
         if let Some(progress) = self.observed_progress {
             for report in progress {
