@@ -1732,6 +1732,24 @@ impl TaskReportsArgs {
         command
     }
 
+    /// Decode the position accepted by the report read.
+    ///
+    /// # Errors
+    /// Returns first-page guidance if a supplied token cannot be used.
+    pub fn page_position(request: &ListAssignmentReportsRequest) -> Result<i64, Failure> {
+        if request.page_token.is_empty() {
+            return Ok(0);
+        }
+        request
+            .page_token
+            .parse::<i64>()
+            .ok()
+            .filter(|position| *position >= 0)
+            .ok_or_else(|| Failure::InvalidTaskReportPageToken {
+                restart: Self::first_page_command(request),
+            })
+    }
+
     pub fn read_failure(request: &ListAssignmentReportsRequest, error: ClientError) -> Failure {
         if error.code() == "invalid_task_report_page_token" {
             return Failure::InvalidTaskReportPageToken {
