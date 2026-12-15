@@ -355,7 +355,7 @@ async fn committed_member_report(
     Ok(Some(RecordedMemberReport {
         report_id: report.id.clone(),
         task: task.clone(),
-        kind: report.kind.clone(),
+        kind: report.kind,
         body_sha256,
     }))
 }

@@ -194,95 +194,6 @@ fn token_digest(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use secrecy::ExposeSecret;
-
-    fn scope() -> PreparedEntry {
-        PreparedEntry {
-            request: RequestedEntry {
-                route: Route::TaskCreate,
-                team: Some("team".into()),
-                targets: vec!["recipient".into()],
-                command_id: Some("command".into()),
-                payload_digest: [0; 32],
-                reconcile_only: false,
-            },
-            origin: "https://fixture.invalid".into(),
-            worker_digest: [1; 32],
-            binding: SeatBinding {
-                node_id: "node".into(),
-                pane_id: "pane".into(),
-                session_id: "fixture-session".into(),
-            },
-            observation: ("generation".into(), "revision".into()),
-            placements: vec![],
-        }
-    }
-
-    #[test]
-    fn proof_is_issuer_local_and_used_only_once_for_current_scope() {
-        let now = Instant::now();
-        let mut issuer = FormationPreparations::default();
-        let mut other = FormationPreparations::default();
-        let scope = scope();
-        let token = issuer
-            .issue(scope.clone(), now, Duration::from_secs(30))
-            .unwrap();
-        let mut changed = scope.clone();
-        changed.observation.0 = "new-generation".into();
-        assert!(
-            issuer
-                .consume(token.expose_secret(), &changed, now)
-                .is_err()
-        );
-        changed = scope.clone();
-        changed.origin = "https://different.invalid".into();
-        assert!(
-            issuer
-                .consume(token.expose_secret(), &changed, now)
-                .is_err()
-        );
-        changed = scope.clone();
-        changed.request.targets = vec!["different-recipient".into()];
-        assert!(
-            issuer
-                .consume(token.expose_secret(), &changed, now)
-                .is_err()
-        );
-        assert!(other.consume(token.expose_secret(), &scope, now).is_err());
-        assert!(issuer.consume(token.expose_secret(), &scope, now).is_ok());
-        assert!(issuer.consume(token.expose_secret(), &scope, now).is_err());
-    }
-
-    #[test]
-    fn proof_expires_at_the_smaller_lifetime() {
-        let now = Instant::now();
-        let mut issuer = FormationPreparations::default();
-        for (configured, effective) in [(2, 2), (40, 30)] {
-            let duration = Duration::from_secs(effective);
-            let scope = scope();
-            let token = issuer
-                .issue(scope.clone(), now, Duration::from_secs(configured))
-                .unwrap();
-            assert!(
-                issuer
-                    .inspect(
-                        token.expose_secret(),
-                        now + duration - Duration::from_millis(1)
-                    )
-                    .is_some()
-            );
-            assert!(
-                issuer
-                    .consume(token.expose_secret(), &scope, now + duration)
-                    .is_err()
-            );
-        }
-    }
-}
-
 use axum::http::{HeaderValue, header};
 use azami_formation::RunId;
 use azami_protocol::{
@@ -710,7 +621,6 @@ impl PreparedEntry {
 
 use azami_protocol::azami::v1::{
     FormationEntryStatuses, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
-    OpenPreparedReportReader,
 };
 use azami_storage::MemberReadScope;
 
@@ -893,9 +803,7 @@ impl WorkerTransport {
                     .map_err(|_| EntryError::Unavailable.rpc_error())?;
                 header.set_sensitive(true);
                 return Ok(Response::new(ExecuteFormationEntryResponse {
-                    result: Some(WireResult::ReportReader(Box::new(
-                        OpenPreparedReportReader::default(),
-                    ))),
+                    result: Some(WireResult::ReportReader(Box::default())),
                     ..Default::default()
                 })
                 .with_header(azami_protocol::FORMATION_REPORT_READER_HEADER, header)
@@ -980,5 +888,93 @@ fn entry_storage_error(error: LedgerError) -> ConnectError {
             ConnectError::already_exists(LedgerError::CommandConflict.code())
         }
         _ => super::registry_unavailable(),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use secrecy::ExposeSecret;
+
+    fn scope() -> PreparedEntry {
+        PreparedEntry {
+            request: RequestedEntry {
+                route: Route::TaskCreate,
+                team: Some("team".into()),
+                targets: vec!["recipient".into()],
+                command_id: Some("command".into()),
+                payload_digest: [0; 32],
+                reconcile_only: false,
+            },
+            origin: "https://fixture.invalid".into(),
+            worker_digest: [1; 32],
+            binding: SeatBinding {
+                node_id: "node".into(),
+                pane_id: "pane".into(),
+                session_id: "fixture-session".into(),
+            },
+            observation: ("generation".into(), "revision".into()),
+            placements: vec![],
+        }
+    }
+
+    #[test]
+    fn proof_is_issuer_local_and_used_only_once_for_current_scope() {
+        let now = Instant::now();
+        let mut issuer = FormationPreparations::default();
+        let mut other = FormationPreparations::default();
+        let scope = scope();
+        let token = issuer
+            .issue(scope.clone(), now, Duration::from_secs(30))
+            .unwrap();
+        let mut changed = scope.clone();
+        changed.observation.0 = "new-generation".into();
+        assert!(
+            issuer
+                .consume(token.expose_secret(), &changed, now)
+                .is_err()
+        );
+        changed = scope.clone();
+        changed.origin = "https://different.invalid".into();
+        assert!(
+            issuer
+                .consume(token.expose_secret(), &changed, now)
+                .is_err()
+        );
+        changed = scope.clone();
+        changed.request.targets = vec!["different-recipient".into()];
+        assert!(
+            issuer
+                .consume(token.expose_secret(), &changed, now)
+                .is_err()
+        );
+        assert!(other.consume(token.expose_secret(), &scope, now).is_err());
+        assert!(issuer.consume(token.expose_secret(), &scope, now).is_ok());
+        assert!(issuer.consume(token.expose_secret(), &scope, now).is_err());
+    }
+
+    #[test]
+    fn proof_expires_at_the_smaller_lifetime() {
+        let now = Instant::now();
+        let mut issuer = FormationPreparations::default();
+        for (configured, effective) in [(2, 2), (40, 30)] {
+            let duration = Duration::from_secs(effective);
+            let scope = scope();
+            let token = issuer
+                .issue(scope.clone(), now, Duration::from_secs(configured))
+                .unwrap();
+            assert!(
+                issuer
+                    .inspect(
+                        token.expose_secret(),
+                        now + duration - Duration::from_millis(1)
+                    )
+                    .is_some()
+            );
+            assert!(
+                issuer
+                    .consume(token.expose_secret(), &scope, now + duration)
+                    .is_err()
+            );
+        }
     }
 }
