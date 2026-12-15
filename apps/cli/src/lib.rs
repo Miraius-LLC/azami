@@ -1242,11 +1242,11 @@ pub fn install_agent_hooks(
     hook_settings::apply_agent_hooks(codex_socket, true)
 }
 
-/// Atomically replace the installed Codex hook's latest failure diagnostic.
+/// Atomically replace the installed hook's latest failure diagnostic.
 ///
 /// # Errors
-/// Returns an I/O error if the record cannot be written in the Codex home.
-pub fn record_codex_hook_failure(home: &std::path::Path, diagnostic: &str) -> std::io::Result<()> {
+/// Returns an I/O error if the record cannot be written in the provider directory.
+pub fn record_hook_failure(home: &std::path::Path, diagnostic: &str) -> std::io::Result<()> {
     use std::io::Write as _;
 
     let mut pending = tempfile::NamedTempFile::new_in(home)?;

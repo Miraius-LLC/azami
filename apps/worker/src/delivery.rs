@@ -1087,32 +1087,195 @@ pub mod native_input {
                 token_digest: Sha256::digest(token.as_bytes()).to_vec(),
                 ..Default::default()
             };
-            let event = match until(deadline, worker.bind_delivery_session(bind)).await {
-                Some(Ok(event)) => event,
-                // A previous offer may have saved a different token for
-                // this same Delivery. It is evidence-only from here on.
-                Some(Err(error)) if error.code() == "ledger_command_conflict" => {
-                    return Err(ClientError::OutcomeUnknown);
-                }
-                Some(Err(error)) => return Err(error),
-                None => return Err(ClientError::OutcomeUnknown),
-            };
-            until(
-                deadline,
-                worker.begin_delivery_input(&offer.delivery_id, &binding.0, &event),
+            let event = check_admission(
+                &catalog.messages,
+                &offer.run_id,
+                AdmissionStep::BindSession,
+                until(deadline, worker.bind_delivery_session(bind)).await,
+            )?;
+            check_admission(
+                &catalog.messages,
+                &offer.run_id,
+                AdmissionStep::BeginInput,
+                until(
+                    deadline,
+                    worker.begin_delivery_input(&offer.delivery_id, &binding.0, &event),
+                )
+                .await,
             )
-            .await
-            .ok_or(ClientError::OutcomeUnknown)?
         };
         match route_delivery(gate, &selected, route, request, admission).await {
             Ok(None) | Err(ClientError::OutcomeUnknown) => Ok(()),
             Ok(Some(disposition)) => {
+                if let DeliveryDisposition::Deferred { reason, .. } = &disposition {
+                    let reason = match reason {
+                        DeferralReason::DeadlineExpired => "deadline_expired",
+                        DeferralReason::SessionMismatch => "session_mismatch",
+                        DeferralReason::RejectedBeforeInput => "rejected_before_input",
+                        DeferralReason::Unavailable => "unavailable",
+                    };
+                    log_input_diagnostic(
+                        &catalog.messages,
+                        &offer.run_id,
+                        "before_input",
+                        reason,
+                        true,
+                    );
+                }
                 disposition.persist_deferral(worker).await?;
                 Ok(())
             }
             Err(error) if delivery_refused(&error) => Ok(()),
             Err(error) => Err(error),
         }
+    }
+
+    #[derive(Clone, Copy)]
+    enum AdmissionStep {
+        BindSession,
+        BeginInput,
+    }
+
+    impl AdmissionStep {
+        fn code(self) -> &'static str {
+            match self {
+                Self::BindSession => "bind_session",
+                Self::BeginInput => "begin_input",
+            }
+        }
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    enum AdmissionFailure {
+        #[error("the Delivery deadline elapsed")]
+        Deadline,
+        #[error("an earlier binding may still have evidence")]
+        BindingConflict,
+        #[error(transparent)]
+        Rpc(#[from] ClientError),
+    }
+
+    impl AdmissionFailure {
+        fn resolve<T>(
+            step: AdmissionStep,
+            result: Option<Result<T, ClientError>>,
+        ) -> Result<T, Self> {
+            match result {
+                Some(Ok(value)) => Ok(value),
+                Some(Err(error))
+                    if matches!(step, AdmissionStep::BindSession)
+                        && error.code() == "ledger_command_conflict" =>
+                {
+                    Err(Self::BindingConflict)
+                }
+                Some(Err(error)) => Err(Self::Rpc(error)),
+                None => Err(Self::Deadline),
+            }
+        }
+
+        fn client_error(&self) -> ClientError {
+            match self {
+                Self::Rpc(error) => *error,
+                Self::BindingConflict | Self::Deadline => ClientError::OutcomeUnknown,
+            }
+        }
+
+        fn reason(&self) -> &'static str {
+            match self {
+                Self::Deadline => "delivery_deadline_expired",
+                Self::BindingConflict => "ledger_command_conflict",
+                Self::Rpc(error) => error.code(),
+            }
+        }
+
+        fn is_refused(&self) -> bool {
+            matches!(self, Self::Rpc(error)
+                if delivery_refused(error) && error.code() != "delivery_input_already_admitted")
+        }
+    }
+
+    fn input_diagnostic(
+        catalog: &Catalog,
+        run: &str,
+        step: &'static str,
+        reason: &'static str,
+        refused: bool,
+    ) -> serde_json::Value {
+        let command = format!("azami team show --team={}", shell_argument(run));
+        let key = if refused {
+            "worker-delivery-input-refused"
+        } else {
+            "worker-delivery-admission-unconfirmed"
+        };
+        let stage = catalog
+            .render(
+                "worker-delivery-input-stage",
+                &[("stage", MessageValue::Text(step))],
+            )
+            .ok();
+        let detail = catalog
+            .render(
+                "worker-delivery-input-reason",
+                &[("reason", MessageValue::Text(reason))],
+            )
+            .ok();
+        let message = catalog
+            .render(
+                key,
+                &[
+                    (
+                        "stage",
+                        MessageValue::Text(stage.as_deref().unwrap_or(step)),
+                    ),
+                    (
+                        "reason",
+                        MessageValue::Text(detail.as_deref().unwrap_or(reason)),
+                    ),
+                    ("command", MessageValue::Text(&command)),
+                ],
+            )
+            .ok();
+        serde_json::json!({
+            "event": "native_delivery_input",
+            "stage": step,
+            "reason": reason,
+            "outcome": if refused { "refused_before_input" } else { "admission_unconfirmed" },
+            "retry_safe": false,
+            "next_commands": [command],
+            "message": message,
+        })
+    }
+
+    fn log_input_diagnostic(
+        catalog: &Catalog,
+        run: &str,
+        step: &'static str,
+        reason: &'static str,
+        refused: bool,
+    ) {
+        let diagnostic = input_diagnostic(catalog, run, step, reason, refused);
+        crate::diagnostics::emit(
+            crate::diagnostics::Priority::Cause,
+            format_args!("{diagnostic}"),
+        );
+    }
+
+    fn check_admission<T>(
+        catalog: &Catalog,
+        run: &str,
+        step: AdmissionStep,
+        reply: Option<Result<T, ClientError>>,
+    ) -> Result<T, ClientError> {
+        AdmissionFailure::resolve(step, reply).map_err(|failure| {
+            log_input_diagnostic(
+                catalog,
+                run,
+                step.code(),
+                failure.reason(),
+                failure.is_refused(),
+            );
+            failure.client_error()
+        })
     }
 
     /// Build the native input text from the server's offer and the correlation token.
@@ -1662,6 +1825,69 @@ pub mod native_input {
 
         use super::*;
         use crate::delivery::tests::{append_fixture_field, connect_fixture_worker};
+
+        #[test]
+        fn admission_diagnostics_preserve_the_stage_and_uncertainty() {
+            let expired =
+                AdmissionFailure::resolve::<()>(AdmissionStep::BindSession, None).unwrap_err();
+            assert_eq!(expired.reason(), "delivery_deadline_expired");
+            assert_eq!(expired.client_error(), ClientError::OutcomeUnknown);
+            assert!(!expired.is_refused());
+
+            let lost = AdmissionFailure::resolve::<()>(
+                AdmissionStep::BeginInput,
+                Some(Err(ClientError::OutcomeUnknown)),
+            )
+            .unwrap_err();
+            assert!(!lost.is_refused());
+            let catalog = runtime_catalog(Language::English).unwrap();
+            let unknown = input_diagnostic(
+                &catalog.messages,
+                "run:fixture",
+                AdmissionStep::BeginInput.code(),
+                lost.reason(),
+                lost.is_refused(),
+            );
+            assert_eq!(unknown["stage"], "begin_input");
+            assert_eq!(unknown["reason"], "client_outcome_unknown");
+            assert_eq!(unknown["outcome"], "admission_unconfirmed");
+            assert_eq!(unknown["retry_safe"], false);
+            assert_eq!(
+                unknown["next_commands"][0],
+                "azami team show --team='run:fixture'"
+            );
+            assert!(
+                unknown["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Do not resend")
+            );
+
+            let refused = input_diagnostic(
+                &catalog.messages,
+                "run:fixture",
+                "before_input",
+                "session_mismatch",
+                true,
+            );
+            assert_eq!(refused["outcome"], "refused_before_input");
+            assert_eq!(refused["reason"], "session_mismatch");
+            assert!(
+                refused["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("stopped before submitting")
+            );
+            let ja = runtime_catalog(Language::Japanese).unwrap();
+            let unknown_ja = input_diagnostic(
+                &ja.messages,
+                "run:fixture",
+                AdmissionStep::BindSession.code(),
+                expired.reason(),
+                expired.is_refused(),
+            );
+            assert!(unknown_ja["message"].as_str().unwrap().contains("再送せず"));
+        }
 
         #[test]
         fn native_deferral_diagnostic_contains_only_fixed_codes() {
@@ -3562,6 +3788,7 @@ pub mod hook_receipts {
             "event": "hook_receipt_intake_failed",
             "stage": stage,
             "reason": reason,
+            "next_commands": ["azami worker status"],
         });
         if let Some(id) = delivery_id {
             record["delivery_id"] = serde_json::json!(id);
@@ -3678,7 +3905,9 @@ pub mod hook_receipts {
         Encode,
         #[error("local report exceeds the size limit")]
         TooLarge,
-        #[error("{0}")]
+        #[error("Worker receipt socket not found")]
+        SocketMissing,
+        #[error("could not connect to the Worker receipt socket: {0}")]
         Connect(io::ErrorKind),
         #[error("local connection timed out before sending")]
         ConnectTimeout,
@@ -3688,6 +3917,22 @@ pub mod hook_receipts {
         Acknowledge(io::ErrorKind),
         #[error("local acknowledgement timed out; the Worker may already have saved it")]
         AcknowledgeTimeout,
+    }
+
+    impl HookForwardFailure {
+        /// A bounded reason for a local hook diagnostic.
+        pub fn code(&self) -> &'static str {
+            match self {
+                Self::Encode => "encode_failed",
+                Self::TooLarge => "report_too_large",
+                Self::SocketMissing => "worker_socket_missing",
+                Self::Connect(_) => "connect_failed",
+                Self::ConnectTimeout => "connect_timed_out",
+                Self::PermissionDenied => "peer_rejected",
+                Self::Acknowledge(_) => "acknowledgement_failed",
+                Self::AcknowledgeTimeout => "acknowledgement_timed_out",
+            }
+        }
     }
 
     /// Forward a framed observation without blocking the prompt on failure.
@@ -3765,7 +4010,10 @@ pub mod hook_receipts {
         let mut stream = timeout_at(deadline, connect())
             .await
             .map_err(|_| HookForwardFailure::ConnectTimeout)?
-            .map_err(|error| HookForwardFailure::Connect(error.kind()))?;
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => HookForwardFailure::SocketMissing,
+                kind => HookForwardFailure::Connect(kind),
+            })?;
         if !local_uid().is_ok_and(|uid| is_same_user(&stream, uid)) {
             return Err(HookForwardFailure::PermissionDenied);
         }
@@ -4566,22 +4814,26 @@ pub mod hook_receipts {
             for (line, expected) in records.iter().zip([
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
+                    "next_commands": ["azami worker status"],
                     "stage": "read_report",
                     "reason": "unreadable_report",
                 }),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
+                    "next_commands": ["azami worker status"],
                     "stage": "read_report",
                     "reason": "report_too_large",
                 }),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
+                    "next_commands": ["azami worker status"],
                     "stage": "verify_session",
                     "reason": "observation_unavailable",
                     "delivery_id": "delivery:42",
                 }),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
+                    "next_commands": ["azami worker status"],
                     "stage": "acknowledge",
                     "reason": "write_failed",
                     "error_kind": io::ErrorKind::BrokenPipe.to_string(),
@@ -4623,6 +4875,7 @@ pub mod hook_receipts {
                 serde_json::from_str::<serde_json::Value>(&line).unwrap(),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
+                    "next_commands": ["azami worker status"],
                     "stage": "read_report",
                     "reason": "read_failed",
                     "error_kind": io::ErrorKind::ConnectionReset.to_string(),
