@@ -8,10 +8,10 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use azami_client::{Client, ClientError};
@@ -20,7 +20,7 @@ use azami_plugin::WorkerHost;
 use azami_worker::{
     diagnostics::{Priority, emit, inherit_sink},
     hook_receipts::{Listener, ReceiptPayload, ReceiptStore},
-    managed_connection::{GenerationReady, ManagedConnection, Retirement},
+    managed_connection::{AdmissionProgress, GenerationReady, ManagedConnection, Retirement},
     receipt_host::{ReceiptChild, ReceiptHost, ReceiptHostError, ReceiptSettlement},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -39,6 +39,7 @@ mod tests;
 
 pub(crate) const CHILD_TOKEN: &str = "AZAMI_MANAGED_WORKER_CHILD_TOKEN";
 const CHILD_SOCKET: &str = "AZAMI_MANAGED_WORKER_CHILD_SOCKET";
+const CHILD_ADMISSION_STATUS: &str = "AZAMI_MANAGED_WORKER_ADMISSION_STATUS";
 const VERSION: u32 = 1;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
@@ -114,6 +115,9 @@ enum ToChild {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum FromChild {
+    Admission {
+        progress: AdmissionProgress,
+    },
     Ready {
         origin: String,
         node: String,
@@ -164,6 +168,131 @@ pub(crate) struct Status {
     pub delivery_ready: bool,
     pub recovery_pending: bool,
     pub receipt_intake_fault: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission: Option<Admission>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AdmissionState {
+    AwaitingChild,
+    Connecting,
+    ServerUnavailable,
+    ServerIncompatible,
+    PreparingObservations,
+    ObservationSetupFailed,
+    ChildReady,
+    OriginMismatch,
+    RetirementUnsupported,
+    ReceiptAccessFailed,
+    OpenNotSent,
+    AwaitingConfirmation,
+    ConfirmationTimedOut,
+    ConfirmationFailed,
+    Open,
+    ChildDisconnected,
+    ActivationPending,
+}
+
+impl AdmissionState {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::AwaitingChild => "admission-awaiting-child",
+            Self::Connecting => "admission-connecting",
+            Self::ServerUnavailable => "admission-server-unavailable",
+            Self::ServerIncompatible => "admission-server-incompatible",
+            Self::PreparingObservations => "admission-preparing-observations",
+            Self::ObservationSetupFailed => "admission-observation-failed",
+            Self::ChildReady => "admission-child-ready",
+            Self::OriginMismatch => "admission-origin-mismatch",
+            Self::RetirementUnsupported => "admission-retirement-unsupported",
+            Self::ReceiptAccessFailed => "admission-receipt-failed",
+            Self::OpenNotSent => "admission-open-not-sent",
+            Self::AwaitingConfirmation => "admission-awaiting-confirmation",
+            Self::ConfirmationTimedOut => "admission-confirmation-timeout",
+            Self::ConfirmationFailed => "admission-confirmation-failed",
+            Self::Open => "admission-open",
+            Self::ChildDisconnected => "admission-child-disconnected",
+            Self::ActivationPending => "admission-activation-pending",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+pub(crate) struct Admission {
+    pub state: AdmissionState,
+    last_change_unix_ms: u64,
+}
+
+impl Admission {
+    fn new(state: AdmissionState) -> Self {
+        let last_change_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|duration| duration.as_millis().try_into().ok())
+            .unwrap_or_default();
+        Self {
+            state,
+            last_change_unix_ms,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AdmissionStatus(Arc<Mutex<Admission>>);
+
+impl AdmissionStatus {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(Admission::new(
+            AdmissionState::AwaitingChild,
+        ))))
+    }
+
+    fn record(&self, state: AdmissionState) {
+        self.update(|_| state);
+    }
+
+    fn update(&self, change: impl FnOnce(AdmissionState) -> AdmissionState) {
+        let mut current = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = change(current.state);
+        if current.state != state {
+            *current = Admission::new(state);
+        }
+    }
+
+    fn snapshot(&self) -> Admission {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn observe(&self, progress: AdmissionProgress) {
+        use AdmissionState as State;
+        self.update(|previous| match progress {
+            AdmissionProgress::Connecting => State::Connecting,
+            AdmissionProgress::ServerUnavailable => State::ServerUnavailable,
+            AdmissionProgress::ServerIncompatible => State::ServerIncompatible,
+            // Keep the last actionable failure visible during another setup attempt.
+            AdmissionProgress::PreparingObservations
+                if matches!(
+                    previous,
+                    State::ObservationSetupFailed
+                        | State::OriginMismatch
+                        | State::OpenNotSent
+                        | State::ConfirmationTimedOut
+                        | State::ConfirmationFailed
+                ) =>
+            {
+                previous
+            }
+            AdmissionProgress::PreparingObservations => State::PreparingObservations,
+            AdmissionProgress::ObservationSetupFailed => State::ObservationSetupFailed,
+        });
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -211,12 +340,21 @@ struct Link<In> {
 
 impl<In: DeserializeOwned + Send + 'static> Link<In> {
     fn new(stream: UnixStream) -> Self {
+        Self::new_filtered(stream, Some)
+    }
+
+    fn new_filtered(
+        stream: UnixStream,
+        mut filter: impl FnMut(In) -> Option<In> + Send + 'static,
+    ) -> Self {
         let (mut reader, writer) = stream.into_split();
         let (queue, incoming) = mpsc::channel(4);
         let (close, closed) = watch::channel(false);
         let reader = tokio::spawn(async move {
             while let Ok(message) = recv(&mut reader).await {
-                if queue.send(message).await.is_err() {
+                if let Some(message) = filter(message)
+                    && queue.send(message).await.is_err()
+                {
                     break;
                 }
             }
@@ -408,6 +546,7 @@ struct DeliveryChild {
     link: Link<FromChild>,
     identity: Option<ReceiptChild>,
     opened: bool,
+    admission: AdmissionStatus,
     instance: String,
     fingerprint: String,
     committing: Option<Recovery>,
@@ -467,6 +606,7 @@ async fn spawn_child(
         .current_dir(&plan.working_directory)
         .env(CHILD_TOKEN, &token)
         .env(CHILD_SOCKET, &control.path)
+        .env(CHILD_ADMISSION_STATUS, "1")
         .stdin(Stdio::null());
     if let Some(config) = &plan.config {
         command.arg("--config").arg(config);
@@ -492,12 +632,22 @@ async fn spawn_child(
             };
         }
     };
+    let admission = AdmissionStatus::new();
+    let observed = admission.clone();
     Ok(DeliveryChild {
         process,
         _image: image.directory,
-        link: Link::new(stream),
+        link: Link::new_filtered(stream, move |message| {
+            if let FromChild::Admission { progress } = message {
+                observed.observe(progress);
+                None
+            } else {
+                Some(message)
+            }
+        }),
         identity: None,
         opened: false,
+        admission,
         instance: token,
         fingerprint: selected.to_owned(),
         committing: None,
@@ -525,11 +675,14 @@ impl DeliveryChild {
             return Err(Error::Protocol);
         };
         if peer_origin != origin {
+            self.admission.record(AdmissionState::OriginMismatch);
             return Err(Error::ChildOriginMismatch);
         }
         if replacing && !retirement_ready {
+            self.admission.record(AdmissionState::RetirementUnsupported);
             return Err(Error::Refused);
         }
+        self.admission.record(AdmissionState::ChildReady);
         self.detach(receipts);
         let identity = ReceiptChild {
             origin: origin.to_owned(),
@@ -537,14 +690,23 @@ impl DeliveryChild {
             instance: self.instance.clone(),
             generation: generation.clone(),
         };
-        receipts.attach(identity.clone())?;
+        if let Err(error) = receipts.attach(identity.clone()) {
+            self.admission.record(AdmissionState::ReceiptAccessFailed);
+            return Err(error.into());
+        }
         self.identity = Some(identity);
-        self.link
+        if let Err(error) = self
+            .link
             .send(&ToChild::Open {
                 generation: generation.clone(),
             })
-            .await?;
-        timeout(START_BUDGET, async {
+            .await
+        {
+            self.admission.record(AdmissionState::OpenNotSent);
+            return Err(error);
+        }
+        self.admission.record(AdmissionState::AwaitingConfirmation);
+        let outcome = timeout(START_BUDGET, async {
             loop {
                 match self.link.incoming.recv().await {
                     Some(FromChild::Opened {
@@ -559,9 +721,20 @@ impl DeliveryChild {
                 }
             }
         })
-        .await
-        .map_err(|_| Error::Timeout)??;
+        .await;
+        match outcome {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                self.admission.record(AdmissionState::ConfirmationFailed);
+                return Err(error);
+            }
+            Err(_) => {
+                self.admission.record(AdmissionState::ConfirmationTimedOut);
+                return Err(Error::Timeout);
+            }
+        }
         self.opened = true;
+        self.admission.record(AdmissionState::Open);
         Ok(())
     }
 
@@ -749,6 +922,7 @@ async fn finish_retirement(
         RetirementOutcome::Released => {
             current.committing = None;
             current.opened = true;
+            current.admission.record(AdmissionState::Open);
             return Ok(InstallResult::Busy);
         }
         RetirementOutcome::Retired => {}
@@ -900,6 +1074,7 @@ async fn activate(
     publish_record(plan, record)?;
     current.committing = Some(committed);
     current.opened = false;
+    current.admission.record(AdmissionState::ActivationPending);
     current
         .link
         .send(&ToChild::Commit {
@@ -1029,6 +1204,7 @@ async fn serve_host(
     activation: &Activation<'_>,
 ) -> Result<(), Error> {
     let mut recovery = None;
+    let mut last_admission = Admission::new(AdmissionState::AwaitingChild);
     let mut tick = tokio::time::interval(Duration::from_millis(150));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -1040,13 +1216,18 @@ async fn serve_host(
                 let Ok(Ok(request)) = timeout(Duration::from_secs(2), recv::<Install>(&mut connection)).await else { continue; };
                 if request.inspect {
                     if request.version == VERSION && request.host_pid == std::process::id() {
+                        let admission = child.as_ref().map_or(last_admission, |child| child.admission.snapshot());
+                        let recovery_pending = recovery.is_some() || child.as_ref().is_some_and(|child| child.committing.is_some());
+                        let delivery_ready = child.as_ref().is_some_and(|child| child.opened)
+                            && admission.state == AdmissionState::Open;
                         let status = Status {
                             delivery_pid: child.as_ref().and_then(|child| child.process.id()),
-                            running_fingerprint: child.as_ref().filter(|child| child.opened)
+                            running_fingerprint: child.as_ref().filter(|_| delivery_ready)
                                 .map(|child| child.fingerprint.clone()),
-                            delivery_ready: child.as_ref().is_some_and(|child| child.opened),
-                            recovery_pending: recovery.is_some() || child.as_ref().is_some_and(|child| child.committing.is_some()),
+                            delivery_ready,
+                            recovery_pending,
                             receipt_intake_fault: activation.intake_fault.load(Ordering::Acquire),
+                            admission: Some(admission),
                         };
                         let _ = timeout(Duration::from_millis(250), send(&mut connection, &status)).await;
                     }
@@ -1092,8 +1273,14 @@ async fn serve_host(
                         Some(_) => {}
                         None => {
                             current.detach(activation.receipts);
+                            current.admission.update(|previous| match previous {
+                                AdmissionState::Open | AdmissionState::AwaitingChild
+                                | AdmissionState::Connecting | AdmissionState::PreparingObservations => AdmissionState::ChildDisconnected,
+                                other => other,
+                            });
                             // No replacement authority follows an unexpected child exit.
                             if current.process.try_wait()?.is_some() && current.committing.is_none() {
+                                last_admission = current.admission.snapshot();
                                 *child = None;
                             } else {
                                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1107,6 +1294,10 @@ async fn serve_host(
                     && forward_one(current, activation, recovery.is_some()).await.is_err()
                 {
                     current.detach(activation.receipts);
+                    current.admission.update(|previous| match previous {
+                        AdmissionState::Open => AdmissionState::ChildDisconnected,
+                        other => other,
+                    });
                 }
             }
         }
@@ -1147,6 +1338,13 @@ pub(crate) async fn run_child(
     let mut closed = link.closed.clone();
     let (ready, ready_receiver) = mpsc::channel(1);
     let (retire, retirements) = mpsc::channel(1);
+    let (admission, progress) =
+        if std::env::var_os(CHILD_ADMISSION_STATUS).as_deref() == Some("1".as_ref()) {
+            let (admission, progress) = watch::channel(AdmissionProgress::Connecting);
+            (Some(admission), Some(progress))
+        } else {
+            (None, None)
+        };
     let (stop, stopped) = oneshot::channel::<()>();
     let connection = azami_worker::run_managed_connection(
         client,
@@ -1163,11 +1361,22 @@ pub(crate) async fn run_child(
             observe,
         ),
         deliver,
-        ManagedConnection { ready, retirements },
+        ManagedConnection {
+            ready,
+            retirements,
+            admission,
+        },
     );
     let bridge = async {
         let _stop_on_exit = stop;
-        child_bridge(link, ready_receiver, retire, client.origin().to_string()).await
+        child_bridge(
+            link,
+            ready_receiver,
+            retire,
+            client.origin().to_string(),
+            progress,
+        )
+        .await
     };
     let (connection, bridge) = tokio::join!(connection, bridge);
     bridge?;
@@ -1180,13 +1389,30 @@ async fn child_bridge(
     mut ready: mpsc::Receiver<GenerationReady>,
     retirements: mpsc::Sender<Retirement>,
     origin: String,
+    mut progress: Option<watch::Receiver<AdmissionProgress>>,
 ) -> Result<(), Error> {
     let mut worker: Option<azami_client::ConnectedWorker> = None;
     let mut pending_commit = None;
     let mut pending_open = None;
+    if progress.is_some() {
+        link.send(&FromChild::Admission {
+            progress: AdmissionProgress::Connecting,
+        })
+        .await?;
+    }
     loop {
         tokio::select! {
             biased;
+            report = async {
+                let Some(progress) = &mut progress else {
+                    return std::future::pending().await;
+                };
+                progress.changed().await.ok()?;
+                Some(*progress.borrow_and_update())
+            } => match report {
+                Some(progress) => link.send(&FromChild::Admission { progress }).await?,
+                None => progress = None,
+            },
             next = ready.recv() => {
                 let Some(GenerationReady { worker: connection, open, opened }) = next else { return Ok(()); };
                 let generation = connection.generation().to_owned();

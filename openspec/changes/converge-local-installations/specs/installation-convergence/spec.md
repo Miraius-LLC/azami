@@ -205,6 +205,12 @@ closed and SHALL NOT authorize a replacement launch.
 - **THEN** the same host continues only on matching sealed-barrier and controlled-exit evidence
 - **AND** an ambiguous transition stays visible with admission closed
 
+#### Scenario: Managed delivery cannot open
+- **WHEN** the managed host or its child cannot open delivery admission
+- **THEN** `worker status` reports the last known admission state and guidance for the failed stage
+- **AND** the diagnostic does not expose credentials or peer identities
+- **AND** a host or child that predates these diagnostics can continue using the existing control protocol
+
 ### Requirement: Settle receipts only for the active claim
 
 The host SHALL bind a receipt claim to origin, Node, child instance, connection

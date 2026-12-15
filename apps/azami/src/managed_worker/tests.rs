@@ -8,6 +8,45 @@ use azami_worker::hook_receipts::try_forward_until;
 
 const ORIGIN: &str = "http://127.0.0.1:1234";
 
+#[tokio::test]
+async fn admission_reports_origin_rejection_without_sending_open() {
+    let fixture = Fixture::new();
+    let (mut child, mut peer) = fixture.child();
+    child.detach(&fixture.receipts);
+    let ready = FromChild::Ready {
+        origin: "https://elsewhere.example".into(),
+        node: "test-node".into(),
+        generation: "new".into(),
+        retirement_ready: true,
+    };
+    assert!(matches!(
+        child.ready(&fixture.activation(), ready, false).await,
+        Err(Error::ChildOriginMismatch)
+    ));
+    assert_eq!(
+        child.admission.snapshot().state,
+        AdmissionState::OriginMismatch
+    );
+    assert!(
+        timeout(Duration::from_millis(20), peer.read_u32())
+            .await
+            .is_err()
+    );
+}
+
+#[test]
+fn admission_is_optional_in_status_from_an_old_host() {
+    let status: Status = serde_json::from_value(serde_json::json!({
+        "delivery_pid": null,
+        "running_fingerprint": null,
+        "delivery_ready": false,
+        "recovery_pending": false,
+        "receipt_intake_fault": false
+    }))
+    .unwrap();
+    assert!(status.admission.is_none());
+}
+
 struct Fixture {
     _directory: tempfile::TempDir,
     plan: HostPlan,
@@ -80,6 +119,7 @@ impl Fixture {
                 instance: identity.instance.clone(),
                 identity: Some(identity),
                 opened: true,
+                admission: AdmissionStatus::new(),
                 fingerprint: "previous-build".into(),
                 committing: None,
             },
