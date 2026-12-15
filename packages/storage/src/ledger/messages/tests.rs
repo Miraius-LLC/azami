@@ -730,6 +730,7 @@ async fn contract(storage: Storage) {
             .body
             .is_none()
     );
+    notice_scan_restores_each_team_once(&storage).await;
 }
 
 async fn same_team_members_exchange_messages(storage: &Storage) {
@@ -1108,6 +1109,52 @@ async fn quotas(storage: &Storage, lead: &Seat, other: &Seat, route: MessageRout
         Err(MessageError::OutcomeUnavailable),
     );
     send(storage, lead, throttled_route, "Wait for capacity").await;
+}
+
+async fn notice_scan_restores_each_team_once(storage: &Storage) {
+    use crate::ledger::member_discovery_tests::counted;
+
+    let node = "notice-scan-node";
+    worker(storage, node, 3).await;
+    let [a, _] = seed_team(storage, "run:notice-a", "owner", node, 3).await;
+    let [b, _] = seed_team(storage, "run:notice-b", "owner", node, 3).await;
+    let mut messages = Vec::new();
+    for (source, recipient) in [(&b, &a), (&a, &b), (&b, &a)] {
+        messages.push(
+            send(
+                storage,
+                source,
+                MessageRoute::TeamCoordinator(recipient.team()),
+                "Notice",
+            )
+            .await
+            .id,
+        );
+    }
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let deadline = database_time_ms(&mut tx).await.unwrap() + 300_000;
+    for (offset, id) in messages.iter().enumerate() {
+        execute!(&mut tx, |conn| {
+            sqlx::query("UPDATE azami_message_notices SET deadline_ms = $1 WHERE delivery_id = $2")
+                .bind(deadline + offset as i64)
+                .bind(format!("delivery:{id}"))
+                .execute(conn)
+        })
+        .unwrap();
+    }
+    tx.finish(Ok(())).await.unwrap();
+
+    let (offers, restores) = counted(storage.message_notice_candidates(node, "generation")).await;
+    let offers = offers.unwrap();
+    assert_eq!(restores, 2);
+    assert_eq!(
+        offers
+            .iter()
+            .map(|offer| &offer.message_id)
+            .collect::<Vec<_>>(),
+        messages.iter().collect::<Vec<_>>()
+    );
+    assert!(offers.iter().all(|offer| offer.attempt == 1));
 }
 
 async fn notice_reservations(
