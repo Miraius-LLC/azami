@@ -6149,7 +6149,10 @@ mod worker_connection {
             assert!(deferred.contains(field), "{deferred}");
         }
 
-        for (language, hint) in [("en", "Check the Worker log"), ("ja", "Worker ログ")] {
+        for (language, history, hint) in [
+            ("en", "Past deferral", "Check the Worker log"),
+            ("ja", "過去の延期記録", "Worker ログ"),
+        ] {
             let output = invoke_with_format(
                 "lead-pane",
                 &["--lang", language],
@@ -6162,6 +6165,7 @@ mod worker_connection {
             let text = String::from_utf8(output.stdout).unwrap();
             assert!(text.contains("azami pane list --json"), "{text}");
             assert!(text.contains(hint), "{text}");
+            assert!(text.contains(history), "{text}");
         }
 
         for args in [vec!["task", "list"], vec!["task", "list", "--team", run]] {

@@ -675,9 +675,11 @@ impl RecoveryOutput<'_> {
         let message = render_run_message(language, "cli-delivery-recovery", &values)
             .unwrap_or_else(|| format!("{task}: {}", self.state));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
-        if let Some(guidance) =
-            delivery_guidance(reason_code).and_then(|guidance| guidance.render(language))
-        {
+        let guidance = match (self.state, reason_code) {
+            ("waiting", "checking_native_route") => delivery_guidance("no_eligible_native_route"),
+            (_, reason) => delivery_guidance(reason),
+        };
+        if let Some(guidance) = guidance.and_then(|guidance| guidance.render(language)) {
             writeln!(output, "{guidance}").map_err(Failure::OutputFailed)?;
         }
         Ok(())
