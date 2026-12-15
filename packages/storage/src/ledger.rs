@@ -18,6 +18,8 @@ use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_
 // storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
 mod cancellation;
 pub use cancellation::CancellationOffer;
+mod enrolled_seats;
+use enrolled_seats::occupied_panes;
 mod recovery;
 mod report_content;
 pub use recovery::DeliveryRecoveryCandidate;
@@ -912,7 +914,7 @@ impl Storage {
                         return Err(LedgerError::TargetSessionIneligible);
                     }
                 }
-                let occupied = occupied_panes(transaction.connection()).await?;
+                let occupied = occupied_panes(transaction.connection(), &targets).await?;
                 if !targets.is_disjoint(&occupied) {
                     return Err(LedgerError::TargetSessionIneligible);
                 }
@@ -967,8 +969,7 @@ impl Storage {
                 digest,
             )
             .await?;
-            let occupied = occupied_panes(transaction.connection()).await?;
-            let mut vacant = std::collections::HashSet::new();
+            let mut eligible = std::collections::HashSet::new();
             let mut enrolled = std::collections::HashMap::new();
             for (node, pane) in candidates {
                 let active = if let Some(active) = enrolled.get(node) {
@@ -983,11 +984,13 @@ impl Storage {
                     enrolled.insert(node, active);
                     active
                 };
-                if active && !occupied.contains(&(node.clone(), pane.clone())) {
-                    vacant.insert((node.clone(), pane.clone()));
+                if active {
+                    eligible.insert((node.clone(), pane.clone()));
                 }
             }
-            Ok(vacant)
+            let occupied = occupied_panes(transaction.connection(), &eligible).await?;
+            eligible.retain(|target| !occupied.contains(target));
+            Ok(eligible)
         }
         .await;
         transaction.finish(result).await
@@ -3948,36 +3951,11 @@ async fn read_discovery_seats(
     Ok(seats)
 }
 
-async fn occupied_panes(
-    connection: LedgerConnection<'_>,
-) -> Result<std::collections::HashSet<(String, String)>, LedgerError> {
-    let mut occupied = std::collections::HashSet::new();
-    visit_discovery_histories(connection, None, None, |history| {
-        let events = history
-            .drain(..)
-            .map(|row| row.entry.event)
-            .collect::<Vec<_>>();
-        let team = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-        if !team.is_ended() {
-            for binding in team
-                .effective_roles()
-                .filter_map(|role| team.occupant(&role.id))
-                .filter_map(|member| team.seat_binding(member))
-            {
-                occupied.insert((binding.node_id.clone(), binding.pane_id.clone()));
-            }
-        }
-        Ok(())
-    })
-    .await?;
-    Ok(occupied)
-}
-
 async fn visit_discovery_histories(
     connection: LedgerConnection<'_>,
     team: Option<&RunId>,
     team_name: Option<&azami_formation::TeamName>,
-    mut visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
+    visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
 ) -> Result<(), LedgerError> {
     #[cfg(test)]
     member_discovery_tests::count_history_statement();
@@ -3992,9 +3970,19 @@ async fn visit_discovery_histories(
             .bind(team_name.map(azami_formation::TeamName::as_str))
             .fetch(conn),
     };
+    visit_team_histories(|cx| rows.as_mut().poll_next(cx), visit).await
+}
+
+async fn visit_team_histories(
+    next_row: impl FnMut(
+        &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<EventRow, sqlx::Error>>>,
+    mut visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
+) -> Result<(), LedgerError> {
+    let mut next_row = next_row;
     let mut history: Vec<LedgerEvent> = Vec::new();
     // Buffer only the current Team rather than materializing the Ledger.
-    while let Some(row) = std::future::poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
+    while let Some(row) = std::future::poll_fn(&mut next_row).await {
         let row = row.map_err(|_| LedgerError::Read)?;
         if history
             .first()
