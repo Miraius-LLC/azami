@@ -440,3 +440,185 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
     assert_eq!(page.messages[0].receipt.message_id, recorded.message_id);
     assert!(!format!("{page:?}").contains(text));
 }
+
+#[tokio::test]
+async fn message_reservation_survives_an_observation_gap_before_publication() {
+    use azami_formation::message::MessageRoute;
+    use azami_storage::messages::MessageScope;
+    use futures_util::StreamExt as _;
+    use tokio::{sync::Notify, time::timeout};
+
+    let fixture = Fixture::new().await;
+    fixture.seed("a", "owner").await;
+    let transport = &fixture.transport;
+    let credential = digest("directory-worker");
+    let connect = |generation: &str| {
+        transport.connections.connect(
+            "node",
+            generation,
+            WorkerResources::default(),
+            [
+                WORKER_OBSERVATIONS_CAPABILITY,
+                WORKER_DELIVERY_OFFERS_CAPABILITY,
+                WORKER_DELIVERY_INPUT_CAPABILITY,
+                WORKER_DELIVERY_REOFFER_CAPABILITY,
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        );
+        transport
+            .subscribe_node_deliveries(
+                "node",
+                generation,
+                (&fixture.origin, credential),
+                Duration::from_secs(1),
+            )
+            .unwrap()
+    };
+    let observe = |generation: &str, sequence, has_pane: bool| {
+        let panes = has_pane.then(|| ObservedPane {
+            pane_id: "a".into(),
+            session: ObservedSession {
+                session_id: "a".into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        });
+        transport
+            .connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: panes.into_iter().collect(),
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+
+    let mut stream = connect("old");
+    observe("old", 1, true);
+    let team = RunId("a".into());
+    let seat = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "a".into(),
+        session_id: "a".into(),
+    };
+    let scope = MessageScope {
+        team: &team,
+        member: &MemberId("leader".into()),
+        binding: &seat,
+        credential: (&fixture.origin, &credential),
+        confirm_live: &|_| Ok(()),
+    };
+    let body = b"fixture message";
+    let prepared = transport
+        .storage
+        .prepare_message(
+            scope,
+            MessageRoute::OwnCoordinator,
+            Sha256::digest(body).into(),
+        )
+        .await
+        .unwrap();
+    let message = transport
+        .storage
+        .submit_message(scope, &prepared.command_id, body)
+        .await
+        .unwrap();
+    let delivery = DeliveryId(format!("delivery:{}", message.receipt.id));
+
+    let committed = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    *transport.connections.recovery_commit_pause.lock().unwrap() =
+        Some((Arc::clone(&committed), Arc::clone(&resume)));
+    let lose_observation = async {
+        timeout(Duration::from_secs(4), committed.notified())
+            .await
+            .unwrap();
+        let ledger = transport.lifecycle.load_run(&team).await.unwrap().unwrap();
+        assert_eq!(
+            ledger.delivery_reoffer_target(&delivery),
+            Some((&seat, "old"))
+        );
+        observe("old", 2, false);
+        resume.notify_one();
+    };
+    let (reply, ()) = tokio::join!(
+        timeout(Duration::from_secs(4), stream.next()),
+        lose_observation
+    );
+    let refusal = reply
+        .expect("a committed offer with invalidated observation must fail the stream")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refusal.code, connectrpc::ErrorCode::Unavailable);
+    drop(stream);
+
+    let mut recovered = connect("new");
+    observe("new", 1, true);
+    let offer = timeout(Duration::from_secs(4), recovered.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(offer.delivery_id, delivery.0);
+    let bind = transport
+        .lifecycle
+        .bind_delivery_session_with_credential(
+            ("node", Some((&fixture.origin, &credential))),
+            &DeliveryCommand {
+                delivery: &delivery,
+                command_id: &format!("worker-bind:{}:new:{}", delivery.0, offer.notice_attempt),
+                occurred_at: 2,
+            },
+            DeliveryHookEvidence {
+                session_id: "a".into(),
+                token_digest: [8; 32],
+            },
+            Some("native".into()),
+            Some("new"),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    let admitted = transport
+        .storage
+        .append_delivery_input_with_credential(
+            &delivery,
+            "node",
+            DeliveryInputBinding {
+                generation: "new",
+                expected_session_id: "a",
+                bind_event_id: &bind,
+            },
+            (5000, 20000),
+            Some((&fixture.origin, &credential)),
+            |_| Ok(()),
+        )
+        .await
+        .unwrap();
+    assert!(admitted.is_some());
+    drop(recovered);
+
+    let mut next = connect("after-input");
+    observe("after-input", 1, true);
+    assert!(
+        transport
+            .storage
+            .message_notice_candidates("node", "after-input")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(futures_util::FutureExt::now_or_never(next.next()).is_none());
+}

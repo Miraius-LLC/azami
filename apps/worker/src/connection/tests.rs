@@ -599,7 +599,7 @@ async fn shutdown_during_capacity_report_ends_the_connection_after_delivery_comp
     let gate = handoff_gate();
     let mut queued = QueuedOffers {
         work: Some(Delivery::default()),
-        notice: None,
+        notices: VecDeque::new(),
     };
     let delivery = std::future::ready(Ok(()));
     tokio::pin!(delivery);
@@ -748,7 +748,7 @@ async fn an_expired_capacity_report_reconnects_without_retrying_delivery() {
             delivery_id: "second".into(),
             ..Delivery::default()
         }),
-        notice: None,
+        notices: VecDeque::new(),
     };
     let attempt = poll_fn(|_| {
         if gate.is_open() {
@@ -793,7 +793,7 @@ async fn eof_after_the_last_overflow_closes_the_gate_before_input_can_start() {
     let gate = handoff_gate();
     let mut queued = QueuedOffers {
         work: Some(Delivery::default()),
-        notice: None,
+        notices: VecDeque::new(),
     };
     let mut last = Some(Delivery {
         delivery_id: "last".into(),
@@ -831,7 +831,7 @@ async fn eof_during_capacity_reporting_closes_before_polling_the_handler_again()
     let gate = handoff_gate();
     let mut queued = QueuedOffers {
         work: Some(Delivery::default()),
-        notice: None,
+        notices: VecDeque::new(),
     };
     let eof = std::cell::Cell::new(false);
     let attempt = poll_fn(|_| {
@@ -997,11 +997,13 @@ fn pending_message_notices_leave_the_work_queue_available() {
         ..Default::default()
     };
     let mut queued = QueuedOffers::default();
-    assert!(
-        queued
-            .push(delivery("notice", DeliveryPurpose::TeamMessage))
-            .is_none()
-    );
+    for id in ["notice", "notice-2", "notice-3"] {
+        assert!(
+            queued
+                .push(delivery(id, DeliveryPurpose::TeamMessage))
+                .is_none()
+        );
+    }
     assert!(
         queued
             .push(delivery("later-notice", DeliveryPurpose::TeamMessage))
@@ -1020,7 +1022,9 @@ fn pending_message_notices_leave_the_work_queue_available() {
         "overflow-work",
     );
     assert_eq!(queued.take().unwrap().delivery_id, "work");
-    assert_eq!(queued.take().unwrap().delivery_id, "notice");
+    for id in ["notice", "notice-2", "notice-3"] {
+        assert_eq!(queued.take().unwrap().delivery_id, id);
+    }
     assert!(queued.take().is_none());
 }
 
@@ -1030,12 +1034,15 @@ async fn overflow_reports_only_notices_that_have_not_started_input() {
 
     let gate = handoff_gate();
     let mut queued = QueuedOffers::default();
-    let mut incoming = VecDeque::from(["second", "third", "fourth"].map(|id| Delivery {
-        delivery_id: id.into(),
-        purpose: DeliveryPurpose::TeamMessage.into(),
-        notice_attempt: 1,
-        ..Delivery::default()
-    }));
+    let mut incoming =
+        VecDeque::from(
+            ["second", "third", "fourth", "fifth", "sixth"].map(|id| Delivery {
+                delivery_id: id.into(),
+                purpose: DeliveryPurpose::TeamMessage.into(),
+                notice_attempt: 1,
+                ..Delivery::default()
+            }),
+        );
     let reports = std::cell::RefCell::new(Vec::new());
     // Keep the first handoff active while three more notices reach this Worker.
     let handoff = pending::<Result<(), ClientError>>();
@@ -1059,7 +1066,7 @@ async fn overflow_reports_only_notices_that_have_not_started_input() {
     .await;
     assert_eq!(
         reports.borrow().as_slice(),
-        [("third".into(), 1), ("fourth".into(), 1)]
+        [("fifth".into(), 1), ("sixth".into(), 1)]
     );
     assert!(matches!(
         outcome,

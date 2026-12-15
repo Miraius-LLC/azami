@@ -433,6 +433,15 @@ impl WorkerConnections {
             .cloned()
     }
 
+    #[cfg(test)]
+    async fn pause_after_recovery_commit(&self) {
+        let pause = self.recovery_commit_pause.lock().unwrap().take();
+        if let Some((committed, resume)) = pause {
+            committed.notify_one();
+            resume.notified().await;
+        }
+    }
+
     // Exercise the underlying stream in tests without an Assignment.
     #[cfg(test)]
     fn send_test_delivery(&self, node_id: &str, generation: &str, delivery: Delivery) -> bool {
@@ -1142,7 +1151,7 @@ impl DeliveryRecovery {
                 .recovery_check_pending(&self.node, &self.generation)
                 || self.candidates.is_empty()
             {
-                if let Some(offer) = self.next_message_notice().await {
+                if let Some(offer) = self.next_message_notice().await? {
                     return Ok(Some(offer));
                 }
                 if !self.wait_for_scan_or_observation().await {
@@ -1254,7 +1263,7 @@ impl DeliveryRecovery {
                     Err(error) => return Err(recovery_error(error)),
                 }
             }
-            if let Some(offer) = self.next_message_notice().await {
+            if let Some(offer) = self.next_message_notice().await? {
                 return Ok(Some(offer));
             }
             if self.gate_retry.is_none() && !self.wait_for_scan_or_observation().await {

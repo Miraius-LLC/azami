@@ -156,13 +156,7 @@ impl WorkerConnections {
             Err(error) => return Err(recovery_error(error)),
         };
         #[cfg(test)]
-        {
-            let pause = self.recovery_commit_pause.lock().unwrap().take();
-            if let Some((committed, resume)) = pause {
-                committed.notify_one();
-                resume.notified().await;
-            }
-        }
+        self.pause_after_recovery_commit().await;
         let offer = successor.map(|delivery| {
             let mut offer = recovery_offer(&check.candidate);
             offer.delivery_id = delivery.0;
