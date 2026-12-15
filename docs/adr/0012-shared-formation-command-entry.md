@@ -3,7 +3,7 @@
 ## Status
 
 Proposed for [share-formation-command-entry](../../openspec/changes/share-formation-command-entry/proposal.md).
-Fujii selected admission inside the command's write transaction.
+The project owner selected admission inside the command's write transaction.
 
 ## Context
 

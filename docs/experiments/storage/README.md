@@ -51,7 +51,7 @@ Experiments for the storage adapter in `packages/storage`.
 ## Revisit conditions
 
 - **Attribute CLI latency to remote PostgreSQL exchanges** — Use the registered one-seat fixture on a disposable server VM and separate TLS PostgreSQL host. Reconcile the exchanges in the baseline, quantify the A/A spread, then test one candidate against the registered latency and correctness criteria. ([Record](../storage/postgres-cli-round-trips.md))
-- **Count SQL operations before and after shared Formation command entry** — Complete simultaneous mixed-Server and backup recovery checks. Preregister the off-host TLS comparison when isolated ai-lab resources are available. ([Record](../storage/shared-command-entry-counts.md))
+- **Count SQL operations before and after shared Formation command entry** — Complete simultaneous mixed-Server and backup recovery checks. Preregister the off-host TLS comparison when a separate infrastructure team can provide isolated resources. ([Record](../storage/shared-command-entry-counts.md))
 - **Count private Team Message storage exchanges** — Measure writer occupancy in a separate controlled trial if the count or operational evidence warrants it. ([Record](../storage/team-message-sql-counts.md))
 - **Primary Member credential fallback timing plan** — Apply the registered low-load gate and use identical fixture digests, outcomes and the planned A/A and A/B counts. ([Record](../storage/member-credential-writer-fallback.md#trial-records))
 - **Auxiliary SQLite Member credential fallback baseline** — Repeat the primary protocol with the registered load gate and compare paired writer occupancy against its A/A variation and 20 ms threshold. ([Record](../storage/member-credential-writer-fallback.md#trial-records))

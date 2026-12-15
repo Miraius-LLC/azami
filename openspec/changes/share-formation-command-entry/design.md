@@ -239,7 +239,7 @@ Report rows/bytes, replay work and writer occupancy for one versus
 many Teams. Exercise reader lease renewal under contention. Take
 baseline and candidate counts on the same pinned fixture. Start a
 shared-entry latency trial only after preregistration and availability
-of the isolated ai-lab environment.
+of an isolated test environment.
 
 ## Risks / Trade-offs
 
