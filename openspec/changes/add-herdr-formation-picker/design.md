@@ -58,8 +58,16 @@ modal is active, tell the caller to close it before reopening Azami.
 ### Picker creates one Team
 
 Take one explicit local Formation TOML path and parse it through the
-same validator used for Team creation. Take the required name under
-the Team naming contract. Begin with an empty draft. Show the Roles
+same validator used for Team creation. Take the required name under the
+Team naming contract and one optional purpose, also available as
+`team create --purpose TEXT`. Trim surrounding whitespace and treat blank
+input as absent. Limit the purpose to one line of 160 Unicode scalar values
+and reject control characters. Validate on the Server before writing. Store
+it as part of the Team's creation facts and exact replay intent. Authorized
+`team show` displays it as user-supplied text or says no purpose is recorded
+yet (JSON uses null for absence). Escape it for terminal display. Omit it
+from the directory, notice payload and diagnostics. Begin with an empty
+draft. Show the Roles
 in declaration order and mark the coordinator Role. Up and Down move
 among pane rows. Left and Right cycle eligible rows through the declared
 Roles and Unassigned. Show pane labels, available workspace/tab context,
@@ -99,7 +107,9 @@ Node. A current, uniquely observed shell pane can be the source when a
 person opens Picker from it. All seating targets still require current
 native agent sessions. A workspace launch must resolve a current source
 pane before creation is enabled. The source pane and selected coordinator
-can differ.
+can differ. The CLI's local-coordinator rule and Picker's remote choice are
+interface behavior. Both use the same bounded Server permission, and the
+client-supplied channel cannot grant authority.
 
 With neither `--operator` nor a source `--team`, `azami team create NAME …`
 uses this path from a verified unseated agent pane. CLI requires the
@@ -169,18 +179,31 @@ owned by the same Operator. Picker may choose a remote coordinator. The
 unseated CLI path keeps its coordinator local and may seat other Roles
 remotely. Keep immutable Node and pane identifiers in the draft and use
 the existing explicit target lookup for duplicate labels. Limit the
-create-scoped inventory to eligible panes in the owner scope. Show enough
+create-scoped inventory to eligible, vacant panes in the owner scope.
+Filter at the Server before encoding `ReadPickerView`; the ordinary
+observation projection includes unrelated panes and is not the response
+for Worker creation. Show enough
 information to choose a pane and diagnose freshness without disclosing the
 Team, Member or Task that occupies any unavailable pane.
 
-Inside the shared Ledger writer fence, recheck source registration and
-generation, source pane evidence, each target's owner, live generation and
-binding revision, and vacancy across all active Teams by Node and pane ID.
-A different session in an already seated window does not make it vacant.
-Check the CLI source's vacancy in this transaction as well. Serialize the
-check with create, add, move and any other seating writes. Commit the full
-Team, name, initial seats, source audit and notice atomically. Two creates
-racing for the same pane can produce only one winner in Worker create mode.
+Under the Ledger writer fence, validate active source and target registrations,
+their owner, and vacancy across all active Teams by Node and pane ID. A
+different session in an occupied window does not make it vacant. Check the
+CLI source's vacancy in this transaction as well. The writer fence orders
+other seating writes and registration revocation with creation.
+
+After the vacancy check, acquire a Server observation guard shared with
+generation changes and observation updates. Recheck the live source and
+target generations and exact pane bindings under it, then keep it through
+database commit or rollback. Observation writers release this guard before
+waiting for the Ledger writer; a create always takes the Ledger writer first.
+The check uses the live lease at that final decision point. A reconnect or
+session change that wins the guard first rejects the old draft; a change
+ordered after commit follows normal seat-loss handling. Test the ordering
+with barriers after vacancy and before the final checks, and verify that
+revocation holding the writer first blocks create while revocation waiting
+behind commit takes effect afterwards. Commit Team, name, purpose, seats and
+source audit atomically, together with the notice when stage 2 is available.
 A stale, occupied, revoked, foreign or ambiguous target rejects the entire
 draft. Refresh and correct the affected selection using the existing
 review, without revealing a foreign Team or Member. Existing authorized
@@ -245,6 +268,17 @@ of the original attempt before commit can do that. An exact replay of
 the committed command retrieves its original result even after an
 observation changes or the original name is reused.
 
+If the original registration is permanently revoked, a replacement Node
+cannot inspect or replay the pending record as the former Node. Use the
+existing Operator authority for a read-only resolution of the original
+Command ID and Team ID at the saved origin. The Server matches the saved
+source and intent within that owner's scope and settles the absence only
+after observing durable revocation and checking the result under the writer
+fence. This proves no in-flight create from that registration can still
+commit. A matching committed result or that proven absence can clear the
+local record without a new write to the Team. An inconclusive result leaves
+it pending. This recovery does not change who may create a new Team.
+
 ### Guide the initial coordinator after commit
 
 Use the same Server-side rule for Picker and `azami team create`. A fresh
@@ -271,14 +305,11 @@ its bounded pending budget, conditional reservation, startup and reconnect
 scan, generation fences and Receipt correlation. Keep ordinary Task offers
 ahead of notices and keep existing private Message reads and sender rules.
 A system notice needs neither a Task nor a Member-sent mailbox entry.
-Render a bounded, versioned template from the immutable create facts with
-the creator's effective display language captured at commit. No sender can
-provide free-form text. Carry the Team name, immutable IDs and declared
-Role-to-Member list as data. Omit labels, file paths, prompt bodies,
-credentials and provider session identifiers from the text and logs. If the
-roster exceeds the native payload limit, omit excess rows at row boundaries
-and point to `team show` for the full list. Use the existing safe formatting
-for generated commands and keep the rendered notice stable across retry.
+Render a bounded, versioned template with the creator's effective display
+language captured at commit. Use only the generated immutable Team ID and
+fixed reading instructions. Keep the purpose, roster, Role IDs, names, labels,
+paths and session identifiers out of the text. Use the existing safe
+formatting for generated commands and keep the notice stable across retry.
 
 At reservation and again at input admission, require the original active
 Team, coordinator Role, Member and placement epoch, and the authenticated
@@ -299,6 +330,11 @@ possible input stays uncertain and can only be settled by evidence. One
 notice and at most one effective input are the contract. Delivery and agent
 response depend on provider availability and safety evidence.
 
+Stage 2 depends on the Team Message path distinguishing temporary native
+route failures from terminal failures. Keep a definitely unsubmitted notice
+pending when the route can recover. Test that the route recovers within the
+same Worker generation and verify an uncertain input is never resubmitted.
+
 The CLI create result and authorized Team detail show the committed Team
 independently of notice evidence: pending (including offline or busy),
 queued or handed off, Receipt observed, definitively undelivered or expired,
@@ -316,24 +352,22 @@ the Team commits.
 English:
 
 ```text
-Team “<NAME>” (<TEAM_ID>) was created. You are its coordinator (<MEMBER_ID>, Role <ROLE>).
-Initial seats: <ROLE=MEMBER_ID list>.
-Read `azami skills show coordinator` and verify your seat with `azami member show`.
-Run `azami team show --team '<TEAM_ID>'` to review the Team. Continue work the user has authorized.
+Team <TEAM_ID> was created.
+Read `azami skills show coordinator`, `azami member show --team '<TEAM_ID>'`,
+and `azami team show --team '<TEAM_ID>'`.
 ```
 
 Japanese:
 
 ```text
-Team「<NAME>」(<TEAM_ID>) が作成されました。あなたは司令塔です（Member <MEMBER_ID>、Role <ROLE>）。
-最初の席: <ROLE=MEMBER_ID の一覧>。
-`azami skills show coordinator` を読み、`azami member show` で自分の席を確かめてください。
-`azami team show --team '<TEAM_ID>'` で Team を確認し、利用者から任された作業を進めてください。
+Team <TEAM_ID> が作成されました。
+`azami skills show coordinator`、`azami member show --team '<TEAM_ID>'`、
+`azami team show --team '<TEAM_ID>'` を確認してください。
 ```
 
-The notice supplies team context and a first read. It grants no new work or
-authority. With no user objective yet, the coordinator can verify the
-roster and wait for an objective.
+The authorized Team detail supplies the roster and the user's optional
+purpose. With no purpose yet, the coordinator can verify the roster and
+wait for an objective.
 
 ### First installation through the first Team
 
@@ -354,9 +388,10 @@ Verify that the Worker sees a ready agent pane using the existing pane
 inventory. Provide the [minimal Formation TOML](../../../docs/formation-file.md#minimal-example)
 as the one-file starting point. Open the action without a key, verify
 the effective origin and enrolled machine, choose the file, supply a name, seat the
-coordinator, review and confirm. Verify the created name, ID and seat
-in Teams, then verify that the initial coordinator receives the notice and
-can run its first commands without Operator authority. Put the procedure
+coordinator, review and confirm. Verify the created name, ID and initial
+seating in the scoped create result. In the coordinator's window, verify
+that the initial notice arrives when enabled and that the first commands
+show the Team and purpose without Operator authority. Put the procedure
 and recovery for install, action launch or
 missing configuration in the shipped guide outside the popup.
 
@@ -423,6 +458,11 @@ credential material.
 | Formation file discovery and live refresh | Explicit file selection or manual refresh causes repeated selection or freshness problems in normal use. |
 
 ## Verification
+
+Stage 1 builds on named Teams and ships Server and unseated CLI creation,
+including scoped recovery and purpose. Stage 2 wires Picker creation to that
+path and integrates automatic notice after Team Message and its temporary
+native route recovery are available. A stage 1 create produces no notice.
 
 Keep the existing draft, localization and seating fixtures. Add checks
 for each tab, authorization, pending identity, stale bindings and lost

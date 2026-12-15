@@ -27,8 +27,8 @@ the launch binding. Herdr SHALL own host focus and the popup lifecycle.
 
 ### Requirement: Create a named Team from one confirmed draft
 
-Picker SHALL use one explicitly selected Formation TOML, its declared Role order
-and a required Team name. Picker SHALL submit the confirmed draft under the
+Picker SHALL use one explicitly selected Formation TOML, its declared Role order,
+a required Team name and optional one-line purpose. Picker SHALL submit the confirmed draft under the
 existing enrolled Worker's create authority. The initial seats and Team
 creation SHALL commit as one command.
 
@@ -59,6 +59,13 @@ creation SHALL commit as one command.
 - **WHEN** the server definitively refuses creation before commit because the name is occupied
 - **THEN** Picker preserves the Formation input, name and seat choices and focuses the name field
 - **AND** a corrected name requires another explicit confirmation and a new Command ID
+
+#### Scenario: Record the user's purpose on the Team
+
+- **WHEN** Picker or CLI creates a Team with an optional purpose of up to 160 Unicode scalar values after trimming
+- **THEN** the Server commits the purpose with the Team and includes it in exact retry matching
+- **AND** authorized `team show` displays the purpose or says that no purpose was recorded when blank or omitted
+- **AND** the notice and directory omit it
 
 ### Requirement: Use the shared observations and reject stale placements
 
@@ -120,6 +127,12 @@ Picker SHALL resolve pending recovery before a new create.
 - **THEN** Picker identifies the enrollment or pane check, preserves the draft and submits no write after a definitive pre-dispatch refusal
 - **AND** it does not switch credentials
 
+#### Scenario: Resolve a pending creation after permanent revocation
+
+- **WHEN** the original enrollment was revoked and a different Node now runs Picker
+- **THEN** an existing Operator can inspect the original Command ID and Team ID within the same owner scope to recover a matching committed result or prove absence after revocation under the writer fence
+- **AND** either conclusive result clears the slot without replay; an inconclusive read leaves it pending
+
 ### Requirement: Authorize a fresh Team through an existing Worker enrollment
 
 The Server SHALL authorize a fresh Team and its initial seats from a
@@ -140,6 +153,12 @@ This authority SHALL be limited to creation and its scoped reads.
 - **THEN** the Server rejects creation without writing
 - **AND** Worker create credentials confer no authority to change another Team, revoke an enrollment or administer the Ledger
 
+#### Scenario: An enrolled Worker authenticates outside the create surface
+
+- **WHEN** a valid Worker credential calls existing Team writes, ordinary reads, registration revocation or Ledger administration
+- **THEN** those operations remain denied and write nothing
+- **AND** the create inventory returns only same-owner vacant panes from the Server without other Team information
+
 ### Requirement: Verify same-owner vacant panes and record the creating window
 
 Worker-authorized creation SHALL recheck same-owner enrollment, current
@@ -159,6 +178,12 @@ creating Node and verified pane, and expose the source through authorized
 - **WHEN** concurrent Worker-authorized creates select the same vacant pane
 - **THEN** the writer fence permits at most one create to seat that pane
 - **AND** a new native session in an already occupied pane does not bypass vacancy
+
+#### Scenario: A remote binding changes between vacancy validation and commit
+
+- **WHEN** registration revocation wins the Ledger writer fence or generation or session replacement wins the final observation guard
+- **THEN** the stale create commits no Team, seat or notice
+- **AND** after final verification the guards order subsequent conflicting changes after commit
 
 #### Scenario: A same-user agent invokes creation
 
@@ -212,6 +237,12 @@ Delivery after affirmative evidence of non-submission permits it.
 - **THEN** the notice uses safe native queuing or remains pending within the shared notice deadline
 - **AND** the current turn is undisturbed and no simulated typing occurs
 
+#### Scenario: The native route returns in the same generation
+
+- **WHEN** a temporary failure definitively prevented submission and the original route recovers before the notice deadline
+- **THEN** the original Delivery can proceed under the existing recovery checks
+- **AND** possible input remains fenced and cannot trigger another attempt
+
 #### Scenario: Coordinator moves or provider input becomes uncertain
 
 - **WHEN** the original placement changes before admission or a native write may already have occurred
@@ -220,9 +251,8 @@ Delivery after affirmative evidence of non-submission permits it.
 
 ### Requirement: Give the coordinator a first action and show notice evidence separately
 
-The notice SHALL name the Team and immutable ID, coordinator Member and
-Role, initial role-to-member assignments and the next read commands in
-English or Japanese. CLI create and authorized Team detail SHALL distinguish
+The notice SHALL contain the immutable Team ID and the next read commands
+in English or Japanese. CLI create and authorized Team detail SHALL distinguish
 notice state from Team existence and show a usable next step if notice
 delivery was unconfirmed or unsuccessful.
 
@@ -230,7 +260,7 @@ delivery was unconfirmed or unsuccessful.
 
 - **WHEN** the notice reaches the verified coordinator, including one with other seats
 - **THEN** it points to the bundled coordinator skill and names the new Team ID for scoped inspection
-- **AND** it avoids credentials, raw session IDs and local paths and links to the complete roster when shortened
+- **AND** even lengthy or multiline Role labels cannot change the notice text or displace the commands
 
 #### Scenario: Notice settlement fails after create
 
@@ -277,7 +307,7 @@ sample Formation file in one procedure available outside the popup.
 
 - **WHEN** a user follows the published procedure in a fresh environment with no plugin or custom binding
 - **THEN** they can install the plugin, open it without a keybinding and confirm a named Team with an initial seat
-- **AND** Teams shows the resulting Team and seat
+- **AND** the originating popup shows the scoped create result and the coordinator can inspect the Team and seat under Member authority
 - **AND** the procedure offers recovery for installation, launch and configuration without requiring changes to Auto Title
 - **AND** the initial coordinator receives the first notice and can follow it using Member authority
 
