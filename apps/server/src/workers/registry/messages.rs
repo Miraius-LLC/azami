@@ -3,9 +3,9 @@ use super::*;
 use azami_protocol::azami::v1::{DeliveryAction, DeliveryPurpose, Message};
 
 impl DeliveryRecovery {
-    pub(super) async fn next_message_notice(&mut self) -> Option<Delivery> {
+    pub(super) async fn next_message_notice(&mut self) -> Result<Option<Delivery>, ConnectError> {
         if Instant::now() < self.next_message_scan {
-            return None;
+            return Ok(None);
         }
         self.next_message_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
         let candidates = match self
@@ -20,7 +20,7 @@ impl DeliveryRecovery {
             Ok(candidates) => candidates,
             Err(error) => {
                 tracing::debug!(%error, "Message notice discovery failed");
-                return None;
+                return Ok(None);
             }
         };
         for offer in candidates {
@@ -53,13 +53,15 @@ impl DeliveryRecovery {
                 Ok(false) | Err(LedgerError::EventKindUnavailable) => continue,
                 Err(error) => {
                     tracing::debug!(%error, "Message notice reservation failed");
-                    return None;
+                    return Ok(None);
                 }
             }
-            if confirm().is_err() {
-                continue;
-            }
-            return Some(Delivery {
+            #[cfg(test)]
+            self.connections.pause_after_recovery_commit().await;
+            // The committed reservation fences this generation. Let the
+            // replacement connection recover it if the observation changed.
+            confirm().map_err(recovery_error)?;
+            return Ok(Some(Delivery {
                 delivery_id: offer.delivery.0,
                 run_id: offer.team.0,
                 member_id: offer.member.0,
@@ -76,8 +78,8 @@ impl DeliveryRecovery {
                 }
                 .into(),
                 ..Default::default()
-            });
+            }));
         }
-        None
+        Ok(None)
     }
 }

@@ -19,6 +19,7 @@ Experiments for the Worker in `apps/worker`.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-15 | Diagnosis | Diagnose managed Worker startup with software SHA-256 | Adopted | Optimizing the existing SHA-256 implementation keeps the same image checks within the existing deadline on the tested Linux configuration. | [Record](../worker/managed-startup-sha256.md#preregistration) |
+| 2026-12-15 | Latency | Measure the private Message notice queue | Adopted | Three slots cut the median paired four-Message burst by 2.69 s outbound and 2.98 s inbound, with each notice enqueued once. | [Record](../worker/message-notice-burst.md#preregistration) |
 
 ## On hold
 
