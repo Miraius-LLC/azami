@@ -84,6 +84,19 @@ closure with submission so a delayed submission cannot reopen a preparation.
 - **AND** preparation SHALL bind the read intent without returning a body or receipt
 - **AND** execution SHALL authorize the read in its storage snapshot and SHALL NOT submit a Message
 
+#### Scenario: Send through shared Formation entry
+
+- **WHEN** an uninterrupted authorized caller sends a Message
+- **THEN** Prepare SHALL select the source and reserve the Command ID under one writer transaction and roll back if proof cannot be issued
+- **AND** Execute on the same transport SHALL consume proof at the writer authorization boundary before submitting the Message
+- **AND** the shared request envelope SHALL allow a 64 KiB Report and the Message body SHALL be limited to 16 KiB
+
+#### Scenario: Renew a known Command ID following replacement
+
+- **WHEN** the CLI has received the prepared ID and the outcome is uncertain
+- **THEN** it SHALL look up the same ID and SHALL NOT request a fresh reservation
+- **AND** after a pending lookup, renewed proof SHALL use only the existing row and SHALL permit at most one resubmission of the same body and ID
+
 #### Scenario: The notice changes after the write returns
 
 - **WHEN** the original authorized actor looks up a recorded Message whose notice has since expired or been suppressed

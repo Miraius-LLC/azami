@@ -187,15 +187,13 @@ must never intentionally reuse an ID.
 
 ### Shared Formation transport
 
-The first stage uses Prepare and Execute on one transport for inbox
+Use Prepare and Execute on one transport for inbox
 reads, exact reads and explicit Command ID lookup. Preparation selects
 the verified active seat and binds the read intent. Execution calls the
 existing authorized read snapshot. Explicit lookup never submits a
-Message. Fresh sends, including their internal recovery lookups, still
-use the dedicated Message RPC in this stage.
+Message.
 
-In the follow-up stage, Prepare and Execute use one transport for fresh
-sends as well. For a fresh write, Prepare
+Prepare and Execute use one transport for fresh sends. Prepare
 selects the acting seat and creates the existing durable Message
 preparation in one writer transaction. It verifies the Worker
 registration, placement Event and live observation in that transaction.
@@ -217,12 +215,13 @@ intent check make resubmitting that ID safe. Missing or expired rows and
 lost seat authority stop recovery. Before receiving an ID, the CLI may
 retry the fresh preparation within the original invocation deadline.
 
-Proof preparation does not fetch the body or disclose a receipt. After
-migrating sends, remove the standalone Message RPC and extra Member
-credential header. Preserve Message's typed refusals and redaction. Bound the shared
-request envelope before decoding. It must accommodate a legal 64 KiB
-Report with JSON escaping and request metadata. Check the
-Message-specific 16 KiB decoded byte limit before storage dispatch.
+Proof preparation does not fetch the body or disclose a receipt. Message
+uses the shared Worker bearer and Formation proof. Preserve Message's
+typed refusals and redaction. Keep the existing bounded 4 MiB shared
+Connect request envelope, including space for JSON escaping and
+metadata. This preserves valid requests on the existing Task routes.
+Check the 16 KiB decoded Message body before storage dispatch and
+retain the 64 KiB Report body limit.
 
 Reuse bounded Server maintenance to close expired preparations by removing
 their open records. Run the sweep on startup and at least every 30 seconds

@@ -123,6 +123,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | storage | Measure shared Formation entry for new Message sends | In progress | The send comparison is preregistered against the same local transport and PostgreSQL fixture. | [Record](../storage/message-shared-entry.md#send-comparison-preregistration) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped

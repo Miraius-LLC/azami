@@ -18,6 +18,7 @@ pub enum Route {
     MemberShow = 6,
     TeamShow = 7,
     MessageRead = 8,
+    MessageWrite = 9,
 }
 
 /// How the Server resolves the caller, independently of any target.
@@ -42,6 +43,7 @@ impl Route {
             Self::MemberShow,
             Self::TeamShow,
             Self::MessageRead,
+            Self::MessageWrite,
         ]
         .into_iter()
         .find(|route| *route as u8 == code)
@@ -105,6 +107,7 @@ pub enum Intent<'a> {
     MemberShow,
     TeamShow,
     MessageRead(&'a TeamMessageRequest),
+    MessageWrite([u8; 32]),
 }
 
 impl<'a> Intent<'a> {
@@ -120,6 +123,7 @@ impl<'a> Intent<'a> {
             Self::MemberShow => Route::MemberShow,
             Self::TeamShow => Route::TeamShow,
             Self::MessageRead(_) => Route::MessageRead,
+            Self::MessageWrite(_) => Route::MessageWrite,
         }
     }
 
@@ -177,6 +181,7 @@ impl<'a> Intent<'a> {
                 }
             }
             Self::MessageRead(request) => hash_field(&mut digest, &request.encode_to_vec()),
+            Self::MessageWrite(body) => hash_field(&mut digest, &body),
             _ => {}
         }
         digest.finalize().into()
@@ -242,7 +247,7 @@ mod tests {
         assert_eq!(intent.route().authority(true), None);
         assert_eq!(Route::from_code(1), Some(Route::TaskCreate));
         assert_eq!(Route::from_code(0), None);
-        assert_eq!(Route::from_code(9), None);
+        assert_eq!(Route::from_code(10), None);
         assert_eq!(Route::TeamShow.authority(true), Some(Authority::Operator));
         assert_eq!(
             Route::MemberShow.authority(false),

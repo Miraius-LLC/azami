@@ -21,6 +21,7 @@ message_db_port=$(mise exec -- bun -e 'const listener=Bun.listen({hostname:"127.
 message_db_origin="postgresql://azami@127.0.0.1:$message_db_port"
 psql -X "$message_db_origin/postgres" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE message_stage_one' -c 'CREATE DATABASE message_before' >/dev/null
 export AZAMI_TEST_POSTGRES_DISPOSABLE=1
+export AZAMI_TEST_POSTGRES_URL="$message_db_origin/message_stage_one"
 export AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL="$message_db_origin/message_stage_one"
 export AZAMI_TEST_MESSAGE_BASELINE_URL="$message_db_origin/message_before"
 "$@"

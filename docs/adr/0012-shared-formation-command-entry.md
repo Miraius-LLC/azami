@@ -93,9 +93,12 @@ Handshake after Unimplemented. Authentication failures retain their
 meaning. Current peers use the preparation response for negotiation
 and dispatch in the second RPC.
 
-Message reads and explicit Command ID lookups use shared entry with
-matching CLI and Server builds. Execute relies on the existing Message
-read snapshot.
+Messages use shared entry with matching CLI and Server builds. Execute
+relies on the existing Message read snapshot for reads and lookups.
+For sends, Prepare reserves the Command ID under the same writer fence
+used to select the source. Execute consumes proof in the transaction that
+validates and submits the Message. An uncertain write uses the original
+Command ID for reconciliation.
 
 Land shared entry before the optional batched wait capability. The
 issuing Server advertises support and maximum visits in the shared

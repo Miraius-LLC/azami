@@ -235,13 +235,7 @@ impl WorkerTransport {
     pub(crate) fn router(self: Arc<Self>, tls: bool) -> Router {
         let service = HandshakeServiceExt::register(Arc::clone(&self), connectrpc::Router::new());
         let service = EnrollmentServiceExt::register(Arc::clone(&self), service);
-        let message_envelope = 2 * azami_formation::message::MESSAGE_BODY_LIMIT + 1024;
-        let service = WorkerServiceExt::register(Arc::clone(&self), service).with_route_limits(
-            azami_protocol::azami::v1::WORKER_SERVICE_TEAM_MESSAGE_SPEC.procedure,
-            connectrpc::Limits::default()
-                .with_max_request_body_size(message_envelope)
-                .with_max_message_size(message_envelope),
-        );
+        let service = WorkerServiceExt::register(Arc::clone(&self), service);
         let service = service.into_axum_service();
         let manager = crate::authenticated_api(
             Router::new()
@@ -671,16 +665,6 @@ impl EnrollmentService for WorkerTransport {
 }
 
 impl WorkerService for WorkerTransport {
-    async fn team_message<'a>(
-        &'a self,
-        ctx: RequestContext,
-        request: ServiceRequest<'_, azami_protocol::azami::v1::TeamMessageRequest>,
-    ) -> ServiceResult<
-        impl Encodable<azami_protocol::azami::v1::TeamMessageResponse> + Send + use<'a>,
-    > {
-        self.execute_team_message(ctx, request.to_owned_message())
-            .await
-    }
     async fn prepare_formation_entry<'a>(
         &'a self,
         ctx: RequestContext,

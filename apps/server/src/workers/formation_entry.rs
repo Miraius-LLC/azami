@@ -62,7 +62,11 @@ impl RequestedEntry {
                     task: &TaskId(task.clone()),
                 })
             }),
-            Route::TaskList | Route::MemberShow | Route::TeamShow | Route::MessageRead => true,
+            Route::TaskList
+            | Route::MemberShow
+            | Route::TeamShow
+            | Route::MessageRead
+            | Route::MessageWrite => true,
         }
     }
 }
@@ -85,12 +89,17 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             _ => request.target_ids.is_empty(),
         };
         let writes = matches!(route, Route::TaskCreate | Route::TaskWrite);
+        let message_write = route == Route::MessageWrite;
         if !valid_target_count
             || request.target_ids.iter().any(|id| !valid_id(id))
             || (!request.team_id.is_empty() && !valid_id(&request.team_id))
             || (request.team_name.is_some() && !request.team_id.is_empty())
             || (writes && !valid_id(&request.command_id))
-            || (!writes && !request.command_id.is_empty())
+            || (!writes && !message_write && !request.command_id.is_empty())
+            || (message_write
+                && !request.command_id.is_empty()
+                && (!valid_id(&request.command_id) || request.team_id.is_empty()))
+            || message_write != request.message_write.as_option().is_some()
             || (request.reconcile_only && (!writes || request.team_name.is_some()))
         {
             return Err(EntryError::InvalidScope);
@@ -99,7 +108,7 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             route,
             team: (!request.team_id.is_empty()).then(|| request.team_id.clone()),
             targets: request.target_ids.clone(),
-            command_id: writes.then(|| request.command_id.clone()),
+            command_id: (!request.command_id.is_empty()).then(|| request.command_id.clone()),
             payload_digest: request
                 .payload_digest
                 .as_slice()
@@ -419,6 +428,69 @@ impl WorkerTransport {
             allow_ended_coordinator: scope.route == Route::TeamShow,
             infer_task: scope.infers_task(),
         };
+        if let Some(message) = request.message_write.into_option() {
+            use super::team_messages::{message_destination, message_error};
+            use azami_storage::messages::MessageEntryIntent;
+
+            let body = message
+                .body_sha256
+                .as_slice()
+                .try_into()
+                .map_err(|_| EntryError::InvalidScope.rpc_error())?;
+            if scope.payload_digest != Intent::MessageWrite(body).payload_digest() {
+                return Err(EntryError::InvalidScope.rpc_error());
+            }
+            let intent = match &scope.command_id {
+                Some(id) if message.destination.is_none() => MessageEntryIntent::Resume(id.clone()),
+                None => MessageEntryIntent::Fresh(message_destination(message.destination)?),
+                Some(_) => return Err(EntryError::InvalidScope.rpc_error()),
+            };
+            return self
+                .storage
+                .prepare_entry_message(
+                    query,
+                    (origin, &digest),
+                    intent,
+                    body,
+                    |mut placements| {
+                        if let Some(name) = &team_name {
+                            select_named_team(name, &mut placements, false)?;
+                        }
+                        let [placement] = placements.as_slice() else {
+                            return Err(ConnectError::permission_denied(
+                                "message_source_seat_required",
+                            ));
+                        };
+                        let observation =
+                            self.formation_observation(&binding)?.ok_or_else(|| {
+                                ConnectError::unavailable(
+                                    azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
+                                )
+                            })?;
+                        Ok((placement.clone(), observation))
+                    },
+                    |placement, observation, command_id| {
+                        if self.formation_observation(&binding)?.as_ref() != Some(&observation) {
+                            return Err(super::member_binding_rejected());
+                        }
+                        let mut scope = scope.clone();
+                        scope.team = Some(placement.seat.run.0.clone());
+                        scope.command_id = Some(command_id.clone());
+                        let mut response = self.prepare_observed_scope(
+                            scope,
+                            vec![placement],
+                            origin,
+                            digest,
+                            &binding,
+                            observation,
+                        )?;
+                        response.body.message_command_id = command_id;
+                        Ok(response)
+                    },
+                )
+                .await
+                .map_err(message_error)?;
+        }
         let replay = scope
             .reconcile_only
             .then(|| scope.command_id.clone())
@@ -675,7 +747,7 @@ fn operation_authorized(
         }),
         Route::TeamShow if placement.ended => permits(RunIntent::ReadLateDeliveryReceipts),
         Route::TeamShow | Route::MemberShow => permits(RunIntent::Status),
-        Route::MessageRead => true,
+        Route::MessageRead | Route::MessageWrite => true,
     }
 }
 
@@ -765,11 +837,16 @@ impl WorkerTransport {
         let Some(pending) = pending else {
             return Err(self.reject_formation_proof(origin, &digest).await);
         };
-        let result = if matches!(pending.request.route, Route::TaskCreate | Route::TaskWrite) {
-            self.execute_prepared_write(command, &pending, token, origin, &digest)
-                .await?
-        } else {
-            return self.execute_prepared_read(command, pending, token).await;
+        let result = match pending.request.route {
+            Route::TaskCreate | Route::TaskWrite => {
+                self.execute_prepared_write(command, &pending, token, origin, &digest)
+                    .await?
+            }
+            Route::MessageRead | Route::MessageWrite => WireResult::Message(Box::new(
+                self.execute_prepared_message(command, &pending, token)
+                    .await?,
+            )),
+            _ => return self.execute_prepared_read(command, pending, token).await,
         };
         Ok(Response::new(ExecuteFormationEntryResponse {
             result: Some(result),
@@ -1065,16 +1142,6 @@ impl WorkerTransport {
         let route = pending.request.route;
         let live = || self.confirm_entry_live(&pending);
         let result = match command {
-            WireCommand::ReadMessage(request) if route == Route::MessageRead => {
-                pending.check_payload(Intent::MessageRead(&request))?;
-                let response = self.read_prepared_message(&pending, *request).await?;
-                self.formation_preparations
-                    .lock()
-                    .expect("Formation preparation mutex")
-                    .consume(token, &pending, Instant::now())
-                    .map_err(EntryError::rpc_error)?;
-                WireResult::Message(Box::new(response))
-            }
             WireCommand::ReadTask(request) if route == Route::TaskRead => {
                 let after = report_page_position(&request.page_token)?;
                 pending.check_payload(Intent::TaskRead {
@@ -1390,7 +1457,7 @@ impl WorkerTransport {
 }
 
 impl PreparedEntry {
-    fn check_payload(&self, intent: Intent<'_>) -> Result<(), ConnectError> {
+    pub(super) fn check_payload(&self, intent: Intent<'_>) -> Result<(), ConnectError> {
         if self.request.route != intent.route()
             || self.request.payload_digest != intent.payload_digest()
         {
