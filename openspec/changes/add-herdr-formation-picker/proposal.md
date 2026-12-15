@@ -16,8 +16,9 @@ seating before submitting it and inspect the resulting Team in the same place.
 - Publish one first-install path through keyless launch and the first
   Team. Users can choose a launch key. Document Auto Title coexistence
   separately.
-- Record one pending create before dispatch and inspect it under the
-  original authority after a popup closes or the outcome is uncertain.
+- Require one protected pending record with complete, credential-free
+  retry input before dispatch. Inspect it under the original authority
+  after a popup closes or the outcome is uncertain.
 - Reuse the shared client, authorized Team reads, `ReadPickerView` and
   the shared localization and configuration APIs. The server continues to
   own authority, binding verification and committed outcomes.
