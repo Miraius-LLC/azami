@@ -148,6 +148,8 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (None, "azami") => Some("cli-root-short"),
         (Some("task"), "create") => Some("cli-example-task-create"),
         (Some("message"), "write") => Some("cli-example-message-write"),
+        (Some("message"), "read") => Some("cli-example-message-read"),
+        (Some("team"), "list") => Some("cli-example-team-list-message"),
         (Some("team"), "show") => Some("cli-example-status"),
         _ => None,
     };

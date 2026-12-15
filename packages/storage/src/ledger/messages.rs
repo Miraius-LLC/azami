@@ -13,7 +13,6 @@ use super::{
     member_entry::placement_event_id, read_run_events_through, record_command_range,
     recorded_range, require_active, write_secrets,
 };
-use crate::MemberReadScope;
 use azami_formation::{MemberId, SeatBinding};
 
 const PREPARE_MS: i64 = 120_000;
@@ -48,6 +47,8 @@ mod tests;
 /// Private correspondence failures. None includes submitted text or credentials.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum MessageError {
+    #[error("the Message body is not UTF-8")]
+    Encoding,
     #[error(transparent)]
     Body(#[from] MessageBodyError),
     #[error("the Message body contains a recognized credential")]
@@ -256,7 +257,9 @@ async fn finish<T>(
             Ok(value)
         }
         Err(error) => {
-            tx.0.complete(false).await?;
+            if tx.0.complete(false).await.is_err() && writes_message {
+                return Err(MessageError::CommitUnknown);
+            }
             Err(error)
         }
     }
@@ -293,26 +296,34 @@ fn placement(
     })
 }
 
+/// Candidate identity from the Member credential registry. Storage verifies it
+/// against the current placement under the writer fence.
+#[derive(Clone, Copy)]
+pub struct MessageScope<'a> {
+    pub team: &'a RunId,
+    pub member: &'a MemberId,
+    pub binding: &'a SeatBinding,
+    pub credential: (&'a str, &'a [u8; 32]),
+    pub confirm_live: &'a (dyn Fn(&MessagePlacement) -> Result<(), LedgerError> + Sync),
+}
+
 async fn source(
     tx: &mut LedgerWriteTx,
-    scope: MemberReadScope<'_>,
+    scope: MessageScope<'_>,
 ) -> Result<(Run, Vec<super::LedgerEvent>, MessagePlacement), MessageError> {
-    let expected = &scope.placement.seat;
     let (origin, digest) = scope.credential;
     crate::workers::require_worker(tx, &scope.binding.node_id, origin, digest).await?;
-    let (team, history) = load_team(tx, &expected.run)
+    let (team, history) = load_team(tx, scope.team)
         .await?
         .ok_or(MessageError::Source)?;
-    let current = placement(&team, &history, &expected.member).ok_or(MessageError::Source)?;
+    let current = placement(&team, &history, scope.member).ok_or(MessageError::Source)?;
     if team.is_ended()
-        || team.occupant(&current.role) != Some(&expected.member)
-        || current.role != expected.role
-        || current.epoch != scope.placement.event_id
-        || team.seat_binding(&expected.member) != Some(scope.binding)
+        || team.occupant(&current.role) != Some(scope.member)
+        || team.seat_binding(scope.member) != Some(scope.binding)
     {
         return Err(MessageError::Source);
     }
-    (scope.confirm_live)()?;
+    (scope.confirm_live)(&current)?;
     Ok((team, history, current))
 }
 
@@ -412,7 +423,7 @@ impl Storage {
     /// Returns an authority, quota, or storage error without recording text.
     pub async fn prepare_message(
         &self,
-        scope: MemberReadScope<'_>,
+        scope: MessageScope<'_>,
         route: MessageRoute,
         body_sha256: [u8; 32],
     ) -> Result<MessagePreparation, MessageError> {
@@ -431,14 +442,14 @@ impl Storage {
             getrandom::fill(&mut random).map_err(|_| MessageError::Storage)?;
             let command_id = format!("message-write-{}", hex::encode(random));
             let deadline_ms = database_time_ms(&mut tx).await? + PREPARE_MS;
-            let intent = Intent { source: actor, recipient, route, digest: intent_digest(&command_id, body_sha256) };
+            let intent = Intent { source: actor.clone(), recipient, route, digest: intent_digest(&command_id, body_sha256) };
             let encoded = encode(&intent)?;
             execute!(tx, |conn| {
                 sqlx::query("INSERT INTO azami_message_preparations (command_id, source_team, source_member, deadline_ms, intent) VALUES ($1, $2, $3, $4, $5)")
                     .bind(&command_id).bind(&intent.source.endpoint.team.0).bind(&intent.source.endpoint.member.0)
                     .bind(deadline_ms).bind(encoded).execute(conn)
             })?;
-            (scope.confirm_live)()?;
+            (scope.confirm_live)(&actor)?;
             Ok(MessagePreparation { command_id, deadline_ms, recipient: intent.recipient.endpoint })
         }.await;
         finish(tx, result, false).await
@@ -450,17 +461,15 @@ impl Storage {
     /// Returns a redacted validation, authority, quota or storage failure.
     pub async fn submit_message(
         &self,
-        scope: MemberReadScope<'_>,
+        scope: MessageScope<'_>,
         command: &str,
-        body: &str,
+        body: impl AsRef<[u8]> + Send,
     ) -> Result<MessageWriteReceipt, MessageError> {
-        if body.len() > azami_formation::message::MESSAGE_BODY_LIMIT {
-            return Err(MessageBodyError::TooLarge.into());
-        }
+        let body = body.as_ref();
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
             let (team, history, actor) = source(&mut tx, scope).await?;
-            let digest = intent_digest(command, Sha256::digest(body.as_bytes()).into());
+            let digest = intent_digest(command, Sha256::digest(body).into());
             if let Some(row) = recorded(&mut tx, command).await? {
                 let intent = decode_intent(&row.intent)?;
                 if intent.source != actor {
@@ -470,8 +479,13 @@ impl Storage {
                     return Err(MessageError::Conflict);
                 }
                 let notice = message_notices::state(&mut tx, command).await?;
-                (scope.confirm_live)()?;
-                return Ok(receipt(&row.command_id, row.accepted_ms, intent, notice));
+                (scope.confirm_live)(&actor)?;
+                return Ok(Ok(receipt(
+                    &row.command_id,
+                    row.accepted_ms,
+                    intent,
+                    notice,
+                )));
             }
             let prepared = preparation(&mut tx, command)
                 .await?
@@ -488,64 +502,97 @@ impl Storage {
             {
                 return Err(MessageError::Conflict);
             }
-            let (recipient, binding) =
-                destination(&mut tx, &team, &history, &actor, &intent.route).await?;
-            if recipient != intent.recipient {
-                return Err(MessageError::DestinationChanged);
-            }
-            MessageBodyError::validate(body)?;
-            if write_secrets::contains_secret(body) {
-                return Err(MessageError::Secret);
-            }
-            check_rate(&mut tx, &intent, now).await?;
-            charge_body(&mut tx, &intent.recipient.endpoint, body.len() as i64).await?;
-            require_active(&mut tx, EVENT_KIND, SCHEMA_VERSION).await?;
-            let event = NewLedgerEvent {
-                event_id: message_id(command),
-                occurred_at: now,
-                source_at: None,
-                actor: LedgerActor {
-                    member: Some(actor.endpoint.member.clone()),
-                    role: Some(actor.role.clone()),
-                    session_id: Some(scope.binding.session_id.clone()),
-                },
-                node_id: Some(scope.binding.node_id.clone()),
-                command_id: Some(command.into()),
-                causation_id: None,
-                event: RunEvent {
-                    run: actor.endpoint.team.clone(),
-                    transition: RunTransition::RecordMessage {
-                        by: actor.endpoint.member,
+            message_savepoint(&mut tx, "SAVEPOINT message_submission").await?;
+            let pending = async {
+                let (recipient, binding) =
+                    destination(&mut tx, &team, &history, &actor, &intent.route).await?;
+                if recipient != intent.recipient {
+                    return Err(MessageError::DestinationChanged);
+                }
+                if body.len() > azami_formation::message::MESSAGE_BODY_LIMIT {
+                    return Err(MessageBodyError::TooLarge.into());
+                }
+                let body = std::str::from_utf8(body).map_err(|_| MessageError::Encoding)?;
+                MessageBodyError::validate(body)?;
+                if write_secrets::contains_secret(body) {
+                    return Err(MessageError::Secret);
+                }
+                check_rate(&mut tx, &intent, now).await?;
+                charge_body(&mut tx, &intent.recipient.endpoint, body.len() as i64).await?;
+                require_active(&mut tx, EVENT_KIND, SCHEMA_VERSION).await?;
+                let event = NewLedgerEvent {
+                    event_id: message_id(command),
+                    occurred_at: now,
+                    source_at: None,
+                    actor: LedgerActor {
+                        member: Some(actor.endpoint.member.clone()),
+                        role: Some(actor.role.clone()),
+                        session_id: Some(scope.binding.session_id.clone()),
                     },
-                },
-            };
-            let sequence = append(tx.connection(), &event, None, None, None).await?;
-            record_command_range(tx.connection(), command, &event.event.run, &[sequence]).await?;
-            insert_message(
-                &mut tx,
-                sequence,
-                command,
-                now,
-                &intent,
-                &prepared.intent,
-                body.as_bytes(),
-            )
-            .await?;
-            let notice = message_notices::register(
-                &mut tx,
-                command,
-                &event.event_id,
-                &recipient.endpoint,
-                binding,
-                now,
-            )
-            .await?;
-            remove_preparation(&mut tx, command).await?;
-            (scope.confirm_live)()?;
-            Ok(receipt(command, now, intent, notice))
+                    node_id: Some(scope.binding.node_id.clone()),
+                    command_id: Some(command.into()),
+                    causation_id: None,
+                    event: RunEvent {
+                        run: actor.endpoint.team.clone(),
+                        transition: RunTransition::RecordMessage {
+                            by: actor.endpoint.member.clone(),
+                        },
+                    },
+                };
+                let sequence = append(tx.connection(), &event, None, None, None).await?;
+                record_command_range(tx.connection(), command, &event.event.run, &[sequence])
+                    .await?;
+                insert_message(
+                    &mut tx,
+                    sequence,
+                    command,
+                    now,
+                    &intent,
+                    &prepared.intent,
+                    body.as_bytes(),
+                )
+                .await?;
+                let notice = message_notices::register(
+                    &mut tx,
+                    command,
+                    &event.event_id,
+                    &recipient.endpoint,
+                    binding,
+                    now,
+                )
+                .await?;
+                remove_preparation(&mut tx, command).await?;
+                (scope.confirm_live)(&actor)?;
+                Ok(receipt(command, now, intent, notice))
+            }
+            .await;
+            match pending {
+                Ok(receipt) => {
+                    message_savepoint(&mut tx, "RELEASE SAVEPOINT message_submission").await?;
+                    Ok(Ok(receipt))
+                }
+                Err(
+                    error @ (MessageError::Body(_)
+                    | MessageError::Encoding
+                    | MessageError::Secret
+                    | MessageError::DestinationUnavailable
+                    | MessageError::DestinationChanged
+                    | MessageError::Rate { .. }
+                    | MessageError::Capacity),
+                ) => {
+                    message_savepoint(&mut tx, "ROLLBACK TO SAVEPOINT message_submission").await?;
+                    message_savepoint(&mut tx, "RELEASE SAVEPOINT message_submission").await?;
+                    remove_preparation(&mut tx, command)
+                        .await
+                        .map_err(|_| MessageError::CommitUnknown)?;
+                    (scope.confirm_live)(&actor).map_err(|_| MessageError::CommitUnknown)?;
+                    Ok(Err(error))
+                }
+                Err(error) => Err(error),
+            }
         }
         .await;
-        finish(tx, result, true).await
+        finish(tx, result, true).await?
     }
 
     /// Inspect the current outcome without submitting or consuming a preparation.
@@ -554,7 +601,7 @@ impl Storage {
     /// Returns an authority or storage error without revealing another outcome.
     pub async fn lookup_message(
         &self,
-        scope: MemberReadScope<'_>,
+        scope: MessageScope<'_>,
         command: &str,
     ) -> Result<MessageOutcome, MessageError> {
         let mut tx = self.begin_ledger_write().await?;
@@ -568,7 +615,7 @@ impl Storage {
                 let intent = decode_intent(&row.intent)?;
                 if intent.source == actor {
                     let notice = message_notices::state(&mut tx, command).await?;
-                    (scope.confirm_live)()?;
+                    (scope.confirm_live)(&actor)?;
                     return Ok(MessageOutcome::Recorded(receipt(
                         &row.command_id,
                         row.accepted_ms,
@@ -592,9 +639,10 @@ impl Storage {
     ///
     /// # Errors
     /// Returns an authority or storage failure. This cannot erase a receipt.
-    pub async fn seal_message(
+    #[cfg(test)]
+    async fn seal_message(
         &self,
-        scope: MemberReadScope<'_>,
+        scope: MessageScope<'_>,
         command: &str,
     ) -> Result<(), MessageError> {
         let mut tx = self.begin_ledger_write().await?;
@@ -610,6 +658,12 @@ impl Storage {
         .await;
         finish(tx, result, false).await
     }
+}
+
+async fn message_savepoint(tx: &mut LedgerWriteTx, sql: &'static str) -> Result<(), MessageError> {
+    execute!(tx, |conn| sqlx::query(sql).execute(conn))
+        .map(|_| ())
+        .map_err(|_| MessageError::CommitUnknown)
 }
 
 async fn check_rate(tx: &mut LedgerWriteTx, intent: &Intent, now: i64) -> Result<(), MessageError> {
@@ -735,7 +789,7 @@ impl Storage {
     /// Returns the same not-found error for missing and unauthorized IDs.
     pub async fn read_message(
         &self,
-        scope: MemberReadScope<'_>,
+        scope: MessageScope<'_>,
         id: &str,
     ) -> Result<MessageRead, MessageError> {
         let mut tx = self.begin_ledger_write().await?;
@@ -762,7 +816,7 @@ impl Storage {
     /// Returns an authority, paging or storage error without exposing an inbox.
     pub async fn message_inbox(
         &self,
-        scope: MemberReadScope<'_>,
+        scope: MessageScope<'_>,
         cursor: Option<&str>,
         limit: Option<u32>,
     ) -> Result<MessagePage, MessageError> {

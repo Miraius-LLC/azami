@@ -535,6 +535,8 @@ message Delivery {
 
   string recovery_check_id = 9;
   DeliveryPurpose purpose = 10;
+  // Monotonic within one optional Team Message notice. Zero for other offers.
+  uint32 notice_attempt = 11;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.
@@ -714,6 +716,8 @@ message ReportDeliveryDeferralRequest {
   DeliveryNonSubmission non_submission = 6;
   // Only native route selection details, with NO_ELIGIBLE_NATIVE_ROUTE.
   DeliveryWaitingDetail waiting_detail = 7;
+  // Request another attempt after a temporary failure before binding or admission.
+  uint32 notice_retry_attempt = 8;
 }
 
 message ReportDeliveryDeferralResponse {

@@ -715,8 +715,18 @@ cli-command-message = 確認済みの Member の席の間で、非公開のメ�
 cli-command-message-write = 最大 16 KiB の UTF-8 本文を標準入力から送るか、以前の書き込みを照合します。
 cli-command-message-read = 受信一覧か送受信した 1 件を読みます。サーバーが本文を削除した後も、出力は会話履歴や保存ファイルに残ることがあります。
 cli-example-message-write =
-    送信: cat message.txt | azami message write run:target
-    照合: azami message write --team run:source --command-id COMMAND </dev/null
+    宛先は azami team list の team_id 列から選びます。
+    位置引数に宛先 Team ID を、--team に自分の送信元 Team ID を指定します。
+    送信: cat message.txt | azami message write run:target --team run:source
+    同じ Team の Member に送信: cat reply.txt | azami message write member --team run:source --member MEMBER_ID
+    送信結果の照合: azami message write --team run:source --command-id COMMAND </dev/null
+cli-example-message-read =
+    別 Team への返信は、左側に表示された送信元 Team ID を宛先に指定します。
+    cat reply.txt | azami message write run:original-source --team run:your-team
+    その Team の現在の司令塔に届きます。同じ Team の Member への返信は、表示された送信元 Member ID を message write member --member MEMBER_ID に指定します。
+cli-example-team-list-message =
+    team_id 列の値を azami message write の宛先に指定できます。
+    coordinator_node_id が空欄の Team には、メッセージを受け取る司令塔の席がありません。
 cli-option-message-page-size = 1 ページに 1〜50 件を返します。既定は 20 件です。
 cli-message-invalid-input = 宛先と必要な指定を確認してください。照合には元の Team と Command ID を使い、標準入力は端末か null デバイスにします。
 cli-message-body-blank = 本文が空白だけです。標準入力に空でない UTF-8 本文を渡してください。
@@ -757,3 +767,4 @@ cli-message-notice-turn-started = 窓で会話が始まった記録がありま�
 cli-message-notice-unknown = 窓への入力は許可されましたが、受け渡しは未確認です。
 cli-message-notice-unavailable = 通知の記録を確認できません。
 cli-message-body-missing = 台帳にメッセージの記録はありますが、保存期限前の本文が見つかりません。Server の管理者に台帳とバックアップの確認を依頼してください。
+cli-message-recorded-output = Server はメッセージを記録しましたが、標準出力に受領結果を書けませんでした。案内の照合コマンドで、再送せずに受領結果を確認してください。

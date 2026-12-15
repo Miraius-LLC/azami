@@ -8688,6 +8688,10 @@ pub struct Delivery {
     pub recovery_check_id: ::buffa::alloc::string::String,
     /// Field 10: `purpose`
     pub purpose: ::buffa::EnumValue<DeliveryPurpose>,
+    /// Monotonic within one optional Team Message notice. Zero for other offers.
+    ///
+    /// Field 11: `notice_attempt`
+    pub notice_attempt: u32,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -8704,6 +8708,7 @@ impl ::core::fmt::Debug for Delivery {
             .field("expected_session_id", &self.expected_session_id)
             .field("recovery_check_id", &self.recovery_check_id)
             .field("purpose", &self.purpose)
+            .field("notice_attempt", &self.notice_attempt)
             .finish()
     }
 }
@@ -8781,6 +8786,10 @@ impl ::buffa::Message for Delivery {
                 size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
             }
         }
+        if self.notice_attempt != 0u32 {
+            size
+                += 1u64 + ::buffa::types::uint32_encoded_len(self.notice_attempt) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -8831,6 +8840,9 @@ impl ::buffa::Message for Delivery {
             if val != 0 {
                 ::buffa::types::put_int32_field(10u32, val, buf);
             }
+        }
+        if self.notice_attempt != 0u32 {
+            ::buffa::types::put_uint32_field(11u32, self.notice_attempt, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -8923,6 +8935,13 @@ impl ::buffa::Message for Delivery {
                     ::buffa::types::decode_int32(buf)?,
                 );
             }
+            11u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.notice_attempt = ::buffa::types::decode_uint32(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -8941,6 +8960,7 @@ impl ::buffa::Message for Delivery {
         self.expected_session_id.clear();
         self.recovery_check_id.clear();
         self.purpose = ::buffa::EnumValue::from(0);
+        self.notice_attempt = 0u32;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -10395,6 +10415,10 @@ pub struct ReportDeliveryDeferralRequest {
     ///
     /// Field 7: `waiting_detail`
     pub waiting_detail: ::buffa::EnumValue<DeliveryWaitingDetail>,
+    /// Request another attempt after a temporary failure before binding or admission.
+    ///
+    /// Field 8: `notice_retry_attempt`
+    pub notice_retry_attempt: u32,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10408,6 +10432,7 @@ impl ::core::fmt::Debug for ReportDeliveryDeferralRequest {
             .field("admission_event_id", &self.admission_event_id)
             .field("non_submission", &self.non_submission)
             .field("waiting_detail", &self.waiting_detail)
+            .field("notice_retry_attempt", &self.notice_retry_attempt)
             .finish()
     }
 }
@@ -10476,6 +10501,12 @@ impl ::buffa::Message for ReportDeliveryDeferralRequest {
                 size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
             }
         }
+        if self.notice_retry_attempt != 0u32 {
+            size
+                += 1u64
+                    + ::buffa::types::uint32_encoded_len(self.notice_retry_attempt)
+                        as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -10517,6 +10548,9 @@ impl ::buffa::Message for ReportDeliveryDeferralRequest {
             if val != 0 {
                 ::buffa::types::put_int32_field(7u32, val, buf);
             }
+        }
+        if self.notice_retry_attempt != 0u32 {
+            ::buffa::types::put_uint32_field(8u32, self.notice_retry_attempt, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -10588,6 +10622,13 @@ impl ::buffa::Message for ReportDeliveryDeferralRequest {
                     ::buffa::types::decode_int32(buf)?,
                 );
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.notice_retry_attempt = ::buffa::types::decode_uint32(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -10603,6 +10644,7 @@ impl ::buffa::Message for ReportDeliveryDeferralRequest {
         self.admission_event_id.clear();
         self.non_submission = ::buffa::MessageField::none();
         self.waiting_detail = ::buffa::EnumValue::from(0);
+        self.notice_retry_attempt = 0u32;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -36876,6 +36918,10 @@ pub mod __buffa {
             pub recovery_check_id: &'a str,
             /// Field 10: `purpose`
             pub purpose: ::buffa::EnumValue<super::super::DeliveryPurpose>,
+            /// Monotonic within one optional Team Message notice. Zero for other offers.
+            ///
+            /// Field 11: `notice_attempt`
+            pub notice_attempt: u32,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for DeliveryView<'a> {
@@ -37006,6 +37052,13 @@ pub mod __buffa {
                             ::buffa::types::decode_int32(&mut cur)?,
                         );
                     }
+                    11u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.notice_attempt = ::buffa::types::decode_uint32(&mut cur)?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -37047,6 +37100,7 @@ pub mod __buffa {
                     expected_session_id: self.expected_session_id.to_string(),
                     recovery_check_id: self.recovery_check_id.to_string(),
                     purpose: self.purpose,
+                    notice_attempt: self.notice_attempt,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -37121,6 +37175,12 @@ pub mod __buffa {
                         size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
                     }
                 }
+                if self.notice_attempt != 0u32 {
+                    size
+                        += 1u64
+                            + ::buffa::types::uint32_encoded_len(self.notice_attempt)
+                                as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -37176,6 +37236,9 @@ pub mod __buffa {
                     if val != 0 {
                         ::buffa::types::put_int32_field(10u32, val, buf);
                     }
+                }
+                if self.notice_attempt != 0u32 {
+                    ::buffa::types::put_uint32_field(11u32, self.notice_attempt, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -37339,6 +37402,13 @@ pub mod __buffa {
             #[must_use]
             pub fn purpose(&self) -> ::buffa::EnumValue<super::super::DeliveryPurpose> {
                 self.0.reborrow().purpose
+            }
+            /// Monotonic within one optional Team Message notice. Zero for other offers.
+            ///
+            /// Field 11: `notice_attempt`
+            #[must_use]
+            pub fn notice_attempt(&self) -> u32 {
+                self.0.reborrow().notice_attempt
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<DeliveryView<'static>>>
@@ -40314,6 +40384,10 @@ pub mod __buffa {
             ///
             /// Field 7: `waiting_detail`
             pub waiting_detail: ::buffa::EnumValue<super::super::DeliveryWaitingDetail>,
+            /// Request another attempt after a temporary failure before binding or admission.
+            ///
+            /// Field 8: `notice_retry_attempt`
+            pub notice_retry_attempt: u32,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReportDeliveryDeferralRequestView<'a> {
@@ -40425,6 +40499,15 @@ pub mod __buffa {
                             ::buffa::types::decode_int32(&mut cur)?,
                         );
                     }
+                    8u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.notice_retry_attempt = ::buffa::types::decode_uint32(
+                            &mut cur,
+                        )?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -40469,6 +40552,7 @@ pub mod __buffa {
                         None => ::buffa::MessageField::none(),
                     },
                     waiting_detail: self.waiting_detail,
+                    notice_retry_attempt: self.notice_retry_attempt,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -40529,6 +40613,13 @@ pub mod __buffa {
                         size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
                     }
                 }
+                if self.notice_retry_attempt != 0u32 {
+                    size
+                        += 1u64
+                            + ::buffa::types::uint32_encoded_len(
+                                self.notice_retry_attempt,
+                            ) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -40579,6 +40670,13 @@ pub mod __buffa {
                     if val != 0 {
                         ::buffa::types::put_int32_field(7u32, val, buf);
                     }
+                }
+                if self.notice_retry_attempt != 0u32 {
+                    ::buffa::types::put_uint32_field(
+                        8u32,
+                        self.notice_retry_attempt,
+                        buf,
+                    );
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -40730,6 +40828,13 @@ pub mod __buffa {
                 &self,
             ) -> ::buffa::EnumValue<super::super::DeliveryWaitingDetail> {
                 self.0.reborrow().waiting_detail
+            }
+            /// Request another attempt after a temporary failure before binding or admission.
+            ///
+            /// Field 8: `notice_retry_attempt`
+            #[must_use]
+            pub fn notice_retry_attempt(&self) -> u32 {
+                self.0.reborrow().notice_retry_attempt
             }
         }
         impl ::core::convert::From<

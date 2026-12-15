@@ -168,7 +168,7 @@ pinned recipient, current placement and authority, and the Node generation.
 
 - **WHEN** the recorded recipient loses the verified native route or their captured placement changes before admission
 - **THEN** no notice is submitted to another endpoint and the Message remains recorded
-- **AND** transient route unavailability leaves the notice pending until expiry, while an invalidated pinned endpoint suppresses it
+- **AND** while the route is temporarily unavailable before binding, the Server backs off and offers the same Delivery again within its original deadline, even on the same Worker connection. An invalidated pinned endpoint suppresses the notice.
 
 #### Scenario: Lose confirmation after possible input
 

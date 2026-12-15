@@ -14,12 +14,13 @@ struct Seat {
 }
 
 impl Seat {
-    fn scope(&self) -> MemberReadScope<'_> {
-        MemberReadScope {
-            placement: &self.placement,
+    fn scope(&self) -> MessageScope<'_> {
+        MessageScope {
+            team: &self.placement.seat.run,
+            member: &self.placement.seat.member,
             binding: &self.binding,
             credential: (ORIGIN, &self.digest),
-            confirm_live: &|| Ok(()),
+            confirm_live: &|_| Ok(()),
         }
     }
 
@@ -221,7 +222,7 @@ async fn contract(storage: Storage) {
             Err(MessageError::DestinationUnavailable)
         );
     }
-    let unauthorized = MemberReadScope {
+    let unauthorized = MessageScope {
         credential: (ORIGIN, &[0; 32]),
         ..lead.scope()
     };
@@ -283,14 +284,14 @@ async fn contract(storage: Storage) {
         MessageOutcome::Unavailable
     );
     let checks = AtomicUsize::new(0);
-    let fail_after_insert = || {
+    let fail_after_insert = |_: &MessagePlacement| {
         if checks.fetch_add(1, Ordering::SeqCst) == 0 {
             Ok(())
         } else {
             Err(LedgerError::SeatBindingChanged)
         }
     };
-    let source = MemberReadScope {
+    let source = MessageScope {
         confirm_live: &fail_after_insert,
         ..lead.scope()
     };
@@ -692,8 +693,18 @@ async fn placement_changes(
         .unwrap();
     assert_eq!(committed.notice_state, "pending");
     let [moved, successor] = swap(storage, other, bystander, "fixture-move").await;
+    let verify_old = |current: &MessagePlacement| {
+        (current.epoch == other.placement.event_id && current.role == other.placement.seat.role)
+            .then_some(())
+            .ok_or(LedgerError::SeatBindingChanged)
+    };
+    let old = MessageScope {
+        confirm_live: &verify_old,
+        ..other.scope()
+    };
+
     assert!(matches!(
-        storage.read_message(other.scope(), &previous.id).await,
+        storage.read_message(old, &previous.id).await,
         Err(MessageError::Source)
     ));
     assert!(matches!(
@@ -750,7 +761,7 @@ async fn placement_changes(
         *previous
     );
     assert!(matches!(
-        storage.read_message(other.scope(), &previous.id).await,
+        storage.read_message(old, &previous.id).await,
         Err(MessageError::Source)
     ));
     storage
@@ -834,39 +845,72 @@ async fn quotas(storage: &Storage, lead: &Seat, other: &Seat, route: MessageRout
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
     let cap = existing_prepare(storage, lead, route.clone(), "Recipient full").await;
-    assert_eq!(
-        storage
-            .submit_message(lead.scope(), &cap.command_id, "Recipient full")
-            .await,
-        Err(MessageError::Capacity)
+    let sealing = tokio::sync::Notify::new();
+    let checks = AtomicUsize::new(0);
+    let confirm = |_: &MessagePlacement| {
+        if checks.fetch_add(1, Ordering::SeqCst) == 1 {
+            sealing.notify_one();
+        }
+        Ok(())
+    };
+    let reject = storage.submit_message(
+        MessageScope {
+            confirm_live: &confirm,
+            ..lead.scope()
+        },
+        &cap.command_id,
+        "Recipient full",
     );
-    let mut tx = storage.begin_ledger_write().await.unwrap();
-    let server_bytes = query!(&mut tx, |conn| {
-        sqlx::query_scalar::<_, i64>(
-            "SELECT bytes FROM azami_message_body_usage WHERE team = '' AND member = ''",
-        )
-        .fetch_one(conn)
-    })
-    .unwrap();
-    assert_eq!(
-        server_bytes, 0,
-        "recipient rejection must roll back the Server charge"
-    );
-    execute!(&mut tx, |conn| {
-        sqlx::query("UPDATE azami_message_body_usage SET bytes = 0 WHERE team = $1 AND member = $2")
+    let delayed = async {
+        sealing.notified().await;
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        let server_bytes = query!(&mut tx, |conn| {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT bytes FROM azami_message_body_usage WHERE team = '' AND member = ''",
+            )
+            .fetch_one(conn)
+        })
+        .unwrap();
+        assert_eq!(
+            server_bytes, 0,
+            "recipient rejection must roll back the Server charge"
+        );
+        execute!(&mut tx, |conn| {
+            sqlx::query(
+                "UPDATE azami_message_body_usage SET bytes = 0 WHERE team = $1 AND member = $2",
+            )
             .bind(&other.placement.seat.run.0)
             .bind(&other.placement.seat.member.0)
             .execute(conn)
+        })
+        .unwrap();
+        execute!(&mut tx, |conn| {
+            sqlx::query("UPDATE azami_messages SET accepted_ms = 1").execute(conn)
+        })
+        .unwrap();
+        tx.finish(Ok(())).await.unwrap();
+        storage
+            .submit_message(lead.scope(), &cap.command_id, "Recipient full")
+            .await
+    };
+    let (rejected, delayed) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(reject, delayed)
     })
-    .unwrap();
-    execute!(&mut tx, |conn| {
-        sqlx::query("UPDATE azami_messages SET accepted_ms = 1").execute(conn)
-    })
-    .unwrap();
-    tx.finish(Ok(())).await.unwrap();
+    .await
+    .expect("the rejected write must release its writer fence");
+    assert_eq!(rejected, Err(MessageError::Capacity));
+    assert_eq!(delayed, Err(MessageError::OutcomeUnavailable));
+    assert_eq!(
+        storage
+            .lookup_message(lead.scope(), &cap.command_id)
+            .await
+            .unwrap(),
+        MessageOutcome::Unavailable,
+    );
     for _ in 0..20 {
         send(storage, lead, route.clone(), "Recent").await;
     }
+    let throttled_route = route.clone();
     let throttled = existing_prepare(storage, lead, route, "Wait for capacity").await;
     assert!(matches!(
         storage
@@ -882,10 +926,13 @@ async fn quotas(storage: &Storage, lead: &Seat, other: &Seat, route: MessageRout
     })
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
-    storage
-        .submit_message(lead.scope(), &throttled.command_id, "Wait for capacity")
-        .await
-        .unwrap();
+    assert_eq!(
+        storage
+            .submit_message(lead.scope(), &throttled.command_id, "Wait for capacity")
+            .await,
+        Err(MessageError::OutcomeUnavailable),
+    );
+    send(storage, lead, throttled_route, "Wait for capacity").await;
 }
 
 async fn notice_reservations(

@@ -1661,6 +1661,9 @@ async fn delivery_run_for_node(
 fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskId>) {
     match transition {
         RunTransition::RecordMessage { .. } => (messages::EVENT_KIND, None),
+        RunTransition::RetryMessageNotice { .. } => {
+            (GatedEventKind::MessageNoticeRetryScheduled.name(), None)
+        }
         RunTransition::RegisterMessageNotice { .. } => {
             (GatedEventKind::MessageNoticeRegistered.name(), None)
         }
@@ -2020,6 +2023,7 @@ async fn append(
         } => cancellation::encode_unsupported(delivery, generation),
         RunTransition::RegisterCancellationNotice { .. } => cancellation::encode(transition),
         RunTransition::RegisterMessageNotice { .. } => message_notices::encode(transition),
+        RunTransition::RetryMessageNotice { .. } => message_notices::encode_retry(transition),
         RunTransition::RegisterDeliverySuccessor { .. }
         | RunTransition::RecordDeliveryRecovery { .. } => recovery::encode(transition),
         RunTransition::DeferDelivery {
@@ -2521,6 +2525,17 @@ async fn append_in_transaction(
         )?;
         if let Some(current) = projection.fenced_delivery_generation(delivery)
             && !matches!(&write, CommandWrite::WorkerEvidence { generation: Some(generation), .. } if *generation == current)
+        {
+            return Err(LedgerError::DeliveryTransition(
+                TransitionError::DeliveryOfferGenerationMismatch,
+            ));
+        }
+        if let Some((attempt, _)) = projection.message_notice_attempt(delivery)
+            && !projection
+                .fenced_delivery_generation(delivery)
+                .is_some_and(|generation| {
+                    command == format!("worker-bind:{}:{generation}:{attempt}", delivery.0)
+                })
         {
             return Err(LedgerError::DeliveryTransition(
                 TransitionError::DeliveryOfferGenerationMismatch,
@@ -3461,6 +3476,8 @@ impl EventRow {
             cancellation::decode_unsupported(&self.transition)
         } else if self.event_type == GatedEventKind::MessageNoticeRegistered.name() {
             message_notices::decode(&self.transition)
+        } else if self.event_type == GatedEventKind::MessageNoticeRetryScheduled.name() {
+            message_notices::decode_retry(&self.transition)
         } else if self.event_type == "cancellation_notice_registered" {
             cancellation::decode(&self.transition)
         } else if matches!(

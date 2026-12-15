@@ -33,6 +33,7 @@ pub(super) enum GatedEventKind {
     DeliveryRegistered,
     CancellationNoticeRegistered,
     MessageNoticeRegistered,
+    MessageNoticeRetryScheduled,
     CancellationNoticeUnsupported,
     DeliverySuccessorRegistered,
     DeliveryRecoveryObserved,
@@ -48,7 +49,7 @@ pub(super) enum GatedEventKind {
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 25] = [
+    const ALL: [Self; 26] = [
         Self::RunStartedWithCommunication,
         Self::RunEnded,
         Self::SeatingPlanApplied,
@@ -62,6 +63,7 @@ impl GatedEventKind {
         Self::DeliveryRegistered,
         Self::CancellationNoticeRegistered,
         Self::MessageNoticeRegistered,
+        Self::MessageNoticeRetryScheduled,
         Self::CancellationNoticeUnsupported,
         Self::DeliverySuccessorRegistered,
         Self::DeliveryRecoveryObserved,
@@ -93,6 +95,7 @@ impl GatedEventKind {
             Self::CancellationNoticeUnsupported => "cancellation_notice_unsupported",
             Self::CancellationNoticeRegistered => "cancellation_notice_registered",
             Self::MessageNoticeRegistered => "message_notice_registered",
+            Self::MessageNoticeRetryScheduled => "message_notice_retry_scheduled",
             Self::DeliveryRegistered => "delivery_registered",
             Self::DeliverySessionBound => "delivery_session_bound",
             Self::DeliveryReceiptRecorded => "delivery_receipt_recorded",

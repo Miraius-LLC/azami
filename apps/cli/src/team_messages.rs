@@ -264,6 +264,24 @@ mod tests {
                 .to_string();
             assert!(help.contains("</dev/null"));
             assert!(help.contains("16 KiB"));
+            assert!(help.contains("team_id"));
+            assert!(help.contains("message write run:target --team run:source"));
+            let read_help = command
+                .find_subcommand_mut("message")
+                .unwrap()
+                .find_subcommand_mut("read")
+                .unwrap()
+                .render_long_help()
+                .to_string();
+            assert!(read_help.contains("message write run:original-source --team run:your-team"));
+            let team_help = command
+                .find_subcommand_mut("team")
+                .unwrap()
+                .find_subcommand_mut("list")
+                .unwrap()
+                .render_long_help()
+                .to_string();
+            assert!(team_help.contains("coordinator_node_id"));
         }
     }
 }

@@ -93,7 +93,9 @@ pub(super) async fn run(
                 .await
                 .map_err(|error| lookup_failure(error, &recovery))?;
                 match result {
-                    WireResult::Recorded(receipt) => write_receipt(&receipt, json, language),
+                    WireResult::Recorded(receipt) => {
+                        write_receipt(&receipt, json, language, recovery)
+                    }
                     WireResult::Pending(pending) => Err(lookup_failure(
                         MessageCallError::Pending {
                             remaining_ms: pending.remaining_ms,
@@ -159,7 +161,7 @@ pub(super) async fn run(
                 let WireResult::Recorded(receipt) = result else {
                     return Err(message_failure(MessageCallError::Unknown, recovery));
                 };
-                write_receipt(&receipt, json, language)
+                write_receipt(&receipt, json, language, recovery)
             }
             MessageCommand::Read(args) => {
                 let action = Action::Read(Box::new(ReadTeamMessage {
@@ -302,38 +304,44 @@ fn write_receipt(
     receipt: &TeamMessageReceipt,
     json: bool,
     language: Language,
+    recovery: String,
 ) -> Result<(), Failure> {
     let mut output = io::stdout().lock();
-    if json {
-        return write_json(&mut output, &json!({"result": receipt_json(receipt)}))
-            .map_err(Failure::OutputFailed);
-    }
-    writeln!(
-        output,
-        "{} {} → {} / {}\n{}: {}\n{}",
-        render(language, "cli-message-recorded", &[]),
-        receipt.message_id.escape_debug(),
-        receipt.recipient_team_id.escape_debug(),
-        receipt.recipient_member_id.escape_debug(),
-        render(language, "cli-message-notice", &[]),
-        render(
-            language,
-            match receipt.notice_state.as_str() {
-                "pending" => "cli-message-notice-pending",
-                "skipped_capacity" => "cli-message-notice-capacity",
-                "expired" => "cli-message-notice-expired",
-                "suppressed" => "cli-message-notice-suppressed",
-                "deferred" => "cli-message-notice-deferred",
-                "received" => "cli-message-notice-received",
-                "turn_started" => "cli-message-notice-turn-started",
-                "input_unknown" => "cli-message-notice-unknown",
-                _ => "cli-message-notice-unavailable",
-            },
-            &[]
-        ),
-        render(language, "cli-message-recipient-can-read", &[]),
-    )
-    .map_err(Failure::OutputFailed)
+    let result = if json {
+        write_json(&mut output, &json!({"result": receipt_json(receipt)}))
+    } else {
+        writeln!(
+            output,
+            "{} {} → {} / {}\n{}: {}\n{}",
+            render(language, "cli-message-recorded", &[]),
+            receipt.message_id.escape_debug(),
+            receipt.recipient_team_id.escape_debug(),
+            receipt.recipient_member_id.escape_debug(),
+            render(language, "cli-message-notice", &[]),
+            render(
+                language,
+                match receipt.notice_state.as_str() {
+                    "pending" => "cli-message-notice-pending",
+                    "skipped_capacity" => "cli-message-notice-capacity",
+                    "expired" => "cli-message-notice-expired",
+                    "suppressed" => "cli-message-notice-suppressed",
+                    "deferred" => "cli-message-notice-deferred",
+                    "received" => "cli-message-notice-received",
+                    "turn_started" => "cli-message-notice-turn-started",
+                    "input_unknown" => "cli-message-notice-unknown",
+                    _ => "cli-message-notice-unavailable",
+                },
+                &[]
+            ),
+            render(language, "cli-message-recipient-can-read", &[]),
+        )
+    };
+    result
+        .and_then(|()| output.flush())
+        .map_err(|error| Failure::MessageRecordedOutput {
+            next: recovery,
+            error,
+        })
 }
 
 fn write_page(
