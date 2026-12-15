@@ -457,9 +457,11 @@ async fn run(
         json,
         language,
         language_option,
-        binding,
-        report_input,
-        wait,
+        FormationDispatch {
+            binding,
+            report_input,
+            wait,
+        },
         worker_output,
     )
     .await;
@@ -530,17 +532,26 @@ async fn run(
     }
 }
 
+struct FormationDispatch {
+    binding: Option<MemberConnectionBinding>,
+    report_input: Option<String>,
+    wait: Option<TaskWaitPreparation>,
+}
+
 async fn run_command(
     command: Command,
     output: &mut Vec<u8>,
     json: bool,
     language: Language,
     language_option: Option<OsString>,
-    mut binding: Option<MemberConnectionBinding>,
-    report_input: Option<String>,
-    wait: Option<TaskWaitPreparation>,
+    formation: FormationDispatch,
     worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
+    let FormationDispatch {
+        mut binding,
+        report_input,
+        wait,
+    } = formation;
     match command {
         Command::Member(azami_cli::member_current::MemberCommand::Current(args)) => {
             write_member_contexts(
