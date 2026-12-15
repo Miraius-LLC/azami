@@ -95,7 +95,7 @@ async fn measure_read_and_notice_snapshot() {
                 .collect::<Vec<_>>(),
             expected
         );
-        assert!(offers.iter().all(|offer| offer.attempt == 0));
+        assert!(offers.iter().all(|offer| offer.attempt == 1));
         if index >= 2 {
             println!("{index},notice,idle,{elapsed},{restores},0");
         }
