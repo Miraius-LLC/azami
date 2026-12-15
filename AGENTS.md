@@ -32,11 +32,14 @@ users can follow it without environment overrides or manual workarounds.
   out of project code. Follow the
   [CLI failure conventions](docs/conventions/cli.md#agent-first-interface)
   when exposing a failure to callers.
-- Preserve readable ledger data across supported upgrades. Treat stored
-  event payloads as versioned contracts. Give every migration an explicit
-  compatibility policy in
-  [the storage adapter](packages/storage/src/compatibility.rs).
-  Keep migration history and event versions independently meaningful.
+- Preserve existing Ledger records at server startup. v0.0.3 starts on a
+  fresh Ledger with matching server, Worker, and CLI builds. Declare Ledger
+  reuse separately for each development-build replacement and verify a
+  backup before switching. Treat stored event payloads as versioned
+  contracts and declare each migration's policy in
+  [the storage adapter](packages/storage/src/compatibility.rs). Keep migration
+  history and event versions independent. See
+  [ADR 0013](docs/adr/0013-fresh-ledger-release-cutover.md).
 - Create database pools only in [storage](packages/storage/). Route
   database access through the storage adapter for the deployment's
   single database.

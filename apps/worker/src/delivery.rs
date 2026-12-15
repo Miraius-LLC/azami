@@ -861,6 +861,7 @@ pub mod native_input {
                 Ok(Err(reason)) => reason,
                 Err(_) => {
                     reobservation.last_observation_timed_out = true;
+                    reason = NativeRouteRejection::DeadlineExpired;
                     break;
                 }
             };
@@ -1469,15 +1470,16 @@ pub mod native_input {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn defer_claude_input(reason: NativeRouteRejection) -> SubmissionOutcome {
         log_native_deferral("before_input", reason);
-        if matches!(
-            reason,
+        match reason {
+            NativeRouteRejection::DeadlineExpired => {
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
+            }
             NativeRouteRejection::AgentSessionMismatch
-                | NativeRouteRejection::BindingMismatch
-                | NativeRouteRejection::DestinationPaneChanged
-        ) {
-            SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
-        } else {
-            SubmissionOutcome::Unavailable
+            | NativeRouteRejection::BindingMismatch
+            | NativeRouteRejection::DestinationPaneChanged => {
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
+            }
+            _ => SubmissionOutcome::Unavailable,
         }
     }
 
@@ -1532,10 +1534,7 @@ pub mod native_input {
             return defer_claude_input(NativeRouteRejection::PeerPidMismatch);
         }
         if Instant::now() >= deadline {
-            log_native_deferral("before_input", NativeRouteRejection::DeadlineExpired);
-            return SubmissionOutcome::DefinitiveNonSubmission(
-                NonSubmissionReason::DeadlineExpired,
-            );
+            return defer_claude_input(NativeRouteRejection::DeadlineExpired);
         }
         // Reconcile once any input may have reached the verified stream.
         match stream.try_write(payload) {
@@ -1560,7 +1559,7 @@ pub mod native_input {
 
         use super::*;
 
-        #[tokio::test]
+        #[tokio::test(start_paused = true)]
         async fn macos_socket_fixture_requires_the_same_peer_and_live_binding() {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = directory.path().join("peer.sock");
@@ -1597,18 +1596,28 @@ pub mod native_input {
                 change(&mut observed);
                 cases.push((name, uid, expected.clone(), Some(observed)));
             }
+            cases.push(("partial", uid, expected.clone(), Some(expected.clone())));
 
             for (name, uid, expected, observed) in cases {
                 let stream = UnixStream::connect(&path).await.unwrap();
                 let (mut peer, _) = listener.accept().await.unwrap();
+                let large_payload;
+                let payload = if name == "partial" {
+                    use nix::sys::socket::{setsockopt, sockopt::SndBuf};
+                    setsockopt(&stream, SndBuf, &4096).unwrap();
+                    large_payload = vec![b'x'; 1024 * 1024];
+                    large_payload.as_slice()
+                } else {
+                    b"fixture input"
+                };
                 stream.writable().await.unwrap();
                 let outcome = write_verified_macos_claude(
                     stream,
                     uid,
                     &expected,
                     observed.as_ref(),
-                    b"fixture input",
-                    Instant::now() + Duration::from_secs(1),
+                    payload,
+                    (tokio::time::Instant::now() + Duration::from_secs(1)).into_std(),
                 )
                 .await;
                 let mut received = Vec::new();
@@ -1619,6 +1628,15 @@ pub mod native_input {
                 if name == "matched" {
                     assert_eq!(outcome, SubmissionOutcome::Uncertain);
                     assert_eq!(received, b"fixture input");
+                } else if name == "partial" {
+                    assert!(!received.is_empty());
+                    assert!(received.len() < payload.len());
+                    assert_eq!(received, payload[..received.len()]);
+                    let route = NativeRoute::SessionSocket;
+                    assert_eq!(
+                        classify(route, outcome, "delivery", "admission"),
+                        DeliveryDisposition::Reconcile(route)
+                    );
                 } else {
                     let expected_outcome = match name {
                         "pane" | "session" | "binding" => {
@@ -1708,7 +1726,7 @@ pub mod native_input {
                 serde_json::json!({
                     "event": "native_delivery_deferred",
                     "stage": "selection",
-                    "reason": "foreground_count_mismatch",
+                    "reason": "deadline_expired",
                     "foreground_reobservation": {
                         "last_count_mismatch": "multiple",
                         "observations": 3,
@@ -1756,6 +1774,75 @@ pub mod native_input {
             };
             assert_eq!(failure.reason, NativeRouteRejection::DeadlineExpired);
             assert!(failure.reobservation.is_none());
+        }
+
+        #[cfg(target_os = "macos")]
+        #[tokio::test(start_paused = true)]
+        async fn macos_final_observation_timeout_reports_admitted_deadline_without_input() {
+            use std::num::NonZeroU64;
+            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let socket = NativeSocket {
+                path: directory.path().join("peer.sock"),
+                identity: NativeSessionIdentity {
+                    target: TargetId("pane".into()),
+                    binding: SessionId(BINDING.into()),
+                    agent_label: "claude".into(),
+                    id: SESSION.into(),
+                },
+                process_id: std::process::id(),
+                process_generation: NonZeroU64::MIN,
+            };
+            let listener = UnixListener::bind(&socket.path).unwrap();
+            let host = Host {
+                agent: "claude",
+                socket: Some(socket.clone()),
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let host = TransientHost {
+                host: &host,
+                socket_checks: AtomicUsize::new(0),
+                failed_socket_checks: 1,
+                failure: None,
+            };
+            let deadline = (tokio::time::Instant::now() + Duration::from_secs(1)).into_std();
+            let (outcome, received) = tokio::join!(
+                submit_macos_claude(
+                    &host,
+                    &socket,
+                    Submission {
+                        target: &socket.identity.target,
+                        expected_session: &socket.identity.binding,
+                        text: "fixture input",
+                        deadline,
+                    },
+                ),
+                async {
+                    let (mut peer, _) =
+                        tokio::time::timeout(Duration::from_secs(2), listener.accept())
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    let mut received = Vec::new();
+                    peer.read_to_end(&mut received).await.unwrap();
+                    received
+                },
+            );
+            assert_eq!(host.socket_checks.load(Ordering::Relaxed), 1);
+            assert!(received.is_empty());
+            assert_eq!(
+                classify(NativeRoute::SessionSocket, outcome, "delivery", "admission"),
+                DeliveryDisposition::Deferred {
+                    route: NativeRoute::SessionSocket,
+                    reason: DeferralReason::DeadlineExpired,
+                    delivery_id: "delivery".into(),
+                    admission_event_id: Some("admission".into()),
+                }
+            );
         }
 
         const SESSION: &str = "e7393f7a-5df7-4984-a32e-5e805aa92377";
@@ -3444,7 +3531,7 @@ pub mod hook_receipts {
     use serde::{Deserialize, Serialize};
     use sha2::{Digest, Sha256};
     use tokio::{
-        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _},
         net::{UnixListener, UnixStream},
         time::{Instant, sleep, timeout, timeout_at},
     };
@@ -4272,8 +4359,8 @@ pub mod hook_receipts {
                     continue;
                 }
                 match timeout(read_budget, read_report(&mut stream)).await {
-                    Ok(Some(request)) => return Ok((request, stream)),
-                    Ok(None) => log_intake_failure("read_report", "unreadable_report", None, None),
+                    Ok(Ok(request)) => return Ok((request, stream)),
+                    Ok(Err(error)) => error.log(),
                     Err(_) => log_intake_failure("read_report", "read_timed_out", None, None),
                 }
             }
@@ -4288,17 +4375,40 @@ pub mod hook_receipts {
         }
     }
 
-    async fn read_report(stream: &mut UnixStream) -> Option<RecordDeliveryReceiptRequest> {
+    #[derive(Debug, thiserror::Error)]
+    enum ReportReadError {
+        #[error("could not read the hook report")]
+        Read(#[from] io::Error),
+        #[error("the hook report exceeds the size limit")]
+        TooLarge,
+        #[error("the hook report is malformed")]
+        Malformed,
+    }
+
+    impl ReportReadError {
+        fn log(self) {
+            let (reason, kind) = match self {
+                Self::Read(error) => ("read_failed", Some(error.kind())),
+                Self::TooLarge => ("report_too_large", None),
+                Self::Malformed => ("unreadable_report", None),
+            };
+            log_intake_failure("read_report", reason, None, kind);
+        }
+    }
+
+    async fn read_report(
+        stream: &mut (impl AsyncRead + Unpin),
+    ) -> Result<RecordDeliveryReceiptRequest, ReportReadError> {
         let mut bytes = Vec::new();
         stream
             .take((MAX_REPORT_BYTES + 1) as u64)
             .read_to_end(&mut bytes)
-            .await
-            .ok()?;
+            .await?;
         if bytes.len() > MAX_REPORT_BYTES {
-            return None;
+            return Err(ReportReadError::TooLarge);
         }
-        request_from_report(serde_json::from_slice(&bytes).ok()?)
+        let report = serde_json::from_slice(&bytes).map_err(|_| ReportReadError::Malformed)?;
+        request_from_report(report).ok_or(ReportReadError::Malformed)
     }
 
     fn request_from_report(report: HookReport<'_>) -> Option<RecordDeliveryReceiptRequest> {
@@ -4425,6 +4535,12 @@ pub mod hook_receipts {
                                 .await
                                 .unwrap();
                             invalid.shutdown().await.unwrap();
+                            let mut oversized = UnixStream::connect(&path).await.unwrap();
+                            oversized
+                                .write_all(&vec![b'x'; MAX_REPORT_BYTES + 1])
+                                .await
+                                .unwrap();
+                            oversized.shutdown().await.unwrap();
                             let mut valid = UnixStream::connect(&path).await.unwrap();
                             valid
                                 .write_all(&serde_json::to_vec(&report("private-session")).unwrap())
@@ -4446,12 +4562,17 @@ pub mod hook_receipts {
             )
             .await;
             let records = records.lock().unwrap();
-            assert_eq!(records.len(), 3);
+            assert_eq!(records.len(), 4);
             for (line, expected) in records.iter().zip([
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
                     "stage": "read_report",
                     "reason": "unreadable_report",
+                }),
+                serde_json::json!({
+                    "event": "hook_receipt_intake_failed",
+                    "stage": "read_report",
+                    "reason": "report_too_large",
                 }),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
@@ -4471,6 +4592,43 @@ pub mod hook_receipts {
                     expected
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn hook_receipt_read_error_logs_the_kind_without_the_reader_detail() {
+            struct FailingReader;
+
+            impl AsyncRead for FailingReader {
+                fn poll_read(
+                    self: std::pin::Pin<&mut Self>,
+                    _: &mut std::task::Context<'_>,
+                    _: &mut tokio::io::ReadBuf<'_>,
+                ) -> std::task::Poll<io::Result<()>> {
+                    std::task::Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::ConnectionReset,
+                        "private fixture detail",
+                    )))
+                }
+            }
+
+            let (send, mut records) = tokio::sync::mpsc::unbounded_channel();
+            crate::diagnostics::with_sink(
+                move |priority, line| send.send((priority, line)).unwrap(),
+                async { read_report(&mut FailingReader).await.unwrap_err().log() },
+            )
+            .await;
+            let (priority, line) = records.try_recv().unwrap();
+            assert_eq!(priority, crate::diagnostics::Priority::Cause);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+                serde_json::json!({
+                    "event": "hook_receipt_intake_failed",
+                    "stage": "read_report",
+                    "reason": "read_failed",
+                    "error_kind": io::ErrorKind::ConnectionReset.to_string(),
+                })
+            );
+            assert!(records.try_recv().is_err());
         }
 
         #[tokio::test]
@@ -4578,8 +4736,8 @@ pub mod hook_receipts {
                     .expect("hook must retry the refused connection")
                     .unwrap();
                 assert_eq!(
-                    read_report(&mut peer).await,
-                    request_from_report(report("observed"))
+                    read_report(&mut peer).await.unwrap(),
+                    request_from_report(report("observed")).unwrap()
                 );
                 peer.write_all(DURABLE_ACK).await.unwrap();
             };
@@ -4622,7 +4780,10 @@ pub mod hook_receipts {
                 result = &mut hook => panic!("hook completed before acknowledgement: {result:?}"),
                 request = read_report(&mut peer) => request,
             };
-            assert_eq!(request, request_from_report(report("observed")));
+            assert_eq!(
+                request.unwrap(),
+                request_from_report(report("observed")).unwrap()
+            );
             tokio::select! {
                 biased;
                 result = &mut hook => panic!("hook completed before acknowledgement: {result:?}"),
@@ -4649,8 +4810,8 @@ pub mod hook_receipts {
                     .unwrap()
                     .unwrap();
                 assert_eq!(
-                    read_report(&mut peer).await,
-                    request_from_report(report("observed"))
+                    read_report(&mut peer).await.unwrap(),
+                    request_from_report(report("observed")).unwrap()
                 );
                 peer
             };

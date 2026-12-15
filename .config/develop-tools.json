@@ -1,8 +1,8 @@
 {
-  "version": "0.6.32",
+  "version": "0.6.35",
   "sha256": {
-    "x86_64-unknown-linux-gnu": "e58ed8bf659745ec780b77bde7c487a0d9a57b6b9ec53539790eee24b7bcf71c",
-    "aarch64-apple-darwin": "9cf75324f42f47fe60ae563de560df56c70371ef8316ff6fdc2540ee3c66c39e"
+    "x86_64-unknown-linux-gnu": "50774f5ad93356bd3044b6ceb5324e65a6229deb8b8707b5cda3df9bc8862ddf",
+    "aarch64-apple-darwin": "3a27913c1ca6d1a7d1126d8a12a1152b55704dcc9c2c762d3ea4d5cfc2eb59e2"
   },
   "integrationBranch": "develop",
   "docsProfile": "public-independent",
