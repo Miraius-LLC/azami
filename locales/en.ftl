@@ -851,5 +851,5 @@ cli-error-task-close-input-unresolved =
 cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
 cli-service-install-unchanged = The Worker is already running the selected executable.
 cli-service-install-switched = Switched the Worker to the selected executable.
-cli-service-install-unconfirmed = Could not confirm the Worker switch. Run azami worker status.
+cli-service-install-unconfirmed = Could not confirm the Worker switch. Check azami worker status.
 cli-service-install-left-stopped = The Worker is still stopped.
