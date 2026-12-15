@@ -3215,6 +3215,16 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn unscoped_create_reconciliation_requires_the_original_delivery() {
+        member_report_contract(
+            ServerFixture::new("create-reconciliation"),
+            Addition::ReconcileCreate,
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
         let database_url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
@@ -3469,6 +3479,7 @@ mod worker_connection {
         Vacant,
         Legacy,
         New,
+        ReconcileCreate,
         Count {
             additional_teams: u8,
             keep_active: bool,
@@ -3764,6 +3775,103 @@ mod worker_connection {
         .unwrap();
         assert!(start.status.success(), "{start:?}");
         let run = "run:member-cli";
+        let verify_create_reconciliation = async || {
+            use azami_formation::{
+                MemberId, RunEvent, RunId, RunTransition, SeatingChange, Task, TaskId,
+            };
+            use azami_storage::{LedgerActor, NewLedgerEvent, Storage};
+
+            let ledger = Storage::connect(&fixture.database_url).await.unwrap();
+            let team = RunId(run.into());
+            let history = async || ledger.read_run_events(&team).await.unwrap();
+            let start_rows = history().await;
+            let placement = start_rows
+                .iter()
+                .find_map(|row| match &row.entry.event.transition {
+                    RunTransition::ChangeSeat(SeatingChange::Add {
+                        role,
+                        member,
+                        binding,
+                    }) if member.0 == "leader" => Some((role, member, binding)),
+                    _ => None,
+                })
+                .expect("initial coordinator seat");
+            let (role, member, binding) = placement;
+            let task = Task {
+                id: TaskId("task:issue-only".into()),
+                member: MemberId("reviewer".into()),
+                summary: "Read the fixture".into(),
+                touching: vec![],
+                acceptance: vec!["Give the fixture result".into()],
+            };
+            ledger
+                .append_run_command(&[NewLedgerEvent {
+                    event_id: "issue-only".into(),
+                    occurred_at: 1,
+                    source_at: None,
+                    actor: LedgerActor {
+                        member: Some(member.clone()),
+                        role: Some(role.clone()),
+                        session_id: Some(binding.session_id.clone()),
+                    },
+                    node_id: None,
+                    command_id: Some("issue-only".into()),
+                    causation_id: None,
+                    event: RunEvent {
+                        run: team.clone(),
+                        transition: RunTransition::IssueTask {
+                            by: member.clone(),
+                            task,
+                        },
+                    },
+                }])
+                .await
+                .unwrap();
+            let args = |command| {
+                [
+                    "task",
+                    "create",
+                    "--member",
+                    "reviewer",
+                    "--summary",
+                    "Read the fixture",
+                    "--acceptance",
+                    "Give the fixture result",
+                    "--command-id",
+                    command,
+                ]
+            };
+            let before = history().await;
+            let incomplete = invoke("lead-pane", &args("issue-only"), None)
+                .await
+                .unwrap();
+            assert!(!incomplete.status.success(), "{incomplete:?}");
+            let error: serde_json::Value = serde_json::from_slice(&incomplete.stderr).unwrap();
+            assert_eq!(error["code"], "client_outcome_unknown", "{error}");
+            assert_eq!(history().await, before);
+
+            let mut explicit = args("with-delivery").to_vec();
+            explicit.extend(["--team", run]);
+            let created = invoke("lead-pane", &explicit, None).await.unwrap();
+            assert!(created.status.success(), "{created:?}");
+            let expected: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+            assert_eq!(expected["actor"]["team_id"], run);
+            assert_eq!(expected["result"]["task_id"], "task:with-delivery");
+            let before = history().await;
+            let reconciled = invoke("lead-pane", &args("with-delivery"), None)
+                .await
+                .unwrap();
+            assert!(reconciled.status.success(), "{reconciled:?}");
+            assert_eq!(reconciled.stdout, created.stdout);
+            assert_eq!(history().await, before);
+        };
+        if addition == Addition::ReconcileCreate {
+            verify_create_reconciliation().await;
+            heartbeat.finish().await;
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+            return;
+        }
         if let Addition::Count {
             additional_teams,
             keep_active,
@@ -3812,6 +3920,9 @@ mod worker_connection {
                 .await
                 .unwrap();
                 assert!(closed.status.success(), "{closed:?}");
+            }
+            if keep_active {
+                verify_create_reconciliation().await;
             }
             let mut offers = worker.subscribe_deliveries().await.unwrap();
             // Obtain the same collector installed on this test's dispatcher.

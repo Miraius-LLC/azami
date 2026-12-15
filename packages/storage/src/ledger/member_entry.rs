@@ -344,7 +344,7 @@ async fn committed_member_command(
     if query.team.is_some_and(|requested| requested != &team) {
         return Ok(None);
     }
-    let mut rows = read_run_events_through(transaction.connection(), &team, i64::MAX).await?;
+    let rows = read_run_events_through(transaction.connection(), &team, i64::MAX).await?;
     let Ok(index) = rows.binary_search_by_key(&range.first_sequence, |row| row.sequence) else {
         return Ok(None);
     };
@@ -378,24 +378,40 @@ async fn committed_member_command(
         ended: false,
         inferred_task: None,
     };
-    let row = rows.swap_remove(index);
-    let record = match row.entry.event.transition {
-        RunTransition::IssueTask { by, task } if by == placement.seat.member => {
-            RecordedMemberCommand::Create(task)
+    let record = match &row.entry.event.transition {
+        RunTransition::IssueTask { by, task } if by == &placement.seat.member => {
+            let expected_delivery = DeliveryId(format!("delivery:{command}"));
+            // A legacy issue-only command can leave a Task without the Delivery
+            // required by create. Verify the original command's registration.
+            let registered = rows.get(index + 1).is_some_and(|registration| {
+                registration.sequence <= range.last_sequence
+                    && registration.entry.command_id.as_deref() == Some(command)
+                    && registration.entry.causation_id.as_deref()
+                        == Some(row.entry.event_id.as_str())
+                    && matches!(
+                        &registration.entry.event.transition,
+                        RunTransition::RegisterDelivery { delivery, task: delivered, .. }
+                            if delivery == &expected_delivery && delivered == &task.id
+                    )
+            });
+            if !registered {
+                return Ok(None);
+            }
+            RecordedMemberCommand::Create(task.clone())
         }
         RunTransition::RecordReport { task, report }
             if report.by == placement.seat.member
                 && range.first_sequence == range.last_sequence =>
         {
-            let Some(digest) = row.report_body_digest else {
+            let Some(digest) = &row.report_body_digest else {
                 return Ok(None);
             };
             let mut body_sha256 = [0; 32];
             hex::decode_to_slice(digest, &mut body_sha256)
                 .map_err(|_| LedgerError::InvalidEvent)?;
             RecordedMemberCommand::Report {
-                task,
-                report_id: report.id,
+                task: task.clone(),
+                report_id: report.id.clone(),
                 kind: report.kind,
                 body_sha256,
             }
