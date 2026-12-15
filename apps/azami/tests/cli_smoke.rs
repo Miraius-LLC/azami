@@ -8331,6 +8331,7 @@ mod worker_connection {
                     "--json",
                     "team",
                     "create",
+                    "output-failure-team",
                     "--operator",
                     "--formation",
                     "formation.toml",
@@ -8391,6 +8392,7 @@ mod worker_connection {
             assert!(output.status.success(), "{output:?}");
             let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(status["result"]["team_id"], team_id);
+            assert_eq!(status["result"]["team_name"], "output-failure-team");
             assert_eq!(
                 source_ledger.read_run_events(team.id()).await.unwrap(),
                 history
