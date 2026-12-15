@@ -258,7 +258,8 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
                 vec![
                     t("herdr-picker-created"),
                     format!("{}  {}", t("herdr-picker-name"), result.team_name),
-                    format!("{}  {}", t("herdr-picker-team-id"), result.run_id),
+                    t("herdr-picker-team-id"),
+                    result.run_id.clone(),
                     t("herdr-picker-created-next"),
                 ],
                 t("herdr-picker-tabs-help"),
@@ -266,11 +267,8 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
             Outcome::Unknown(pending) => (
                 vec![
                     t("herdr-picker-unknown"),
-                    format!(
-                        "{}  {}",
-                        t("herdr-picker-team-id"),
-                        azami_client::start_run_id(&pending.command)
-                    ),
+                    t("herdr-picker-team-id"),
+                    azami_client::start_run_id(&pending.command),
                     t("herdr-picker-unknown-next"),
                 ],
                 t("herdr-picker-unknown-help"),

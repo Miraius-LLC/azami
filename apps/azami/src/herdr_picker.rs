@@ -169,7 +169,7 @@ impl Draft {
 
     fn review(&self) -> Result<Intent, DraftError> {
         let formation = self.formation.as_ref().ok_or(DraftError::Inputs)?;
-        let name = self.name.trim();
+        let name = &self.name;
         if name.is_empty() {
             return Err(DraftError::Inputs);
         }
@@ -201,7 +201,7 @@ impl Draft {
         });
         Ok(Intent {
             formation: formation.clone(),
-            name: name.into(),
+            name: name.clone(),
             seats,
         })
     }
@@ -623,7 +623,14 @@ impl Popup {
                     };
                     match edit.field {
                         Edit::File => {
-                            let old = std::mem::replace(&mut self.draft.path, edit.value);
+                            let path = self.directory.as_ref().map_or_else(
+                                || PathBuf::from(&edit.value),
+                                |directory| directory.join(&edit.value),
+                            );
+                            let old = std::mem::replace(
+                                &mut self.draft.path,
+                                path.to_string_lossy().into_owned(),
+                            );
                             if !self.draft.load() {
                                 self.draft.path = old;
                                 self.message = Some("herdr-picker-file-error");

@@ -173,20 +173,7 @@ pub(super) async fn exercise(
     assert!(reviewed.contains("verify  →  verify desk"), "{reviewed}");
     assert!(teams().await.is_empty());
 
-    if ja {
-        // The reviewed binding changes before C. The original draft must stay editable.
-        change_window().await;
-        popup.press(b"c");
-        let refused = tokio::task::block_in_place(|| popup.frame("窓が変わったか使用中"));
-        assert!(refused.contains("demo") && refused.contains("R を押し"));
-        assert!(teams().await.is_empty());
-        println!("refusal {language}: {refused}");
-        popup.press(b"r");
-        let refreshed = tokio::task::block_in_place(|| popup.frame("選んだ席の観測が変わりました"));
-        assert!(refreshed.contains("demo") && refreshed.contains("lead"));
-        popup.press(b"\x1b[D\r");
-        tokio::task::block_in_place(|| popup.frame(review));
-    } else {
+    if !ja {
         // Escape returns to the draft without dispatch. A fresh review is required.
         popup.press(b"\x1b");
         tokio::task::block_in_place(|| popup.frame(ready));
@@ -194,6 +181,30 @@ pub(super) async fn exercise(
         popup.press(b"\r");
         tokio::task::block_in_place(|| popup.frame(review));
     }
+    // The reviewed binding changes before C. The original draft must stay editable.
+    change_window().await;
+    popup.press(b"c");
+    let refused = tokio::task::block_in_place(|| {
+        popup.frame(if ja {
+            "窓が変わったか使用中"
+        } else {
+            "A selected window changed or is occupied."
+        })
+    });
+    assert!(refused.contains("demo") && refused.contains(if ja { "R を押し" } else { "Press R" }));
+    assert!(teams().await.is_empty());
+    println!("refusal {language}: {refused}");
+    popup.press(b"r");
+    let refreshed = tokio::task::block_in_place(|| {
+        popup.frame(if ja {
+            "選んだ席の観測が変わりました"
+        } else {
+            "A selected binding changed."
+        })
+    });
+    assert!(refreshed.contains("demo") && refreshed.contains("lead"));
+    popup.press(b"\x1b[D\r");
+    tokio::task::block_in_place(|| popup.frame(review));
     popup.press(b"c");
     let success = tokio::task::block_in_place(|| popup.frame(created));
     let listed = teams().await;
