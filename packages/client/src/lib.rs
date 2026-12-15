@@ -1468,13 +1468,22 @@ impl Client {
         let deadline = deadline_after(self.unary_budget)?;
         timeout_at(deadline, async {
             let channel = self.member_channel(MEMBER_IDENTITY_CAPABILITY).await?;
-            let response = channel
-                .member_credential_unary(async |client, options| {
-                    client
-                        .discover_member_seats_with_options(binding, options)
-                        .await
-                })
-                .await?;
+            let response = retry_unavailable(deadline, async |_| {
+                channel
+                    .member_credential_unary(async |client, options| {
+                        client
+                            .discover_member_seats_with_options(binding.clone(), options)
+                            .await
+                    })
+                    .await
+                    .map_err(|error| match error {
+                        ClientError::MemberBinding(
+                            MemberBindingFailure::ObservationUnavailable,
+                        ) => ClientError::Unavailable,
+                        other => other,
+                    })
+            })
+            .await?;
             let (_, result, _) = response.into_owned_parts();
             if result.connection_generation.is_empty()
                 || result.binding_revision.is_empty()

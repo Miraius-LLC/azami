@@ -867,13 +867,14 @@ impl WorkerService for WorkerTransport {
             pane_id: request.pane_id,
             session_id: request.session_id,
         };
-        let observe = || discovery_revision(&self.connections, &binding);
-        let (generation, revision) = observe().ok_or_else(member_binding_rejected)?;
+        let observation = self.formation_observation(&binding)?;
         let (origin, digest) = request_credential(&ctx)?;
         let seats = self
             .lifecycle
             .discover_member_seats(&binding, origin, &digest, || {
-                if observe().as_ref() != Some(&(generation.clone(), revision.clone())) {
+                if observation.as_ref().is_some_and(|original| {
+                    discovery_revision(&self.connections, &binding).as_ref() != Some(original)
+                }) {
                     return Err(LedgerError::SeatBindingChanged);
                 }
                 Ok(())
@@ -888,6 +889,17 @@ impl WorkerService for WorkerTransport {
                 }
                 _ => registry_unavailable(),
             })?;
+        let Some((generation, revision)) = observation else {
+            // An authenticated Worker with an active seat may be between
+            // generations. Never expose that as a rejection of its credential.
+            // A known mismatch still wins if an observation arrived meanwhile.
+            self.formation_observation(&binding)?;
+            return Err(if seats.is_empty() {
+                member_binding_rejected()
+            } else {
+                ConnectError::unavailable(MEMBER_OBSERVATION_UNAVAILABLE)
+            });
+        };
         Ok(Response::new(DiscoverMemberSeatsResponse {
             seats: seats
                 .into_iter()
