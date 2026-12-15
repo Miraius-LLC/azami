@@ -57,6 +57,8 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | cli | Census of CLI command latency and ledger work | On hold | The census ranks the measured paths and identifies which grow with Team history. Candidate changes have not been tested. | [Record](../cli/all-commands-census.md#results) |
+| 2026-12-16 | cli | Collect CLI census with only the range history probe | On hold | The first four cohorts completed, but the range probe missed histories from streaming reads. The expanded census supersedes these history counts. | [Record](../cli/all-commands-census.md#range-only) |
 | 2026-12-16 | storage | Attribute idle PostgreSQL reads and CPU by Server loop | On hold | Completed Delivery registrations drove steady full-Team replays. Page-local restoration was adopted in the separate follow-up. Terminal-history filtering remains open. | [Record](../storage/idle-history-reads.md#results) |
 | 2026-12-16 | storage | Measure Ledger writer contention with eight seated callers | On hold | The separate read snapshot trial adopted removing writer locks from status and discovery. Task append replay and the Message sweep remain open. | [Record](../storage/ledger-lock-contention.md) |
 | 2026-12-16 | storage | Attribute seated command latency across CLI, RPC and PostgreSQL | On hold | Idle history replay was identified and addressed first. Deployment TCP timings weaken the case for large network RTT as the cause of the observed latency. | [Record](../storage/live-read-latency.md#results) |
@@ -120,13 +122,14 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-16 | cli | Census of CLI command latency and ledger work | In progress | The census and history-size comparison are preregistered. | [Record](../cli/all-commands-census.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | cli | Start the initial CLI census database | Stopped | The unpacked PostgreSQL client could not link against the installed libpq. No timed command ran. | [Record](../cli/all-commands-census.md#stopped-fixtures) |
+| 2026-12-16 | cli | Qualify the initial CLI census terminal fixture | Stopped | The disposable terminal assertion stopped the fixture after 25 warm-up commands. | [Record](../cli/all-commands-census.md#stopped-fixtures) |
 | 2026-12-16 | storage | Seed the initial idle Delivery history fixture | Stopped | The domain rejected a standalone seat change without a seating batch header, before measurement. | [Record](../storage/idle-history-reads.md#stopped-fixture) |
 | 2026-12-16 | storage | Open the initial 40 ms database-link fixture | Stopped | The original setup deadline expired during disposable Team creation, before any timed command. | [Record](../storage/live-read-latency.md#stopped-setup) |
 | 2026-12-16 | storage | Trace the first read snapshot candidate | Stopped | The shared transaction lost a completion trace for the retained Progress preparation lock. | [Record](../storage/read-snapshots-without-writer.md#discarded-trace-comparison) |
@@ -155,6 +158,10 @@ No recorded trials.
 
 ## Revisit conditions
 
+- **Census of CLI command latency and ledger work** — Compare a shared entry or fewer full-history replays with the same command cases and sealed baseline cohorts. Keep the authorization and commit checks. ([Record](../cli/all-commands-census.md#results))
+- **Start the initial CLI census database** — Repeat the 5,900-Event qualification with a working compatible PostgreSQL client and verify successful seeding. ([Record](../cli/all-commands-census.md#stopped-fixtures))
+- **Qualify the initial CLI census terminal fixture** — Repeat the same 5,900-Event fixture with its own disposable PTY and verify Worker pairing exits successfully without exposing its input or output. ([Record](../cli/all-commands-census.md#stopped-fixtures))
+- **Collect CLI census with only the range history probe** — Use the expanded history probes and compare the same command cases. The range-only cohort is retained for its original timings and other counts. ([Record](../cli/all-commands-census.md#range-only))
 - **Attribute idle PostgreSQL reads and CPU by Server loop** — Measure residual restoration after the adopted page reuse before considering terminal-registration filtering. ([Record](../storage/idle-history-reads.md#results))
 - **Seed the initial idle Delivery history fixture** — Use a validated seating batch with shared command identity before collecting the idle samples. ([Record](../storage/idle-history-reads.md#stopped-fixture))
 - **Measure Ledger writer contention with eight seated callers** — Measure residual Task append and Message sweep contention before testing either remaining proposal against the 10,000-Event eight-seat baseline. ([Record](../storage/ledger-lock-contention.md))

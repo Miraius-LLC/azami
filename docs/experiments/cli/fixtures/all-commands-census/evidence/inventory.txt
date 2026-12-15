@@ -1,0 +1,43 @@
+INVENTORY false azami help
+INVENTORY false azami member add
+INVENTORY false azami member delete
+INVENTORY false azami member move
+INVENTORY false azami member show
+INVENTORY false azami member list
+INVENTORY false azami task write
+INVENTORY false azami task list
+INVENTORY false azami task wait
+INVENTORY false azami task create
+INVENTORY false azami task close
+INVENTORY false azami task cancel
+INVENTORY false azami task read
+INVENTORY false azami message write
+INVENTORY false azami message read
+INVENTORY false azami skills install
+INVENTORY false azami skills status
+INVENTORY false azami skills uninstall
+INVENTORY false azami skills show
+INVENTORY false azami server start
+INVENTORY false azami server check-ready
+INVENTORY false azami server migrate
+INVENTORY false azami team list
+INVENTORY false azami team show
+INVENTORY false azami team create
+INVENTORY false azami team rename
+INVENTORY true azami team abandon-input
+INVENTORY false azami team close
+INVENTORY false azami pane list
+INVENTORY false azami config explain
+INVENTORY false azami worker start
+INVENTORY false azami worker install
+INVENTORY false azami worker status
+INVENTORY false azami worker restart
+INVENTORY false azami worker uninstall
+INVENTORY false azami worker join
+INVENTORY false azami worker recover
+INVENTORY false azami worker pairing
+INVENTORY false azami worker revoke
+INVENTORY false azami hooks install
+INVENTORY false azami hooks uninstall
+INVENTORY true azami hook-receipt
+INVENTORY true azami herdr-picker-popup
