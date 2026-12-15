@@ -43,8 +43,8 @@ date = "2026-12-15"
 topic = "server"
 trial_kind = "latency"
 title = "Qualify Server replacement after ordering command drain"
-status = "In progress"
-reason = "Exercise the patched outgoing Server with one local HTTP and three isolated TLS replacements."
+status = "Adopted"
+reason = "All four same-revision replacements completed 67 operations with zero failures, duplicate or missing effects, or manual recovery."
 anchor = "ordered-drain-qualification"
 +++
 
@@ -533,3 +533,52 @@ HTTP regression covers requests arriving during the gate transition,
 independent of when a timed probe lands.
 
 Updated fixture SHA-256 is `9d18b8f081d6cafebd2bcaeb93d83194f396db4b6e68069060c24b87e038e2fa`.
+
+#### Ordered drain results
+
+All four runs confirmed PostgreSQL 19.0 before sampling. Each completed
+52 CLI probes and 15 Hooks, and recorded 13 creates, 13 writes, and 15
+Receipts with distinct expected IDs. There were no failed commands,
+duplicate effects, missing acknowledged effects, or manual recovery.
+TLS was direct HTTPS between the isolated Linux namespaces. The client
+used the fixture CA and retained the normal certificate and IP name
+checks. The SSH forward was for the PostgreSQL socket only. The default
+trust path on the deployment remains unmeasured.
+
+| Sample | Operations | Failed / duplicate / missing | Largest CLI response gap | SIGTERM to old exit | SIGTERM to new readiness | SIGTERM to fresh snapshot |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| [HTTP](develop-server-swap-ordered-drain-http.jsonl) | 67 | 0 / 0 / 0 | 496.2 ms | 28.5 ms | 89.2 ms | 226.3 ms |
+| [TLS 1](develop-server-swap-ordered-drain-tls-1.jsonl) | 67 | 0 / 0 / 0 | 761.1 ms | 19.9 ms | 181.5 ms | 339.8 ms |
+| [TLS 2](develop-server-swap-ordered-drain-tls-2.jsonl) | 67 | 0 / 0 / 0 | 1,206.8 ms | 76.9 ms | 209.3 ms | 594.5 ms |
+| [TLS 3](develop-server-swap-ordered-drain-tls-3.jsonl) | 67 | 0 / 0 / 0 | 706.8 ms | 14.0 ms | 161.5 ms | 340.6 ms |
+
+The existing two-second grace still covers both admission drain and
+listener shutdown. No sample used the full grace. Different builds,
+routes and scheduling prevent attributing differences in duration to
+the change. The earlier `client_unavailable` in the unfixed outgoing
+Server's drain returned about 226 ms after invocation, far inside the
+configured unary deadline. The available trace does not identify
+whether an RPC was refused before dispatch or a socket was interrupted
+during its response.
+
+The macOS candidate SHA-256 was
+`26c4ebc737819afc2d7b5350e60c3b6e08889796897217df370ffbe08fcf9391`.
+The Linux candidate with the temporary CA was
+`841a507e34f2d43dce64be64c9daff3445362322942339616adcc2aaf80f225b`.
+Raw trace SHA-256 values in table order:
+
+- `4d10c4d3f6a5cc834cf605ec2b4228e3e7579a8aa3f352e0a6db1add36600eb8`
+- `aebbbdcc036635d1a5f1b06258dcd5235c3a3c9496e623984412a4992f5e6d81`
+- `7da45259b08b380e8b40a4aa5d42fe930642324d797c89fcbce84bfc2554c0f7`
+- `9a9d23ce24f643bed1b7ed79d7dcb01d5a4ace38c9f5746bd3c85f9df7089001`
+
+The fixture processes and PostgreSQL clusters exited and the SSH
+socket forward was closed. Focused Server and client tests passed (8)
+as did the localized CLI guidance test and strict validation of this
+OpenSpec change. The full workspace check was not run.
+
+#### First rollout from the unpatched Server
+
+1. PostgreSQL rolls back uncommitted transactions when the Server disconnects and retains committed Events.
+2. A lost reply can hide a committed write. Reconcile the original Command ID and intent before repeating it.
+3. A forced exit can leave reader registration and ambiguous replies behind. Use a short quiet window and a normal drain for the first rollout.
