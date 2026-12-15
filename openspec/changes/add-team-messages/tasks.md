@@ -93,6 +93,10 @@
 
 ## 4. Integrated verification
 
+- [ ] Move Message write, lookup and read to shared Formation entry. Remove
+  the dedicated RPC and header. Verify one connection and two RPCs for
+  each successful path, no reservation on proof issuance failure, no new
+  reservation after the ID is known, and the Message and Report byte limits.
 - [ ] 4.1 Exercise seated Member to coordinator, coordinator to Member, and
   cross-Node coordinator to coordinator through matching CLI, Server and
   Worker builds. For cross-Node delivery, assert a distinctive test body
