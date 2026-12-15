@@ -129,6 +129,9 @@ pub(super) fn read_error(error: ReadRunError) -> ConnectError {
         ReadRunError::Load(LoadRunError::Ledger(LedgerError::SeatBindingChanged)) => {
             ConnectError::permission_denied("Member binding is no longer current")
         }
+        ReadRunError::Load(LoadRunError::Ledger(LedgerError::MemberObservationUnavailable)) => {
+            ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+        }
         ReadRunError::Load(error) => ledger_read_diagnostic(&error)
             .unwrap_or_else(|| ConnectError::internal("Could not read the Run ledger")),
     }
