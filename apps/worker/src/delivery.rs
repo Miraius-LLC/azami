@@ -8,8 +8,9 @@ use azami_agent_runtime::{AgentDefinition, NativeRoute};
 use azami_client::{
     ClientError, ConnectedWorker, Delivery, DeliveryAction, DeliveryDeferralReason,
     DeliveryInputPermit, DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
-    DeliveryReceipt, DeliveryRecoveryOutcome as RecoveryOutcome, ReceiptSource, ReceiptStage,
-    RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest,
+    DeliveryReceipt, DeliveryRecoveryOutcome as RecoveryOutcome, DeliveryWaitingDetail,
+    ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest,
+    ReportDeliveryRecoveryRequest,
 };
 use azami_message::{DeliveryFrame, HandoffAdapter, HandoffKey, HandoffOutcome};
 use azami_plugin::{
@@ -79,7 +80,26 @@ async fn report_offer_deferral(
     worker: &ConnectedWorker,
     request: ReportDeliveryDeferralRequest,
 ) -> Result<Option<String>, ClientError> {
-    match worker.report_delivery_deferral(request).await {
+    let fallback = (request.admission_event_id.is_empty()
+        && request.non_submission.as_option().is_some_and(|details| {
+            details.reason.as_known() == Some(DeliveryNonSubmissionReason::DeadlineExpired)
+        }))
+    .then(|| ReportDeliveryDeferralRequest {
+        command_id: request.command_id.clone(),
+        delivery_id: request.delivery_id.clone(),
+        reason: DeliveryDeferralReason::ObservationUnavailable.into(),
+        ..Default::default()
+    });
+    // Only a definitive reader-gate refusal permits sending a different record.
+    let result = match (worker.report_delivery_deferral(request).await, fallback) {
+        (Err(error @ ClientError::RunRejected(_)), Some(fallback))
+            if error.code() == "ledger_event_kind_unavailable" =>
+        {
+            worker.report_delivery_deferral(fallback).await
+        }
+        (result, _) => result,
+    };
+    match result {
         Ok(event_id) => Ok(Some(event_id)),
         Err(error) if delivery_refused(&error) => {
             crate::diagnostics::emit(
@@ -597,7 +617,7 @@ pub mod native_input {
         observed: &NativeSessionIdentity,
     ) -> Result<(), NativeRouteRejection> {
         if observed.target != expected.target {
-            return Err(NativeRouteRejection::PaneMismatch);
+            return Err(NativeRouteRejection::DestinationPaneChanged);
         }
         if observed.binding != expected.binding {
             return Err(NativeRouteRejection::BindingMismatch);
@@ -726,7 +746,6 @@ pub mod native_input {
         handle_offer_with(host, catalog, worker, gate, offer, budget, codex_executable).await
     }
 
-    #[cfg(any(target_os = "macos", test))]
     fn can_reobserve_foreground(reason: NativeRouteRejection) -> bool {
         matches!(
             reason,
@@ -737,6 +756,39 @@ pub mod native_input {
                 | NativeRouteRejection::ForegroundIdentityMismatch
                 | NativeRouteRejection::ForegroundChanged
         )
+    }
+
+    fn recovery_outcome(reason: NativeRouteRejection) -> RecoveryOutcome {
+        match reason {
+            NativeRouteRejection::AgentSessionMismatch
+            | NativeRouteRejection::BindingMismatch
+            | NativeRouteRejection::DestinationPaneChanged => RecoveryOutcome::BindingChanged,
+            NativeRouteRejection::ObservationUnavailable
+            | NativeRouteRejection::AgentSessionMissing
+            | NativeRouteRejection::PaneMismatch
+            | NativeRouteRejection::DeadlineExpired => RecoveryOutcome::ObservationUnavailable,
+            NativeRouteRejection::AgentUnsupported => RecoveryOutcome::UnsupportedRuntime,
+            reason if can_reobserve_foreground(reason) => RecoveryOutcome::ObservationUnavailable,
+            _ => RecoveryOutcome::Unavailable,
+        }
+    }
+
+    async fn defer_native_selection(
+        worker: &ConnectedWorker,
+        offer: Delivery,
+        rejection: NativeRouteRejection,
+    ) -> Result<(), ClientError> {
+        let waiting_detail = match rejection {
+            NativeRouteRejection::ExecutableMissing => {
+                DeliveryWaitingDetail::NativeExecutableMissing
+            }
+            NativeRouteRejection::AgentUnsupported => DeliveryWaitingDetail::NativeAgentUnsupported,
+            NativeRouteRejection::SocketMissing => DeliveryWaitingDetail::NativeSocketMissing,
+            _ => return defer_unroutable_offer(worker, offer).await,
+        };
+        let mut request = deferral_request(offer, OfferDeferralReason::NoEligibleRoute)?;
+        request.waiting_detail = waiting_detail.into();
+        report_offer_deferral(worker, request).await.map(|_| ())
     }
 
     #[cfg(any(target_os = "macos", test))]
@@ -755,6 +807,19 @@ pub mod native_input {
         reobservation: Option<ForegroundReobservation>,
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
+    async fn probe_native_socket<T>(
+        deadline: tokio::time::Instant,
+        observe: impl Future<Output = Result<T, NativeRouteRejection>>,
+    ) -> Result<T, NativeRouteRejection> {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(NativeRouteRejection::DeadlineExpired);
+        }
+        timeout_at(deadline, observe)
+            .await
+            .unwrap_or(Err(NativeRouteRejection::DeadlineExpired))
+    }
+
     #[cfg(any(target_os = "macos", test))]
     async fn select_macos_claude_socket<T>(
         deadline: tokio::time::Instant,
@@ -763,15 +828,9 @@ pub mod native_input {
         // The default 30-second Delivery budget retains time for admission and input.
         const MAX_REOBSERVATION: Duration = Duration::from_secs(8);
         const REOBSERVATION_INTERVAL: Duration = Duration::from_millis(100);
-        let initial = if tokio::time::Instant::now() < deadline {
-            timeout_at(deadline, observe()).await.ok()
-        } else {
-            None
-        };
-        let mut reason = match initial {
-            Some(Ok(socket)) => return Ok(socket),
-            Some(Err(reason)) => reason,
-            None => NativeRouteRejection::ObservationUnavailable,
+        let mut reason = match probe_native_socket(deadline, observe()).await {
+            Ok(socket) => return Ok(socket),
+            Err(reason) => reason,
         };
         if !can_reobserve_foreground(reason) {
             return Err(SelectionRejection {
@@ -823,7 +882,7 @@ pub mod native_input {
         gate: &DeliveryInputGate,
         offer: Delivery,
         budget: Duration,
-        find_codex: impl AsyncFn(&str, Instant) -> Option<PathBuf>,
+        find_codex: impl AsyncFn(&str, Instant) -> Result<PathBuf, NativeRouteRejection>,
     ) -> Result<(), ClientError> {
         let recovery_check = offer.action.as_known() == Some(DeliveryAction::CheckRecovery);
         match offer.action.as_known() {
@@ -863,12 +922,16 @@ pub mod native_input {
             Ok(identity) => identity,
             Err(reason) => {
                 log_native_deferral("selection", reason);
+                let outcome = recovery_outcome(reason);
                 if recovery_check {
-                    return report_recovery(worker, offer, RecoveryOutcome::BindingChanged).await;
+                    return report_recovery(worker, offer, outcome).await;
                 }
-                return OfferDeferralReason::BindingChanged
-                    .report(worker, offer)
-                    .await;
+                let deferral = if outcome == RecoveryOutcome::BindingChanged {
+                    OfferDeferralReason::BindingChanged
+                } else {
+                    OfferDeferralReason::ObservationUnavailable
+                };
+                return deferral.report(worker, offer).await;
             }
         };
         let Some(agent) = catalog.agents.resolve_herdr_alias(&identity.agent_label) else {
@@ -876,29 +939,30 @@ pub mod native_input {
             if recovery_check {
                 return report_recovery(worker, offer, RecoveryOutcome::UnsupportedRuntime).await;
             }
-            return defer_unroutable_offer(worker, offer).await;
+            return defer_native_selection(worker, offer, NativeRouteRejection::AgentUnsupported)
+                .await;
         };
         let mut endpoint = None;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let mut rejection = NativeRouteRejection::NoEligibleRoute;
+        let mut last_route = None;
         #[cfg(target_os = "macos")]
         let mut reobservation = None;
         #[cfg(not(target_os = "macos"))]
         let reobservation: Option<ForegroundReobservation> = None;
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let rejection = NativeRouteRejection::NoEligibleRoute;
         let route = select_native_route(agent, async |route| {
+            last_route = Some(route);
             endpoint = match route {
                 #[cfg(target_os = "linux")]
                 NativeRoute::SessionSocket => {
-                    match until(deadline, host.native_socket_diagnostic(&target)).await {
-                        Some(Ok(socket)) => Some(Endpoint::Claude(socket)),
-                        Some(Err(reason)) => {
+                    match probe_native_socket(
+                        deadline.into(),
+                        host.native_socket_diagnostic(&target),
+                    )
+                    .await
+                    {
+                        Ok(socket) => Some(Endpoint::Claude(socket)),
+                        Err(reason) => {
                             rejection = reason;
-                            None
-                        }
-                        None => {
-                            rejection = NativeRouteRejection::ObservationUnavailable;
                             None
                         }
                     }
@@ -926,36 +990,18 @@ pub mod native_input {
                 }
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 NativeRoute::SessionSocket => None,
-                NativeRoute::SessionQueue => find_codex(&identity.id, deadline)
-                    .await
-                    .map(Endpoint::Codex),
+                NativeRoute::SessionQueue => match find_codex(&identity.id, deadline).await {
+                    Ok(executable) => Some(Endpoint::Codex(executable)),
+                    Err(reason) => {
+                        rejection = reason;
+                        None
+                    }
+                },
             };
             endpoint.is_some()
         })
         .await;
         let (Some(route), Some(endpoint)) = (route, endpoint) else {
-            if recovery_check {
-                let outcome = match rejection {
-                    NativeRouteRejection::AgentSessionMismatch
-                    | NativeRouteRejection::BindingMismatch
-                    | NativeRouteRejection::ForegroundIdentityMismatch
-                    | NativeRouteRejection::ForegroundChanged => RecoveryOutcome::BindingChanged,
-                    NativeRouteRejection::ObservationUnavailable => {
-                        RecoveryOutcome::ObservationUnavailable
-                    }
-                    NativeRouteRejection::AgentUnsupported => RecoveryOutcome::UnsupportedRuntime,
-                    _ => RecoveryOutcome::Unavailable,
-                };
-                return report_recovery(worker, offer, outcome).await;
-            }
-            #[cfg(target_os = "macos")]
-            let reobservation_exhausted = can_reobserve_foreground(rejection);
-            #[cfg(not(target_os = "macos"))]
-            let reobservation_exhausted = false;
-            let observation_unavailable = rejection == NativeRouteRejection::ObservationUnavailable;
-            if !observation_unavailable && !reobservation_exhausted && Instant::now() >= deadline {
-                return Ok(());
-            }
             crate::diagnostics::emit(
                 crate::diagnostics::Priority::Routine,
                 format_args!(
@@ -963,12 +1009,31 @@ pub mod native_input {
                     native_deferral_diagnostic("selection", rejection, reobservation.as_ref())
                 ),
             );
-            if observation_unavailable {
+            let outcome = recovery_outcome(rejection);
+            if recovery_check {
+                return report_recovery(worker, offer, outcome).await;
+            }
+            if rejection == NativeRouteRejection::DeadlineExpired
+                && let Some(route) = last_route
+            {
+                return report_offer_deferral(
+                    worker,
+                    confirmed_non_submission_request(
+                        route,
+                        DeferralReason::DeadlineExpired,
+                        &offer.delivery_id,
+                        "",
+                    ),
+                )
+                .await
+                .map(|_| ());
+            }
+            if outcome == RecoveryOutcome::ObservationUnavailable {
                 return OfferDeferralReason::ObservationUnavailable
                     .report(worker, offer)
                     .await;
             }
-            return defer_unroutable_offer(worker, offer).await;
+            return defer_native_selection(worker, offer, rejection).await;
         };
         let token = if recovery_check {
             "0".repeat(64)
@@ -1039,12 +1104,7 @@ pub mod native_input {
             .ok_or(ClientError::OutcomeUnknown)?
         };
         match route_delivery(gate, &selected, route, request, admission).await {
-            Ok(Some(DeliveryDisposition::Deferred {
-                admission_event_id: None,
-                ..
-            }))
-            | Ok(None)
-            | Err(ClientError::OutcomeUnknown) => Ok(()),
+            Ok(None) | Err(ClientError::OutcomeUnknown) => Ok(()),
             Ok(Some(disposition)) => {
                 disposition.persist_deferral(worker).await?;
                 Ok(())
@@ -1083,7 +1143,7 @@ pub mod native_input {
             "azami task write {actor} --task={} --kind result",
             shell_argument(&offer.assignment_id),
         );
-        let inbox = format!("azami task list {actor}");
+        let task_list = format!("azami task list {actor}");
         let header_key = match offer.purpose.as_known() {
             Some(azami_client::DeliveryPurpose::Work) => "worker-task-delivery",
             Some(azami_client::DeliveryPurpose::TaskCancellation) => "worker-task-cancellation",
@@ -1097,7 +1157,7 @@ pub mod native_input {
                     ("member", MessageValue::Text(&member)),
                     ("task", MessageValue::Text(&task)),
                     ("command", MessageValue::Text(&report)),
-                    ("inbox", MessageValue::Text(&inbox)),
+                    ("task_list", MessageValue::Text(&task_list)),
                 ],
             )
             .map_err(|_| ClientError::InvalidConfiguration)?;
@@ -1146,11 +1206,14 @@ pub mod native_input {
         timeout_at(deadline.into(), operation).await.ok()
     }
 
-    async fn codex_executable(session: &str, deadline: Instant) -> Option<PathBuf> {
+    async fn codex_executable(
+        session: &str,
+        deadline: Instant,
+    ) -> Result<PathBuf, NativeRouteRejection> {
         // The queue also accepts names. Use only native thread UUIDs so an
         // alias cannot redirect input to another session.
         if !uuid_shape(session) {
-            return None;
+            return Err(NativeRouteRejection::NoEligibleRoute);
         }
         resolve_codex_executable(None, None, deadline).await
     }
@@ -1162,22 +1225,27 @@ pub mod native_input {
         working_directory: &std::path::Path,
         deadline: Instant,
     ) -> Option<PathBuf> {
-        resolve_codex_executable(Some(environment), Some(working_directory), deadline).await
+        resolve_codex_executable(Some(environment), Some(working_directory), deadline)
+            .await
+            .ok()
     }
 
     async fn resolve_codex_executable(
         environment: Option<&std::collections::BTreeMap<String, String>>,
         working_directory: Option<&std::path::Path>,
         deadline: Instant,
-    ) -> Option<PathBuf> {
+    ) -> Result<PathBuf, NativeRouteRejection> {
+        let unavailable = NativeRouteRejection::NoEligibleRoute;
         let path = match environment {
-            Some(environment) => std::ffi::OsString::from(environment.get("PATH")?),
-            None => std::env::var_os("PATH")?,
+            Some(environment) => environment.get("PATH").map(std::ffi::OsString::from),
+            None => std::env::var_os("PATH"),
         };
-        let executable = std::env::split_paths(&path)
+        let missing = NativeRouteRejection::ExecutableMissing;
+        let executable = std::env::split_paths(&path.ok_or(missing)?)
             .filter(|path| path.is_absolute())
             .map(|path| path.join("codex"))
-            .find(|path| path.is_file())?;
+            .find(|path| path.is_file())
+            .ok_or(missing)?;
         let mut command = Command::new(&executable);
         if let Some(directory) = working_directory {
             command.current_dir(directory);
@@ -1194,11 +1262,13 @@ pub mod native_input {
                 .kill_on_drop(true)
                 .output(),
         )
-        .await?
-        .ok()?;
-        let help = std::str::from_utf8(&output.stdout).ok()?;
+        .await
+        .ok_or(NativeRouteRejection::DeadlineExpired)?
+        .map_err(|_| unavailable)?;
+        let help = std::str::from_utf8(&output.stdout).map_err(|_| unavailable)?;
         (output.status.success() && help.contains("--thread") && help.contains("--message"))
             .then_some(executable)
+            .ok_or(unavailable)
     }
 
     fn uuid_shape(id: &str) -> bool {
@@ -1233,6 +1303,9 @@ pub mod native_input {
                     .and_then(|identity| compare_native_identity(&self.identity, &identity))
                 {
                     log_native_deferral("before_input", reason);
+                    if recovery_outcome(reason) != RecoveryOutcome::BindingChanged {
+                        return SubmissionOutcome::Unavailable;
+                    }
                     return SubmissionOutcome::DefinitiveNonSubmission(
                         NonSubmissionReason::SessionMismatch,
                     );
@@ -1398,7 +1471,9 @@ pub mod native_input {
         log_native_deferral("before_input", reason);
         if matches!(
             reason,
-            NativeRouteRejection::AgentSessionMismatch | NativeRouteRejection::BindingMismatch
+            NativeRouteRejection::AgentSessionMismatch
+                | NativeRouteRejection::BindingMismatch
+                | NativeRouteRejection::DestinationPaneChanged
         ) {
             SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
         } else {
@@ -1546,9 +1621,11 @@ pub mod native_input {
                     assert_eq!(received, b"fixture input");
                 } else {
                     let expected_outcome = match name {
-                        "session" | "binding" => SubmissionOutcome::DefinitiveNonSubmission(
-                            NonSubmissionReason::SessionMismatch,
-                        ),
+                        "pane" | "session" | "binding" => {
+                            SubmissionOutcome::DefinitiveNonSubmission(
+                                NonSubmissionReason::SessionMismatch,
+                            )
+                        }
                         _ => SubmissionOutcome::Unavailable,
                     };
                     assert_eq!(outcome, expected_outcome, "{name}");
@@ -1560,13 +1637,13 @@ pub mod native_input {
 
     #[cfg(test)]
     mod tests {
-        use std::sync::atomic::AtomicUsize;
+        use std::{os::unix::fs::PermissionsExt as _, sync::atomic::AtomicUsize};
 
         use azami_client::DeliveryHookEvidence;
         use azami_plugin::{HostUnavailable, ObservationSubscription, worker::NativeSocket};
 
         use super::*;
-        use crate::delivery::tests::connect_fixture_worker;
+        use crate::delivery::tests::{append_fixture_field, connect_fixture_worker};
 
         #[test]
         fn native_deferral_diagnostic_contains_only_fixed_codes() {
@@ -1677,7 +1754,7 @@ pub mod native_input {
             let Err(failure) = result else {
                 panic!("the first observation timed out without a deferral reason");
             };
-            assert_eq!(failure.reason, NativeRouteRejection::ObservationUnavailable);
+            assert_eq!(failure.reason, NativeRouteRejection::DeadlineExpired);
             assert!(failure.reobservation.is_none());
         }
 
@@ -1735,14 +1812,15 @@ pub mod native_input {
             }
         }
 
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         struct TransientHost<'a> {
             host: &'a Host,
             socket_checks: AtomicUsize,
             failed_socket_checks: usize,
+            failure: Option<NativeRouteRejection>,
         }
 
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         impl WorkerHost for TransientHost<'_> {
             fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
                 self.host.observe()
@@ -1759,9 +1837,10 @@ pub mod native_input {
                 target: &'a TargetId,
             ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
                 if self.socket_checks.fetch_add(1, Ordering::Relaxed) < self.failed_socket_checks {
-                    return Box::pin(std::future::ready(Err(
-                        NativeRouteRejection::ForegroundCountMismatch,
-                    )));
+                    return match self.failure {
+                        Some(reason) => Box::pin(std::future::ready(Err(reason))),
+                        None => Box::pin(std::future::pending()),
+                    };
                 }
                 self.host.native_socket_diagnostic(target)
             }
@@ -1833,18 +1912,48 @@ pub mod native_input {
             let summary = "  Keep trailing whitespace. \n\n[azami-delivery:v1 lookalike body]\n";
             offer.message.get_or_insert_default().body = summary.into();
             let token = "a".repeat(64);
-            let catalog = crate::product_catalog(Language::English).unwrap();
-            let rendered = render_delivery_text(&offer, &token, &catalog).unwrap();
-            let (header, body) = rendered.split_once("\n\n").unwrap();
-            assert_eq!(header.lines().count(), 3);
-            assert_eq!(
-                body.strip_suffix(&format!("\n\n[azami-delivery:v1 delivery {token}]")),
-                Some(summary)
-            );
-            assert_eq!(
-                DeliveryFrame::parse(&rendered).unwrap().correlation_token(),
-                token
-            );
+            for (language, receipt, next_command, fallback) in [
+                (
+                    Language::English,
+                    "No manual receipt",
+                    "next command shown in the error",
+                    "tell the coordinator here",
+                ),
+                (
+                    Language::Japanese,
+                    "手動の受領操作は不要",
+                    "エラーに表示された次のコマンド",
+                    "この会話で司令塔に伝えて",
+                ),
+            ] {
+                offer.run_id = "run:reviewer's".into();
+                offer.assignment_id = "task:review\nnext".into();
+                let catalog = crate::product_catalog(language).unwrap();
+                let rendered = render_delivery_text(&offer, &token, &catalog).unwrap();
+                let (header, body) = rendered.split_once("\n\n").unwrap();
+                assert_eq!(header.lines().count(), 6, "{header}");
+                for expected in [
+                    receipt,
+                    fallback,
+                    "--kind progress",
+                    next_command,
+                    "azami task list --team='run:reviewer'\\''s'",
+                    &format!(
+                        "--task={} --kind result",
+                        shell_argument(&offer.assignment_id)
+                    ),
+                ] {
+                    assert!(header.contains(expected), "{header}");
+                }
+                assert_eq!(
+                    body.strip_suffix(&format!("\n\n[azami-delivery:v1 delivery {token}]")),
+                    Some(summary)
+                );
+                assert_eq!(
+                    DeliveryFrame::parse(&rendered).unwrap().correlation_token(),
+                    token
+                );
+            }
         }
 
         #[test]
@@ -1873,8 +1982,6 @@ pub mod native_input {
         }
 
         fn queue_fixture(directory: &std::path::Path) -> PathBuf {
-            use std::os::unix::fs::PermissionsExt as _;
-
             let program = directory.join("codex-fixture");
             std::fs::write(
                 &program,
@@ -1950,7 +2057,11 @@ exit 1
                     &gate,
                     offer,
                     Duration::from_secs(3),
-                    async |_, _| available.then(|| program.clone()),
+                    async |_, _| {
+                        available
+                            .then(|| program.clone())
+                            .ok_or(NativeRouteRejection::NoEligibleRoute)
+                    },
                 )
                 .await
                 .unwrap();
@@ -1959,6 +2070,278 @@ exit 1
                     !directory.path().join("transcript").exists(),
                     "readiness must not run queue input"
                 );
+            }
+        }
+
+        fn delivery_deferral_request(detail: &[u8]) -> Vec<u8> {
+            let mut request = Vec::new();
+            append_fixture_field(&mut request, 0x0a, b"worker-deferred:delivery");
+            append_fixture_field(&mut request, 0x12, b"delivery");
+            append_fixture_field(&mut request, 0x1a, b"generation");
+            request.extend_from_slice(detail);
+            request
+        }
+
+        fn deferral_ack() -> Response {
+            (
+                "/azami.v1.WorkerService/ReportDeliveryDeferral",
+                "200 OK",
+                "application/proto",
+                b"\x0a\x08deferred".to_vec(),
+            )
+        }
+
+        #[tokio::test]
+        async fn route_probe_deadline_records_a_deferral_before_input() {
+            let catalog = runtime_catalog(Language::English).unwrap();
+            let directory = tempfile::tempdir().unwrap();
+            let executable = directory.path().join("codex");
+            std::fs::write(&executable, "#!/bin/sh\nexec /bin/sleep 10\n").unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let environment = std::collections::BTreeMap::from([(
+                "PATH".to_owned(),
+                directory.path().to_str().unwrap().to_owned(),
+            )]);
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let reader_gate = (
+                deferral_ack().0,
+                "400 Bad Request",
+                "application/json",
+                br#"{"code":"failed_precondition","message":"ledger_event_kind_unavailable"}"#
+                    .to_vec(),
+            );
+            // No eligible route, with session queue and deadline-expired detail.
+            let deadline = delivery_deferral_request(b"\x20\x03\x32\x04\x08\x01\x10\x01");
+            // Observation unavailable, with no admission or non-submission detail.
+            let fallback = delivery_deferral_request(b"\x20\x04");
+            for (responses, expected) in [
+                (vec![deferral_ack()], vec![deadline.clone()]),
+                (vec![reader_gate, deferral_ack()], vec![deadline, fallback]),
+            ] {
+                let (worker, server) = connect_fixture_worker(responses).await;
+                let offer = offer();
+                let gate = DeliveryInputGate::for_offer(&offer, "generation");
+                handle_offer_with(
+                    &host,
+                    &catalog,
+                    &worker,
+                    &gate,
+                    offer,
+                    Duration::from_millis(100),
+                    async |_, deadline| {
+                        resolve_codex_executable(Some(&environment), None, deadline).await
+                    },
+                )
+                .await
+                .unwrap();
+                let bodies = tokio::time::timeout(Duration::from_secs(2), server)
+                    .await
+                    .expect("an expired route probe must report a deferral")
+                    .unwrap();
+                assert_eq!(bodies, expected);
+            }
+        }
+
+        #[tokio::test]
+        async fn after_route_lookup_deadline_only_an_available_codex_route_records_expiry() {
+            let catalog = runtime_catalog(Language::English).unwrap();
+            let directory = tempfile::tempdir().unwrap();
+            let program = queue_fixture(directory.path());
+            let environment = std::collections::BTreeMap::from([(
+                "PATH".to_owned(),
+                directory.path().to_str().unwrap().to_owned(),
+            )]);
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            for (available, reason) in [
+                (true, &b"\x20\x03\x32\x04\x08\x01\x10\x01"[..]),
+                (false, &b"\x20\x03\x38\x04"[..]),
+            ] {
+                let (worker, server) = connect_fixture_worker(vec![deferral_ack()]).await;
+                let offer = offer();
+                let gate = DeliveryInputGate::for_offer(&offer, "generation");
+                handle_offer_with(
+                    &host,
+                    &catalog,
+                    &worker,
+                    &gate,
+                    offer,
+                    Duration::from_millis(100),
+                    async |_, deadline| {
+                        tokio::time::sleep_until(deadline.into()).await;
+                        if available {
+                            Ok(program.clone())
+                        } else {
+                            resolve_codex_executable(Some(&environment), None, deadline).await
+                        }
+                    },
+                )
+                .await
+                .unwrap();
+                assert!(!gate.admission_started.load(Ordering::Acquire));
+                assert!(!directory.path().join("transcript").exists());
+                assert_eq!(
+                    tokio::time::timeout(Duration::from_secs(2), server)
+                        .await
+                        .expect("the route outcome must be reported")
+                        .unwrap(),
+                    [delivery_deferral_request(reason)]
+                );
+            }
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[tokio::test]
+        async fn socket_probe_deadline_records_a_deferral_before_input() {
+            let host = Host {
+                agent: "claude",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let host = TransientHost {
+                host: &host,
+                socket_checks: AtomicUsize::new(0),
+                failed_socket_checks: usize::MAX,
+                failure: None,
+            };
+            let (worker, server) = connect_fixture_worker(vec![deferral_ack()]).await;
+            let offer = offer();
+            let gate = DeliveryInputGate::for_offer(&offer, "generation");
+            handle_offer_with(
+                &host,
+                &runtime_catalog(Language::English).unwrap(),
+                &worker,
+                &gate,
+                offer,
+                Duration::from_millis(100),
+                async |_, _| panic!("Claude cannot select the queue"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(host.socket_checks.load(Ordering::Relaxed), 1);
+            let bodies = tokio::time::timeout(Duration::from_secs(2), server)
+                .await
+                .expect("an expired socket probe must report a deferral")
+                .unwrap();
+            assert_eq!(
+                bodies,
+                [delivery_deferral_request(
+                    b"\x20\x03\x32\x04\x08\x02\x10\x01"
+                )]
+            );
+        }
+
+        #[test]
+        fn only_a_verified_pane_change_blocks_recovery() {
+            let expected = NativeSessionIdentity {
+                target: TargetId("pane".into()),
+                binding: SessionId(BINDING.into()),
+                agent_label: "claude".into(),
+                id: SESSION.into(),
+            };
+            let mut observed = expected.clone();
+            observed.target = TargetId("different-pane".into());
+            let changed = compare_native_identity(&expected, &observed).unwrap_err();
+            assert_eq!(changed, NativeRouteRejection::DestinationPaneChanged);
+            assert_eq!(recovery_outcome(changed), RecoveryOutcome::BindingChanged);
+
+            let duplicate = bound_session(
+                vec![expected.clone(), expected.clone()],
+                &expected.target,
+                &expected.binding,
+            )
+            .unwrap_err();
+            assert_eq!(duplicate, NativeRouteRejection::PaneMismatch);
+            assert_eq!(
+                recovery_outcome(duplicate),
+                RecoveryOutcome::ObservationUnavailable
+            );
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[tokio::test]
+        async fn recovery_distinguishes_transient_foreground_from_changed_session() {
+            let catalog = runtime_catalog(Language::English).unwrap();
+            let host = Host {
+                agent: "claude",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            for (failure, outcome) in [
+                (
+                    NativeRouteRejection::ForegroundChanged,
+                    RecoveryOutcome::ObservationUnavailable,
+                ),
+                (
+                    NativeRouteRejection::ForegroundIdentityMismatch,
+                    RecoveryOutcome::ObservationUnavailable,
+                ),
+                (
+                    NativeRouteRejection::PaneMismatch,
+                    RecoveryOutcome::ObservationUnavailable,
+                ),
+                (
+                    NativeRouteRejection::AgentSessionMismatch,
+                    RecoveryOutcome::BindingChanged,
+                ),
+            ] {
+                let host = TransientHost {
+                    host: &host,
+                    socket_checks: AtomicUsize::new(0),
+                    failed_socket_checks: usize::MAX,
+                    failure: Some(failure),
+                };
+                let (worker, server) = connect_fixture_worker(vec![(
+                    "/azami.v1.WorkerService/ReportDeliveryRecovery",
+                    "200 OK",
+                    "application/proto",
+                    b"\x0a\x05check".to_vec(),
+                )])
+                .await;
+                let mut offer = offer();
+                offer.action = DeliveryAction::CheckRecovery.into();
+                offer.recovery_check_id = "check".into();
+                let gate = DeliveryInputGate::for_offer(&offer, "generation");
+                handle_offer_with(
+                    &host,
+                    &catalog,
+                    &worker,
+                    &gate,
+                    offer,
+                    Duration::from_millis(250),
+                    async |_, _| panic!("Claude cannot select the queue"),
+                )
+                .await
+                .unwrap();
+                let mut request = Vec::new();
+                append_fixture_field(&mut request, 0x0a, b"delivery");
+                append_fixture_field(&mut request, 0x12, b"generation");
+                append_fixture_field(&mut request, 0x1a, b"check");
+                request.extend_from_slice(&[0x20, outcome as u8]);
+                let bodies = tokio::time::timeout(Duration::from_secs(2), server)
+                    .await
+                    .expect("native route rejection must report a recovery outcome")
+                    .unwrap();
+                assert_eq!(bodies, [request], "{failure:?}");
             }
         }
 
@@ -2043,7 +2426,7 @@ exit 1
                     &gate,
                     offer.clone(),
                     Duration::from_secs(3),
-                    async |_, _| Some(program.clone()),
+                    async |_, _| Ok(program.clone()),
                 )
                 .await
                 .unwrap();
@@ -2055,8 +2438,14 @@ exit 1
             let frame = DeliveryFrame::parse(text.strip_suffix('\n').unwrap()).unwrap();
             assert_eq!(frame.delivery_id(), "delivery");
             assert!(text.starts_with(
-                "Team: run:fixture | Member: reviewer | Azami Task: assignment:fixture\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture'\n\nassignment body\n\n"
+                "Team: run:fixture | Member: reviewer | Azami Task: assignment:fixture\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture'\n"
             ), "unexpected Codex delivery header");
+            assert!(
+                text.split_once("\n\n")
+                    .unwrap()
+                    .1
+                    .starts_with("assignment body\n\n")
+            );
             assert_eq!(written.matches("--thread").count(), 1);
             assert_eq!(written.matches("assignment body").count(), 1);
             server.await.unwrap();
@@ -2109,7 +2498,7 @@ exit 1
                     &gate,
                     offer,
                     Duration::from_secs(3),
-                    async |_, _| Some(program.clone()),
+                    async |_, _| Ok(program.clone()),
                 )
                 .await
                 .unwrap();
@@ -2158,6 +2547,7 @@ exit 1
                 host: &host,
                 socket_checks: AtomicUsize::new(0),
                 failed_socket_checks: 1,
+                failure: Some(NativeRouteRejection::ForegroundCountMismatch),
             };
             let catalog = runtime_catalog(Language::Japanese).unwrap();
             for _ in 0..2 {
@@ -2193,8 +2583,14 @@ exit 1
                 "delivery"
             );
             assert!(body.starts_with(
-                "Team: run:fixture | メンバー: reviewer | Azami の Task: assignment:fixture\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture'\n\nassignment body\n\n"
+                "Team: run:fixture | メンバー: reviewer | Azami の Task: assignment:fixture\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture'\n"
             ), "unexpected Claude delivery header");
+            assert!(
+                body.split_once("\n\n")
+                    .unwrap()
+                    .1
+                    .starts_with("assignment body\n\n")
+            );
             let listener = listener.into_std().unwrap();
             assert_eq!(
                 listener.accept().unwrap_err().kind(),
@@ -2268,6 +2664,7 @@ exit 1
                 host: &host,
                 socket_checks: AtomicUsize::new(0),
                 failed_socket_checks: usize::MAX,
+                failure: Some(NativeRouteRejection::ForegroundCountMismatch),
             };
             handle_offer_with(
                 &host,
@@ -2571,7 +2968,7 @@ pub(super) mod tests {
         );
     }
 
-    fn append_fixture_field(message: &mut Vec<u8>, tag: u8, value: &[u8]) {
+    pub(super) fn append_fixture_field(message: &mut Vec<u8>, tag: u8, value: &[u8]) {
         message.push(tag);
         let mut length = value.len();
         while length >= 128 {
@@ -2584,7 +2981,7 @@ pub(super) mod tests {
 
     pub(crate) async fn connect_fixture_worker(
         responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
-    ) -> (ConnectedWorker, tokio::task::JoinHandle<()>) {
+    ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
 
         // A loopback Connect fixture returns real protobuf ACKs without
@@ -2614,9 +3011,12 @@ pub(super) mod tests {
                 "application/proto",
                 handshake,
             );
-            for (path, status, content_type, body) in std::iter::once(handshake).chain(responses) {
+            let mut bodies = Vec::new();
+            for (index, (path, status, content_type, body)) in
+                std::iter::once(handshake).chain(responses).enumerate()
+            {
                 let (stream, _) = listener.accept().await.unwrap();
-                tokio::task::spawn_blocking(move || {
+                let request_body = tokio::task::spawn_blocking(move || {
                     let stream = stream.into_std().unwrap();
                     stream.set_nonblocking(false).unwrap();
                     stream
@@ -2639,7 +3039,8 @@ pub(super) mod tests {
                             content_length = value.trim().parse().unwrap();
                         }
                     }
-                    request.read_exact(&mut vec![0; content_length]).unwrap();
+                    let mut request_body = vec![0; content_length];
+                    request.read_exact(&mut request_body).unwrap();
                     let mut stream = request.into_inner();
                     write!(
                         stream,
@@ -2648,10 +3049,15 @@ pub(super) mod tests {
                     )
                     .unwrap();
                     stream.write_all(&body).unwrap();
+                    request_body
                 })
                 .await
                 .unwrap();
+                if index != 0 {
+                    bodies.push(request_body);
+                }
             }
+            bodies
         });
 
         let client = azami_client::Client::new(
@@ -3051,6 +3457,72 @@ pub mod hook_receipts {
     const MAX_PROVIDER_PATH_BYTES: usize = 4096;
     const PROVIDER_SOCKET: &str = "provider-socket";
     const PROVIDER_SOCKET_PENDING: &str = "provider-socket.pending";
+
+    pub(crate) fn receipt_delivery_id(request: &RecordDeliveryReceiptRequest) -> Option<&str> {
+        request
+            .receipt
+            .as_option()
+            .map(|receipt| receipt.delivery_id.as_str())
+    }
+
+    pub(crate) fn log_intake_failure(
+        stage: &'static str,
+        reason: &'static str,
+        delivery_id: Option<&str>,
+        error_kind: Option<io::ErrorKind>,
+    ) {
+        let mut record = serde_json::json!({
+            "event": "hook_receipt_intake_failed",
+            "stage": stage,
+            "reason": reason,
+        });
+        if let Some(id) = delivery_id {
+            record["delivery_id"] = serde_json::json!(id);
+        }
+        if let Some(kind) = error_kind {
+            record["error_kind"] = serde_json::json!(kind.to_string());
+        }
+        crate::diagnostics::emit(
+            crate::diagnostics::Priority::Cause,
+            format_args!("{record}"),
+        );
+    }
+
+    /// Verify the locally observed session before passing a hook report to the receipt store.
+    ///
+    /// # Errors
+    /// Returns the validation failure, which is also recorded in Worker diagnostics.
+    pub async fn validate_intake(
+        provider: Option<&dyn azami_plugin::WorkerHost>,
+        request: RecordDeliveryReceiptRequest,
+        budget: Duration,
+    ) -> Result<RecordDeliveryReceiptRequest, super::native_input::HookReceiptValidationError> {
+        use super::native_input::{
+            HookReceiptValidationError as Error, validate_hook_receipt_with_budget,
+        };
+
+        let delivery_id = receipt_delivery_id(&request).map(str::to_owned);
+        validate_hook_receipt_with_budget(provider, request, budget)
+            .await
+            .inspect_err(|error| {
+                let reason = match error {
+                    Error::EvidenceMissing => "evidence_missing",
+                    Error::ObservationUnavailable => "observation_unavailable",
+                    Error::SessionMismatch => "session_mismatch",
+                };
+                log_intake_failure("verify_session", reason, delivery_id.as_deref(), None);
+            })
+    }
+
+    pub(crate) async fn acknowledge_intake(peer: &mut (impl tokio::io::AsyncWrite + Unpin)) {
+        match timeout(Duration::from_millis(25), peer.write_all(DURABLE_ACK)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                log_intake_failure("acknowledge", "write_failed", None, Some(error.kind()))
+            }
+            Err(_) => log_intake_failure("acknowledge", "write_timed_out", None, None),
+        }
+    }
 
     /// Resolve the per-user endpoint shared by the Worker and its hooks.
     ///
@@ -3792,12 +4264,17 @@ pub mod hook_receipts {
             read_budget: Duration,
         ) -> io::Result<(RecordDeliveryReceiptRequest, UnixStream)> {
             loop {
-                let (mut stream, _) = self.socket.accept().await?;
+                let (mut stream, _) = self.socket.accept().await.inspect_err(|error| {
+                    log_intake_failure("read_report", "accept_failed", None, Some(error.kind()));
+                })?;
                 if !is_same_user(&stream, self.uid) {
+                    log_intake_failure("read_report", "peer_rejected", None, None);
                     continue;
                 }
-                if let Ok(Some(request)) = timeout(read_budget, read_report(&mut stream)).await {
-                    return Ok((request, stream));
+                match timeout(read_budget, read_report(&mut stream)).await {
+                    Ok(Some(request)) => return Ok((request, stream)),
+                    Ok(None) => log_intake_failure("read_report", "unreadable_report", None, None),
+                    Err(_) => log_intake_failure("read_report", "read_timed_out", None, None),
                 }
             }
         }
@@ -3926,6 +4403,74 @@ pub mod hook_receipts {
             let replacement = request_from_report(report("replacement")).unwrap();
             assert_eq!(replacement.command_id, first.command_id);
             assert_ne!(replacement.hook_evidence, first.hook_evidence);
+        }
+
+        #[tokio::test]
+        async fn hook_receipt_intake_distinguishes_read_validation_and_ack_failures() {
+            use std::sync::{Arc, Mutex};
+
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let path = root.path().join("hooks/receipt.sock");
+            let listener = Listener::bind(&path).unwrap();
+            let records = Arc::new(Mutex::new(Vec::new()));
+            let captured = Arc::clone(&records);
+            crate::diagnostics::with_sink(
+                move |_, line| captured.lock().unwrap().push(line),
+                async {
+                    let (incoming, ()) =
+                        tokio::join!(listener.receive_for_ack(Duration::from_secs(1)), async {
+                            let mut invalid = UnixStream::connect(&path).await.unwrap();
+                            invalid
+                                .write_all(b"invalid fixture contents")
+                                .await
+                                .unwrap();
+                            invalid.shutdown().await.unwrap();
+                            let mut valid = UnixStream::connect(&path).await.unwrap();
+                            valid
+                                .write_all(&serde_json::to_vec(&report("private-session")).unwrap())
+                                .await
+                                .unwrap();
+                            valid.shutdown().await.unwrap();
+                        });
+                    let (request, _) = incoming.unwrap();
+                    assert!(matches!(
+                        validate_intake(None, request, Duration::from_secs(1)).await,
+                        Err(
+                            crate::native_input::HookReceiptValidationError::ObservationUnavailable
+                        )
+                    ));
+                    let (mut writer, reader) = tokio::io::duplex(16);
+                    drop(reader);
+                    acknowledge_intake(&mut writer).await;
+                },
+            )
+            .await;
+            let records = records.lock().unwrap();
+            assert_eq!(records.len(), 3);
+            for (line, expected) in records.iter().zip([
+                serde_json::json!({
+                    "event": "hook_receipt_intake_failed",
+                    "stage": "read_report",
+                    "reason": "unreadable_report",
+                }),
+                serde_json::json!({
+                    "event": "hook_receipt_intake_failed",
+                    "stage": "verify_session",
+                    "reason": "observation_unavailable",
+                    "delivery_id": "delivery:42",
+                }),
+                serde_json::json!({
+                    "event": "hook_receipt_intake_failed",
+                    "stage": "acknowledge",
+                    "reason": "write_failed",
+                    "error_kind": io::ErrorKind::BrokenPipe.to_string(),
+                }),
+            ]) {
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(line).unwrap(),
+                    expected
+                );
+            }
         }
 
         #[tokio::test]

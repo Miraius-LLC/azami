@@ -2,8 +2,8 @@
 
 mod registry;
 
-pub(crate) use registry::SeatingBindingRejection;
 pub use registry::WorkerConnections;
+pub(crate) use registry::{SeatingBindingRejection, TaskOfferDispatch};
 
 use std::{
     sync::{Arc, Mutex},
@@ -11,7 +11,8 @@ use std::{
 };
 
 use azami_protocol::{
-    MEMBER_IDENTITY_CAPABILITY,
+    MEMBER_IDENTITY_CAPABILITY, MEMBER_OBSERVATION_CHANGED, MEMBER_OBSERVATION_UNAVAILABLE,
+    MEMBER_PREPARATION_EXPIRED,
     azami::v1::{
         Delivery, DiscoverMemberSeatsRequest, DiscoverMemberSeatsResponse, DiscoveredMemberSeat,
     },
@@ -61,7 +62,10 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     observations::ObservationProjection,
-    worker_access::{MemberBinding, MemberCredentials, PendingMemberCredential, WorkerManagement},
+    worker_access::{
+        MemberBinding, MemberCredentials, PendingMemberCredential, PreparationRejection,
+        WorkerManagement,
+    },
 };
 
 #[derive(Clone)]
@@ -351,7 +355,7 @@ impl WorkerTransport {
                 },
                 || {
                     let observation_unavailable =
-                        || ConnectError::unavailable("The Worker observation is not ready");
+                        || ConnectError::unavailable(MEMBER_OBSERVATION_UNAVAILABLE);
                     self.connections
                         .with_active_projection(&seat.node_id, |generation, projection| {
                             if !projection.is_current() {
@@ -367,7 +371,9 @@ impl WorkerTransport {
                 LedgerError::WorkerCredentialRejected => {
                     ConnectError::unauthenticated("Worker credential rejected")
                 }
-                LedgerError::SeatBindingChanged => member_binding_rejected(),
+                LedgerError::SeatBindingChanged => {
+                    ConnectError::permission_denied(MEMBER_OBSERVATION_CHANGED)
+                }
                 _ => registry_unavailable(),
             })?
     }
@@ -469,6 +475,7 @@ fn worker_peer(
         WORKER_CONNECTION_CAPABILITY.to_owned(),
         WORKER_OBSERVATIONS_CAPABILITY.to_owned(),
         PICKER_VIEW_CAPABILITY.to_owned(),
+        azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY.to_owned(),
         azami_protocol::RUN_MEMBER_STATUS_CAPABILITY.to_owned(),
     ];
     if member_credentials_supported {
@@ -512,6 +519,7 @@ impl HandshakeService for WorkerTransport {
             if offered.capabilities.iter().any(|capability| {
                 capability == MEMBER_CREDENTIAL_CAPABILITY
                     || capability == MEMBER_IDENTITY_CAPABILITY
+                    || capability == azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY
             }) {
                 self.authenticate(&ctx).await?;
             } else if !offered
@@ -640,6 +648,48 @@ impl EnrollmentService for WorkerTransport {
 }
 
 impl WorkerService for WorkerTransport {
+    async fn inspect_worker_enrollment<'a>(
+        &'a self,
+        ctx: RequestContext,
+        _: ServiceRequest<'_, azami_protocol::azami::v1::InspectWorkerEnrollmentRequest>,
+    ) -> ServiceResult<
+        impl Encodable<azami_protocol::azami::v1::InspectWorkerEnrollmentResponse> + Send + use<'a>,
+    > {
+        use azami_protocol::azami::v1::{InspectWorkerEnrollmentResponse, WorkerEnrollmentTeam};
+
+        let node_id = self.authenticate(&ctx).await?;
+        let snapshot = self
+            .storage
+            .read_team_directory_snapshot()
+            .await
+            .map_err(|_| registry_unavailable())?;
+        let teams = snapshot
+            .iter()
+            .filter(|team| !team.is_ended())
+            .filter_map(|team| {
+                let seat_count = team
+                    .effective_roles()
+                    .filter(|role| {
+                        team.occupant(&role.id)
+                            .and_then(|member| team.seat_binding(member))
+                            .is_some_and(|binding| binding.node_id == node_id)
+                    })
+                    .count() as u64;
+                (seat_count > 0).then(|| WorkerEnrollmentTeam {
+                    run_id: team.id().0.clone(),
+                    seat_count,
+                    ..Default::default()
+                })
+            })
+            .collect();
+        Ok(Response::new(InspectWorkerEnrollmentResponse {
+            node_id,
+            teams,
+            ..Default::default()
+        })
+        .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
+    }
+
     async fn subscribe_deliveries(
         &self,
         ctx: RequestContext,
@@ -796,7 +846,9 @@ impl WorkerService for WorkerTransport {
                 LedgerError::WorkerCredentialRejected => {
                     ConnectError::unauthenticated("Worker credential rejected")
                 }
-                LedgerError::SeatBindingChanged => member_binding_rejected(),
+                LedgerError::SeatBindingChanged => {
+                    ConnectError::permission_denied(MEMBER_OBSERVATION_CHANGED)
+                }
                 _ => registry_unavailable(),
             })?;
         Ok(Response::new(DiscoverMemberSeatsResponse {
@@ -835,7 +887,9 @@ impl WorkerService for WorkerTransport {
                 snapshot,
                 |seat, generation, projection| {
                     let pending = PendingMemberCredential::prepare(&node, seat, projection)
-                        .ok_or_else(member_binding_rejected)?;
+                        .ok_or_else(|| {
+                            ConnectError::permission_denied(MEMBER_OBSERVATION_UNAVAILABLE)
+                        })?;
                     let revision = MemberCredentialRevision {
                         connection_generation: generation.to_owned(),
                         binding_token: pending.revision().opaque_token(),
@@ -894,15 +948,22 @@ impl WorkerService for WorkerTransport {
                     }
                     let now = std::time::Instant::now();
                     let mut members = self.members.lock().expect("Member credentials mutex");
-                    let authorization = members
+                    let pending = members
                         .take_preparation(seat, proof, now)
-                        .filter(|pending| {
-                            revision.binding_token == pending.revision().opaque_token()
-                        })
-                        .and_then(|pending| {
-                            pending.confirm(&node, seat, seat, projection, now, self.lifetimes)
-                        })
-                        .ok_or_else(member_binding_rejected)?;
+                        .map_err(|error| match error {
+                            PreparationRejection::Unrecognized => member_binding_rejected(),
+                            PreparationRejection::Expired => {
+                                ConnectError::permission_denied(MEMBER_PREPARATION_EXPIRED)
+                            }
+                        })?;
+                    if revision.binding_token != pending.revision().opaque_token() {
+                        return Err(member_binding_rejected());
+                    }
+                    let authorization = pending
+                        .confirm(&node, seat, seat, projection, now, self.lifetimes)
+                        .ok_or_else(|| {
+                            ConnectError::permission_denied(MEMBER_OBSERVATION_CHANGED)
+                        })?;
                     members
                         .issue(authorization, seat, projection, now)
                         .map_err(|_| registry_unavailable())?
@@ -1172,6 +1233,25 @@ impl WorkerService for WorkerTransport {
             }
             None if admission_event_id.is_none() => None,
             _ => return Err(delivery_receipt_error(DeliveryReceiptError::InvalidCommand)),
+        };
+        // Details report earlier route selection only. An older server ignores
+        // the additive field and records the same base reason.
+        use azami_protocol::azami::v1::DeliveryWaitingDetail as Detail;
+        let reason = if reason == DeliveryDeferralReason::NoEligibleNativeRoute
+            && non_submission.is_none()
+        {
+            match request.waiting_detail.as_known() {
+                Some(Detail::NativeExecutableMissing) => {
+                    DeliveryDeferralReason::NativeExecutableMissing
+                }
+                Some(Detail::NativeAgentUnsupported) => {
+                    DeliveryDeferralReason::NativeAgentUnsupported
+                }
+                Some(Detail::NativeSocketMissing) => DeliveryDeferralReason::NativeSocketMissing,
+                _ => reason,
+            }
+        } else {
+            reason
         };
         let id = DeliveryId(request.delivery_id);
         let command = DeliveryCommand {

@@ -13,29 +13,58 @@ The [v0.0.3 roadmap](docs/roadmap/v0-0-3.md) holds the longer-term plan.
 - [ ] Use the Stage 1 CLI daily in three repositories at once. Close when a
   working day needs no workaround outside azami and every stumble found is
   either fixed or listed here as its own goal.
-- [ ] Explain two refusals in place: a follow-on `team create` with another
-  Formation (say it must use the source Team's Formation) and a Task ID
-  without the `task:` prefix. Close when each error names the fix.
-- [ ] Retarget the maintainer's real Claude Code and Codex hooks to the
-  current azami. `azami hooks install` refuses them with
-  `hook_settings_conflict`; close when it converges them without hand edits.
 
-### Stage 2 CLI (one at a time after daily use)
+### Stage 2 CLI and Herdr plugin
 
 [rename-run-to-team](openspec/changes/rename-run-to-team/design.md) owns the
 command table. Each goes through research, need reviews, design and reviews.
 
-- [ ] Ship, one at a time: team names (`team create NAME`, `team rename`),
-  machine names (`worker join --name`, `worker rename`), `task create --title`,
-  and `message write/read` across Teams. Close when all four are in daily use.
+- [ ] Ship, one at a time and in this order: team names (`team create NAME`,
+  `team rename`), cross-Team `message write/read`, `task create --title`, then
+  machine names (`worker join --name`, `worker rename`). Close when all are in daily use.
+- [ ] Build the Herdr plugin after the first three: the
+  [Formation picker](openspec/changes/add-herdr-formation-picker/proposal.md)
+  and pane labels `TEAM|MEMBER|TITLE` for panes azami seated.
 
 ### Finish shipped changes
 
 - [ ] Archive the changes shipped since v0.0.2 (Stage 1, help, status rows,
   cancellation, recovery, reader shutdown, seats, discovery, skills). Close
   when each task list matches the code and real-agent checks are recorded.
-- [ ] Land Worker diagnostic isolation. Close when a blocked diagnostic sink cannot stall Delivery, heartbeat,
-  reconnect or shutdown.
+
+### Compatibility cleanup
+
+v0.0.3 starts with a fresh Ledger and matching builds; backward
+compatibility waits until azami matures. Do these in order
+([need reviews](docs/reviews/), `compat-cleanup-need-member-2.md` and `-member-6.md`).
+
+- [ ] Stage 1: align the rules and cutover documents, and guard startup
+  against an unknown existing Ledger (`guard-ledger-startup`). Close when the
+  guard ships and no existing database is ever emptied on startup.
+- [ ] Stage 2: remove release-only v0.0.2 fixtures and tests and old-peer
+  branches; refuse unsupported peers with a typed reason. Close when no check
+  depends on a v0.0.2 binary or Ledger.
+- [ ] Stage 3: prune old stored write formats and migration compatibility
+  policy beyond the retained development Ledgers. Close when SQLite and
+  PostgreSQL pass from fresh and from each retained development Ledger.
+
+### Error explanations
+
+- [ ] Finish Do 5–11 and 14–16 in the
+  [consolidated decisions](docs/research/error-explanations-2026-12-15.md#do-in-order).
+  Close when each refusal says what happened, why, and what to do next.
+- [ ] `worker pairing` names the rejected input: the Operator token read from
+  stdin, flagging `op://` references, instead of a generic Client or Worker
+  credential and a `worker join --help` hint.
+- [ ] `team list` and other seat-scoped reads from an unseated terminal say
+  the terminal is not a seated window and offer `--operator`, instead of
+  pointing at Worker and session binding.
+
+### Database round trips
+
+- [ ] Shorten command round trips in order: the shared command entry (frequent
+  commands; admit inside the write transaction), then `task wait` batch reads.
+  Close when counts meet the design budgets, with before/after in CHANGELOG.
 
 ### Updates without manual work
 
@@ -51,24 +80,18 @@ command table. Each goes through research, need reviews, design and reviews.
 
 ### Design and acceptance
 
-- [ ] Enforce reserved Member IDs (`self`, `coordinator`) at the server after
-  auditing historical IDs and older clients.
 - [ ] Design identity verification for retries from historical seats. Close
   when a retry after the source Team ends can prove its original actor.
 - [ ] Finish Stage B acceptance for
   [seated-run-commands](openspec/changes/seated-run-commands/tasks.md#5-stage-b-after-stage-a):
-  `member add --new-role` is implemented; run the PostgreSQL retry and
-  older-CLI read checks and one native-provider delivery to an added Role.
-- [ ] Complete [guide-seated-agents](openspec/changes/guide-seated-agents/proposal.md)
-  or close it if Stage 1 help and skills already cover its goal.
-- [ ] Decide whether a slow database COMMIT should stop the server. Shutdown
-  reasons are now visible; close when need reviews decide on lease renewal.
+  the PostgreSQL retry and previous-CLI read checks passed. Run
+  [one native Delivery to an added Role](docs/reviews/stage-b-seated-team-acceptance.md#one-live-native-delivery).
+- [ ] Complete [guide-seated-agents](openspec/changes/guide-seated-agents/tasks.md)
+  with fresh Codex and Claude Code acceptance. Close after the live help use,
+  second distinct Task and post-compaction checks in 5.01 ([review](docs/reviews/guide-seated-agents.md)).
 - [ ] Automate the [help discovery trial](docs/experiments/cli/help-discovery-trial.md)
   with isolated fresh Codex and Claude Code sessions. Close when one command
   runs it within the recorded budget.
-- [ ] Build the Herdr plugin after daily use shows it is needed: the
-  [Formation picker](openspec/changes/add-herdr-formation-picker/proposal.md)
-  and pane labels `TEAM|MEMBER|TITLE` for panes azami seated.
 - [ ] Finish [service autostart](openspec/changes/autostart-services/tasks.md):
   real Linux session acceptance, then Linux and macOS server services.
 - [ ] Measure each stage of Codex Delivery when the

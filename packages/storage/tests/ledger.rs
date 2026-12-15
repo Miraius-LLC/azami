@@ -1587,13 +1587,33 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
         .append_bound_member_command(&result, &f.worker_binding)
         .await
         .unwrap();
+    // The coordinator uses the same bound-member write as Task close.
+    let close = f.event(
+        "close-without-receipt",
+        "close-without-receipt",
+        member_actor(&f.lead, "coordinator", &f.lead_binding),
+        RunTransition::CloseTask {
+            by: f.lead.clone(),
+            task: task.clone(),
+        },
+    );
+    assert_eq!(
+        f.storage
+            .append_bound_member_command(&close, &f.lead_binding)
+            .await,
+        Err(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryInputUnresolved {
+                delivery: delivery.clone()
+            }
+        ))
+    );
     let mut legacy_close = f.event(
         "legacy-close",
         "unused",
         member_actor(&f.lead, "coordinator", &f.lead_binding),
         RunTransition::CloseTask {
             by: f.lead.clone(),
-            task,
+            task: task.clone(),
         },
     );
     legacy_close.command_id = None;
@@ -1689,6 +1709,16 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
             TransitionError::DeliveryInputLeaseActive { .. }
         ))
     ));
+    assert_eq!(
+        f.storage
+            .append_bound_member_command(&close, &f.lead_binding)
+            .await,
+        Err(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryInputUnresolved {
+                delivery: delivery.clone()
+            }
+        ))
+    );
     assert!(matches!(
         f.storage.append_run_event(&legacy_close).await,
         Err(LedgerError::DeliveryTransition(
@@ -1735,7 +1765,22 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
             .await;
         assert_eq!(outcome, Err(LedgerError::DeliveryTransition(expected)));
     }
-    f.storage.append_run_event(&legacy_close).await.unwrap();
+    let closed = f
+        .storage
+        .append_bound_member_command(&close, &f.lead_binding)
+        .await
+        .unwrap();
+    let closed_task = closed.projection.task(&task).unwrap();
+    assert!(closed_task.is_closed());
+    assert_eq!(closed_task.reports().len(), 1);
+    assert_eq!(closed_task.reports()[0].id, ReportId("result".into()));
+    assert!(closed.projection.delivery_receipts(&delivery).is_empty());
+    assert!(
+        closed
+            .projection
+            .delivery_recovery_proof(&delivery)
+            .is_none()
+    );
     let ended = f
         .storage
         .append_run_end(&end, &f.operator, None)
@@ -2141,7 +2186,7 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
 
 #[tokio::test]
 async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
-    use azami_formation::DeliveryId;
+    use azami_formation::{DeliveryHookEvidence, DeliveryId, DeliveryInputBinding};
     let f = Fixture::new().await;
     f.storage
         .append_bound_member_command(&f.create_task(), &f.lead_binding)
@@ -2262,6 +2307,50 @@ async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
             .1
             .is_empty()
     );
+
+    // A cancellation notice remains live even though its Task is closed.
+    let delivery = DeliveryId("delivery:cancel:cancel-notice".into());
+    let mut bind = f.event(
+        "bind-notice",
+        "bind-notice",
+        LedgerActor::default(),
+        RunTransition::BindDeliverySession {
+            delivery: delivery.clone(),
+            evidence: DeliveryHookEvidence {
+                session_id: f.worker_binding.session_id.clone(),
+                token_digest: [7; 32],
+            },
+            native_session_id: Some("native-session".into()),
+        },
+    );
+    bind.node_id = Some("node".into());
+    restarted
+        .append_worker_delivery_evidence_for_offer(&bind, Some("g2"), || Ok(()))
+        .await
+        .unwrap();
+    assert!(
+        restarted
+            .append_delivery_input_admission(
+                &delivery,
+                "node",
+                DeliveryInputBinding {
+                    generation: "g2",
+                    expected_session_id: &f.worker_binding.session_id,
+                    bind_event_id: "bind-notice",
+                },
+                (60_000, 0),
+                || Ok(()),
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        !restarted
+            .delivery_retirement_ready("node", "g2", || unreachable!())
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
@@ -2288,6 +2377,100 @@ async fn cancellation_notice_reader_gate_rolls_back_the_whole_command() {
         Err(LedgerError::EventKindUnavailable)
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn a_route_deadline_is_recorded_before_admission() {
+    use azami_formation::{
+        DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmission,
+        DeliveryNonSubmissionReason, DeliveryNonSubmissionReport, DeliveryRecoveryProof,
+    };
+
+    for old_reader in [false, true] {
+        let f = Fixture::with_reader_support(
+            old_reader.then_some(&[("delivery_capacity_deferred", 1)][..]),
+        )
+        .await;
+        f.storage
+            .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
+                Ok(("generation".into(), true))
+            })
+            .await
+            .unwrap();
+        let delivery = DeliveryId("delivery:assign".into());
+        let worker = (f.worker_binding.node_id.as_str(), "generation");
+        let details = DeliveryNonSubmission {
+            route: DeliveryNativeRoute::SessionQueue,
+            reason: DeliveryNonSubmissionReason::DeadlineExpired,
+        };
+        let deadline = f
+            .storage
+            .append_worker_delivery_deferral(
+                &delivery,
+                worker,
+                DeliveryDeferralReason::NoEligibleNativeRoute,
+                4,
+                Some(DeliveryNonSubmissionReport {
+                    admission_event_id: None,
+                    details,
+                }),
+                || Ok(()),
+            )
+            .await;
+        let recorded = if old_reader {
+            assert_eq!(deadline, Err(LedgerError::EventKindUnavailable));
+            f.storage
+                .append_worker_delivery_deferral(
+                    &delivery,
+                    worker,
+                    DeliveryDeferralReason::ObservationUnavailable,
+                    4,
+                    None,
+                    || Ok(()),
+                )
+                .await
+                .unwrap()
+        } else {
+            deadline.unwrap()
+        }
+        .unwrap();
+        let events = f.storage.read_run_events(&f.run).await.unwrap();
+        let last = events.last().unwrap();
+        assert_eq!(last.entry.event_id, recorded);
+        let transition = &last.entry.event.transition;
+        if old_reader {
+            assert!(matches!(
+                transition,
+                RunTransition::DeferDelivery {
+                    delivery: id,
+                    reason: DeliveryDeferralReason::ObservationUnavailable,
+                    ..
+                } if id == &delivery
+            ));
+        } else {
+            assert!(matches!(
+                transition,
+                RunTransition::ConfirmDeliveryNoInput {
+                    delivery: id,
+                    admission_event_id: None,
+                    details: persisted,
+                    ..
+                } if id == &delivery && *persisted == details
+            ));
+        }
+        let projection = azami_formation::Run::replay(
+            &events
+                .into_iter()
+                .map(|event| event.entry.event)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert_eq!(
+            projection.delivery_recovery_proof(&delivery),
+            Some(DeliveryRecoveryProof::BeforeAdmission)
+        );
+        assert!(projection.delivery_recovery_target(&delivery).is_some());
+    }
 }
 
 #[tokio::test]
@@ -2368,4 +2551,120 @@ async fn worker_retirement_rejects_unfenced_reservations_even_after_event_activa
             .await
             .unwrap()
     );
+}
+
+#[tokio::test]
+async fn worker_retirement_ignores_closed_task_reservations() {
+    verify_closed_task_retirement(Fixture::new().await, false).await;
+}
+
+#[tokio::test]
+async fn worker_retirement_ignores_closed_task_fenced_reservations() {
+    verify_closed_task_retirement(Fixture::new().await, true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+async fn postgres_worker_retirement_ignores_closed_task_reservations() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
+        .expect("CI must supply a disposable database");
+    let mut control = PgConnection::connect(&url).await.unwrap();
+    sqlx::query("CREATE SCHEMA azami_closed_task_retirement")
+        .execute(&mut control)
+        .await
+        .unwrap();
+    let mut isolated = url::Url::parse(&url).unwrap();
+    isolated
+        .query_pairs_mut()
+        .append_pair("options", "-csearch_path=azami_closed_task_retirement");
+    let storage = Storage::connect(isolated.as_str()).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    verify_closed_task_retirement(
+        Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await,
+        false,
+    )
+    .await;
+    sqlx::query("DROP SCHEMA azami_closed_task_retirement CASCADE")
+        .execute(&mut control)
+        .await
+        .unwrap();
+}
+
+async fn verify_closed_task_retirement(f: Fixture, fenced: bool) {
+    let node = &f.worker_binding.node_id;
+    let delivery = DeliveryId("delivery:assign".into());
+    let task = TaskId("assignment".into());
+    let assigned = f
+        .storage
+        .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
+            Ok(("retiring".into(), fenced))
+        })
+        .await
+        .unwrap();
+    assert!(assigned.projection.delivery_is_pending(&delivery));
+    assert_eq!(
+        assigned.projection.fenced_delivery_generation(&delivery),
+        fenced.then_some("retiring")
+    );
+    assert_eq!(
+        f.storage
+            .delivery_retirement_ready(node, "retiring", || Ok(()))
+            .await
+            .unwrap(),
+        fenced
+    );
+
+    let report = f.event(
+        "result",
+        "result",
+        member_actor(&f.worker, "worker", &f.worker_binding),
+        RunTransition::RecordReport {
+            task: task.clone(),
+            report: Report {
+                id: ReportId("result".into()),
+                kind: ReportKind::Result,
+                by: f.worker.clone(),
+            },
+        },
+    );
+    f.storage
+        .append_bound_member_report(&report, &f.worker_binding, "Finished")
+        .await
+        .unwrap();
+    let close = f.event(
+        "close",
+        "close",
+        member_actor(&f.lead, "coordinator", &f.lead_binding),
+        RunTransition::CloseTask {
+            by: f.lead.clone(),
+            task: task.clone(),
+        },
+    );
+    let closed = f
+        .storage
+        .append_bound_member_command(&close, &f.lead_binding)
+        .await
+        .unwrap();
+    assert!(closed.projection.task(&task).unwrap().is_closed());
+    assert!(closed.projection.delivery_is_pending(&delivery));
+    assert!(
+        closed
+            .projection
+            .delivery_reoffer_target(&delivery)
+            .is_none()
+    );
+    let before = f.storage.read_run_events(&f.run).await.unwrap();
+
+    let mut sealed = false;
+    assert!(
+        f.storage
+            .delivery_retirement_ready(node, "retiring", || {
+                sealed = true;
+                Ok(())
+            })
+            .await
+            .unwrap()
+    );
+    assert!(sealed);
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
 }

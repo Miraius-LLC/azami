@@ -73,6 +73,21 @@ service WorkerService {
   // Read active seats for the authenticated Worker and verified local binding.
   // Requires worker.member_identity; does not mint credentials.
   rpc DiscoverMemberSeats(DiscoverMemberSeatsRequest) returns (DiscoverMemberSeatsResponse);
+
+  // Read only the active seats on the authenticated Node, without a generation.
+  rpc InspectWorkerEnrollment(InspectWorkerEnrollmentRequest) returns (InspectWorkerEnrollmentResponse);
+}
+
+message InspectWorkerEnrollmentRequest {}
+
+message WorkerEnrollmentTeam {
+  string run_id = 1;
+  uint64 seat_count = 2;
+}
+
+message InspectWorkerEnrollmentResponse {
+  string node_id = 1;
+  repeated WorkerEnrollmentTeam teams = 2;
 }
 
 message BeginDeliveryInputRequest {
@@ -572,6 +587,18 @@ enum DeliveryDeferralReason {
   DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED = 7;
 }
 
+// Additional context for an existing reason. Unknown details do not change
+// the deferral or the proof that no input was submitted.
+enum DeliveryWaitingDetail {
+  DELIVERY_WAITING_DETAIL_UNSPECIFIED = 0;
+  DELIVERY_WAITING_DETAIL_WORKER_OFFLINE = 1;
+  DELIVERY_WAITING_DETAIL_WORKER_MAINTENANCE = 2;
+  DELIVERY_WAITING_DETAIL_WORKER_INCOMPATIBLE = 3;
+  DELIVERY_WAITING_DETAIL_NATIVE_EXECUTABLE_MISSING = 4;
+  DELIVERY_WAITING_DETAIL_NATIVE_AGENT_UNSUPPORTED = 5;
+  DELIVERY_WAITING_DETAIL_NATIVE_SOCKET_MISSING = 6;
+}
+
 enum DeliveryNativeRoute {
   DELIVERY_NATIVE_ROUTE_UNSPECIFIED = 0;
   DELIVERY_NATIVE_ROUTE_SESSION_QUEUE = 1;
@@ -601,6 +628,8 @@ message ReportDeliveryDeferralRequest {
   string admission_event_id = 5;
   // Required after admission. Before admission only DEADLINE_EXPIRED is valid.
   DeliveryNonSubmission non_submission = 6;
+  // Only native route selection details, with NO_ELIGIBLE_NATIVE_ROUTE.
+  DeliveryWaitingDetail waiting_detail = 7;
 }
 
 message ReportDeliveryDeferralResponse {
@@ -618,6 +647,7 @@ message DeliveryDeferralNotice {
   string assignment_id = 2;
   DeliveryDeferralReason reason = 3;
   DeliveryNonSubmission non_submission = 4;
+  DeliveryWaitingDetail waiting_detail = 5;
 }
 
 enum DeliveryAbandonmentReason {
@@ -686,10 +716,24 @@ message CreateAssignmentRequest {
   repeated string acceptance_criteria = 6;
 }
 
+// Evidence available when the server replies to a recorded Assignment.
+enum TaskCreateDeliveryStatus {
+  TASK_CREATE_DELIVERY_STATUS_UNSPECIFIED = 0;
+  TASK_CREATE_DELIVERY_STATUS_QUEUED = 1;
+  TASK_CREATE_DELIVERY_STATUS_DEFERRED = 2;
+  TASK_CREATE_DELIVERY_STATUS_WORKER_CONNECTION_ENDED = 3;
+  TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED = 4;
+  TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED = 5;
+}
+
 // Identifies an Assignment recorded by the server.
 message CreateAssignmentResponse {
   // Stable Assignment identifier, including when the command is retried.
   string assignment_id = 1;
+  // Queueing does not establish a Receipt. Missing evidence is unspecified.
+  TaskCreateDeliveryStatus delivery_status = 2;
+  // Set when deferral was recorded or attempted.
+  DeliveryDeferralReason delivery_deferral_reason = 3;
 }
 
 // The purpose of a report on an open Assignment.
@@ -958,8 +1002,9 @@ message MemberStatusObservation {
 message ReadInboxRequest {
   string run_id = 1;
   string member_id = 2;
-  // Exclusive ledger cursor. Zero starts at the first entry.
+  // Legacy cursor field. New servers reject nonzero unscoped values.
   uint64 after_sequence = 3;
+  optional string cursor = 4;
 }
 
 enum InboxEntryKind {
@@ -991,11 +1036,15 @@ message InboxEntry {
   AssignmentCancellation assignment_cancellation = 21;
   repeated DeliveryRecoverySummary delivery_recovery = 22;
   repeated CancellationNotice cancellation_notices = 23;
+  optional string cursor = 24;
 }
 
 message ReadInboxResponse {
   repeated InboxEntry entries = 1;
   optional uint64 next_after = 2;
+  optional string next_cursor = 3;
+  // Lets a client detect a server that ignored the new request field.
+  bool scoped_cursors = 4;
 }
 
 // Requests a page of reports visible to this caller for one Assignment.
@@ -1003,7 +1052,9 @@ message ListAssignmentReportsRequest {
   // The Assignment whose reports to read.
   string assignment_id = 1;
 
-  // Opaque token from a preceding page in this Assignment's history.
+  // Use the returned continuation token to read a pending page. After the
+  // final page, a decimal ledger sequence from an observed report resumes
+  // strictly after that sequence. Empty starts at the beginning.
   string page_token = 2;
 
   // Requested maximum entries. Zero uses the server default.
@@ -1203,6 +1254,8 @@ message DeliveryRecoverySummary {
   string reason_code = 6;
   string proof_kind = 7;
   optional int64 next_retry_at_unix_ms = 8;
+  // Optional detail for waiting; reason_code remains readable by older clients.
+  DeliveryWaitingDetail waiting_detail = 9;
 }
 
 // Stage 1 accepts immutable Node IDs, not display names.

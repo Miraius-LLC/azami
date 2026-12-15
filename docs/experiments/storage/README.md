@@ -6,6 +6,8 @@ Experiments for the storage adapter in `packages/storage`.
 
 ## Records
 
+- [CLI round trips to remote PostgreSQL](postgres-cli-round-trips.md)
+
 - [SQLite ledger reads during replay](ledger-replay-read.md)
 - [Member credential writer hold on full replay](member-credential-writer-fallback.md)
 - [Member credential writer hold time](member-credential-writer-hold.md)
@@ -34,6 +36,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | Latency | Attribute CLI latency to remote PostgreSQL exchanges | On hold | Static counts and a measurement plan exist. The isolated remote TLS fixture and instrumented builds are pending. | [Record](../storage/postgres-cli-round-trips.md) |
 | 2026-12-12 | Latency | Primary Member credential fallback timing plan | On hold | Host load exceeded the gate before the timed Linux SQLite and PostgreSQL cohorts could run. | [Record](../storage/member-credential-writer-fallback.md#trial-records) |
 | 2026-12-12 | Latency | Auxiliary SQLite Member credential fallback baseline | On hold | One pair per condition preserved outputs and stayed below the 20 ms threshold, with no estimate of timing variation. | [Record](../storage/member-credential-writer-fallback.md#trial-records) |
 | 2026-12-11 | Diagnosis | Index the report-body retention query | On hold | The batch already bounds deletions. Before adding a migration and write amplification, measure the query against the current two-second budget and include the cost to ledger writes. Revisit if scans approach the budget or expired content regularly remains after cleanup. | [Record](../decisions/index-report-body-retention.md) |
@@ -41,8 +44,9 @@ Experiments for the storage adapter in `packages/storage`.
 
 ## Revisit conditions
 
+- **Attribute CLI latency to remote PostgreSQL exchanges** — Use the registered one-seat fixture on a disposable server VM and separate TLS PostgreSQL host. Reconcile the exchanges in the baseline, quantify the A/A spread, then test one candidate against the registered latency and correctness criteria. ([Record](../storage/postgres-cli-round-trips.md))
 - **Primary Member credential fallback timing plan** — Apply the registered low-load gate and use identical fixture digests, outcomes and the planned A/A and A/B counts. ([Record](../storage/member-credential-writer-fallback.md#trial-records))
 - **Auxiliary SQLite Member credential fallback baseline** — Repeat the primary protocol with the registered load gate and compare paired writer occupancy against its A/A variation and 20 ms threshold. ([Record](../storage/member-credential-writer-fallback.md#trial-records))
 - **Index the report-body retention query** — Compare the current join and a retention index on SQLite and PostgreSQL with large live sets and expired backlogs. Revisit if scans approach two seconds or expired content regularly remains after cleanup. Measure the effect on Ledger writes. ([Record](../decisions/index-report-body-retention.md))
-- **Use SQLite WAL with synchronous=NORMAL** — Compare SQLite WAL synchronous modes after each command uses one transaction. ([Record](../decisions/sqlite-wal-and-normal-synchronous.md))
-- **Enable SQLite WAL with full synchronization** — Repeat the same SQLite command workload under quieter matched conditions with a fresh A/A baseline and full synchronization. Recheck recovery and use the registered adoption threshold. ([Record](../decisions/sqlite-wal-full.md))
+- **Use SQLite WAL with synchronous=NORMAL** — Compare SQLite WAL synchronous modes after each command uses one transaction. Apply adoption criteria to write latency, read p99, and the longest observed read wait during concurrent writes. ([Record](../decisions/sqlite-wal-and-normal-synchronous.md))
+- **Enable SQLite WAL with full synchronization** — Repeat the SQLite command workload under quieter matched conditions with a fresh A/A baseline and full synchronization. Recheck recovery and retain the registered write threshold. Add read p99 and the longest observed read wait during concurrent writes to the adoption criteria. ([Record](../decisions/sqlite-wal-full.md))

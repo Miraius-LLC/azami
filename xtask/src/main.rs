@@ -266,6 +266,10 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "azami::cli_smoke",
         "worker_connection::worker_connect_latency",
     ),
+    (
+        "azami::cli_smoke",
+        "worker_connection::previous_cli_reads_team_after_stage_b_role_additions",
+    ),
     ("azami::worker_receipts", "measure_server_replacement_drain"),
     ("azami-client", "tests::latency::connect_latency"),
     (

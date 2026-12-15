@@ -1,0 +1,26 @@
+
+[baseline]
+Managed Worker fixture: images copied at 206.889433ms
+Managed Worker fixture: images fingerprinted at 5.174030786s
+Managed Worker fixture: starting host at 5.174465219s
+Managed Worker fixture: original child ready at 14.099611448s
+Managed Worker fixture: activation complete at 27.271897751s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 36.30s
+
+[soft]
+Managed Worker fixture: images copied at 435.658473ms
+Managed Worker fixture: images fingerprinted at 11.405032467s
+Managed Worker fixture: starting host at 11.405634743s
+installer did not confirm that the original delivery child opened admission: Elapsed(())
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 17 filtered out; finished in 26.58s
+
+[candidate]
+Managed Worker fixture: images copied at 262.51606ms
+Managed Worker fixture: images fingerprinted at 2.135948733s
+Managed Worker fixture: starting host at 2.136575565s
+Managed Worker fixture: original child ready at 4.321185622s
+Managed Worker fixture: activation complete at 9.638419891s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 18.67s
+
+Candidate executable SHA-256
+b6283e19c79a224bef11aab9a2fec4f81dc955e0ce6bc72d68ec8e9311ac34c8

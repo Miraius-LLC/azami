@@ -42,9 +42,10 @@ This is planned after v0.0.2. See the
 [quota notice decision](../experiments/decisions/worker-message-delivery.md#quota-notices-after-v002)
 for scope and evidence rules.
 
-The planned notice would expose the Member's blocked state through status
-or inbox. When a provider supplies a resume time, the design retains
-the original display text and an absolute timestamp when resolvable.
+The planned notice would expose the Member's blocked state through
+`azami team show` or `azami task list`. When a provider supplies a resume time,
+the design retains the original display text and an absolute timestamp when
+resolvable.
 
 ## CLI, skills, and MCP
 
@@ -132,10 +133,10 @@ Delivery in the pane or choose a different inbound policy for that
 Claude Code session.
 [Claude Code inbound messaging controls](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages)
 
-| Inbound policy for a bypass pane | Claude Code pane | Azami status, inbox, and Receipts |
+| Inbound policy for a bypass pane | Claude Code pane | `azami team show`, `azami task list`, and Receipts |
 | --- | --- | --- |
 | Default, with approval for each Delivery | An approval dialog holds the original message. Approve it once while it is visible. Claude Code drops it when the dialog expires, after five minutes by default. | The Delivery can stay pending with approval guidance while no Receipt is available. Approval can produce a matching `turn_started` Receipt. A message discarded before it reaches Claude produces no such Receipt. |
-| User-selected `crossSessionInbound: accept` | An eligible inbound message reaches Claude without the approval dialog. | A Delivery can still appear pending until its Receipt arrives. For a test Delivery, check the pane for the absence of an approval dialog, then check status or inbox for one matching `turn_started` Receipt and for the pending guidance to clear. |
+| User-selected `crossSessionInbound: accept` | An eligible inbound message reaches Claude without the approval dialog. | A Delivery can still appear pending until its Receipt arrives. For a test Delivery, check the pane for the absence of an approval dialog, then use `azami team show` or `azami task list` to verify a matching `turn_started` Receipt and that the pending guidance cleared. |
 
 Check `azami team show` or the coordinator's `azami task list` for Receipts
 for that Delivery. A socket write leaves the handoff outcome unknown
@@ -143,6 +144,21 @@ until a matching Receipt or explicit reconciliation resolves it.
 Silence alone does not make resending safe.
 If the input remains unresolved after the input lease and grace period,
 the Operator can record the reason with `azami team abandon-input`.
+Use the original Team and Delivery IDs, and a reason that describes the
+missing evidence. If a Result is already recorded, the coordinator can
+then close that same Task. Abandonment preserves the Result and records
+the unknown input outcome without creating a Receipt.
+
+For a hook that ran, look for `hook_receipt_intake_failed` in the Worker
+diagnostics. The stage distinguishes reading the report, verifying the
+session, saving the Receipt, and acknowledging it to the hook. Session and
+storage failures include the Delivery ID when available. I/O failures
+include the error kind. A foreground Worker logs
+`hook_receipt_intake_waiting` once each time a full queue pauses intake. An
+acknowledgement failure after saving leaves the evidence available for
+forwarding. If no hook ran, there is no attempt to log. Check the hook
+installation for the provider used by that pane.
+
 If work is still needed, the Assignee can open the same Task with
 `azami task list`, do the work manually, and submit `azami task write`.
 See [CLI recovery](../conventions/cli.md#failure-codes-and-recovery).
@@ -226,6 +242,20 @@ observing panes and applying Seating plans. See the
 
 - Which uninstall invocation removes the shell startup block?
 
+## Start from a delivered Task
+
+Run the delivered `task list` command before working. Read the allowed paths
+and acceptance criteria, then send your actual result on stdin using the
+delivered `task write` command. For blockers, use `--kind progress` and say
+what help you need. If reporting is unavailable, tell the coordinator in
+the current conversation. A Report records work evidence. Delivery
+Receipts are recorded by the existing Worker and agent hook path.
+
+Top-level `azami --help` explains Task reporting and links to the optional
+role guides. The delivery includes the commands needed to begin work from
+a verified seat. See the [guarded stdin example](../getting-started.md#create-write-read-and-close-a-task)
+when you need a complete report invocation.
+
 ## Bundled role skills
 
 `azami skills show member` or `azami skills show coordinator` prints the bundled
@@ -253,7 +283,14 @@ entries to retained backups and preserves foreign or edited files. A fresh sessi
 already loaded conversation guidance. Default removal includes owned installations
 even if the provider executable is no longer present.
 
-Custom CODEX_HOME/CLAUDE_CONFIG_DIR, linked roots/files, legacy same-name entries
+Codex rules come from `$CODEX_HOME/config.toml`, or `~/.codex/config.toml` by
+default. Azami reads that file, including a symlink to a regular file, and
+installs in `~/.agents/skills`.
+Automatic installation skips disabled Codex role skills, warns with the
+effective rule's file and line, and continues with the other selected skills.
+It excludes legacy Codex copies of skipped roles from duplicate checks.
+An explicit Codex install still refuses if a role is disabled.
+Custom CLAUDE_CONFIG_DIR, linked roots/files, legacy same-name entries
 and current-workspace shadowing are rejected before installation. Checks cover
 standard personal roots and the current directory's ancestors through the repository
 root, not every future workspace or cloud distribution. Use separate standard
@@ -270,9 +307,10 @@ Keep both locations on the same filesystem, or read `azami skills show` instead.
 
 Replacement files and their ownership manifest are staged together under `new`
 in that same unique directory, then published with one rename. Interrupted staging
-is left untouched: the next install reports retained paths and starts fresh.
-Status and JSON output include `retained_paths`. Users decide when to remove these
-backups manually. There is no cleanup or operation journal. Legacy staging remnants
+with material is left untouched. The next install reports retained paths and starts
+fresh. An operation removes its own workspace if it is empty. Status and JSON
+output include `retained_paths` and omit older empty directories. Users decide when
+to remove existing backups manually. Legacy staging remnants
 are preserved with instructions to inspect and move them aside. Default uninstall
 selects providers with installed ownership records, even without their executable.
 
@@ -294,14 +332,16 @@ Use `azami team show --team <team> --json` or the corresponding
 `azami task list --team <team> --json` to inspect `delivery_recovery`.
 Waiting, retrying, recovered, blocked and uncertain are distinct. The original
 `deferred_deliveries` count is historical; current recovery counts are separate.
-A recorded handoff does not imply a turn-start Receipt. Inbox preserves the
-original deferrals and later state changes. Follow its pagination cursor for
-all notices; status indicates when recovery details exceed its summary limit.
+A recorded handoff does not imply a turn-start Receipt. The Task list preserves
+the original deferrals and later state changes. Follow its pagination cursor for
+all notices. Team status JSON sets `recovery_details_in_task_list` when recovery
+details exceed its summary limit.
 
 A payload that is too large, an invalid original frame or a changed conversation
-blocks automatic recovery. Inspect the cause and use the existing Task in inbox
-when appropriate; report progress promptly if continuing manually so recovery
-stops before another input admission. Already admitted input cannot be recalled.
+blocks automatic recovery. Inspect the cause and use the existing Task in
+`azami task list` when appropriate. Report progress promptly if continuing
+manually so recovery stops before another input admission. Already admitted
+input cannot be recalled.
 An unknown input outcome remains unconfirmed: do not resend or switch routes
 because a Receipt is absent. Existing approval/reconciliation guidance applies.
 

@@ -94,7 +94,9 @@ The optional `diagnostic` object contains only a required `reason` and either
 nonempty canonical `arguments` or a positive `input_position`, never both.
 Inapplicable fields are omitted. Reasons are `missing_argument`,
 `unknown_argument`, `unknown_command`, `invalid_value`, `missing_local_credential`,
-`remote_credential_rejected`, and `member_binding_rejected`. Unsupported failures
+`remote_credential_rejected`, `member_binding_rejected`, `member_pane_context_missing`,
+`member_observation_unavailable`, `member_binding_changed`, `member_preparation_expired`,
+`member_preparation_timed_out`, `member_exchange_timed_out`, and `member_verification_timed_out`. Unsupported failures
 omit the object. Explanations remain in `message`; actions remain in
 `next_commands`. JSON prose is always English.
 
@@ -111,8 +113,16 @@ agent conversation. A definitive remote rejection has a separate reason from
 local absence. Both retain `client_authentication_failed`, exit 12 and no retry.
 An unusable local credential is not labeled as a remote rejection.
 
-Member binding rejection remains opaque for unknown Teams and mismatched Members,
-retaining existing Worker recovery help and exit 15. Use `azami member show` to inspect verified own seats. Diagnostic rendering performs no
+Unknown Teams, mismatched Members, and unrecognized remote verification reasons
+share the opaque binding rejection, Worker recovery help and exit 15. Verified
+stages include missing pane context, unavailable observation, a changed binding,
+and an elapsed deadline or expired preparation. They retain the connection
+failure code and exit, omit binding and credential values, and point to
+`azami member show` or `azami worker status`. Check a manually started Worker's
+output directly. A response deadline indicates that the client could not
+confirm a reply. When a Report can be retried with its original Command ID,
+the diagnostic keeps the verification reason and tells the caller to supply the
+original body on standard input. Diagnostic rendering performs no
 communication, identity lookup, actor switching, or automatic retry. Uncertain
 write outcomes and report page-token recovery retain their existing guidance.
 
@@ -125,6 +135,17 @@ manual recovery. During a call, recoverable unary operations back off
 on temporary unavailability within the
 [configured unary deadline](../configuration.md#set-the-client-unary-deadline).
 
+Ask these three questions in every review of a failure or refusal path:
+
+1. **What happened?** Does the output name the check and the stage that
+   stopped, or does it fold several causes into one code?
+2. **Why?** Does it say what differed, using only facts the caller is
+   allowed to see, and does a known typed reason survive every boundary
+   (storage, application, server, client, CLI)?
+3. **What next?** Does it give one concrete next command, distinguish
+   recorded, refused and unknown outcomes before suggesting a retry, and
+   avoid silent success or silent stop?
+
 | CLI code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
 | `server_failed` | 1 | No | Check the server log and see `azami server --help`. |
@@ -134,14 +155,20 @@ on temporary unavailability within the
 | `ledger_metadata_invalid`, `ledger_history_invalid`, `ledger_schema_incomplete`, `ledger_migration_failed` | 1 | No | Follow the recovery guidance in the diagnostic and the [server deployment guide](../operations/server.md#startup-migrations). |
 | `ledger_unavailable` | 1 | Depends on `cause` | Check the Ledger settings or retry the supplied server command according to the cause. JSON diagnostics and server logs include the cause without exposing the URL or driver message. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Team help is available through `azami pane list --help`, `azami team create --help`, `azami member add --help`, and `azami team close --help`. Status uses `azami team show --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
+| `task_id_prefix_required` | 2 | No | Use the complete Task ID, such as `task:example`. IDs issued by older releases keep their original prefix. See the supplied Task command help. |
+| `source_formation_mismatch` | 5 | No | Inspect the source Team with the supplied `azami team show` command. Supply a Formation file with the source Team's Formation ID. |
 | `ledger_contains_secret` | 2 | No | Remove recognized credential text from the original input. The diagnostic omits the submitted text. |
+| `reserved_member_id` | 2 | No | Choose a different ID for a new Member. See `azami team create --help` or the membership command's help. Existing seats and Role names keep their IDs. |
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
 | `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server check-ready` with the same server settings. |
 | `hook_install_failed`, `hook_uninstall_failed` | 1 | No | Check the indicated provider settings and follow `azami hooks install --help` or `azami hooks uninstall --help`. |
 | `hook_settings_conflict` | 1 | No | Let the competing update finish before repeating the indicated hook command. A diagnostic may report that the other provider was already updated. |
+| `worker_input_empty` | 2 | Yes | Supply the expected input on stdin. The diagnostic links to the corresponding Worker command help. |
 | `worker_input_cancelled` | 130 | Yes | Join was cancelled before enrollment. See `azami worker join --help`. |
 | `worker_input_failed` | 74 | Yes | Check the terminal before retrying; enrollment was not attempted. See `azami worker join --help`. |
 | `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Verify any prior saved credential with `azami worker recover SERVER`; unresolved enrollment needs Operator revocation of the pairing Node before a fresh pairing. |
+| `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami worker recover --help` to keep the existing identity or `azami worker join --help` to explicitly replace it. |
+| `worker_enrollment_busy` | 75 | Yes | Wait for the concurrent local join or recovery to finish, then repeat the original operation. |
 | `output_failed` | 74 | No | Check the output destination and inspect the command's effects before retrying. See `azami --help`. |
 | `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
 | `worker_origin_save_failed` | 78 | No | Fix the Worker configuration directory and run `azami worker recover SERVER` with the original server origin. |
@@ -159,6 +186,11 @@ check SQLite file and directory permissions or the PostgreSQL role.
 For `invalid_configuration` and `unknown`, inspect the settings and
 database service before retrying. Diagnostic messages give the relevant
 check and keep connection credentials private.
+
+For `worker_replacement_required`, JSON includes `previous_enrollments`.
+Each entry has an `origin`, a `node_id`, and `team_seat_counts` keyed by
+Team ID. A null Node ID means the previous Node and its seat counts could
+not be verified.
 
 For membership writes, preserve the Team, command ID, ordered entries and verified
 actor when following retry guidance. Do not switch authority or silently resolve
@@ -182,6 +214,8 @@ and Member reports.
 | `team_not_found` | 5 | No | Verify the Team ID and check the resolved origin with `azami config explain`. |
 | `ledger_event_kind_unavailable` | 5 | No | Check server readiness with `azami server check-ready` and verify that the Ledger supports the required event. |
 | `ledger_command_conflict` | 5 | No | Use the supplied `azami team show --team` command to inspect the requested Team before deciding what to do next. |
+| `delivery_input_unresolved` | 5 | No | Check the supplied `azami team show` for a matching Receipt. If the outcome remains unknown after the input lease and grace period, ask the owning Operator to record it with `azami team abandon-input --operator`. |
+| `delivery_input_lease_active` | 5 | No | The input lease is still active. Wait until the earliest abandonment time in the diagnostic, then check the supplied `azami team show` again before asking the owning Operator to run `azami team abandon-input --operator`. |
 | `team_ended`, `team_has_open_tasks` | 5 | No | Inspect the recorded state or outstanding work before choosing a new action. Follow the help command supplied with the diagnostic. |
 
 Use `azami team abandon-input --operator --team <TEAM> --delivery <DELIVERY> --reason <REASON> --command-id <COMMAND>`
@@ -193,6 +227,13 @@ with the supplied `azami team show --team` command before deciding what to do.
 An active lease diagnostic supplies the same status command. When the server
 supplies the deadline, the terminal shows the earliest abandonment time and
 JSON reports it as `abandon_after_unix_ms`.
+
+`azami task close` reports `delivery_input_unresolved` with the blocking
+Delivery ID when the server supplies it. Use the suggested `azami team show`
+command to check for a matching Receipt. If the outcome is still unknown after
+the input lease and grace period, the owning Operator can record it with
+`azami team abandon-input`. Retry the close after the input is resolved. Closing
+still requires a Result.
 
 The Team Operator or current coordinator can cancel an open Task
 without a Result Report. The Operator runs
@@ -208,8 +249,9 @@ Cancellation also atomically registers one Message and Delivery for the current
 assignee. The command returns their identities without waiting for attention.
 The Worker sends a cancellation-specific notice through the verified native
 route; it does not request a Report on closed work. `cancellation_notices` in
-status and inbox associates each notice with its own Delivery evidence. A late
-Report keeps `task_already_closed` and directs the Member to inbox.
+`azami team show` and `azami task list` associates each notice with its own
+Delivery evidence. A late Report keeps `task_already_closed` and directs the
+Member to `azami task list`.
 
 Cancellation, notice handoff, and `turn_started` do not prove that earlier tools
 stopped or that effects were rolled back. Actual native consumption while an
@@ -223,13 +265,17 @@ The `worker_cancellation_unsupported` reason means the Worker must be updated fo
 future notices; `no_eligible_native_route` remains a distinct route failure.
 Deferred cancellation notices are not automatically resent after a Worker update
 or route repair. They are excluded from ordinary deferred-work recovery. Read
-the cancellation through inbox; integration with redelivery is future work.
+the cancellation through `azami task list`.
 Historical generic deferrals retain their original reason and are not inferred
 to mean unsupported Workers.
 
 The recipient and current coordinator can read the cancellation and its reason
 with `azami task list`. A standalone cancellation notice starts with its ledger
-sequence. Use that sequence with `--after` to read later notices.
+sequence. To continue, pass the returned cursor to `--after` with an explicit
+`--team`. JSON provides `next_after` for the next page and `cursor` on each
+entry. A cursor is valid only for its original Member and seat generation.
+Read from the beginning after changing seats or when you only have a ledger
+sequence.
 `azami team show` shows the latest cancellation visible to the caller, and JSON
 includes the visible count. Use `azami team close` once all Tasks are
 terminal and all admitted Delivery inputs are resolved. After the Team ends,
@@ -386,6 +432,20 @@ supply only the first line without a prompt. With `--json`, terminal input
 remains hidden and the prose prompt is suppressed. Pairing and revoke keep
 their existing Operator-token input behavior.
 
+On an enrolled machine, join shows the previous server and, when it can
+verify them, the previous Node and its active Team seats. Settle any Tasks
+and arrange for an authorized user to vacate the affected seats first.
+Use `azami worker recover SERVER` to keep the existing identity. To
+intentionally replace it, confirm at the terminal or pass `--replace`.
+JSON and redirected input or diagnostics require the flag. Join stops
+before consuming the pairing input without approval, including when an
+older or unreachable server leaves the impact unknown.
+
+After a replacement, stop using the previous Worker and have the Operator
+revoke its registration with `azami worker revoke SERVER NODE` against the
+old server. The Operator supplies their token on standard input. Join does
+not revoke the old Node or move its seats.
+
 During hidden input, Ctrl+C, SIGTERM, SIGHUP and SIGQUIT cancel without an
 enrollment request. Terminal settings and file flags are restored while the
 terminal still exists. After Enter, these signals also interrupt the network
@@ -523,3 +583,9 @@ existing protections. See [membership operations](../seated-run-commands.md).
 not another shared identity selector. That command retains `--reason` and
 requires explicit Team, Delivery and command ID. Task cancel retains `--reason`.
 No operation guesses the latest uncertain input.
+
+After a confirmed Task write, `task create` succeeds even if Delivery is
+deferred or unconfirmed. Check the supplied `azami team show` command for
+current evidence. The same Command ID and inputs identify the same Task and
+can reoffer eligible Delivery. JSON retains `task_id` and `command_id`
+and adds `delivery` and `next_commands` to the result.

@@ -4,20 +4,39 @@
 
 ## Unreleased
 
+- **Explain Member seat verification failures**: Identify missing pane context, unavailable observation, changed bindings, and an expired preparation or unconfirmed response. Keep safe Report retries tied to the same Command ID and stdin, distinguish managed and manual Worker checks, and keep unknown or foreign seats opaque.
+- **Explain why delivery is waiting**: Worker status shows the admission stage during confirmation and reports closed admission during shutdown. Task and Team status distinguish common deferrals, retain base recovery reasons for older clients, and suggest the next step. See the [Ledger rollback conditions](docs/operations/server.md#roll-back-detailed-delivery-deferrals).
+- **Separate Task creation from Delivery**: `task create` keeps the recorded Task ID even when Delivery dispatch or retry reservation cannot be confirmed, with Team inspection guidance.
+- **Explain local input failures**: Distinguish empty, unreadable, and invalid UTF-8 Report bodies, and give specific guidance for Worker credential input, pairing output, and malformed Node IDs while preserving error codes, exit statuses, and retry safety.
+- **Confirm Worker recovery and hook removal**: Show the verified Worker enrollment and saved server origin, confirm the final state of a revoked registration, and report receipt hook removal, absence, or preservation per provider. JSON output remains compatible.
+- **Open managed Worker delivery with any server URL form**: A managed Worker enrolled with a trailing slash in the server URL now opens delivery. Before, the host and child compared differently normalized origins, so delivery never opened and seat checks failed intermittently.
+- **Respect Codex skill settings**: Read linked Codex settings and skip disabled roles on default installs, including legacy copies, with warnings that identify the setting and line.
+- **Avoid empty skill backups**: Fresh and repeated skill installs leave no empty backup entries, and status omits older empty directories.
+- **Explain invalid Team and Task targets**: Follow-on Team creation points to the source Team's Formation, and Task commands show the required `task:` ID prefix.
+- **Bound seat discovery exchanges**: For first-attempt PostgreSQL commands with `N` recorded Teams (including ended Teams), one matching seat, fenced delivery on create, and an explicit Task on read/write, application exchanges change from `50 + N` to 50 for `task create`, `45 + N` to 45 for `task write`, `38 + N` to 38 for `task read` with reports, and `35 + N` to 35 each for `task list`, `member show` (self), and seated `team show`. The same discovery budget applies with or without `--team`.
+- **Confirm setup changes**: Worker join and revoke report the Node and server, hooks install shows each settings file and always includes `warnings` and `settings` in its JSON result, and empty Worker credential input gets an actionable diagnostic.
+- **Keep Task list continuation scoped to its seat**: Use the returned cursor with the same Team and Member seat. Invalid or old cursors prompt a fresh read. Breaking for JSON readers: `task list --json` returns `next_after` as a string cursor instead of a number.
 - **Breaking: object-first CLI (Stage 1)**: Use `team create/show/list/close`, `member show/list/add/delete/move` and `task create/list/write/read/wait/close/cancel`, with `--team`, `--member`, `--task`, `--machine` and `--operator` as the only selectors and an omitted selector meaning yourself, except for irreversible targets. The former Run, report, inbox and current-Member commands and the Run and acting-Member flags are removed without aliases; hidden `ls` and plural aliases remain. Follow the [upgrade procedure](docs/operations/upgrade-v0-0-3.md).
 - **Help grouped by object**: Short `-h` and detailed `--help` in English and Japanese, `azami help OBJECT`, `-v, --version`, a closing section for agents, and human setup behind `azami help setup`. A check fails when removed commands remain in docs, help or skills.
+- **Explain the delivered Task workflow**: Each Task tells the Member how to check scope, report actual results or blockers, and ask the coordinator for help when reporting is unavailable.
 - **List active Teams**: `team list` shows the same Operator's active Teams across machines and filters by machine ID.
 - **Inspect Member work in Team status**: Show each Member's Task, latest report, cancellation and pane observation with receipt age. Activity is evidence, not a stalled-work verdict; older JSON and servers remain readable.
 - **Use coordinator seats for Team operations**: Coordinators create, show and close Teams and fill several vacant Roles atomically with `member add`, without Operator credentials. New Role creation remains planned.
 - **Infer and discover Member seats**: `member show` lists verified active seats; omitted selectors resolve only to one verified seat, pinned through execution and recovery.
+- **Reserve Member selector names on the server**: Reject new Member IDs `self` and `coordinator` regardless of case. Historical seats and authorized retries of committed commands remain usable.
 - **Notify Members of cancelled Tasks**: Cancelling a Task delivers a durable notice to the assigned Member through the native route.
+- **Diagnose missing Receipts**: Give hook intake failures cause priority in Worker diagnostics so they survive routine log pressure, and document closing a Task with a Result after the Operator records unknown input.
 - **Recover deferred Deliveries**: When evidence proves a deferred Delivery was never submitted, azami schedules a successor for the same Task and shows the recovery state in status.
+- **Clarify Delivery recovery**: Guidance points to `azami task list`, Team status JSON uses `recovery_details_in_task_list`, and `task close` reports the unresolved Delivery ID and how to proceed.
+- **Explain native route deferrals**: Record route selection deadlines and continue safe recovery after temporary foreground changes. Existing `binding_changed` records remain blocked because they do not identify the failed observation.
 - **Explain ledger reader shutdown**: The server log says why the server stopped when its ledger reader lease expired, and whether it recovered. Readiness reasons in `server check-ready` remain planned.
 - **Converge local installations**: Repeating `worker install` and `hooks install` brings them to the current build without losing saved settings; unverified hooks and missing Worker executables are rejected.
+- **Unblock managed Worker replacement**: An unused Delivery reservation for a closed Task no longer blocks switching the Worker build.
 - **Worker login services**: Manage a macOS LaunchAgent or Linux user service with verified Herdr selection, retained private logs, preserved installer PATH and Codex route repair guidance.
-- **Wait for Task reports**: Add bounded `task wait` with optional progress wake-up and resumable per-Task observation.
+- **Wait for Task reports**: Add bounded `task wait` with optional progress wake-up and resumable per-Task observation. Continue from the latest fully read page and retain idle backoff when no new reports arrive.
 - **Preserve old agent skills**: Updates and uninstall keep whole directories in timestamped backups and protect edited or foreign skills.
 - **Clarify Worker pairing**: Label the Node and pairing input, show a secret-free join command, and hide terminal join input.
+- **Protect Worker enrollment**: Show the previous Node and affected seats when available, and require confirmation or `--replace` before replacing an existing registration.
 - **Identify development builds**: Use `0.0.3-dev` and show the build commit and source state in `azami --version` and at server and Worker startup.
 - **Release safeguards**: Reject development tags and mismatched versions before publishing, allow opt-in numbered release candidates outside latest and Homebrew channels, resume only missing assets, and update the Homebrew tap with a GitHub App token.
 

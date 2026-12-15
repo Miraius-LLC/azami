@@ -224,7 +224,7 @@ id = 'worker'
             );
         }
         let delivery_id = format!("delivery:{command_id}");
-        connections
+        let dispatch = connections
             .dispatch_task_offer(
                 &lifecycle,
                 reservation.unwrap(),
@@ -238,8 +238,8 @@ id = 'worker'
                     ..Default::default()
                 },
             )
-            .await
-            .unwrap();
+            .await;
+        assert_eq!(dispatch, TaskOfferDispatch::Deferred(reason));
         tokio::select! {
             biased;
             unexpected = subscription.next() => panic!("offer escaped its binding check: {unexpected:?}"),
@@ -266,7 +266,7 @@ id = 'worker'
         assert_eq!(latest.delivery.0, delivery_id);
         assert_eq!(latest.reason, reason);
         let inbox = lifecycle
-            .read_inbox(&coordinator, &run, &MemberId("leader".into()), 0)
+            .read_inbox(&coordinator, &run, &MemberId("leader".into()), None)
             .await
             .unwrap();
         let notice = inbox
@@ -316,6 +316,37 @@ id = 'worker'
             RunTransition::DeferDelivery { reason: actual, .. } if *actual == reason
         ));
         assert_eq!(rows[0].entry.command_id.as_deref(), Some(command_id));
+    }
+
+    observe(9, "session-a");
+    let (task, reservation) = create_task("unconfirmed-deferral").await;
+    observe(10, "session-b");
+    let unavailable_storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let dispatch = connections
+        .dispatch_task_offer(
+            &RunLifecycle::new(Arc::new(unavailable_storage)),
+            reservation.unwrap(),
+            crate::run_commands::task_offer(
+                &run,
+                "unconfirmed-deferral",
+                &task.0,
+                &assignee.0,
+                &binding,
+                "Check the fixture".into(),
+            ),
+        )
+        .await;
+    assert_eq!(
+        dispatch,
+        TaskOfferDispatch::DeferralUnconfirmed(DeliveryDeferralReason::BindingChanged)
+    );
+    let recorded = lifecycle.load_run(&run).await.unwrap().unwrap();
+    assert!(recorded.task(&task).is_some());
+    assert!(recorded.delivery_is_pending(&DeliveryId("delivery:unconfirmed-deferral".into())));
+    tokio::select! {
+        biased;
+        unexpected = subscription.next() => panic!("offer escaped its binding check: {unexpected:?}"),
+        () = std::future::ready(()) => {}
     }
 }
 
@@ -666,6 +697,7 @@ fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {
             WORKER_CONNECTION_CAPABILITY,
             WORKER_OBSERVATIONS_CAPABILITY,
             PICKER_VIEW_CAPABILITY,
+            azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY,
             // Status summaries introduce no storage format or credential exchange.
             azami_protocol::RUN_MEMBER_STATUS_CAPABILITY,
         ]
@@ -1087,6 +1119,53 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let generation = prepare(verified_binding("session")).await;
     let concurrent = prepare(verified_binding("session")).await;
     let other_preparation = prepare(other_binding.clone()).await;
+    let seat = transport
+        .current_member_seat("node", verified_binding("session"))
+        .await
+        .unwrap()
+        .binding;
+    let expired = transport
+        .connections
+        .with_active_projection("node", |_, projection| {
+            let pending = PendingMemberCredential::prepare("node", &seat, projection).unwrap();
+            transport
+                .members
+                .lock()
+                .unwrap()
+                .prepare_exchange(pending, std::time::Instant::now(), Duration::ZERO)
+                .unwrap()
+                .unwrap()
+        })
+        .unwrap();
+    let expired = (
+        generation.0.clone(),
+        HeaderValue::from_str(expired.expose_secret()).unwrap(),
+    );
+    for binding in [
+        MemberCredentialBinding {
+            run_id: "private-unknown-team".into(),
+            ..verified_binding("session")
+        },
+        other_binding.clone(),
+    ] {
+        let refused = exchange(worker, &expired, binding).send().await.unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert!(!refused.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
+        let refused = refused.text().await.unwrap();
+        assert!(refused.contains("Member binding is no longer current"));
+        assert!(!refused.contains(MEMBER_PREPARATION_EXPIRED));
+        assert!(!refused.contains("private-unknown-team"));
+        assert!(!refused.contains(expired.1.to_str().unwrap()));
+    }
+    let refused = exchange(worker, &expired, verified_binding("session"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(!refused.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
+    let refused = refused.text().await.unwrap();
+    assert!(refused.contains(MEMBER_PREPARATION_EXPIRED));
+    assert!(!refused.contains(expired.1.to_str().unwrap()));
     assert_eq!(generation.0.connection_generation, "generation");
     assert_eq!(
         generation.0.binding_token,
@@ -1551,6 +1630,12 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             .unwrap();
         assert_eq!(response.status(), expected_status);
         assert!(!response.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
+        if credential == worker {
+            let refused = response.text().await.unwrap();
+            assert!(refused.contains(MEMBER_OBSERVATION_CHANGED));
+            assert!(!refused.contains(proof.1.to_str().unwrap()));
+            assert!(!refused.contains("replacement"));
+        }
     }
     // Keep the Worker and its observations current while closing the Run
     // between the exchange's seat read and the issuance boundary.
@@ -1612,7 +1697,16 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             .send()
             .await
             .unwrap();
-        assert_eq!(denied.status(), StatusCode::FORBIDDEN, "{command}");
+        if command == "other-formation" {
+            assert_eq!(denied.status(), StatusCode::BAD_REQUEST);
+            let diagnostic = denied.text().await.unwrap();
+            assert!(
+                diagnostic.contains("source_formation_mismatch"),
+                "{diagnostic}"
+            );
+        } else {
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN, "{command}");
+        }
         assert!(
             transport
                 .storage
@@ -3633,7 +3727,7 @@ id = 'lead'
         "historical count remains unchanged"
     );
     assert_eq!(status.delivery_recovery, summaries);
-    let mut after = 0;
+    let mut after = None;
     let mut visible_roots = std::collections::HashSet::new();
     loop {
         let page = before
@@ -3647,19 +3741,20 @@ id = 'lead'
                 },
                 &run,
                 &member,
-                after,
+                after.as_deref(),
             )
             .await
             .unwrap();
+        let next = page.next_cursor();
         for entry in page.entries {
             for summary in entry.delivery_recovery {
                 visible_roots.insert(summary.root_delivery_id);
             }
         }
-        let Some(next) = page.next_after else {
+        let Some(next) = next else {
             break;
         };
-        after = next;
+        after = Some(next);
     }
     assert_eq!(
         visible_roots.len(),
@@ -4026,7 +4121,7 @@ id = 'lead'
         );
         let inbox = after
             .lifecycle
-            .read_inbox(&principal, &run, &member, 0)
+            .read_inbox(&principal, &run, &member, None)
             .await
             .unwrap();
         let entry = inbox.entries.last().unwrap();
@@ -4037,7 +4132,12 @@ id = 'lead'
         );
         let next = after
             .lifecycle
-            .read_inbox(&principal, &run, &member, entry.sequence)
+            .read_inbox(
+                &principal,
+                &run,
+                &member,
+                Some(&inbox.cursor_after(entry.sequence)),
+            )
             .await
             .unwrap();
         assert!(next.entries.is_empty());

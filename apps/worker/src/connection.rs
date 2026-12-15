@@ -11,12 +11,14 @@ use std::{
 };
 
 #[cfg(unix)]
-use crate::hook_receipts::{MAX_PENDING_RECEIPTS, ReceiptStore};
+use crate::hook_receipts::{
+    MAX_PENDING_RECEIPTS, ReceiptStore, acknowledge_intake, log_intake_failure, receipt_delivery_id,
+};
 use crate::{
     delivery::{DeliveryInputGate, defer_capacity_offer, defer_unroutable_offer, delivery_refused},
     diagnostics::{Priority, emit},
     host::ObservationReports,
-    managed_connection::{self, ManagedConnection},
+    managed_connection::{self, AdmissionProgress, ManagedConnection},
 };
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
@@ -420,12 +422,21 @@ async fn run_connections(
                 };
                 if let Some(control) = &control {
                     let initialize = async {
-                        let reports = observation_reports
-                            .as_deref_mut()
-                            .ok_or(ClientError::ProtocolIncompatible)?;
-                        tokio::time::timeout(Duration::from_secs(5), reports.initialize(&worker))
-                            .await
-                            .map_err(|_| ClientError::DeadlineExceeded)??;
+                        control.report(AdmissionProgress::PreparingObservations);
+                        let Some(reports) = observation_reports.as_deref_mut() else {
+                            control.report(AdmissionProgress::ServerIncompatible);
+                            return Err(ClientError::ProtocolIncompatible);
+                        };
+                        let result = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            reports.initialize(&worker),
+                        )
+                        .await
+                        .unwrap_or(Err(ClientError::DeadlineExceeded));
+                        if result.is_err() {
+                            control.report(AdmissionProgress::ObservationSetupFailed);
+                        }
+                        result?;
                         control.allow_input(&worker).await
                     };
                     let ready = tokio::select! {
@@ -474,6 +485,9 @@ async fn run_connections(
                 match result {
                     ConnectionEnd::Stopped(result) => return result,
                     ConnectionEnd::Disconnected(failure) => {
+                        if let Some(control) = &control {
+                            control.report(AdmissionProgress::ServerUnavailable);
+                        }
                         lifecycle_loss = true;
                         outage = Some(Outage {
                             started_at: Instant::now(),
@@ -486,7 +500,16 @@ async fn run_connections(
                     }
                 }
             }
-            Err(failure) => failure,
+            Err(failure) => {
+                if let Some(control) = &control {
+                    control.report(if matches!(failure, ClientError::ProtocolIncompatible) {
+                        AdmissionProgress::ServerIncompatible
+                    } else {
+                        AdmissionProgress::ServerUnavailable
+                    });
+                }
+                failure
+            }
         };
         if !should_reconnect(failure) {
             return Err(failure);
@@ -836,12 +859,19 @@ impl HookReceiptQueue {
         mut receive: impl AsyncFnMut() -> Result<ReceiptIntake, ClientError>,
         retry_delay: Duration,
     ) -> Result<(), ClientError> {
+        let queue_is_full =
+            || self.pending.lock().expect("hook Receipt queue").len() >= MAX_PENDING_RECEIPTS;
         loop {
-            let full =
-                self.pending.lock().expect("hook Receipt queue").len() >= MAX_PENDING_RECEIPTS;
-            if full {
-                self.settled.notified().await;
-                continue;
+            if queue_is_full() {
+                emit(
+                    Priority::Routine,
+                    format_args!(
+                        r#"{{"event":"hook_receipt_intake_waiting","reason":"queue_full"}}"#
+                    ),
+                );
+                while queue_is_full() {
+                    self.settled.notified().await;
+                }
             }
             let request = match receive().await {
                 Err(error) if error.retry_safe() => {
@@ -864,16 +894,11 @@ impl HookReceiptQueue {
                     .as_ref()
                     .map_or(Ok(()), |store| store.save(&request));
                 if let Err(error) = saved {
-                    let delivery_id = request
-                        .receipt
-                        .as_option()
-                        .map_or("unknown", |receipt| &receipt.delivery_id);
-                    emit(
-                        Priority::Cause,
-                        format_args!(
-                            "Hook receipt not accepted for Delivery {delivery_id}: {}",
-                            error.kind()
-                        ),
+                    log_intake_failure(
+                        "persist",
+                        "store_unavailable",
+                        receipt_delivery_id(&request),
+                        Some(error.kind()),
                     );
                     continue;
                 }
@@ -889,14 +914,8 @@ impl HookReceiptQueue {
             }
             #[cfg(unix)]
             if let Some(mut peer) = peer {
-                use tokio::io::AsyncWriteExt as _;
-
                 // A lost ACK leaves the original saved evidence pending.
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(25),
-                    peer.write_all(crate::hook_receipts::DURABLE_ACK),
-                )
-                .await;
+                acknowledge_intake(&mut peer).await;
             }
         }
     }

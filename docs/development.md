@@ -173,14 +173,26 @@ Register other ignored tests, such as opt-in benchmarks, by their exact
 Nextest binary ID and test name in `NON_POSTGRES_IGNORED` in
 [`xtask/src/main.rs`](../xtask/src/main.rs).
 
-CI prepares two separate, empty databases for PostgreSQL report coverage.
+CI prepares separate, empty databases for PostgreSQL report and Stage B coverage.
 Use `AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL` for new report ledger cases
 and `AZAMI_TEST_POSTGRES_REPORT_E2E_URL` for new report server cases in
-`cli_smoke`. Apply the production migrations in those cases. The setup
+`cli_smoke`. Use `AZAMI_TEST_POSTGRES_STAGE_B_URL` for the Stage B Role addition
+and retry smoke test. Apply the production migrations in those cases. The setup
 checks database ownership, permission to create objects in the public
 schema, and the absence of tables in that schema. The migration tests
 continue to use the database at `AZAMI_TEST_POSTGRES_URL`.
 Pull requests from forks need no repository secrets.
+
+The Worker connection smoke tests in the Linux workspace job put their
+SQLite fixtures in `/dev/shm` via `AZAMI_TEST_WORKER_SQLITE_DIR`. They use
+WAL and file-backed databases that survive server restarts within a test.
+This keeps fixture commits off the disk used for builds. Local runs use the
+system temporary directory by default.
+
+To run the skills recovery test on a RAM-backed volume, set the test-only
+`AZAMI_TEST_SKILLS_SCRATCH` to an existing writable directory on that volume.
+The default check does not set it and uses the normal temporary directory. See
+the [slow test fixture trials](experiments/check/slow-test-fixture-trials.md#skills-scratch).
 
 For live Formation workflows, use the
 [acceptance protocol](experiments/formation/single-host-acceptance.md).

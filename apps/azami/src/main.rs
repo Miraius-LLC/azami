@@ -17,7 +17,7 @@ use azami_cli::{
     ServerCommand, SuccessReport, TaskCommand, WorkerCommand, explain_config, member_client,
     operator_client, quote_shell_word, write_json, write_member_status, write_run_status,
 };
-use azami_client::{Client, ClientError, Credential};
+use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
     CLIENT_TOKEN_ENV, CredentialScope, CredentialStore, CredentialTarget, Environment, FileLayer,
     Invocation, Origin, Resolved, ResolvedSettings, WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment,
@@ -169,6 +169,10 @@ async fn run_invocation(
                 | Command::Run { .. }
                 | Command::Pane { .. }
                 | Command::Task(_)
+                | Command::Worker {
+                    action: WorkerCommand::Join { .. } | WorkerCommand::Revoke { .. },
+                    ..
+                }
                 | Command::Hooks { .. }
                 | Command::Skills { .. }
                 | Command::HookReceipt
@@ -302,6 +306,7 @@ async fn run(
     }
     command = match command {
         Command::Task(TaskCommand::List(args)) => {
+            args.validate_continuation()?;
             return run_scoped_read(Some(args), None, json, language).await;
         }
         Command::Run {
@@ -763,11 +768,15 @@ async fn run_command(
             let socket = Some(validated_receipt_socket_path(Failure::HookInstallFailed)?);
             #[cfg(not(unix))]
             let socket: Option<PathBuf> = None;
-            write_hook_settings_result(
-                azami_cli::install_agent_hooks(socket.as_deref())?,
-                json,
-                language,
-            )
+            let result = azami_cli::install_agent_hooks(socket.as_deref())?;
+            if json {
+                result.write(&mut *output, true, language)
+            } else {
+                result
+                    .write_install_status(&mut *output, language)
+                    .and_then(|()| result.write(io::stderr().lock(), false, language))
+            }
+            .map_err(Failure::OutputFailed)
         }
         Command::Hooks {
             action: azami_cli::HooksCommand::Uninstall,
@@ -1132,9 +1141,9 @@ impl MemberConfiguration {
             .ok()
             .filter(|pane| !pane.trim().is_empty())
             .map(TargetId)
-            .ok_or(Failure::MemberConnection(
-                ClientError::MemberCredentialRejected,
-            ))?;
+            .ok_or(Failure::MemberConnection(ClientError::MemberBinding(
+                MemberBindingFailure::NoPaneContext,
+            )))?;
         let ((local, origin_path), environment) = capture_config_environment(|xdg, home| {
             let local = LocalConfig::load(xdg.as_deref(), home.as_deref())
                 .map_err(worker_config_failure)?;
@@ -1226,9 +1235,9 @@ fn verify_selected_binding(
     observed: &MemberConnectionBinding,
 ) -> Result<(), Failure> {
     if expected.is_some_and(|expected| expected != observed) {
-        return Err(Failure::MemberConnection(
-            ClientError::MemberCredentialRejected,
-        ));
+        return Err(Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::BindingChanged,
+        )));
     }
     Ok(())
 }
@@ -1274,36 +1283,36 @@ async fn observe_member_connection(
     pane: &TargetId,
     settings: &ResolvedSettings<'_>,
 ) -> Result<(Box<dyn azami_plugin::WorkerHost>, MemberConnectionBinding), Failure> {
-    let no_binding = || Failure::MemberConnection(ClientError::MemberCredentialRejected);
+    let no_observation = || {
+        Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationMissing,
+        ))
+    };
+    let unavailable = || {
+        Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationUnavailable,
+        ))
+    };
     let provider = if settings.worker_provider_socket.is_none() {
         let socket = azami_worker::hook_receipts::socket_path()
             .and_then(|path| azami_worker::hook_receipts::active_provider_socket(&path))
-            .map_err(|_| Failure::MemberConnection(ClientError::Unavailable))?;
+            .map_err(|_| unavailable())?;
         socket.map(azami_plugin_herdr::HerdrWorkerProvider::new)
     } else {
         None
     }
     .unwrap_or_default();
     let host = azami_worker::activate_provider(Some(&provider), settings)
-        .map_err(|_| Failure::MemberConnection(ClientError::Unavailable))?
-        .ok_or_else(no_binding)?;
+        .map_err(|_| unavailable())?
+        .ok_or_else(no_observation)?;
     let deadline =
         std::time::Duration::from_millis(settings.non_replayable_unary_deadline_ms().get());
     let observation = tokio::time::timeout(deadline, host.observe())
         .await
         .map_err(|_| Failure::MemberPreparationTimedOut)?
-        .map_err(|_| Failure::MemberConnection(ClientError::Unavailable))?;
-    let mut matches = observation
-        .initial
-        .panes
-        .iter()
-        .filter(|item| &item.target == pane);
-    let session = matches
-        .next()
-        .and_then(|item| item.session.as_ref())
-        .filter(|session| !session.id.0.is_empty())
-        .filter(|_| matches.next().is_none())
-        .ok_or_else(no_binding)?;
+        .map_err(|_| unavailable())?;
+    let session = azami_worker::observed_member_session(&observation.initial.panes, pane)
+        .ok_or_else(no_observation)?;
     let binding = MemberConnectionBinding {
         origin: settings
             .server_url
@@ -1312,7 +1321,7 @@ async fn observe_member_connection(
             .value
             .to_string(),
         pane: pane.clone(),
-        session: session.id.clone(),
+        session: session.clone(),
     };
     Ok((host, binding))
 }
@@ -1398,7 +1407,7 @@ async fn run_worker(
     let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
     let invocation = Invocation {
         server_url: match &action {
-            WorkerCommand::Join { server }
+            WorkerCommand::Join { server, .. }
             | WorkerCommand::Recover { server }
             | WorkerCommand::Pairing { server }
             | WorkerCommand::Revoke { server, .. } => {
@@ -1450,18 +1459,33 @@ async fn run_worker(
         | WorkerCommand::Status
         | WorkerCommand::Restart
         | WorkerCommand::Uninstall => Err(Failure::InvalidArguments),
-        WorkerCommand::Join { .. } => {
+        WorkerCommand::Join { replace, .. } => {
             timing()?;
-            let origin = explicit_origin()?.origin().ascii_serialization();
-            let target = CredentialTarget::new(&origin, CredentialScope::Worker)
+            // Inspection also considers the previous configured origin. An
+            // invalid environment override cannot veto a valid explicit join.
+            let configured = resolve(local.inputs(), &environment, &Invocation::default())
+                .or_else(|_| {
+                    resolve(
+                        local.inputs(),
+                        &Environment::default(),
+                        &Invocation::default(),
+                    )
+                })
                 .map_err(worker_config_failure)?;
-            let issued = worker_pairing::enroll(&origin, unary_deadline_ms, json, language).await?;
-            CredentialStore::from_environment()
-                .save_enrollment(&target, Ok(issued.credential))
-                .map_err(|_| Failure::WorkerCredentialStore)?;
-            save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)
+            worker_pairing::join(
+                &origin_path,
+                explicit_origin()?.origin().ascii_serialization(),
+                configured
+                    .server_url
+                    .as_ref()
+                    .map(|server| server.value.origin().ascii_serialization()),
+                unary_deadline_ms,
+                (replace, json, language),
+            )
+            .await
         }
         WorkerCommand::Recover { .. } => {
+            let _lock = worker_pairing::lock_enrollment(&origin_path)?;
             let origin = explicit_origin()?.origin().ascii_serialization();
             let client = enrolled_worker_client(&origin, unary_deadline_ms)?;
             // This authenticated handshake checks the saved credential
@@ -1470,19 +1494,25 @@ async fn run_worker(
                 .member_credential_exchange()
                 .await
                 .map_err(worker_failure)?;
-            save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)
+            save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)?;
+            if !json {
+                azami_cli::write_worker_recovery(io::stdout().lock(), language, &origin)
+                    .map_err(Failure::OutputFailed)?;
+            }
+            Ok(())
         }
         WorkerCommand::Pairing { .. } => {
             // This command intentionally writes the one-use secret to the terminal.
             // Machine-readable diagnostics, logs and piped output must not carry it.
             use std::io::IsTerminal as _;
             if json || !io::stdout().is_terminal() {
-                return Err(Failure::InvalidArguments);
+                return Err(Failure::WorkerPairingTerminalRequired);
             }
+            let token = input_credential("azami worker pairing --help")?;
             let client = Client::new(
                 explicit_origin()?.as_str(),
                 unary_deadline_ms,
-                Credential::Client(input_credential()?),
+                Credential::Client(token),
             )
             .map_err(worker_failure)?;
             let pairing = client
@@ -1503,10 +1533,17 @@ async fn run_worker(
             let client = Client::new(
                 explicit_origin()?.as_str(),
                 unary_deadline_ms,
-                Credential::Client(input_credential()?),
+                Credential::Client(input_credential("azami worker revoke --help")?),
             )
             .map_err(worker_failure)?;
-            client.revoke_worker(&node).await.map_err(worker_failure)
+            if !Client::is_worker_node_id(&node) {
+                return Err(Failure::InvalidWorkerNodeId);
+            }
+            client.revoke_worker(&node).await.map_err(worker_failure)?;
+            let origin = explicit_origin()?.origin().ascii_serialization();
+            azami_cli::WorkerRegistrationStatus::Revoked
+                .write(io::stdout().lock(), json, language, &node, &origin, &[])
+                .map_err(Failure::OutputFailed)
         }
         WorkerCommand::Start => {
             let timing = timing()?;
@@ -1668,31 +1705,16 @@ async fn run_worker(
                         .receive_for_ack(hook_deadline)
                         .await
                         .map_err(hook_accept_error)?;
-                    let delivery_id = request
-                        .receipt
-                        .as_option()
-                        .map(|receipt| receipt.delivery_id.clone());
-                    match azami_worker::native_input::validate_hook_receipt_with_budget(
+                    if let Ok(request) = azami_worker::hook_receipts::validate_intake(
                         host.as_deref(),
                         request,
                         hook_deadline,
                     )
                     .await
                     {
-                        Ok(request) => {
-                            return Ok(azami_worker::hook_receipts::ReceiptIntake::from_peer(
-                                request, peer,
-                            ));
-                        }
-                        Err(error) => {
-                            let delivery_id = delivery_id.as_deref().unwrap_or("unknown");
-                            azami_worker::diagnostics::emit(
-                                azami_worker::diagnostics::Priority::Routine,
-                                format_args!(
-                                    "Hook receipt rejected for Delivery {delivery_id}: {error}"
-                                ),
-                            );
-                        }
+                        return Ok(azami_worker::hook_receipts::ReceiptIntake::from_peer(
+                            request, peer,
+                        ));
                     }
                 }
                 #[cfg(not(unix))]
@@ -1852,22 +1874,37 @@ fn apply_saved_worker_origin<'a>(
     Ok(())
 }
 
-fn input_credential() -> Result<SecretString, Failure> {
-    read_credential(io::stdin().lock())
+fn input_credential(next_command: &'static str) -> Result<SecretString, Failure> {
+    read_credential(io::stdin().lock(), next_command)
 }
 
-fn read_credential(input: impl io::BufRead) -> Result<SecretString, Failure> {
-    let mut secret = String::new();
+fn read_credential(
+    input: impl io::BufRead,
+    next_command: &'static str,
+) -> Result<SecretString, Failure> {
+    // Keep the existing first-line read limit and UTF-8 validation order.
+    const READ_LIMIT: usize = MAX_WORKER_INPUT_BYTES + 1;
+    let mut secret = zeroize::Zeroizing::new(Vec::with_capacity(READ_LIMIT));
     input
-        .take(4_097)
-        .read_line(&mut secret)
-        .map_err(worker_config_failure)?;
-    let size = secret.trim_end_matches(['\r', '\n']).len();
-    secret.truncate(size);
-    if secret.is_empty() || secret.len() > 4_096 {
-        return Err(worker_failure(ClientError::AuthenticationFailed));
+        .take(READ_LIMIT as u64)
+        .read_until(b'\n', &mut secret)
+        .map_err(|_| Failure::WorkerStdinUnreadable { next_command })?;
+    let input =
+        std::str::from_utf8(&secret).map_err(|_| Failure::WorkerInputEncoding { next_command })?;
+    validate_credential(input, next_command)
+}
+
+const MAX_WORKER_INPUT_BYTES: usize = 4_096;
+
+fn validate_credential(input: &str, next_command: &'static str) -> Result<SecretString, Failure> {
+    let input = input.trim_end_matches(['\r', '\n']);
+    if input.trim().is_empty() {
+        return Err(Failure::EmptyWorkerInput { next_command });
     }
-    Ok(SecretString::from(secret))
+    if input.len() > MAX_WORKER_INPUT_BYTES {
+        return Err(Failure::WorkerInputTooLong { next_command });
+    }
+    Ok(SecretString::from(input))
 }
 
 fn worker_shutdown() -> Result<impl Future<Output = ()>, Failure> {
@@ -2388,11 +2425,7 @@ async fn run_task_wait(
                     let (_, observed) =
                         observe_member_connection(&configuration.pane, &configuration.resolve()?)
                             .await?;
-                    if observed != reader.binding {
-                        return Err(Failure::MemberConnection(
-                            ClientError::MemberCredentialRejected,
-                        ));
-                    }
+                    verify_selected_binding(Some(&reader.binding), &observed)?;
                 }
                 reader.reader.read(request.clone()).await.map_err(|error| {
                     Failure::TaskWaitReportsRead {
@@ -2492,14 +2525,14 @@ async fn task_wait_read<C, T>(
                 may_renew = false;
                 *cached = None;
             }
-            Err(Failure::MemberPreparationTimedOut)
-            | Err(Failure::MemberConnection(
-                ClientError::Unavailable | ClientError::DeadlineExceeded,
-            ))
-            | Err(Failure::TaskWaitReportsRead {
-                error: ClientError::Unavailable | ClientError::DeadlineExceeded,
-                ..
-            }) => {
+            Err(failure)
+                if match failure {
+                    Failure::MemberPreparationTimedOut => true,
+                    Failure::MemberConnection(error)
+                    | Failure::TaskWaitReportsRead { error, .. } => error.retry_safe(),
+                    _ => false,
+                } =>
+            {
                 *cached = None;
                 may_renew = false;
                 tokio::time::sleep(retry.delay(false)).await;
@@ -2589,7 +2622,9 @@ mod task_wait_deadline_tests {
         .unwrap();
         let mut polling = TaskWaitPolling::new(8);
         let started = tokio::time::Instant::now();
-        let arrival = started + Duration::from_secs(1);
+        let arrival = started + Duration::from_secs(8);
+        let mut history_positions = Vec::new();
+        let mut idle_delays = Vec::new();
         loop {
             let request = state.request();
             // A bounded RPC cost advances virtual time even during fast draining.
@@ -2598,7 +2633,12 @@ mod task_wait_deadline_tests {
             assert!(now - started < Duration::from_secs(30));
             let mut page = ListAssignmentReportsResponse::default();
             if request.assignment_id == "task:0" {
-                let offset = request.page_token.parse::<u64>().unwrap_or(0);
+                let offset = if request.page_token.is_empty() {
+                    0
+                } else {
+                    request.page_token.parse::<u64>().unwrap()
+                };
+                history_positions.push(offset);
                 let length = if now >= arrival { 151 } else { 150 };
                 let end = (offset + 50).min(length);
                 page.reports = (offset..end)
@@ -2634,11 +2674,88 @@ mod task_wait_deadline_tests {
                 );
                 break;
             }
-            tokio::time::sleep(
-                polling.delay(state.has_unread_pages() || state.cursor() != previous),
-            )
-            .await;
+            let delay = polling.delay(state.has_unread_pages() || state.cursor() != previous);
+            if !delay.is_zero() {
+                idle_delays.push(delay);
+            }
+            tokio::time::sleep(delay).await;
         }
+        assert!(history_positions.len() > 4);
+        assert_eq!(&history_positions[..3], &[0, 50, 100]);
+        assert!(history_positions[3..].iter().all(|&offset| offset == 150));
+        assert!(idle_delays.starts_with(&[250, 500, 625].map(Duration::from_millis)));
+        assert!(
+            idle_delays[2..]
+                .iter()
+                .all(|&delay| delay == Duration::from_millis(625))
+        );
+    }
+
+    #[test]
+    fn late_progress_resets_idle_backoff_and_keeps_task_positions_independent() {
+        use azami_cli::task_wait::{TaskWaitArgs, TaskWaitState};
+        use azami_client::{AssignmentReport, ListAssignmentReportsResponse, ReportKind};
+
+        let mut state = TaskWaitState::new(TaskWaitArgs {
+            task_option: Vec::new(),
+            actor: azami_cli::MemberArgs {
+                run: "run:test".into(),
+                as_member: "lead".into(),
+            },
+            tasks: vec!["task:a".into(), "task:b".into()],
+            timeout: 30,
+            progress: false,
+            after: None,
+        })
+        .unwrap();
+        let mut polling = TaskWaitPolling::new(2);
+        let mut poll = |task: &str, token: &str, progress: Option<u64>, next: &str| {
+            let request = state.request();
+            assert_eq!(request.assignment_id, task);
+            assert_eq!(request.page_token, token);
+            let reports = progress
+                .map(|sequence| AssignmentReport {
+                    assignment_id: task.into(),
+                    report_id: format!("report:{sequence}"),
+                    sequence,
+                    kind: ReportKind::Progress.into(),
+                    ..Default::default()
+                })
+                .into_iter()
+                .collect();
+            let previous = state.cursor();
+            let matched = state
+                .consume(
+                    ListAssignmentReportsResponse {
+                        reports,
+                        next_page_token: next.into(),
+                        ..Default::default()
+                    },
+                    io::sink(),
+                    true,
+                    Language::English,
+                )
+                .unwrap();
+            assert!(matched.is_none(), "progress alone must not end the wait");
+            polling.delay(state.has_unread_pages() || state.cursor() != previous)
+        };
+
+        // Interleave two different histories throughout their initial traversal.
+        assert_eq!(poll("task:a", "", Some(3), "3"), Duration::ZERO);
+        assert_eq!(poll("task:b", "", Some(7), "7"), Duration::ZERO);
+        assert_eq!(poll("task:a", "3", Some(11), ""), Duration::ZERO);
+        assert_eq!(poll("task:b", "7", Some(27), ""), Duration::ZERO);
+        assert_eq!(poll("task:a", "11", None, ""), Duration::from_millis(250));
+        assert_eq!(poll("task:b", "27", None, ""), Duration::from_millis(500));
+
+        // New progress resets backoff without completing the wait. The other
+        // target keeps its old position until it observes its own new page.
+        assert_eq!(poll("task:a", "11", Some(31), ""), Duration::ZERO);
+        assert_eq!(poll("task:b", "27", None, ""), Duration::from_millis(250));
+        assert_eq!(poll("task:a", "31", None, ""), Duration::from_millis(500));
+        assert_eq!(poll("task:b", "27", Some(42), ""), Duration::ZERO);
+        assert_eq!(poll("task:a", "31", None, ""), Duration::from_millis(250));
+        assert_eq!(poll("task:b", "42", None, ""), Duration::from_millis(500));
     }
 
     #[tokio::test(start_paused = true)]

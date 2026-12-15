@@ -210,17 +210,17 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     assert_eq!(status.formation_id, "team");
     assert_eq!(status.open_assignments, 1);
     assert!(status.delivery_receipts.is_empty());
-    let inbox_request = |run_id: &str, member_id: &str, after_sequence: u64| {
+    let inbox_request = |run_id: &str, member_id: &str, cursor: Option<String>| {
         ProtoCodec::encode(&ReadInboxRequest {
             run_id: run_id.into(),
             member_id: member_id.into(),
-            after_sequence,
+            cursor,
             ..ReadInboxRequest::default()
         })
         .unwrap()
         .to_vec()
     };
-    let inbox = read("member", "ReadInbox", inbox_request("run", "member", 0))
+    let inbox = read("member", "ReadInbox", inbox_request("run", "member", None))
         .await
         .unwrap();
     assert_eq!(inbox.status(), StatusCode::OK);
@@ -273,7 +273,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             .unwrap();
         let status: ReadRunStatusResponse =
             ProtoCodec::decode(&status.bytes().await.unwrap()).unwrap();
-        let inbox = read("member", "ReadInbox", inbox_request("run", "member", 0))
+        let inbox = read("member", "ReadInbox", inbox_request("run", "member", None))
             .await
             .unwrap()
             .error_for_status()
@@ -427,13 +427,13 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         (
             "member",
             "ReadInbox",
-            inbox_request("run", "another", 0),
+            inbox_request("run", "another", None),
             StatusCode::FORBIDDEN,
         ),
         (
             "member",
             "ReadInbox",
-            inbox_request("elsewhere", "member", 0),
+            inbox_request("elsewhere", "member", None),
             StatusCode::FORBIDDEN,
         ),
     ] {
@@ -496,16 +496,19 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             .unwrap();
     }
 
-    let mut next_after = Some(0);
+    let mut cursor = None;
+    let mut previous_sequence = 0;
     for indices in [0..INBOX_PAGE_LIMIT, INBOX_PAGE_LIMIT..INBOX_PAGE_LIMIT + 1] {
-        let after = next_after.expect("there is another inbox page");
-        let response = read("member", "ReadInbox", inbox_request("run", "member", after))
-            .await
-            .unwrap();
+        let response = read(
+            "member",
+            "ReadInbox",
+            inbox_request("run", "member", cursor),
+        )
+        .await
+        .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let page: ReadInboxResponse = ProtoCodec::decode(&response.bytes().await.unwrap()).unwrap();
         assert_eq!(page.entries.len(), indices.len());
-        let mut previous_sequence = after;
         for (index, entry) in indices.zip(&page.entries) {
             let expected_id = if index == 0 {
                 "task".to_owned()
@@ -525,7 +528,12 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             page.next_after,
             (page.entries.len() == INBOX_PAGE_LIMIT).then_some(previous_sequence)
         );
-        next_after = page.next_after;
+        assert!(page.scoped_cursors);
+        if page.next_after.is_some() {
+            assert_eq!(page.next_cursor, page.entries.last().unwrap().cursor);
+            assert!(page.next_cursor.is_some());
+        }
+        cursor = page.next_cursor;
     }
 
     storage
@@ -563,7 +571,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .unwrap();
     for (rpc, payload) in [
         ("ReadRunStatus", status_request),
-        ("ReadInbox", inbox_request("run", "member", 0)),
+        ("ReadInbox", inbox_request("run", "member", None)),
         ("ListAssignmentReports", report_request(String::new())),
     ] {
         let response = read("member", rpc, payload).await.unwrap();

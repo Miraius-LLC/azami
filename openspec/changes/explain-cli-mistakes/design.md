@@ -130,6 +130,18 @@ every `AuthenticationFailed` as remote: that older variant also represents local
 credential validation. Both variants preserve the same public code, exit, retry
 safety and recovery classification. The Member rejection remains opaque.
 
+### Member verification stages
+
+Local observation distinguishes absent pane context, missing observation and a
+changed binding. The Worker RPCs can also report unavailable observations for an
+authorized seat, a changed observation for a matching preparation, or expiry of
+a retained proof for the same seat. The client accepts fixed reason strings
+paired with their existing Connect statuses. Unknown reasons, pruned proofs and
+unknown or foreign seats use the existing opaque response. Terminal guidance
+uses the selected language and JSON guidance uses English. Both put the
+stage-specific command before the existing Worker help. The diagnostic object
+contains only the reason, with no supplied values.
+
 ## Risks / Trade-offs
 
 - Parser context can contain secrets → allowlist metadata and test sentinel values across all rendering paths, including logs.
