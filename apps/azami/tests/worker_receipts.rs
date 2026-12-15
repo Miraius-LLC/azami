@@ -1699,6 +1699,12 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     .await
     .unwrap();
     stage("replacement paused");
+    let waiting = managed_worker::status(&receipt, pid)
+        .await
+        .expect("managed status must answer during a committed activation");
+    assert!(waiting.recovery_pending);
+    assert!(!waiting.delivery_ready);
+    assert!(waiting.running_fingerprint.is_none());
     // Lose the installer after the host commits, while the new child is
     // waiting on its first snapshot and cannot yet open admission.
     drop(installer);

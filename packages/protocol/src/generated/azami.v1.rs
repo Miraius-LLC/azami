@@ -18372,6 +18372,10 @@ pub struct DeliveryRecoverySummary {
     pub proof_kind: ::buffa::alloc::string::String,
     /// Field 8: `next_retry_at_unix_ms`
     pub next_retry_at_unix_ms: ::core::option::Option<i64>,
+    /// Optional detail for waiting; reason_code remains readable by older clients.
+    ///
+    /// Field 9: `waiting_detail`
+    pub waiting_detail: ::buffa::EnumValue<DeliveryWaitingDetail>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -18386,6 +18390,7 @@ impl ::core::fmt::Debug for DeliveryRecoverySummary {
             .field("reason_code", &self.reason_code)
             .field("proof_kind", &self.proof_kind)
             .field("next_retry_at_unix_ms", &self.next_retry_at_unix_ms)
+            .field("waiting_detail", &self.waiting_detail)
             .finish()
     }
 }
@@ -18454,6 +18459,12 @@ impl ::buffa::Message for DeliveryRecoverySummary {
         if let Some(v) = self.next_retry_at_unix_ms {
             size += 1u64 + ::buffa::types::int64_encoded_len(v) as u64;
         }
+        {
+            let val = self.waiting_detail.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -18487,6 +18498,12 @@ impl ::buffa::Message for DeliveryRecoverySummary {
         }
         if let Some(v) = self.next_retry_at_unix_ms {
             ::buffa::types::put_int64_field(8u32, v, buf);
+        }
+        {
+            let val = self.waiting_detail.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(9u32, val, buf);
+            }
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -18559,6 +18576,15 @@ impl ::buffa::Message for DeliveryRecoverySummary {
                     ::buffa::types::decode_int64(buf)?,
                 );
             }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.waiting_detail = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -18575,6 +18601,7 @@ impl ::buffa::Message for DeliveryRecoverySummary {
         self.reason_code.clear();
         self.proof_kind.clear();
         self.next_retry_at_unix_ms = ::core::option::Option::None;
+        self.waiting_detail = ::buffa::EnumValue::from(0);
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -52979,6 +53006,10 @@ pub mod __buffa {
             pub proof_kind: &'a str,
             /// Field 8: `next_retry_at_unix_ms`
             pub next_retry_at_unix_ms: ::core::option::Option<i64>,
+            /// Optional detail for waiting; reason_code remains readable by older clients.
+            ///
+            /// Field 9: `waiting_detail`
+            pub waiting_detail: ::buffa::EnumValue<super::super::DeliveryWaitingDetail>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for DeliveryRecoverySummaryView<'a> {
@@ -53075,6 +53106,15 @@ pub mod __buffa {
                             ::buffa::types::decode_int64(&mut cur)?,
                         );
                     }
+                    9u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.waiting_detail = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -53112,6 +53152,7 @@ pub mod __buffa {
                     reason_code: self.reason_code.to_string(),
                     proof_kind: self.proof_kind.to_string(),
                     next_retry_at_unix_ms: self.next_retry_at_unix_ms,
+                    waiting_detail: self.waiting_detail,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -53169,6 +53210,12 @@ pub mod __buffa {
                 if let Some(v) = self.next_retry_at_unix_ms {
                     size += 1u64 + ::buffa::types::int64_encoded_len(v) as u64;
                 }
+                {
+                    let val = self.waiting_detail.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -53207,6 +53254,12 @@ pub mod __buffa {
                 }
                 if let Some(v) = self.next_retry_at_unix_ms {
                     ::buffa::types::put_int64_field(8u32, v, buf);
+                }
+                {
+                    let val = self.waiting_detail.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(9u32, val, buf);
+                    }
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -53344,6 +53397,15 @@ pub mod __buffa {
             #[must_use]
             pub fn next_retry_at_unix_ms(&self) -> ::core::option::Option<i64> {
                 self.0.reborrow().next_retry_at_unix_ms
+            }
+            /// Optional detail for waiting; reason_code remains readable by older clients.
+            ///
+            /// Field 9: `waiting_detail`
+            #[must_use]
+            pub fn waiting_detail(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::DeliveryWaitingDetail> {
+                self.0.reborrow().waiting_detail
             }
         }
         impl ::core::convert::From<
