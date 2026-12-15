@@ -2467,7 +2467,8 @@ async fn formation_member_client(
         settings.non_replayable_unary_deadline_ms().get(),
     )?;
     let deadline = member_phase_deadline(settings)?;
-    let exchange = async || {
+    // Neither preparation nor exchange dispatches the caller's command.
+    let credential = azami_client::retry_unavailable(deadline, async |deadline| {
         tokio::time::timeout_at(
             deadline,
             azami_worker::exchange_member_credential(
@@ -2481,26 +2482,19 @@ async fn formation_member_client(
             ),
         )
         .await
-        .map_err(|_| Failure::MemberPreparationTimedOut)?
+        .map_err(|_| ClientError::DeadlineExceeded)?
         .map_err(|error| match error {
             azami_worker::MemberCredentialExchangeError::ObservationTimedOut => {
-                Failure::MemberPreparationTimedOut
+                ClientError::DeadlineExceeded
             }
-            azami_worker::MemberCredentialExchangeError::Client(error) => {
-                Failure::MemberConnection(error)
-            }
+            azami_worker::MemberCredentialExchangeError::Client(error) => error,
         })
-    };
-    // Neither preparation nor exchange dispatches the caller's command.
-    let credential = azami_client::retry_unavailable(deadline, async |_| match exchange().await {
-        Err(Failure::MemberConnection(error @ ClientError::Unavailable)) => Err(error),
-        result => Ok(result),
     })
     .await
     .map_err(|error| match error {
         ClientError::DeadlineExceeded => Failure::MemberPreparationTimedOut,
         error => Failure::MemberConnection(error),
-    })??;
+    })?;
     member_client(settings, Ok(credential))
 }
 

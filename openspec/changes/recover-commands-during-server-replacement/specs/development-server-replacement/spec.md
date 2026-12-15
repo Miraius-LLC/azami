@@ -20,6 +20,7 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **WHEN** Member credential preparation or exchange returns transient unavailability before command dispatch
 - **THEN** the client starts again from preparation within the original deadline for the same Team, Member, pane and session
 - **AND** it uses a new proof and preserves any definitive seat or authority refusal
+- **AND** a deadline reached while waiting for a Ledger reader or Worker observation retains that reason
 - **AND** a write keeps its existing dispatch and reconciliation behavior
 
 #### Scenario: Resume a pending Task wait after observation loss
