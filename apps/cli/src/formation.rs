@@ -2966,6 +2966,40 @@ impl RunSubcommand {
         Ok(true)
     }
 
+    /// Suggest rerunning an explicit Operator create with a user-selected origin.
+    #[must_use]
+    pub fn operator_create_at(&self, origin: &str) -> Option<String> {
+        let Self::Start {
+            operator: true,
+            formation,
+            seats,
+            name,
+            command_id,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let mut command = format!(
+            "AZAMI_SERVER_URL={} azami team create --operator {} --formation {}",
+            quote_shell_word(origin),
+            quote_shell_word(name),
+            quote_shell_word(formation.to_str()?),
+        );
+        for seat in seats {
+            command.push_str(" --seat ");
+            command.push_str(&quote_shell_word(&format!(
+                "{}={}@{}",
+                seat.role, seat.member, seat.label
+            )));
+        }
+        if let Some(id) = command_id {
+            command.push_str(" --command-id ");
+            command.push_str(&quote_shell_word(id));
+        }
+        Some(command)
+    }
+
     /// Identify a Team write whose target first needs read-only inspection.
     pub fn unconfirmed_target(&self) -> Option<(&str, bool)> {
         let (target, operator) = match self {
