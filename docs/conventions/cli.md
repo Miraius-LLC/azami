@@ -372,17 +372,17 @@ before confirming new intent. An invalid Team RPC argument uses
 
 ### Report recovery
 
-A Report is sent with one command ID. If a response is lost during a
-Server replacement, the CLI can retry the same Report. It obtains a
-fresh credential for the same Member when the Server no longer accepts
-the old token and the original local binding can be verified. A Report
-already recorded under that command ID returns its original report ID.
-The shared client uses one deadline for Member preparation, submission,
-and recovery. If automatic recovery stops and the diagnostic supplies a
-retry command, pass the original Report body on standard input. The
-diagnostic includes the original command ID and arguments and leaves
-the body private. To check the recorded outcome first, use
-`azami task read TASK --team TEAM`.
+A Report is sent with one command ID and an invocation deadline shared
+by preparation, submission, and recovery. The CLI can submit the same
+Report again after confirming the first request stopped before dispatch.
+If the reply may have been lost after dispatch, it checks the Ledger
+using the same command ID, original input, and verified Member placement.
+A matching recorded Report returns its original report ID. If the
+lookup is unavailable, times out, or finds no matching record, the CLI
+returns `client_outcome_unknown` and supplies an inspection command.
+Use `azami task read TASK --team TEAM` to check the recorded outcome.
+When a failure supplies a retry command, pass the original Report body
+on standard input. The diagnostic leaves the body private.
 See the [unary deadline](../configuration.md#set-the-client-unary-deadline)
 for the time available for recovery.
 
