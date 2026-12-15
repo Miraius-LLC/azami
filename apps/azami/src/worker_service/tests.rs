@@ -465,8 +465,35 @@ async fn implicit_install_verifies_current_pane_before_registration() {
     plan.provider_source = "default".into();
     assert!(matches!(
         verify_install_provider(&plan, false, Some("current")).await,
-        Err(Error::ProviderPaneUnverified)
+        Err(Error::ProviderUnavailable)
     ));
+}
+
+#[tokio::test]
+async fn install_reports_a_stalled_provider_as_unavailable() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let (_temp, _paths, plan) = fixture();
+    let listener = UnixListener::bind(&plan.provider_socket).unwrap();
+    let stall = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut connection = BufReader::new(stream);
+        let mut request = String::new();
+        connection.read_line(&mut request).await.unwrap();
+        assert!(request.contains("events.subscribe"));
+        // Keep the connection open without sending an observation.
+        assert_eq!(connection.read(&mut [0; 1]).await.unwrap(), 0);
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            verify_install_provider(&plan, false, Some("current")),
+            stall
+        )
+    })
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(Error::ProviderUnavailable)));
 }
 
 #[tokio::test]

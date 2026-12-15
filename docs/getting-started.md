@@ -284,7 +284,10 @@ Herdr socket shown by `azami worker status` with the socket returned by
 `herdr --session NAME status server --json` for the intended session. If the
 sockets differ, finish current work, run `azami worker uninstall`, then
 follow the install command above with the intended socket. Keep the same
-deployment configuration. Check `azami member show` again from the pane.
+deployment configuration. For a foreground Worker, compare its launch
+settings and start it again with the intended socket if needed. If the
+sockets match, interact with the agent once so Herdr can observe its
+session. Then run `azami member show` again from the pane.
 
 `azami worker status` distinguishes the selected executable
 from the running version and prints log commands. Server connection remains
