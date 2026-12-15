@@ -370,7 +370,7 @@ cli-repair-value = 引数に有効な値が必要です: { $arguments }。
 cli-repair-integer = { $option } には{ $minimum }以上{ $maximum }以下の整数を指定してください。
 cli-repair-equals = 値がハイフンで始まる場合は、{ $option }='--example' のように = で渡してください（例の文字は実際の本文に置き換えてください）。別の引数を引用符で囲むだけでは渡せません。
 cli-repair-candidate = 候補: { $candidate }。
-cli-repair-local-credential = Azami がこの端末で設定済みの Operator 資格情報を見つけられませんでした。準備したコマンドを渡し、設定済みの端末での実行を Operator に一度だけ頼んでください。Team 作成なら名前・Formation ファイル・初期配席を含めます。資格情報を探す、聞く、表示する、移すことはしないでください。
+cli-repair-local-credential = Azami がこの端末で設定済みの Operator 資格情報を見つけられませんでした。Member の席から Operator 資格情報は得られません。準備したコマンドを渡し、設定済みの端末での実行を Operator に一度だけ頼んでください。Team 作成なら名前・Formation ファイル・初期配席を含めます。資格情報を探す、聞く、表示する、移すことはしないでください。
 cli-repair-remote-credential = サーバーが指定された資格情報を拒否しました。Operatorに、設定済みの端末で登録と権限を確認するよう依頼してください。
 cli-repair-missing-command = 必須のコマンドまたは引数がありません。コマンドのヘルプを確認してください。
 

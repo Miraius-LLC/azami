@@ -370,7 +370,7 @@ cli-repair-value = An argument requires a valid value: { $arguments }.
 cli-repair-integer = { $option } requires an integer from { $minimum } through { $maximum }.
 cli-repair-equals = If the intended value begins with a hyphen, use equals syntax, for example { $option }='--example' (replace the example text with your actual text). Quoting a separate value is insufficient.
 cli-repair-candidate = Did you mean { $candidate }?
-cli-repair-local-credential = Azami found no configured Operator credential here. Ask the Operator once to run the prepared command in their configured terminal. For Team creation, include the name, Formation file and initial seats. Never look for, request, display or transfer credentials.
+cli-repair-local-credential = Azami found no configured Operator credential here. A Member seat does not supply Operator credentials. Ask the Operator once to run the prepared command in their configured terminal. For Team creation, include the name, Formation file and initial seats. Never look for, request, display or transfer credentials.
 cli-repair-remote-credential = The server rejected the supplied credential. Ask the Operator to verify its enrollment and permissions using their configured terminal.
 cli-repair-missing-command = A required command or argument is missing. See the command help.
 
