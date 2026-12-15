@@ -139,3 +139,49 @@ toolchain shim rejected the archived checkout's local configuration.
 It produced no operational samples. The repeat uses the already
 selected Cargo and Nextest executables directly and leaves the
 operator's toolchain trust configuration alone.
+
+## Verified local screening repeat
+
+The repeat used PostgreSQL 19.0 with TCP SCRAM, the original fixture,
+and a Worker built from `bb5141b3` in all three samples. Both changed
+clients were built from verified archives in separate empty Cargo
+target and intermediate directories. Both build logs included the
+`azami-client` build from the matching archive. No attempt was manually
+resent. No product trust settings or regular deployment were used.
+
+| Sample | CLI revision | Server swap | Failed operations | Duplicate effects | Missing acknowledged effects | Manual recovery | Largest CLI response gap |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| [Control](develop-server-swap-stage-one-verified-control.jsonl) | `c9784805` | `549c63a0` → `c9784805` | 3 / 66 | 0 | 0 | 0 | 585.5 ms |
+| [Client-only](develop-server-swap-stage-one-verified-client-only.jsonl) | `499b1ca3` | `549c63a0` → `c9784805` | 3 / 66 | 0 | 0 | 0 | 533.1 ms |
+| [Reviewed](develop-server-swap-stage-one-verified-reviewed.jsonl) | `bb5141b3` | `549c63a0` → `bb5141b3` | 0 / 67 | 0 | 0 | 0 | 477.7 ms |
+
+The three samples each completed 52 CLI probe attempts. The reviewed
+sample recorded one additional Hook because the create during
+replacement succeeded. The control and client-only samples each failed
+create, read and wait with `client_unavailable` (exit 8). Their failed
+create attempts each had no matching Ledger record. The reviewed
+sample returned success for all 52 CLI probes and all 15 Hooks.
+
+The control ran first. A fixture output directory collided with the
+client-only binary path before that sample started. The runner was
+corrected to keep binaries and sample directories separate, and the
+two remaining samples ran under a new admission against fresh
+disposable PostgreSQL databases. Keep all three traces. A single local
+sample per condition screens command recovery and does not attribute
+latency changes or qualify the repeated HTTP and TLS cohorts.
+
+| Phase on the fixture's monotonic clock | Control | Client-only | Reviewed |
+| --- | ---: | ---: | ---: |
+| SIGTERM to new readiness | 133.6 ms | 73.5 ms | 71.3 ms |
+| SIGTERM to Worker loss detection | 10.0 ms | 2.5 ms | 3.5 ms |
+| SIGTERM to new subscription | 193.5 ms | 149.1 ms | 149.9 ms |
+| SIGTERM to first accepted new-generation snapshot | 195.3 ms | 150.7 ms | 151.2 ms |
+| SIGTERM to first durable Receipt acknowledgement | 254.6 ms | 165.4 ms | 162.4 ms |
+| Held hook invocation to successful exit | 21.2 ms | 17.4 ms | 17.0 ms |
+
+The held Hook produced one matching Ledger Receipt in every sample.
+This fixture used the original probe workload and did not isolate
+seat re-verification. The Worker reconnect policy remained the same.
+The namespace TLS preflight checked the disposable route and its test
+certificate with OpenSSL. It did not exercise the Azami TLS workload
+or the deployed route under the default product trust.
