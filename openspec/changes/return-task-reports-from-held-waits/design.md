@@ -57,9 +57,9 @@ before selecting the value that ships.
 
 Use a bounded optional hold duration on the existing prepared
 `ReadWaitReportBatch`. Ordinary and continuation visits remain short.
-The CLI asks to hold only at the start of a new sweep after every target
-has been visited and every page in the preceding sweep was drained.
-Disable hold on the first sweep. Any report metadata, a continuation,
+The first complete batch begins with a five-second hold budget. The CLI
+requests the same budget on later idle sweeps after every page from the
+preceding sweep was drained. Any report metadata, a continuation,
 an ordered item error, or response truncation returns promptly for
 normal CLI consumption. The server treats a wake as a hint and checks the Ledger again before returning metadata.
 
@@ -79,10 +79,10 @@ A normal held response has already paced the sweep. A short, empty
 response caused by capacity fallback uses the existing CLI idle pacing.
 Carry this distinction in the held-read response so the client cannot
 double-sleep or spin under saturation. A resumed partial sweep never
-adds a second hold. Bound the requested duration by remaining overall
-and per-call time with room for the reply. Use immediate reads when
-the remaining budget is too short. Reuse the existing overall monotonic
-deadline and cancellation path. Do not stretch the regular unary
+adds a second hold. If the unary budget cannot fit the hold and reply,
+use ordinary paced short requests. The overall monotonic deadline
+cancels the last read in place, including a partly elapsed hold.
+Do not stretch the regular unary
 timeout for unrelated reads.
 
 Every recheck obtains a new prepared-reader check and current

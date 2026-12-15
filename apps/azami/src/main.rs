@@ -3248,11 +3248,14 @@ async fn run_task_wait_batches(
         String,
     ) -> Result<azami_client::formation_entry::WaitReportBatch, Failure>,
 ) -> Result<azami_cli::task_wait::TaskProgress, Failure> {
-    use azami_client::formation_entry::{WaitReportRejection, wait_report_visit_result::Outcome};
+    use azami_client::formation_entry::{
+        WAIT_HOLD_MS, WaitReportRejection, wait_report_visit_result::Outcome,
+    };
 
     let can_hold = batch_size == azami_client::formation_entry::WAIT_BATCH_SIZE
         && state.args.tasks.len() <= batch_size;
-    let mut hold_ms = 0;
+    let idle_hold_ms = if can_hold { WAIT_HOLD_MS } else { 0 };
+    let mut hold_ms = idle_hold_ms;
     let mut polling = TaskWaitPolling::new(state.args.tasks.len());
     let mut delay = std::time::Duration::ZERO;
     loop {
@@ -3306,21 +3309,20 @@ async fn run_task_wait_batches(
         }
         if state.at_sweep_boundary() && !delay.is_zero() {
             let sweep_delay = std::mem::take(&mut delay);
-            if can_hold && (request.hold_ms == 0 || batch.held) {
-                hold_ms = u32::try_from(sweep_delay.as_millis()).unwrap_or_default();
-                continue;
+            hold_ms = idle_hold_ms;
+            if !can_hold || (request.hold_ms != 0 && !batch.held) {
+                task_wait_step(
+                    deadline,
+                    async {
+                        tokio::time::sleep(sweep_delay).await;
+                        Ok(())
+                    },
+                    tokio::signal::ctrl_c(),
+                    state.repeat_command(),
+                )
+                .await
+                .map_err(|error| state.failure(error))?;
             }
-            task_wait_step(
-                deadline,
-                async {
-                    tokio::time::sleep(sweep_delay).await;
-                    Ok(())
-                },
-                tokio::signal::ctrl_c(),
-                state.repeat_command(),
-            )
-            .await
-            .map_err(|error| state.failure(error))?;
         }
     }
 }
@@ -3552,6 +3554,61 @@ mod task_wait_deadline_tests {
     use super::*;
     use std::cell::Cell;
     use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_held_wait_paces_from_the_initial_batch() {
+        use azami_cli::task_wait::{TaskWaitArgs, TaskWaitState};
+        use azami_client::formation_entry::{
+            ReadWaitReportBatch, WAIT_BATCH_SIZE, WaitReportBatch, WaitReportVisitResult,
+            wait_report_visit_result::Outcome,
+        };
+
+        let mut state = TaskWaitState::new(TaskWaitArgs {
+            task_option: Vec::new(),
+            actor: azami_cli::MemberArgs {
+                run: "run:test".into(),
+                as_member: "lead".into(),
+            },
+            tasks: vec!["task:one".into()],
+            timeout: 15,
+            progress: false,
+            after: None,
+        })
+        .unwrap();
+        let start = tokio::time::Instant::now();
+        let deadline = start + Duration::from_millis(14_500);
+        let mut requests = Vec::new();
+        let result = run_task_wait_batches(
+            &mut state,
+            WAIT_BATCH_SIZE,
+            deadline,
+            true,
+            Language::English,
+            async |request: ReadWaitReportBatch, _, _| {
+                requests.push((start.elapsed(), request.hold_ms));
+                tokio::time::sleep(Duration::from_millis(request.hold_ms.into())).await;
+                Ok(WaitReportBatch {
+                    held: true,
+                    visits: vec![WaitReportVisitResult {
+                        task_id: request.visits[0].task_id.clone(),
+                        outcome: Some(Outcome::Page(Box::default())),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+            },
+        )
+        .await;
+        assert_eq!(result.unwrap_err().report().code, "task_wait_timeout");
+        assert_eq!(
+            requests,
+            [
+                (Duration::ZERO, 5_000),
+                (Duration::from_secs(5), 5_000),
+                (Duration::from_secs(10), 5_000),
+            ]
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn idle_batch_wait_visits_all_targets_within_five_seconds() {

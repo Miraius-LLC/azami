@@ -6,7 +6,9 @@ function update(path: string, before: string, after: string) {
 }
 const server="apps/server/src/workers/formation_entry.rs";
 update(server, '            tracing::trace!(target: "hot_wait_probe", boundary = "rpc");',
-  '            let boundary = format!("rpc:{}", wait.hold_ms);\n            tracing::trace!(target: "hot_wait_probe", boundary = boundary.as_str());');
+  '            let boundary = format!("rpc:{}", ' +
+  (process.argv.includes("--candidate") ? "wait.hold_ms" : "0") +
+  ');\n            tracing::trace!(target: "hot_wait_probe", boundary = boundary.as_str());');
 update(server, '        let scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;',
   '        let scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;\n        if scope.route == Route::TaskWait {\n            tracing::trace!(target: "hot_wait_probe", boundary = "prepare");\n        }');
 const smoke="apps/azami/tests/cli_smoke.rs";

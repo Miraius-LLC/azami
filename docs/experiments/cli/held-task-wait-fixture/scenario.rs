@@ -3,6 +3,7 @@
                 let mode = parts.next().unwrap();
                 let count: usize = parts.next().unwrap().parse().unwrap();
                 let candidate = std::env::var_os("AZAMI_HELD_CANDIDATE").is_some();
+                let fixed_hold = candidate && std::env::var_os("AZAMI_FIXED_HOLD").is_some();
                 let mut offers = worker.subscribe_deliveries().await.unwrap();
                 let mut tasks = Vec::new();
                 for index in 0..=count {
@@ -43,7 +44,13 @@
                 } else {
                     let mut empty = 0;
                     let per_sweep = if !candidate && count > 8 { 2 } else { 1 };
-                    let sweeps = if count == 1 { 6 + usize::from(candidate) } else { 3 };
+                    let sweeps = if fixed_hold {
+                        if mode == "race" { 1 } else { 2 }
+                    } else if count == 1 {
+                        6 + usize::from(candidate)
+                    } else {
+                        3
+                    };
                     let phase = sweeps * per_sweep;
                     while empty < phase {
                         let (mark, _) = timeout(Duration::from_secs(16), rx.recv()).await.unwrap().unwrap();

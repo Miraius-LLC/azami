@@ -618,7 +618,12 @@ impl RpcTrace {
     }
 
     async fn wait_for_calls(&self, route: &str, count: usize) {
-        timeout(Duration::from_secs(5), async {
+        self.wait_for_calls_within(route, count, Duration::from_secs(5))
+            .await;
+    }
+
+    async fn wait_for_calls_within(&self, route: &str, count: usize, budget: Duration) {
+        timeout(budget, async {
             while self
                 .paths
                 .lock()
@@ -1262,13 +1267,13 @@ async fn pending_result_wait_survives_worker_observation_gap_and_server_replacem
         .spawn()
         .unwrap();
     let mut wait = std::pin::pin!(wait.wait_with_output());
-    // A prepared reader opens, receives an empty page and starts another poll.
-    trace.wait_for_calls(EXECUTE_ENTRY, 3).await;
+    // The open and first batch reach the Server before the Worker is stopped.
+    trace.wait_for_calls(EXECUTE_ENTRY, 2).await;
     stop(&mut worker).await;
     // Force the observation gap on the outgoing Server before replacing it.
     tokio::select! {
         result = &mut wait => panic!("wait exited before the replacement: {:?}", result.unwrap()),
-        () = trace.wait_for_calls(PREPARE_ENTRY, 2) => {}
+        () = trace.wait_for_calls_within(PREPARE_ENTRY, 2, Duration::from_secs(10)) => {}
     }
     fixture.restart(binary).await;
     let trace = fixture.trace.as_ref().unwrap();
