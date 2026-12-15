@@ -97,6 +97,8 @@ pub const LEDGER_READER_UNAVAILABLE: &str = "ledger_reader_unavailable";
 
 /// Sensitive, issuer-local credential for the prepared Task wait reader.
 pub const FORMATION_REPORT_READER_HEADER: &str = "azami-formation-report-reader";
+/// Lifetime in milliseconds of a newly opened report reader.
+pub const FORMATION_REPORT_READER_TTL_HEADER: &str = "azami-formation-report-reader-ttl-ms";
 
 /// Fixed Connect error messages for Member verification after binding or proof checks.
 pub const MEMBER_OBSERVATION_UNAVAILABLE: &str = "member_observation_unavailable";

@@ -10,6 +10,11 @@ reads and reconciliation. Keep the configured unary defaults (10 seconds
 or 30 seconds for replay-eligible calls). For `task wait`, preserve its
 overall timeout and cap each unary step by the smaller remaining budget.
 A reconnect, new page or fresh credential never resets the overall deadline.
+The Server announces each report reader's lifetime when opening it.
+Bound the read, including a held poll, using that lifetime measured from
+before the open request. At the bound, prepare again for the pinned seat.
+This works even when the Server prunes expired readers without keeping
+their expiration records.
 
 | Operation or evidence | Recovery |
 | --- | --- |
