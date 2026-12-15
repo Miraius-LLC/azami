@@ -21,6 +21,8 @@ use azami_config::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::managed_worker::InstallOutcome;
+
 #[cfg(target_os = "macos")]
 pub(super) mod logging;
 mod systemd;
@@ -999,6 +1001,8 @@ async fn plan(
 #[derive(Serialize)]
 struct Status {
     component: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    install_outcome: Option<InstallOutcome>,
     manager: &'static str,
     installed: bool,
     loaded: bool,
@@ -1074,6 +1078,7 @@ async fn describe_registration(
     };
     Ok(Status {
         component: "worker",
+        install_outcome: None,
         manager: if paths.platform == Platform::Linux {
             "systemd"
         } else {
@@ -1311,7 +1316,7 @@ pub(super) async fn run(
     let paths = Paths::new(home, uid, LABEL.into());
     let manager = systemd::NativeManager(paths.platform);
     let result = apply_action(&paths, &manager, config, action, json, language).await?;
-    render_status(&result, json, language).map_err(Failure::OutputFailed)
+    render_status(std::io::stdout().lock(), &result, json, language).map_err(Failure::OutputFailed)
 }
 
 async fn apply_action(
@@ -1415,7 +1420,7 @@ async fn apply_action(
                 prepare_files(paths, &plan).map_err(Failure::Service)?;
                 start(paths, manager).await.map_err(Failure::Service)?;
             } else {
-                if let Some(pid) = job.and_then(|job| job.pid) {
+                let outcome = if let Some(pid) = job.as_ref().and_then(|job| job.pid) {
                     let socket = saved_receipt_socket(&plan).map_err(Failure::Service)?;
                     crate::managed_worker::install(&socket, pid, &plan.executable)
                         .await
@@ -1425,13 +1430,29 @@ async fn apply_action(
                                 crate::managed_worker::Error::TargetChanged => {
                                     Error::ActivationTargetChanged
                                 }
+                                crate::managed_worker::Error::RetirementRefused {
+                                    reason,
+                                    released,
+                                } => Error::ActivationRetirementRefused { reason, released },
+                                crate::managed_worker::Error::ReplacementWaiting => {
+                                    Error::ActivationReplacementWaiting
+                                }
+                                crate::managed_worker::Error::ReplacementUnsupported => {
+                                    Error::ActivationReplacementUnsupported
+                                }
                                 _ => Error::ActivationUncertain,
                             })
-                        })?;
-                }
-                return describe_registration(paths, manager, false)
+                        })?
+                } else if job.as_ref().is_none_or(|job| job.state == "stopped") {
+                    InstallOutcome::LeftStopped
+                } else {
+                    InstallOutcome::Unconfirmed
+                };
+                let mut result = describe_registration(paths, manager, false)
                     .await
-                    .map_err(Failure::Service);
+                    .map_err(Failure::Service)?;
+                result.install_outcome = Some(outcome);
+                return Ok(result);
             }
         }
         WorkerCommand::Restart => restart(paths, manager).await.map_err(Failure::Service)?,
@@ -1445,12 +1466,19 @@ async fn apply_action(
     Ok(result)
 }
 
-fn render_status(result: &Status, json: bool, language: Language) -> std::io::Result<()> {
+fn render_status(
+    mut output: impl Write,
+    result: &Status,
+    json: bool,
+    language: Language,
+) -> std::io::Result<()> {
     if json {
-        return write_json(std::io::stdout().lock(), &SuccessReport { result });
+        return write_json(output, &SuccessReport { result });
     }
     let message = |key| azami_cli::service_message(language, key);
-    let mut output = std::io::stdout().lock();
+    if let Some(outcome) = result.install_outcome {
+        writeln!(output, "{}", message(outcome.message()))?;
+    }
     if result.plan.is_some() {
         writeln!(
             output,

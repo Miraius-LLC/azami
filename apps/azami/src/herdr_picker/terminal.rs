@@ -395,7 +395,11 @@ fn teams(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Stri
     }
     if let Some(detail) = &teams.detail {
         lines.push(String::new());
-        lines.push(format!("{}  {}", t("herdr-picker-team-id"), detail.run_id));
+        if let Some(name) = &detail.team_name {
+            lines.push(format!("{name}  ·  {}", detail.run_id));
+        } else {
+            lines.push(format!("{}  {}", t("herdr-picker-team-id"), detail.run_id));
+        }
         if let Some(overview) = detail.member_overview.as_option() {
             for member in &overview.members {
                 let observation = member.observation.as_option();

@@ -5,7 +5,10 @@
 Stage 1 uses opaque `run:` IDs and the authorized directory leaves
 `team_name` empty. The [Stage 1 command table](../rename-run-to-team/design.md)
 owns current syntax and names this change as the Stage 2 extension. This
-design applies to the coordinated v0.0.3 launch with a fresh ledger.
+design applies to the coordinated v0.0.3 launch with a fresh Ledger.
+During development replacement, a recognized pre-naming Ledger receives
+the empty name projection and triggers at startup. Existing Teams keep
+their IDs and gain a name when an authorized actor renames them.
 
 ## Goals / Non-Goals
 
@@ -92,7 +95,9 @@ its context keeps the existing authorization and omission rules.
 
 Record the initial name as a versioned creation fact in the same atomic batch
 as the Team start and initial seats. For rename, append a versioned event with
-the previous and new names. Use the existing ledger envelope for the immutable
+the new name and the previous name when present. Replay checks the previous
+name against the current projection, including absence for the first rename.
+Use the existing ledger envelope for the immutable
 Team ID, authenticated actor, timestamp, sequence and Command ID. A thin
 active-name projection keyed by Operator and name enforces uniqueness and can
 be rebuilt from those events and Team ends. Use the storage adapter's existing

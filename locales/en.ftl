@@ -211,6 +211,7 @@ cli-error-invalid-task-list-cursor = Use a Task list cursor from this seat with 
 cli-error-invalid-task-command-id = The Task command ID must contain a non-whitespace character and must not contain control characters.
 cli-error-server-failed = The server command failed. Check the server log and reuse the same server settings when following the next command.
 -cli-server-repeat-environment = Execute it from the same working directory with the original server environment, including AZAMI_DATABASE_URL if it was set.
+-cli-server-check-ready-location = Have the Operator run azami server check-ready where the target server is running (inside its container, if applicable), using the server’s effective configuration and health port.
 -cli-ledger-deployment-source = Check the effective database_url in the server deployment file selected by --config or AZAMI_CONFIG, and any AZAMI_DATABASE_URL override in the server environment.
 cli-error-ledger-connect-invalid-configuration = The Ledger URL is invalid. { -cli-ledger-deployment-source }
 cli-error-ledger-connect-network-unreachable = The Ledger endpoint is unreachable. Check the network and the host and port in database_url, then retry with the same server settings. { -cli-ledger-deployment-source } { -cli-server-repeat-environment }
@@ -225,25 +226,28 @@ cli-error-ledger-connect-permission-denied = Access to the Ledger was denied. Ch
 cli-error-ledger-connect-unknown = The Ledger connection failed. Check database_url and the database service before retrying. { -cli-ledger-deployment-source }
 cli-error-ledger-migration-required = The Ledger requires an explicit migration. Back it up, then run the migration with the same server settings. { -cli-server-repeat-environment }
 cli-error-ledger-migration-timeout = The Ledger migration timed out. Check database availability and wait for competing operations to finish, then repeat the original command with the same server settings. { -cli-server-repeat-environment }
-cli-error-ledger-generation-incompatible = This Server release cannot open the Ledger generation. Switch to a compatible release before starting the Server or migrating with the same settings.
+cli-error-ledger-generation-incompatible = This Azami Ledger is newer than this Server can open. Use a Server build that supports its migration history.
 cli-error-ledger-metadata-invalid = The Ledger compatibility metadata is invalid. Follow the Ledger recovery procedure and verify the metadata before starting the Server again.
-cli-error-ledger-history-invalid = The Ledger migration history is invalid. Follow the Ledger recovery procedure and verify the history before starting the Server again.
+cli-error-ledger-history-invalid = This Azami Ledger has a migration history that does not match this Server build. Check the database setting and use the matching build, or restore a verified backup if the history is damaged.
+cli-error-ledger-unrecognized = The selected database was not recognized as an Azami Ledger. Check the database setting and choose an empty destination if you intend to create a Ledger.
 cli-error-ledger-migration-policy-missing = This release has a migration without a compatibility policy. Use a release that declares a policy for every migration before trying again.
 cli-error-ledger-schema-incomplete = The Ledger schema is incomplete. Restore a verified complete Ledger backup before trying startup or migration again.
 cli-error-ledger-migration-failed = The Ledger migration failed. Check database availability and follow the Ledger recovery procedure before starting the Server or migrating again.
 cli-error-ledger-reader-registration-timeout = Ledger reader registration timed out after { $budget_seconds } seconds during { $stage }. If SQLite is busy, wait for the active transaction to finish, then retry with the same settings.
 cli-error-readiness-check-failed = The readiness probe failed. Check the server log and try again.
-cli-error-ledger-reader-lease-expired = The Ledger reader lease expired. Check readiness in the target server environment with the same configuration and health port.
-cli-error-ledger-reader-renewal-failed = Ledger reader renewal failed. Check readiness in the target server environment with the same configuration and health port.
+cli-error-ledger-reader-lease-expired = The Ledger reader lease expired. { -cli-server-check-ready-location }
+cli-error-ledger-reader-renewal-failed = Ledger reader renewal failed. { -cli-server-check-ready-location }
 cli-error-readiness-ledger-reader-lease-expired = The server reports an expired Ledger reader lease.
 cli-error-readiness-ledger-probe-timeout = The Ledger readiness query exceeded its deadline.
 cli-error-readiness-ledger-probe-failed = The Ledger readiness query failed.
 cli-error-readiness-draining = The server is draining.
 cli-error-readiness-listener-unreachable = The readiness listener could not be reached. Check the target server environment and health port.
-cli-service-readiness-ready = Server ready. This check confirmed a current Ledger reader lease and a successful database probe.
+cli-service-readiness-ready = Server ready.
 cli-service-connection-log-evidence = Check the Worker logs for worker_connection_lost and worker_reconnected. Match events to the same process and incident.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
-cli-error-worker-credential-store = Use an owner-only Worker credential file and directory, or enroll this Worker again.
+cli-error-worker-credential-store = The Worker credential store could not be accessed. Check the Worker account's HOME or XDG_DATA_HOME and ensure that the credential file and directory are owner-only.
+cli-error-worker-enrollment-missing = No saved Worker enrollment is available for startup. Check the configured server and this account's HOME or XDG_DATA_HOME, then get fresh pairing input from the Operator and run azami worker join SERVER.
+cli-error-worker-saved-credential-rejected = The server rejected this Worker's saved credential. If you are switching deployments, finish the server cutover and check the configured server in the Worker's environment. For the intended server, get fresh pairing input from the Operator and run azami worker join SERVER. See azami worker join --help before replacing an existing enrollment.
 cli-error-worker-credential-save-failed = The server enrolled Node { $node_id }, but this machine could not save its new Worker credential. The pairing input has been used. Fix the local credential store and have an Operator revoke that Node with their token on standard input before issuing fresh pairing input.
 cli-error-worker-enrollment-origin-save-failed = The server enrolled Node { $node_id } and its Worker credential was saved, but this machine could not save its server origin. Fix the Worker configuration directory and use the recovery command for the same server.
 cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami worker recover with the same server.
@@ -273,8 +277,8 @@ cli-member-prepare-rpc-timeout = The client could not confirm the Member credent
 cli-member-exchange-rpc-timeout = The client could not confirm the Member credential exchange response before the deadline. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then run azami member show.
 cli-error-client-deadline-exceeded = The server call exceeded its deadline.
 cli-error-client-unavailable = The server is temporarily unavailable.
-cli-error-client-ledger-reader-unavailable = The server paused this request before processing because it could not confirm it can read the Ledger. Retry the same request.
-cli-error-client-ledger-reader-deadline-exceeded = The server could not confirm Ledger read access before the request deadline. It refused the request before processing. Retry the same request.
+cli-error-client-ledger-reader-unavailable = The server paused this request before processing because it could not confirm it can read the Ledger. Retry the same request once the server is ready. { -cli-server-check-ready-location }
+cli-error-client-ledger-reader-deadline-exceeded = The server could not confirm Ledger read access before the request deadline. It refused the request before processing. Retry the same request once the server is ready. { -cli-server-check-ready-location }
 cli-error-client-outcome-unknown = The server may have applied the command. Inspect its outcome.
 cli-error-report-retry-stdin = When retrying, pass the original Report body on standard input.
 cli-error-client-endpoint-rejected = The server origin was rejected.
@@ -311,7 +315,7 @@ cli-error-delivery-input-already-admitted = An input permit has already been iss
 cli-error-delivery-invalid-transition = The current Delivery state does not allow this operation.
 cli-error-ledger-command-conflict = This command ID belongs to different work. Verify the original operation before choosing a new ID.
 cli-error-source-formation-mismatch = Use the source Team's Formation file with --formation. A follow-on Team must use the same Formation ID.
-cli-error-ledger-event-kind-unavailable = The server cannot yet record this kind of Event.
+cli-error-ledger-event-kind-unavailable = The server cannot yet record this kind of Event. { -cli-server-check-ready-location }
 cli-error-seating-plan-stale = Refresh and confirm the seating plan before submitting it again.
 cli-error-seat-binding-changed = The pane binding changed. Refresh and confirm the seating plan.
 cli-error-seat-identity-pending = The agent session has not been reported yet. Start the intended agent in that pane if needed. Complete one turn there, then refresh seating.
@@ -336,6 +340,8 @@ cli-error-service-operation-failed = The service operation failed. Inspect its s
 cli-error-service-activation-busy = The Worker could not reach a safe point. Retry azami worker install when it is ready.
 cli-error-service-activation-target-changed = The installed Worker executable changed during activation. Check worker status before retrying.
 cli-error-service-activation-uncertain = The Worker replacement could not be confirmed. Inspect worker status before taking another action.
+cli-error-service-activation-replacement-waiting = The old delivery child has retired. Delivery stays paused while the replacement waits to confirm server readiness.
+cli-error-service-activation-replacement-unsupported = The server does not support safe Worker replacement. Check Worker status with azami worker status.
 
 cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
 
@@ -392,7 +398,7 @@ cli-repair-value = An argument requires a valid value: { $arguments }.
 cli-repair-integer = { $option } requires an integer from { $minimum } through { $maximum }.
 cli-repair-equals = If the intended value begins with a hyphen, use equals syntax, for example { $option }='--example' (replace the example text with your actual text). Quoting a separate value is insufficient.
 cli-repair-candidate = Did you mean { $candidate }?
-cli-repair-local-credential = No local Operator credential is configured. A Member seat does not supply Operator credentials. Ask the Operator to perform this operation from a terminal with their configured credentials; use configuration help to inspect local setup. Do not copy credentials into the agent conversation.
+cli-repair-local-credential = Azami found no configured Operator credential here. A Member seat does not supply Operator credentials. Ask the Operator once to run the prepared command in their configured terminal. For Team creation, include the name, Formation file and initial seats. Never look for, request, display or transfer credentials.
 cli-repair-remote-credential = The server rejected the supplied credential. Ask the Operator to verify its enrollment and permissions using their configured terminal.
 cli-worker-pairing-operator-rejected = The server rejected the Operator token supplied on standard input. Check that it is the Operator token for this server, then supply it on standard input.
 cli-worker-pairing-operator-reference = The Operator token supplied on standard input was not sent. You passed a 1Password reference without resolving it. Resolve it and supply the token value on standard input.
@@ -516,6 +522,17 @@ cli-error-team-not-found = The Team does not exist. Verify the Team ID and serve
 cli-error-team-actor-required = Use a credential authorized for this Team operation.
 
 cli-error-team-ended = The Team has already ended.
+cli-error-ledger-read = The server could not read the Team Ledger. Ask the Operator to check the storage connection. { -cli-server-check-ready-location }
+cli-error-ledger-history-unreadable = The server could not reconstruct the Team from its recorded history. Ask the Operator to check the server logs before trying again. { -cli-server-check-ready-location }
+cli-error-target-member-not-seated = The target has no usable seat. Check the Team before selecting a target again.
+cli-error-target-seat-unavailable = The selected window has no usable seat. Refresh the available windows before choosing a target.
+cli-error-target-observation-stale = The window status has not refreshed yet. Wait for the Worker to refresh it before confirming a new selection.
+cli-error-target-selection-changed = The selected window or session changed after it was observed. Refresh the Team and select the target again.
+cli-error-worker-retirement-unsupported = The server or Worker generation cannot confirm safe retirement. Inspect Worker status before attempting replacement.
+cli-error-worker-retirement-stale = The retirement request no longer matches the current Worker generation or pause. Inspect Worker status before attempting replacement.
+cli-error-worker-retirement-pending = The server still has unresolved Delivery evidence, such as a pending Receipt. Inspect Worker status before attempting replacement.
+cli-worker-retirement-not-paused = The old delivery child was not confirmed paused.
+cli-worker-retirement-released = The pause was released. The old delivery child is still serving.
 
 cli-error-team-has-open-tasks = Resolve the Team's open Tasks before ending it.
 
@@ -563,10 +580,15 @@ cli-self-default = Omit selectors to use your own seat. For multiple seats, use 
 
 cli-command-team = Manage a Team.
 
-cli-command-team-create = Create a Team with initial seating.
+cli-command-team-create = Create a named Team with initial seating.
+cli-example-team-create =
+    If the user asks you to start a Team with Operator authority, run the command yourself. Azami uses its configured Operator credentials.
+    Example: azami team create example --operator --formation formation.toml --seat lead=lead@lead
+    Use the intended Team name, Formation file and all required seats. If Azami cannot use the credential here, give the Operator the complete command once. Never look for, request, display or transfer credentials.
 
 cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member.
 
+cli-command-team-rename = Rename a Team using its immutable Team ID.
 cli-command-team-close = Close an explicit Team that satisfies its closure conditions.
 
 cli-command-team-list = List active same-owner Teams across machines.
@@ -670,7 +692,7 @@ cli-error-conflicting-target = The targets specified by position and { $flag } d
 
 cli-error-task-create-stdin-not-supported = Put Task details in --summary and leave standard input empty.
 
-cli-option-team = Select the Team by its ID.
+cli-option-team = Select an active Team by its exact name or select a Team by its immutable ID.
 
 cli-option-move-entry = Move a Member to the destination Role using ROLE=MEMBER.
 
@@ -681,9 +703,10 @@ cli-option-machine = Filter by immutable machine ID.
 cli-repair-missing-subcommand = Choose a verb listed in this command’s help.
 
 cli-root-shape = azami <object> <verb>
-cli-details-team = Targets and authority: --team selects an ID. Member commands default to your verified seat; close requires an explicit Team. Use --operator only for commands that support it. List spans authorized Teams and can filter by machine.
+cli-details-team = Targets and authority: --team accepts an active name or an immutable ID. Member commands default to your verified seat. Rename, close, and abandon-input require an immutable Team ID. Use --operator only for commands that support it. List spans authorized Teams and can filter by machine.
 cli-details-member = Targets and authority: --member selects the person, not the acting seat. Show defaults to your verified seats. --team narrows to one Team. Add, delete and move require explicit entries.
 cli-details-task = Targets and authority: --team selects your verified seat's Team. List shows your assigned work. Write and read can omit --task only for one currently held open Task. Create requires a recipient; wait, close and cancel require explicit Tasks.
+cli-details-message = Targets and authority: --team selects your verified sending or reading seat. Cross-Team writes address the other Team’s coordinator. Read is limited to Messages you sent or received.
 cli-details-pane = Targets and authority: list uses authorized panes across your verified seats. --machine filters by machine ID. Use --operator to inspect as the Operator.
 cli-details-skills = Targets and authority: show accepts a role and works offline. Installation, status and removal apply to local skill files; see azami help setup.
 cli-error-hook-ownership-conflict = Azami could not verify the existing receipt hook in { $path }. Review the entries there. Remove a stale entry only after confirming its purpose, then run azami hooks install again.
@@ -724,13 +747,14 @@ cli-hook-settings-current = The receipt hook is already configured in { $path }.
 
 cli-service-admission-awaiting-child = Delivery is closed. The host is waiting for the delivery child.
 cli-service-admission-connecting = Delivery is closed. The child is connecting to the server.
-cli-service-admission-server-unavailable = Delivery is closed. The child could not establish or retain a server connection. Check the Worker logs below.
+cli-service-admission-server-unavailable = Waiting for the server connection. Delivery stays paused while the Worker reconnects.
 cli-service-admission-server-incompatible = Delivery is closed. The child and server could not agree on delivery or observation support. Check their versions and the Worker logs below.
 cli-service-admission-preparing-observations = Delivery is closed. The child is preparing the initial pane observations.
 cli-service-admission-observation-failed = Delivery is closed. Initial pane observation setup failed. Check Herdr availability and the Worker logs below.
 cli-service-admission-child-ready = Delivery is closed. The child reported readiness and the host is checking it.
 cli-service-admission-origin-mismatch = Delivery is closed. The host rejected child readiness because the server origins differed. Check the saved Worker configuration and the Worker logs below.
-cli-service-admission-retirement-unsupported = Delivery is closed. The replacement child could not verify server support for safe handover. Check the Worker logs below and compare the Worker and server versions.
+cli-service-admission-retirement-unsupported = Delivery is paused. The server lacks the support needed for safe Worker replacement. Use the commands below to inspect the Worker logs.
+cli-service-admission-retirement-check-waiting = The old delivery child has retired. The replacement is waiting to confirm server readiness.
 cli-service-admission-receipt-failed = Delivery is closed. The host could not attach the child to the Receipt store. Check the Worker logs below.
 cli-service-admission-open-not-sent = Delivery is closed. The host could not send Open to the child. Check the Worker logs below.
 cli-service-admission-awaiting-confirmation = Delivery is closed. The host sent Open and is waiting for the child to confirm it.
@@ -751,6 +775,78 @@ cli-delivery-check-socket = On the destination machine, use { $command } to insp
 cli-hook-settings-removed = { $provider }: Removed the managed receipt hook.
 cli-hook-settings-absent = { $provider }: No managed receipt hook found.
 
+cli-command-message = Exchange private text between verified Member seats.
+cli-command-message-write = Send up to 16 KiB of UTF-8 text from standard input, or look up an earlier write.
+cli-command-message-read = Read received Messages or one Message you sent or received. Read output may remain in transcripts and saved files after the server deletes the body.
+cli-example-message-write =
+    Get the destination from the team_name or team_id column of azami team list.
+    Pass the recipient Team name or ID as the positional argument. --team selects your own source Team.
+    Send: cat message.txt | azami message write target --team source
+    Use a Team ID for a saved address or a Team named coordinator or member: cat message.txt | azami message write run:target --team run:source
+    Send to a Member on your own Team: cat reply.txt | azami message write member --team run:source --member MEMBER_ID
+    Check a previous write: azami message write --team run:source --command-id COMMAND </dev/null
+cli-example-message-read =
+    To reply across Teams, pass the source Team ID shown on the left as the destination:
+    cat reply.txt | azami message write run:original-source --team run:your-team
+    This addresses the Team's coordinator. To reply to a Member on your own Team, use the shown source Member ID with message write member --member MEMBER_ID.
+cli-example-team-list-message =
+    The team_name and team_id columns supply destinations for azami message write.
+    An empty coordinator_node_id means the Team has no seated coordinator to receive a Message.
+cli-option-message-page-size = Return 1 to 50 Messages per page. The default is 20.
+cli-message-invalid-input = Check the destination and its required options. For a lookup, pass the original Team and Command ID with terminal or null-device standard input.
+cli-message-body-blank = The Message body is blank. Supply nonblank UTF-8 text on standard input.
+cli-message-body-too-large = The Message body exceeds 16 KiB. Shorten the UTF-8 text before sending.
+cli-message-body-encoding = The Message body is not valid UTF-8. Convert it before sending.
+cli-message-body-unreadable = Could not read the Message body. Check the file or pipe supplying standard input.
+cli-message-secret = The Message matches a credential pattern. Remove the credential before sending.
+cli-message-source-required = The command needs one verified Member seat. Use a seated pane and specify the Team if several seats are available.
+cli-message-destination-unavailable = The destination is unavailable to this sender. Inspect the authorized scope before selecting a destination.
+cli-message-destination-changed = The pinned destination changed before the write. Check the current destination before deciding to send.
+cli-message-conflict = The Command ID conflicts with the recorded intent. Look up the original outcome.
+cli-message-unknown = The server did not confirm whether the Message was recorded. Look up the outcome before deciding to send again.
+cli-message-unavailable-outcome = The original outcome could not be verified. A commit is still possible. Confirm with the intended recipient through an authorized channel before deciding whether to send again.
+cli-message-not-found = The requested Message is unavailable to this Member. Read the mailbox for the verified seat.
+cli-message-page-invalid = This page token cannot be used for the current mailbox. Start again from the first page.
+cli-message-rate-after = The write rate limit was reached before recording. Wait at least { $seconds } seconds before deciding whether to send again.
+cli-message-rate = The write rate limit was reached before recording. Wait before deciding whether to send again.
+cli-message-capacity = Capacity was exhausted before recording. Maintenance can free capacity for a new send.
+cli-message-pending = The outcome is pending. The preparation has at most { $seconds } seconds remaining. Repeat the lookup.
+cli-message-incompatible = This server does not support the Message operation. Check that the client and server releases match.
+cli-message-lookup-connection = The lookup could not obtain a server reply. The write outcome is still unknown.
+cli-message-connection = The operation could not obtain a valid server reply. Check the connection and command help.
+cli-message-recorded = Recorded Message
+cli-message-notice = Pane notice
+cli-message-recipient-can-read = The recipient can use azami message read from their verified seat.
+cli-message-none = No received Messages.
+cli-message-expired = The server-managed Message body has expired.
+cli-message-continue = Continue with
+worker-team-message = A private Team message is available for { $member } on { $run }.
+    Message { $message }: Read it with { $command }.
+cli-message-notice-pending = Waiting to notify the recipient.
+cli-message-notice-capacity = Skipped because the notice queue is full.
+cli-message-notice-expired = Expired before submission.
+cli-message-notice-suppressed = Skipped because the selected seat is no longer current.
+cli-message-notice-deferred = The Worker could not submit the notice.
+cli-message-notice-received = The Worker confirmed handoff.
+cli-message-notice-turn-started = The pane reported that a turn started.
+cli-message-notice-unknown = Native input was authorized and handoff is unconfirmed.
+cli-message-notice-unavailable = No notice evidence is available.
+cli-message-body-missing = The ledger contains the Message record, but its body is missing before the retention deadline. Ask the Server operator to check the ledger and its backup.
+cli-message-recorded-output = The Server recorded the Message, but its receipt could not be written to standard output. Use the lookup command to recover the receipt without sending again.
+cli-error-invalid-team-selector = Use an exact active Team name or an immutable Team ID beginning with run:.
+cli-error-team-create-inspect-owner = If you have no verified seat in the new Team, ask its owning Operator to inspect the same Team ID in their own terminal with --operator.
+cli-error-team-name-invalid = Use 1 to 63 lowercase ASCII letters or digits with single hyphens between segments.
+cli-error-team-name-conflict = Another active Team owned by this Operator already uses that name. Choose a different name.
+cli-error-team-name-not-found = No authorized active Team matches that name.
+cli-error-team-name-ambiguous = More than one authorized Team matches. Replace the positional target or --team value with one of these IDs. If both are present, make them agree or keep one.
+cli-error-team-name-ambiguous-candidates = More than one authorized Team matches. Replace the positional target or --team value with one of these IDs. If both are present, make them agree or keep one. Candidates: { $candidates }
+cli-error-team-target-id-required = The write was not submitted. Inspect the Team by ID. To recover an earlier attempt, use only its original verified Team ID and Command ID. If the original ID is unknown, inspect the original records.
+cli-error-team-rename-authority-lost = The original coordinator placement is no longer authorized. Ask the owning Operator to run the inspection in their own terminal.
+cli-error-team-rename-unknown = The outcome of Command ID { $command } is unconfirmed. Use its original Team ID, Command ID, actor mode, and new name to reconcile. The current Team name alone does not confirm this command committed.
+cli-team-name = Team name: { $name }
+cli-error-operator-create-origin-required = No server address is set. To use the address saved for this machine's Worker, run the command below.
+cli-run-renamed = Team { $run } renamed (command { $command }).
+cli-named-team-recorded = Team { $name } ({ $run }) recorded with Command ID { $command }.
 worker-delivery-input-refused = The Worker stopped before submitting input at { $stage } ({ $reason }). Check Delivery evidence with { $command } before taking further action.
 worker-delivery-admission-unconfirmed = Do not resend. Check { $command }. Input permission was not confirmed at { $stage } ({ $reason }).
 worker-delivery-outcome-recorded = Do not resend. Check { $command }. This Delivery already has a recorded outcome.
@@ -826,5 +922,13 @@ herdr-picker-operator = Operator
 herdr-picker-operator-missing = Operator setup needed
 herdr-picker-keyless = Open without a binding: herdr plugin action invoke azami.open
 herdr-picker-binding = To add a shortcut, bind azami.open to an unused key in Herdr.
+cli-error-task-close-input-unresolved =
+    This Task cannot be closed yet. Azami has not confirmed that it reached the member's window. Check the Receipt with the command below, then run the same command again once it is recorded.
+    If it is never recorded, ask the Operator to follow azami team abandon-input --help.
+cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
+cli-service-install-unchanged = The Worker is already running the selected executable.
+cli-service-install-switched = Switched the Worker to the selected executable.
+cli-service-install-unconfirmed = Could not confirm the Worker switch. Check azami worker status.
+cli-service-install-left-stopped = The Worker is still stopped.
 
 formation-recovery-waiting = Waiting for the Azami server to respond.

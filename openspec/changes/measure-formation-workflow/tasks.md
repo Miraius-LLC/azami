@@ -2,7 +2,7 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
 
 ## 1. Compare CLI and Worker rendering
 
-Use the [localization latency design](../add-localized-messages/design.md)
+Use the [localization latency design](../archive/2026-12-15-add-localized-messages/design.md)
 for the rendering boundaries.
 The [CLI presentation record](../../../docs/experiments/cli/cli-presentation-startup.md)
 supplies prior evidence. It does not measure the future live guidance path.
@@ -134,16 +134,5 @@ records the functional replay checks.
 
 ## 6. Measure manual Integration
 
-Use the
-[provisional Integration budget](../record-manual-integration/design.md#risks--trade-offs).
-
-- [ ] 6.1 Once the Integration path is available, use a pinned small
-  local repository on a controlled host. Measure Git verification and
-  Ledger outcome recording separately and together. Evaluate the initial
-  500 ms p95 target from ancestry verification through recorded closure.
-  Track repository checks, CI, review, and Operator intervention waits
-  separately.
-- [ ] 6.2 Publish fixture, load, sample counts, p50, p95, p99, and
-  failures in `docs/experiments/formation/`. Record each adoption
-  decision under `docs/experiments/decisions/`. Keep deterministic Git
-  fixture and replay checks with the owning change in CI.
+Closed under [ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
+because repository tools own Git integration.

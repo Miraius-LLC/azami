@@ -103,7 +103,7 @@ to the central server. See
 
 The
 [CLI conventions](../../../docs/conventions/cli.md#agent-first-interface)
-and [CLI failure contract](../define-cli-failures/specs/cli-failures/spec.md)
+and [CLI failure contract](../../specs/cli-failures/spec.md)
 define the shared failure report. For a named tool that rejects arguments
 or fails during execution, return `code`, `message`, `retry_safe`,
 `next_commands`, and `exit_code` at the root of structured content with

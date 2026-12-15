@@ -39,6 +39,7 @@ pub enum AdmissionProgress {
     Connecting,
     ServerUnavailable,
     ServerIncompatible,
+    RetirementCheckWaiting,
     PreparingObservations,
     ObservationSetupFailed,
 }
@@ -116,9 +117,12 @@ pub(crate) async fn retire(
         .unwrap_or(Err(ClientError::DeadlineExceeded))
     };
     if let Err(error) = run(Action::Pause).await {
-        let incompatible = matches!(error, ClientError::ProtocolIncompatible);
+        let refused = matches!(
+            error,
+            ClientError::ProtocolIncompatible | ClientError::WorkerRetirement(_)
+        );
         let _ = prepared.send(Err(error));
-        if incompatible {
+        if refused {
             return Ok(false);
         }
         // A lost pause response might leave the server paused. Release it or

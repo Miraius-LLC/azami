@@ -65,6 +65,8 @@ pub const WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY: &str = "worker.delivery-paylo
 
 /// Capability for reading pane observations and Run seating for the picker.
 pub const PICKER_VIEW_CAPABILITY: &str = "formation.picker-view";
+/// Fresh Team creation through an enrolled Worker.
+pub const ENROLLED_TEAM_CREATE_CAPABILITY: &str = "formation.enrolled-team-create";
 
 /// Atomic Role and seat additions using version 3 seating intents.
 pub const ROLE_ADDITION_CAPABILITY: &str = "formation.role-addition";
@@ -74,6 +76,9 @@ pub const ENROLLMENT_CREDENTIAL_HEADER: &str = "azami-enrollment-credential";
 
 /// Sensitive response header carrying a Member credential issued to a Worker.
 pub const MEMBER_CREDENTIAL_HEADER: &str = "azami-member-credential";
+
+/// Sensitive Member bearer used alongside the Worker authorization for Messages.
+pub const MESSAGE_MEMBER_AUTHORIZATION: &str = "azami-message-member-authorization";
 
 /// Sensitive single-use proof binding a credential preparation to its exchange.
 pub const MEMBER_PREPARATION_HEADER: &str = "azami-member-preparation";

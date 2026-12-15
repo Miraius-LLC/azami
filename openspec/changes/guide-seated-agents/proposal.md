@@ -23,7 +23,7 @@ None. The existing delivery context and envelope contract remains intact; the ne
 
 ## Impact
 
-- Uses the integrated [Task naming](../rename-assignment-to-task/proposal.md), [object-first CLI](../rename-run-to-team/proposal.md), and Member identity discovery. The report command uses `task write --task` with explicit Team context.
+- Uses the integrated [Task naming](../archive/2026-12-15-rename-assignment-to-task/proposal.md), [object-first CLI](../rename-run-to-team/proposal.md), and Member identity discovery. The report command uses `task write --task` with explicit Team context.
 - Expected implementation owners: Worker delivery rendering and locales, CLI clap/help and guide rendering, focused presentation tests, and the agent integration documentation.
 - Complements [add-message-delivery](../add-message-delivery/proposal.md), [localize-formation-workflow](../localize-formation-workflow/proposal.md), and [discover-member-identity](../discover-member-identity/proposal.md). Member discovery must be available before it is advertised.
 - No protocol, ledger, credential, receipt, original request, or error contract changes. Skill installation, provider setup, and MCP registration remain separate planned work.

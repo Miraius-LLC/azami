@@ -22,8 +22,8 @@ use crate::{
 };
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
-    Client, ClientError, ConnectedWorker, Delivery, DeliveryAction, DeliverySubscription,
-    RecordDeliveryReceiptRequest, WorkerHandshake, WorkerResources,
+    Client, ClientError, ConnectedWorker, Delivery, DeliveryAction, DeliveryPurpose,
+    DeliverySubscription, RecordDeliveryReceiptRequest, WorkerHandshake, WorkerResources,
 };
 use azami_config::WorkerTiming;
 use azami_plugin::WorkerHost;
@@ -611,7 +611,7 @@ async fn serve_connection(
         }
     };
     tokio::pin!(renew, report, receipts);
-    let mut queued = None;
+    let mut queued = QueuedOffers::default();
     let result = loop {
         let offer = tokio::select! {
             biased;
@@ -619,7 +619,7 @@ async fn serve_connection(
             error = &mut renew => break Err(error),
             error = &mut report => break Err(error),
             result = &mut receipts => break result,
-            request = ManagedConnection::next(control.as_deref_mut(), queued.is_some()) => {
+            request = ManagedConnection::next(control.as_deref_mut(), queued.work.is_some()) => {
                 let committed = Arc::clone(&request.committed);
                 let retired = tokio::select! {
                     biased;
@@ -1115,7 +1115,37 @@ impl ConnectionEnd {
     }
 }
 
-// Hold one next offer. After an overflow deferral, probe the stream before
+#[derive(Default)]
+struct QueuedOffers {
+    work: Option<Delivery>,
+    notice: Option<Delivery>,
+}
+
+impl QueuedOffers {
+    fn push(&mut self, offer: Delivery) -> Option<Delivery> {
+        let slot = if is_message_notice_offer(&offer) {
+            &mut self.notice
+        } else {
+            &mut self.work
+        };
+        if slot.is_some() {
+            return Some(offer);
+        }
+        *slot = Some(offer);
+        None
+    }
+
+    fn take(&mut self) -> Option<Delivery> {
+        self.work.take().or_else(|| self.notice.take())
+    }
+}
+
+fn is_message_notice_offer(offer: &Delivery) -> bool {
+    offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage)
+}
+
+// Hold one next work offer and one optional notice. After a work deferral,
+// probe the stream before
 // giving the handler a turn. A ready EOF closes the gate first. A further
 // offer stays in the overflow slot until its deferral has been reported.
 async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(
@@ -1124,7 +1154,7 @@ async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(
     stop: impl Future<Output = Result<(), ClientError>>,
     mut delivery: Pin<&mut impl Future<Output = Result<(), ClientError>>>,
     input: &DeliveryInputGate,
-    queued: &mut Option<Delivery>,
+    queued: &mut QueuedOffers,
 ) -> DeliveryStep<F> {
     tokio::pin!(stop);
     let mut completed = None;
@@ -1132,23 +1162,27 @@ async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(
     let mut capacity_report = None;
     let interrupted = loop {
         if let Some(offer) = overflow.take() {
-            let mut report = Box::pin(defer_overflow(offer));
-            let mut started = false;
-            let result = tokio::select! {
-                biased;
-                result = &mut stop => {
-                    if started && result.is_ok() {
-                        capacity_report = Some(report);
+            // Optional overflow stays unadmitted. A later generation can
+            // recover the durable notice until its deadline.
+            if !is_message_notice_offer(&offer) {
+                let mut report = Box::pin(defer_overflow(offer));
+                let mut started = false;
+                let result = tokio::select! {
+                    biased;
+                    result = &mut stop => {
+                        if started && result.is_ok() {
+                            capacity_report = Some(report);
+                        }
+                        break result;
                     }
-                    break result;
+                    result = poll_fn(|cx| {
+                        started = true;
+                        report.as_mut().poll(cx)
+                    }) => result,
+                };
+                if let Err(error) = result {
+                    break Err(error);
                 }
-                result = poll_fn(|cx| {
-                    started = true;
-                    report.as_mut().poll(cx)
-                }) => result,
-            };
-            if let Err(error) = result {
-                break Err(error);
             }
             if let Some(result) = completed {
                 return DeliveryStep::Completed(result);
@@ -1162,7 +1196,7 @@ async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(
                 next = poll_fn(|cx| Poll::Ready(next.as_mut().poll(cx))) => next,
             };
             match next {
-                Poll::Ready(Ok(Some(offer))) => overflow = Some(offer),
+                Poll::Ready(Ok(Some(offer))) => overflow = queued.push(offer),
                 Poll::Ready(Ok(None)) => break Err(ClientError::Unavailable),
                 Poll::Ready(Err(error)) => break Err(error),
                 Poll::Pending => {}
@@ -1181,8 +1215,7 @@ async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(
             biased;
             result = &mut stop => break result,
             next = receive() => match next {
-                Ok(Some(offer)) if queued.is_none() => *queued = Some(offer),
-                Ok(Some(offer)) => overflow = Some(offer),
+                Ok(Some(offer)) => overflow = queued.push(offer),
                 Ok(None) => break Err(ClientError::Unavailable),
                 Err(error) => break Err(error),
             },

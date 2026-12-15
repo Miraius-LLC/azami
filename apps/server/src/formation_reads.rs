@@ -101,9 +101,21 @@ fn sequence(value: i64) -> Result<u64, ConnectError> {
     u64::try_from(value).map_err(|_| ConnectError::internal("Invalid ledger sequence"))
 }
 
+pub(crate) fn ledger_read_diagnostic(error: &LoadRunError) -> Option<ConnectError> {
+    match error {
+        LoadRunError::Ledger(LedgerError::Read) => Some(ConnectError::internal("ledger_read")),
+        LoadRunError::InvalidHistory(_)
+        | LoadRunError::Ledger(
+            LedgerError::InvalidEvent | LedgerError::UnsupportedSchemaVersion(_),
+        ) => Some(ConnectError::internal("ledger_history_unreadable")),
+        _ => None,
+    }
+}
+
 pub(super) fn read_error(error: ReadRunError) -> ConnectError {
     match error {
         ReadRunError::NotFound => ConnectError::not_found("Run not found"),
+        ReadRunError::TeamNameNotFound => ConnectError::failed_precondition("team_name_not_found"),
         ReadRunError::InvalidCursor => ConnectError::invalid_argument("Invalid ledger cursor"),
         ReadRunError::Load(LoadRunError::Authorization(RunAuthorizationError::Denied)) => {
             ConnectError::permission_denied("Formation read is not authorized")
@@ -117,7 +129,8 @@ pub(super) fn read_error(error: ReadRunError) -> ConnectError {
         ReadRunError::Load(LoadRunError::Ledger(LedgerError::SeatBindingChanged)) => {
             ConnectError::permission_denied("Member binding is no longer current")
         }
-        ReadRunError::Load(_) => ConnectError::internal("Could not read the Run ledger"),
+        ReadRunError::Load(error) => ledger_read_diagnostic(&error)
+            .unwrap_or_else(|| ConnectError::internal("Could not read the Run ledger")),
     }
 }
 
@@ -138,11 +151,22 @@ pub(super) async fn read_status_with_entry(
     request: ReadRunStatusRequest,
     entry: Option<azami_storage::MemberReadScope<'_>>,
 ) -> ServiceResult<ReadRunStatusResponse> {
-    let id = run_id(request.run_id)?;
-    let status = lifecycle
-        .read_status_with_entry(principal, &id, entry)
-        .await
-        .map_err(read_error)?;
+    let status = if let Some(name) = request.team_name {
+        if !request.run_id.is_empty() || entry.is_some() {
+            return Err(ConnectError::invalid_argument("invalid_arguments"));
+        }
+        let name = azami_formation::TeamName::parse(&name)
+            .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
+        lifecycle
+            .read_operator_team_status_by_name(principal, &name)
+            .await
+    } else {
+        let id = run_id(request.run_id)?;
+        lifecycle
+            .read_status_with_entry(principal, &id, entry)
+            .await
+    }
+    .map_err(read_error)?;
     let member_overview = crate::member_status::wire_overview(
         status.member_overview,
         Some(connections),
@@ -169,6 +193,7 @@ pub(super) async fn read_status_with_entry(
         recovery_details_in_inbox: more,
         delivery_recovery: recovery.into_iter().take(50).collect(),
         run_id: status.run.0,
+        team_name: status.team_name,
         formation_id: status.formation_id,
         ended: status.ended,
         seated_roles: status.seated_roles as u64,
@@ -659,7 +684,7 @@ async fn list_active_teams(
             .map(|entry| ActiveTeam {
                 team_id: entry.team_id,
                 coordinator_node_id: entry.coordinator_node_id,
-                // Names have no authoritative persistence in Stage 1.
+                team_name: entry.team_name,
                 ..Default::default()
             })
             .collect(),
@@ -733,6 +758,7 @@ mod directory_tests {
             entries: ["a", "b", "c"]
                 .into_iter()
                 .map(|id| TeamDirectoryEntry {
+                    team_name: None,
                     team_id: id.into(),
                     coordinator_node_id: None,
                 })
@@ -759,5 +785,46 @@ mod directory_tests {
         assert!(directory_page(snapshot("owner-a"), &request, 2).is_err());
         request.page_token = "invalid".into();
         assert!(directory_page(snapshot("owner-a"), &request, 2).is_err());
+    }
+}
+
+#[cfg(test)]
+mod read_diagnostics_tests {
+    use super::*;
+
+    #[test]
+    fn read_diagnostics_distinguish_history_io_and_verified_ended_team() {
+        use connectrpc::ErrorCode;
+        for (error, status, code) in [
+            (
+                LoadRunError::Ledger(LedgerError::Read),
+                ErrorCode::Internal,
+                "ledger_read",
+            ),
+            (
+                LoadRunError::InvalidHistory(azami_formation::ReplayError::MissingStart),
+                ErrorCode::Internal,
+                "ledger_history_unreadable",
+            ),
+            (
+                LoadRunError::Ledger(LedgerError::UnsupportedSchemaVersion(1234)),
+                ErrorCode::Internal,
+                "ledger_history_unreadable",
+            ),
+            (
+                LoadRunError::Authorization(RunAuthorizationError::RunEnded),
+                ErrorCode::FailedPrecondition,
+                "run_ended",
+            ),
+        ] {
+            let rpc = read_error(ReadRunError::Load(error));
+            assert_eq!(rpc.code, status);
+            assert_eq!(rpc.message.as_deref(), Some(code));
+        }
+        let denied = read_error(ReadRunError::Load(LoadRunError::Authorization(
+            RunAuthorizationError::Denied,
+        )));
+        assert_eq!(denied.code, ErrorCode::PermissionDenied);
+        assert_ne!(denied.message.as_deref(), Some("run_ended"));
     }
 }

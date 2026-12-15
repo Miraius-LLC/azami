@@ -1,0 +1,93 @@
+use std::process::Command;
+
+use azami_cli::command_definition;
+
+#[path = "../../../xtask/src/command_surface/matching.rs"]
+mod matching;
+
+fn public_paths(command: &clap::Command, paths: &mut Vec<Vec<String>>, path: Vec<String>) {
+    paths.push(path.clone());
+    // Public command families include hidden recovery verbs that setup documents
+    // explicitly. Hidden top-level hooks and helpers are internal entry points.
+    for child in command
+        .get_subcommands()
+        .filter(|child| !path.is_empty() || !child.is_hide_set())
+    {
+        let mut child_path = path.clone();
+        child_path.push(child.get_name().to_owned());
+        public_paths(child, paths, child_path);
+    }
+}
+
+#[test]
+fn rendered_help_has_no_removed_command_forms() {
+    let isolated = tempfile::tempdir().unwrap();
+    let mut root = command_definition();
+    root.build();
+    let mut paths = Vec::new();
+    public_paths(&root, &mut paths, Vec::new());
+
+    let help = root.find_subcommand("help").expect("public help command");
+    let topic = help
+        .get_arguments()
+        .find(|arg| arg.get_id() == "topic")
+        .unwrap();
+    let help_topics = std::iter::once(vec!["help".into()]).chain(
+        topic
+            .get_possible_values()
+            .into_iter()
+            .filter(|value| !value.is_hide_set())
+            .map(|value| vec!["help".into(), value.get_name().into()]),
+    );
+    let invocations = paths
+        .iter()
+        .flat_map(|path| {
+            ["-h", "--help"].map(|flag| {
+                let mut args = path.clone();
+                args.push(flag.into());
+                args
+            })
+        })
+        .chain(help_topics)
+        .collect::<Vec<_>>();
+
+    let mut findings = Vec::new();
+    for language in ["en", "ja"] {
+        for args in &invocations {
+            let invocation = format!("azami --lang {language} {}", args.join(" "));
+            let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+                .current_dir(isolated.path())
+                .env_clear()
+                .env("HOME", isolated.path())
+                .env("XDG_CONFIG_HOME", isolated.path())
+                .args(["--lang", language])
+                .args(args)
+                .output()
+                .unwrap_or_else(|error| panic!("{invocation}: {error}"));
+            assert!(
+                output.status.success(),
+                "{invocation}: {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let help = String::from_utf8(output.stdout)
+                .unwrap_or_else(|error| panic!("{invocation}: {error}"));
+            assert!(!help.trim().is_empty(), "{invocation}: empty help");
+            for (line, text) in help.lines().enumerate() {
+                for form in matching::rendered_line_forms(text) {
+                    findings.push(format!(
+                        "{invocation}:{}: removed command form `{form}`",
+                        line + 1
+                    ));
+                }
+            }
+        }
+    }
+    println!(
+        "Checked {count} real help invocations ({routes} command paths, two languages and two flags, plus help topics)",
+        count = invocations.len() * 2,
+        routes = paths.len()
+    );
+    println!("Command paths: {paths:?}");
+    assert!(findings.is_empty(), "{}", findings.join("\n"));
+}

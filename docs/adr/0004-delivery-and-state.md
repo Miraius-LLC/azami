@@ -199,9 +199,8 @@ exports such as OTLP and JSONL.
 The Codex native route passes the Message body and its correlation token
 as a process argument to `codex queue`. Other OS users on the same host
 may see both in `ps` while the command runs. Do not use the Codex native
-route on a host shared with other OS users. The
-[v0.0.3 roadmap](../roadmap/v0-0-3.md#codex-native-delivery) tracks a
-direct App Server connection.
+route on a host shared with other OS users. The [Delivery design](../../openspec/changes/add-message-delivery/design.md#queue-codex-input-through-the-bound-app-server-in-v003)
+describes the direct App Server connection.
 
 
 ### Member evidence in Run status

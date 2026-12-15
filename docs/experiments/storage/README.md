@@ -7,6 +7,7 @@ Experiments for the storage adapter in `packages/storage`.
 ## Records
 
 - [CLI round trips to remote PostgreSQL](postgres-cli-round-trips.md)
+- [Enrolled Team creation occupancy reads](enrolled-create-occupancy-reads.md)
 
 - [SQLite ledger reads during replay](ledger-replay-read.md)
 - [Member credential writer hold on full replay](member-credential-writer-fallback.md)
@@ -23,6 +24,8 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | Diagnosis | Scope enrolled Team creation occupancy reads | Adopted | With 32 closed Teams, both backends return 4 events for replay instead of 104. A PostgreSQL CLI create still uses 44 application SQL exchanges. | [Record](../storage/enrolled-create-occupancy-reads.md) |
+| 2026-12-15 | Latency | Measure the Ledger startup guard | Adopted | Median added storage startup time was 0.056 ms for SQLite and 1.969 ms for local PostgreSQL, within the registered limits. | [Record](../storage/guard-startup-cost.md) |
 | 2026-12-15 | Diagnosis | Count first-sweep SQL exchanges for batched Task wait | Adopted | The first sweep uses 15 application SQL exchanges for all four candidate cases. The eight-Task before counts were 43 for empty pages and 48 for a Result on the last visit. | [Record](../storage/task-wait-batch-counts.md) |
 | 2026-12-12 | Latency | Reduce writer occupancy during Member credential revalidation | Adopted | The reduction exceeded the registered 20 ms threshold on both backends. Apply the committed suffix for ordinary Assignment and Report updates. Use full replay for other Events to retain established seating, Run end, and Receipt rules. | [Record](../decisions/member-credential-seat-replay.md#trial-record) |
 | 2026-12-07 | Instructions | Decode fixed SQLite ledger columns by position | Adopted | The improvement exceeded the adoption threshold and preserved normalized output. Most of the remaining read cost is in SQLx fetching, at about 17,000 instructions per event. Stop tuning this path in Azami for now. | [Record](../decisions/decode-sqlite-ledger-columns-by-position.md) |
@@ -39,6 +42,7 @@ Experiments for the storage adapter in `packages/storage`.
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-15 | Latency | Attribute CLI latency to remote PostgreSQL exchanges | On hold | Static counts and a measurement plan exist. The isolated remote TLS fixture and instrumented builds are pending. | [Record](../storage/postgres-cli-round-trips.md) |
 | 2026-12-15 | Diagnosis | Count SQL operations before and after shared Formation command entry | On hold | The candidate passed the counted one-Team and ten-Team fixtures with fewer exchanges. The fixed process matrices and ledger rollback passed. Simultaneous mixed Servers and backup recovery remain unchecked. | [Record](../storage/shared-command-entry-counts.md) |
+| 2026-12-15 | Diagnosis | Count private Team Message storage exchanges | On hold | Writer-fenced Message entry reduced cross-Node CLI write from 77 to 63 SQL exchanges, exact read from 41 to 33, and lookup from 42 to 34. Writer occupancy remains unmeasured. | [Record](../storage/team-message-sql-counts.md) |
 | 2026-12-12 | Latency | Primary Member credential fallback timing plan | On hold | Host load exceeded the gate before the timed Linux SQLite and PostgreSQL cohorts could run. | [Record](../storage/member-credential-writer-fallback.md#trial-records) |
 | 2026-12-12 | Latency | Auxiliary SQLite Member credential fallback baseline | On hold | One pair per condition preserved outputs and stayed below the 20 ms threshold, with no estimate of timing variation. | [Record](../storage/member-credential-writer-fallback.md#trial-records) |
 | 2026-12-11 | Diagnosis | Index the report-body retention query | On hold | The batch already bounds deletions. Before adding a migration and write amplification, measure the query against the current two-second budget and include the cost to ledger writes. Revisit if scans approach the budget or expired content regularly remains after cleanup. | [Record](../decisions/index-report-body-retention.md) |
@@ -48,6 +52,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 - **Attribute CLI latency to remote PostgreSQL exchanges** — Use the registered one-seat fixture on a disposable server VM and separate TLS PostgreSQL host. Reconcile the exchanges in the baseline, quantify the A/A spread, then test one candidate against the registered latency and correctness criteria. ([Record](../storage/postgres-cli-round-trips.md))
 - **Count SQL operations before and after shared Formation command entry** — Complete simultaneous mixed-Server and backup recovery checks. Preregister the off-host TLS comparison when isolated ai-lab resources are available. ([Record](../storage/shared-command-entry-counts.md))
+- **Count private Team Message storage exchanges** — Measure writer occupancy in a separate controlled trial if the count or operational evidence warrants it. ([Record](../storage/team-message-sql-counts.md))
 - **Primary Member credential fallback timing plan** — Apply the registered low-load gate and use identical fixture digests, outcomes and the planned A/A and A/B counts. ([Record](../storage/member-credential-writer-fallback.md#trial-records))
 - **Auxiliary SQLite Member credential fallback baseline** — Repeat the primary protocol with the registered load gate and compare paired writer occupancy against its A/A variation and 20 ms threshold. ([Record](../storage/member-credential-writer-fallback.md#trial-records))
 - **Index the report-body retention query** — Compare the current join and a retention index on SQLite and PostgreSQL with large live sets and expired backlogs. Revisit if scans approach two seconds or expired content regularly remains after cleanup. Measure the effect on Ledger writes. ([Record](../decisions/index-report-body-retention.md))

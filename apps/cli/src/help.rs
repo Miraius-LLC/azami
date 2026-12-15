@@ -1,26 +1,27 @@
 //! Localize clap metadata while keeping its command and argument definitions.
 
 use azami_i18n::{Catalog, Language};
-use clap::{Command, CommandFactory};
+use clap::Command;
 
-use crate::{Cli, catalog::cached_product_catalog};
+use crate::{catalog::cached_product_catalog, command_definition};
 
 pub(super) fn command(language: Language) -> Command {
     let Some(catalog) = cached_product_catalog(language) else {
-        return Cli::command();
+        return command_definition();
     };
-    let mut command = localize(Cli::command(), catalog, None);
+    let mut command = localize(command_definition(), catalog, None);
     command.build();
     command
 }
 
 const OBJECTS: &[(&str, &[&str])] = &[
-    ("team", &["create", "show", "list", "close"]),
+    ("team", &["create", "show", "list", "close", "rename"]),
     ("member", &["show", "list", "add", "delete", "move"]),
     (
         "task",
         &["create", "list", "write", "read", "wait", "close", "cancel"],
     ),
+    ("message", &["write", "read"]),
     ("pane", &["list"]),
     ("skills", &["show"]),
 ];
@@ -31,6 +32,7 @@ pub(super) fn topic_parser() -> clap::builder::PossibleValuesParser {
         PossibleValue::new("team"),
         PossibleValue::new("member"),
         PossibleValue::new("task"),
+        PossibleValue::new("message"),
         PossibleValue::new("pane"),
         PossibleValue::new("skills"),
         PossibleValue::new("server"),
@@ -48,7 +50,9 @@ pub(super) fn topic_parser() -> clap::builder::PossibleValuesParser {
 fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Command {
     let name = command.get_name().to_owned();
     let key = match (parent, name.as_str()) {
-        (Some("team" | "member" | "task"), _) => format!("cli-command-{}-{name}", parent.unwrap()),
+        (Some("team" | "member" | "task" | "message"), _) => {
+            format!("cli-command-{}-{name}", parent.unwrap())
+        }
         (Some("skills"), _) => format!("cli-command-skills-{name}"),
         (None, "azami") => "cli-about".to_owned(),
         (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
@@ -143,6 +147,10 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
     let example_key = match (parent, name.as_str()) {
         (None, "azami") => Some("cli-root-short"),
         (Some("task"), "create") => Some("cli-example-task-create"),
+        (Some("message"), "write") => Some("cli-example-message-write"),
+        (Some("message"), "read") => Some("cli-example-message-read"),
+        (Some("team"), "list") => Some("cli-example-team-list-message"),
+        (Some("team"), "create") => Some("cli-example-team-create"),
         (Some("team"), "show") => Some("cli-example-status"),
         _ => None,
     };
@@ -205,12 +213,14 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             .and_then(|names| names.first())
             .map(|name| name.as_str());
         let suffix = match target {
-            Some("TEAM") => "team",
+            Some("NAME-OR-ID" | "TEAM") => "team",
+            Some("TEAM-ID") => "run",
             Some("MEMBER") => "member",
             Some("TASK") => "task",
             Some("ROLE@LABEL") if id == "entries" => "add",
             Some("ROLE=MEMBER") => "move-entry",
             _ if id == "page_size" && parent == Some("team") => "team-page-size",
+            _ if id == "page_size" && parent == Some("message") => "message-page-size",
             _ if id == "after" && parent == Some("task") && name == "list" => "task-list-after",
             _ => id,
         };
@@ -253,6 +263,27 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn team_create_help_shows_the_delegated_operator_command() {
+        let example =
+            "azami team create example --operator --formation formation.toml --seat lead=lead@lead";
+        for (language, direction) in [
+            (Language::English, "run the command yourself"),
+            (Language::Japanese, "自分で実行してください"),
+        ] {
+            let cli = command(language);
+            let help = cli
+                .clone()
+                .try_get_matches_from(["azami", "team", "create", "--help"])
+                .unwrap_err()
+                .to_string();
+            assert!(help.contains(direction), "{help}");
+            assert!(help.contains(example), "{help}");
+            cli.try_get_matches_from(example.split_whitespace())
+                .unwrap();
+        }
+    }
+
     #[test]
     fn object_help_and_root_inventory_follow_the_same_verb_order() {
         for language in [Language::English, Language::Japanese] {

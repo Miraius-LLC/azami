@@ -119,6 +119,7 @@ mod target_tests {
             "AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL",
             "AZAMI_TEST_POSTGRES_REPORT_E2E_URL",
             "AZAMI_TEST_POSTGRES_STAGE_B_URL",
+            "AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL",
         ];
         let optional = OPTIONAL
             .iter()
@@ -209,7 +210,10 @@ mod target_tests {
     }
 }
 
-static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
+pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
+
+#[cfg(test)]
+mod admission_tests;
 
 #[expect(
     clippy::disallowed_methods,
@@ -301,7 +305,7 @@ pub(super) async fn migrate(
     migrate_with(pool, &MIGRATIONS, deadline).await
 }
 
-async fn migrate_with(
+pub(crate) async fn migrate_with(
     pool: &PgPool,
     migrations: &Migrator,
     deadline: Option<Instant>,
@@ -373,7 +377,13 @@ async fn validate_and_apply(
     let entries: Vec<(String, bool)> = sqlx::query_as(
         "SELECT c.relname::text, c.relkind IN ('r', 'p') FROM pg_class c
          JOIN pg_namespace n ON n.oid = c.relnamespace
-         WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')",
+         WHERE n.nspname = current_schema()
+         UNION ALL SELECT '', false FROM pg_catalog.pg_namespace n
+         WHERE n.nspname = current_schema() AND EXISTS (
+             SELECT 1 FROM pg_catalog.pg_depend
+             WHERE refclassid = 'pg_catalog.pg_namespace'::pg_catalog.regclass
+               AND refobjid = n.oid
+         )",
     )
     .fetch_all(&mut *connection)
     .await
@@ -386,10 +396,10 @@ async fn validate_and_apply(
         .fetch_one(&mut *connection)
         .await
         .map_err(|error| {
-            compatibility::database_failure(deadline, &error, MigrationFailure::InvalidHistory)
+            compatibility::database_failure(deadline, &error, relations.unreadable_history())
         })?;
         if unsuccessful {
-            return Err(MigrationFailure::InvalidHistory);
+            return Err(relations.unreadable_history());
         }
     }
     let metadata = if relations.metadata_exists {
@@ -508,9 +518,31 @@ mod tests {
         .await
         .unwrap();
 
+        let formation = Migrator {
+            migrations: MIGRATIONS
+                .iter()
+                .filter(|migration| migration.version <= 3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        migrate(&fresh, startup()).await.unwrap();
+        migrate_with(&upgrade, &formation, startup()).await.unwrap();
+        for mode in [startup(), None] {
+            migrate(&upgrade, mode).await.unwrap();
+        }
+        let allocated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM azami_active_team_names")
+            .fetch_one(&upgrade)
+            .await
+            .unwrap();
+        assert_eq!(allocated, 0);
+        let version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+            .fetch_one(&upgrade)
+            .await
+            .unwrap();
+        assert_eq!(version, 4);
         for pool in [&fresh, &upgrade] {
-            migrate(pool, startup()).await.unwrap();
-
             let history: Vec<(i64, Vec<u8>)> = sqlx::query_as(
                 "SELECT version, checksum FROM _sqlx_migrations
                  WHERE version <= 3 AND success ORDER BY version",
@@ -556,9 +588,10 @@ mod tests {
             registration,
             ("https://localhost".to_owned(), vec![7; 32], true)
         );
-        migrate_with(&upgrade, &baseline, startup())
-            .await
-            .expect("A generation-1 reader can start after the additive migration");
+        assert_eq!(
+            migrate_with(&upgrade, &baseline, startup()).await,
+            Err(MigrationFailure::IncompatibleGeneration)
+        );
     }
 
     #[tokio::test]
@@ -604,7 +637,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
-    async fn postgres_additive_startup_preserves_the_previous_image() {
+    async fn postgres_additive_startup_refuses_the_previous_image() {
         let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
             .expect("The PostgreSQL storage tests need a validated disposable database URL.");
         let options: PgConnectOptions = url.parse().unwrap();

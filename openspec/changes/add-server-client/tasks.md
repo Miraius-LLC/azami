@@ -49,7 +49,7 @@
   with no enrollment fallback or automatic command replay.
 
 The popup wiring and refresh checks from tasks 1.4 and 2.5 moved to
-[Herdr picker tasks 1.2 and 1.2.2](../add-herdr-formation-picker/tasks.md#1-connect-the-picker-to-formation-runs).
+[Herdr picker tasks 1.2 and 1.2.2](../add-herdr-formation-picker/tasks.md#1-create-teams-through-enrolled-workers).
 
 The MCP client wiring from task 1.2a moved to
 [MCP tools task 1.2](../define-mcp-tools/tasks.md#1-compose-the-command-contracts).

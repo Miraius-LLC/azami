@@ -173,11 +173,14 @@ Register other ignored tests, such as opt-in benchmarks, by their exact
 Nextest binary ID and test name in `NON_POSTGRES_IGNORED` in
 [`xtask/src/main.rs`](../xtask/src/main.rs).
 
-CI prepares separate, empty databases for PostgreSQL report and Stage B coverage.
+CI prepares separate, empty databases for PostgreSQL report, Stage B, and
+cross-Team Message smoke tests.
 Use `AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL` for new report ledger cases
 and `AZAMI_TEST_POSTGRES_REPORT_E2E_URL` for new report server cases in
 `cli_smoke`. Use `AZAMI_TEST_POSTGRES_STAGE_B_URL` for the Stage B Role addition
-and retry smoke test. Apply the production migrations in those cases. The setup
+and retry smoke test. Use `AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL` for the cross-Node
+Message CLI and native notice restart test. Apply the production migrations in
+those cases. The setup
 checks database ownership, permission to create objects in the public
 schema, and the absence of tables in that schema. The migration tests
 continue to use the database at `AZAMI_TEST_POSTGRES_URL`.
@@ -316,8 +319,11 @@ the normal workspace check to avoid repeated builds and provider dependencies.
 Stage 1 CLI cutover. The workspace check calls the same guard before expensive
 checks, so `mise run check` also rejects obsolete examples. Diagnostics identify
 file, line and removed form; the summary counts distinct file/line/form findings.
-The authoritative scope, historical exclusions and matching policy live only in
+The source scope and historical exclusions live in
 [`xtask/src/command_surface.rs`](../xtask/src/command_surface.rs). Update current
 instructions or archive historical records instead of adding per-line exceptions.
-The guard checks source text and builds the checkout CLI to scan its English and
-Japanese help with isolated user configuration.
+The [rendered help test](../apps/azami/tests/rendered_help.rs) shares the
+matching policy and scans the CLI that nextest builds for integration tests,
+with isolated configuration. It runs in the workspace nextest suite.
+The standalone command runs both checks. To run just the help test, use
+`cargo nextest run --locked -p azami --test rendered_help`.
