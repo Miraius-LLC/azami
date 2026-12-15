@@ -193,6 +193,19 @@ pub struct TaskReportEntry {
     pub body: Option<String>,
 }
 
+fn report_entry(row: LedgerEvent) -> Option<(TaskId, TaskReportEntry)> {
+    let RunTransition::RecordReport { task, report } = row.entry.event.transition else {
+        return None;
+    };
+    let entry = TaskReportEntry {
+        sequence: row.sequence,
+        occurred_at: row.entry.occurred_at,
+        report,
+        body: None,
+    };
+    Some((task, entry))
+}
+
 #[derive(PartialEq, Eq)]
 pub struct TaskReportPage {
     pub entries: Vec<TaskReportEntry>,
@@ -538,23 +551,23 @@ impl RunLifecycle {
         let (_, events) = self
             .read_projection(principal, id, RunIntent::ReadReports { task }, entry)
             .await?;
-        let mut reports = events.into_iter().filter_map(|event| {
-            if event.sequence <= after {
-                return None;
-            }
-            match event.entry.event.transition {
-                RunTransition::RecordReport {
-                    task: ref id,
-                    report,
-                } if id == task => Some(TaskReportEntry {
-                    sequence: event.sequence,
-                    occurred_at: event.entry.occurred_at,
-                    report,
-                    body: None,
-                }),
-                _ => None,
-            }
-        });
+        if after > 0
+            && !events
+                .binary_search_by_key(&after, |event| event.sequence)
+                .is_ok_and(|index| {
+                    matches!(
+                        &events[index].entry.event.transition,
+                        RunTransition::RecordReport { task: recorded, .. } if recorded == task
+                    )
+                })
+        {
+            return Err(ReadRunError::InvalidCursor);
+        }
+        let mut reports = events
+            .into_iter()
+            .filter(|row| row.sequence > after)
+            .filter_map(report_entry)
+            .filter_map(|(id, entry)| (&id == task).then_some(entry));
         let mut entries: Vec<_> = reports.by_ref().take(INBOX_PAGE_SIZE).collect();
         let next_after = reports
             .next()
@@ -620,21 +633,13 @@ impl RunLifecycle {
                 next_after: None,
             }));
         }
-        for row in events {
-            let RunTransition::RecordReport { task, report } = row.entry.event.transition else {
-                continue;
-            };
+        for (task, entry) in events.into_iter().filter_map(report_entry) {
             if let Some(&(after, index)) = positions.get(&task)
-                && row.sequence > after
+                && entry.sequence > after
                 && let Ok(page) = &mut pages[index]
             {
                 if page.entries.len() < INBOX_PAGE_SIZE {
-                    page.entries.push(TaskReportEntry {
-                        sequence: row.sequence,
-                        occurred_at: row.entry.occurred_at,
-                        report,
-                        body: None,
-                    });
+                    page.entries.push(entry);
                 } else {
                     page.next_after = page.entries.last().map(|entry| entry.sequence);
                 }
@@ -671,13 +676,12 @@ impl RunLifecycle {
         if events.is_empty() {
             return Err(ReadRunError::NotFound);
         }
-        let history: Vec<_> = events
-            .iter()
-            .map(|event| event.entry.event.clone())
-            .collect();
         let run = match projection {
             Some(run) => run,
-            None => Run::replay(&history).map_err(LoadRunError::from)?,
+            None => {
+                let history: Vec<_> = events.iter().map(|row| row.entry.event.clone()).collect();
+                Run::replay(&history).map_err(LoadRunError::from)?
+            }
         };
         let intent = if intent == RunIntent::Status
             && matches!(principal, RunPrincipal::Member { .. })

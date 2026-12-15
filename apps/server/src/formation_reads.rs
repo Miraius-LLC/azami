@@ -489,19 +489,28 @@ pub(super) async fn list_reports_with_entry(
 ) -> ServiceResult<ListAssignmentReportsResponse> {
     let id = run_id(request.run_id)?;
     let task = TaskId(request.assignment_id);
-    let after = if request.page_token.is_empty() {
-        0
-    } else {
-        request
-            .page_token
-            .parse()
-            .map_err(|_| ConnectError::invalid_argument("Invalid report page token"))?
-    };
+    let after = report_page_position(&request.page_token)?;
     let page = lifecycle
         .read_task_reports_with_entry(principal, &id, &task, after, entry)
         .await
-        .map_err(read_error)?;
+        .map_err(|error| match error {
+            ReadRunError::InvalidCursor => {
+                ConnectError::invalid_argument("invalid_task_report_page_token")
+            }
+            error => read_error(error),
+        })?;
     Response::ok(report_page(task, page, request.page_size)?)
+}
+
+pub(super) fn report_page_position(token: &str) -> Result<i64, ConnectError> {
+    if token.is_empty() {
+        return Ok(0);
+    }
+    token
+        .parse::<i64>()
+        .ok()
+        .filter(|position| *position >= 0)
+        .ok_or_else(|| ConnectError::invalid_argument("invalid_task_report_page_token"))
 }
 
 pub(super) fn report_page(

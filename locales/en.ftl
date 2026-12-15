@@ -217,6 +217,7 @@ picker-controls = ↑ ↓ Select pane   ← → Choose Role   Enter Apply   Esc 
 cli-option-json = Write command results and diagnostics as JSON.
 cli-error-invalid-arguments = Invalid command-line arguments.
 cli-error-invalid-task-list-cursor = Use a Task list cursor from this seat with an explicit --team, or read again from the beginning.
+cli-error-invalid-task-report-page-token = Cannot continue reading reports. The page token is invalid for this Task. Use the command below to read the first page.
 cli-error-invalid-task-command-id = The Task command ID must contain a non-whitespace character and must not contain control characters.
 cli-error-server-failed = The server command failed. Check the server log and reuse the same server settings when following the next command.
 -cli-server-repeat-environment = Execute it from the same working directory with the original server environment, including AZAMI_DATABASE_URL if it was set.
@@ -630,7 +631,7 @@ cli-command-task-close = Accept the result and close an explicit Task.
 
 cli-command-task-cancel = Cancel an explicit Task and record the reason.
 
-cli-command-task-wait = Wait for explicit Tasks. --after requires --progress; Results are never hidden.
+cli-command-task-wait = Wait for explicit Tasks. --after resumes either wait mode. Results are never hidden.
 
 cli-example-member-add = Use azami pane list for window labels (no --operator from a seat). For identity_pending, ask the person in that pane to complete one turn, then inspect again.
 cli-examples-member-add =

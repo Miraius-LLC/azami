@@ -268,6 +268,11 @@ impl RunRejection {
         (ErrorCode::InvalidArgument, "reserved_member_id", 2),
         (ErrorCode::InvalidArgument, "ledger_contains_secret", 2),
         (ErrorCode::InvalidArgument, "invalid_task_list_cursor", 2),
+        (
+            ErrorCode::InvalidArgument,
+            "invalid_task_report_page_token",
+            2,
+        ),
     ];
     const INELIGIBLE_SESSION: &'static str = "target_session_ineligible";
     const IDENTITY_PENDING: &'static str = "seat_identity_pending";

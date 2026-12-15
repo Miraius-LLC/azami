@@ -113,6 +113,11 @@ read the body in one snapshot. Snapshot establishment is the revocation
 cutoff for that read. Server-managed bodies SHALL expire after 30 days.
 Read help SHALL explain that authorized output can survive in transcripts.
 
+#### Scenario: Continue a page with an explicit size
+
+- **WHEN** a human-readable inbox page has a continuation and the caller specified a page size
+- **THEN** the printed continuation preserves that size and the verified Team ID
+
 #### Scenario: Read without native notification
 
 - **WHEN** an authorized recipient reads after a native route is unavailable, expired, or uncertain

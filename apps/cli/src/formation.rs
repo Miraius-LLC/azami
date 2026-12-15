@@ -1716,6 +1716,56 @@ impl TaskReportsArgs {
         normalize_target(&mut self.task, self.task_option.take(), false)
     }
 
+    pub fn first_page_command(request: &ListAssignmentReportsRequest) -> String {
+        let mut command = "azami task read".to_owned();
+        if !request.assignment_id.is_empty() {
+            command.push(' ');
+            command.push_str(&quote_shell_word(&request.assignment_id));
+        }
+        if !request.run_id.is_empty() {
+            command.push_str(" --team=");
+            command.push_str(&quote_shell_word(&request.run_id));
+        }
+        if request.page_size != 0 {
+            command.push_str(&format!(" --page-size={}", request.page_size));
+        }
+        command
+    }
+
+    /// Decode the position accepted by the report read.
+    ///
+    /// # Errors
+    /// Returns first-page guidance if a supplied token cannot be used.
+    pub fn page_position(request: &ListAssignmentReportsRequest) -> Result<i64, Failure> {
+        if request.page_token.is_empty() {
+            return Ok(0);
+        }
+        request
+            .page_token
+            .parse::<i64>()
+            .ok()
+            .filter(|position| *position >= 0)
+            .ok_or_else(|| Failure::InvalidTaskReportPageToken {
+                restart: Self::first_page_command(request),
+            })
+    }
+
+    pub fn read_failure(request: &ListAssignmentReportsRequest, error: ClientError) -> Failure {
+        if error.code() == "invalid_task_report_page_token" {
+            return Failure::InvalidTaskReportPageToken {
+                restart: Self::first_page_command(request),
+            };
+        }
+        let command = format!(
+            "azami task read {} --team={} --page-size={} --page-token={}",
+            quote_shell_word(&request.assignment_id),
+            quote_shell_word(&request.run_id),
+            request.page_size,
+            quote_shell_word(&request.page_token),
+        );
+        Failure::TaskReportsRead { error, command }
+    }
+
     /// Render a page of the authorized Task's recorded reports.
     ///
     /// # Errors
@@ -1728,23 +1778,11 @@ impl TaskReportsArgs {
         json: bool,
         language: Language,
     ) -> Result<(), Failure> {
-        let command = format!(
-            "azami task read {} --team={} --page-size={} --page-token={}",
-            quote_shell_word(&self.task),
-            quote_shell_word(&self.actor.run),
-            self.page_size,
-            quote_shell_word(&self.page_token),
-        );
+        let request = self.prepare_request();
         let page = client
-            .list_task_reports(ListAssignmentReportsRequest {
-                assignment_id: self.task,
-                run_id: self.actor.run,
-                page_token: self.page_token,
-                page_size: self.page_size,
-                ..Default::default()
-            })
+            .list_task_reports(request.clone())
             .await
-            .map_err(|error| Failure::TaskReportsRead { error, command })?;
+            .map_err(|error| Self::read_failure(&request, error))?;
         write_task_reports(output, page, json, language)
     }
 }

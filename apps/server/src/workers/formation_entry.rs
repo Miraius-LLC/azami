@@ -1044,20 +1044,15 @@ impl WorkerTransport {
         pending: PreparedEntry,
         token: &str,
     ) -> Result<Response<ExecuteFormationEntryResponse>, ConnectError> {
-        use crate::formation_reads::{read_inbox_with_entry, read_status_with_entry};
+        use crate::formation_reads::{
+            read_inbox_with_entry, read_status_with_entry, report_page_position,
+        };
 
         let route = pending.request.route;
         let live = || self.confirm_entry_live(&pending);
         let result = match command {
             WireCommand::ReadTask(request) if route == Route::TaskRead => {
-                let after = if request.page_token.is_empty() {
-                    0
-                } else {
-                    request
-                        .page_token
-                        .parse()
-                        .map_err(|_| ConnectError::invalid_argument("Invalid report page token"))?
-                };
+                let after = report_page_position(&request.page_token)?;
                 pending.check_payload(Intent::TaskRead {
                     task: Some(&request.assignment_id),
                     after,
