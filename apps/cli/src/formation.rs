@@ -370,7 +370,7 @@ fn delivery_guidance(reason: &str) -> Option<DeliveryGuidance> {
             ("cli-delivery-check-executable", Some("azami worker status"))
         }
         "native_agent_unsupported" | "unsupported_runtime" => {
-            ("cli-delivery-check-agent", Some("azami pane list --json"))
+            ("cli-delivery-check-agent", Some("azami worker status"))
         }
         "native_socket_missing" => ("cli-delivery-check-socket", Some("azami worker status")),
         "no_eligible_native_route" | "native_route_unavailable" => (
@@ -384,6 +384,25 @@ fn delivery_guidance(reason: &str) -> Option<DeliveryGuidance> {
         _ => return None,
     };
     Some(DeliveryGuidance { key, command })
+}
+
+fn waiting_detail_code(base: &str, detail: Option<DeliveryWaitingDetail>) -> Option<&'static str> {
+    use DeliveryWaitingDetail as Detail;
+    match (base, detail?) {
+        ("worker_unavailable", Detail::WorkerOffline) => Some("worker_offline"),
+        ("worker_unavailable", Detail::WorkerMaintenance) => Some("worker_maintenance"),
+        ("worker_unavailable", Detail::WorkerIncompatible) => Some("worker_incompatible"),
+        ("checking_native_route" | "no_eligible_native_route", Detail::NativeExecutableMissing) => {
+            Some("native_executable_missing")
+        }
+        ("checking_native_route" | "no_eligible_native_route", Detail::NativeAgentUnsupported) => {
+            Some("native_agent_unsupported")
+        }
+        ("checking_native_route" | "no_eligible_native_route", Detail::NativeSocketMissing) => {
+            Some("native_socket_missing")
+        }
+        _ => None,
+    }
 }
 
 impl<'a> From<&'a DeliveryPendingNotice> for DeliveryNoticeOutput<'a> {
@@ -417,33 +436,8 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             Some(DeliveryDeferralReason::Unspecified) => "unspecified",
             None => "unknown",
         };
-        let reason_code = match (notice.reason.as_known(), notice.waiting_detail.as_known()) {
-            (
-                Some(DeliveryDeferralReason::WorkerUnavailable),
-                Some(DeliveryWaitingDetail::WorkerOffline),
-            ) => "worker_offline",
-            (
-                Some(DeliveryDeferralReason::WorkerUnavailable),
-                Some(DeliveryWaitingDetail::WorkerMaintenance),
-            ) => "worker_maintenance",
-            (
-                Some(DeliveryDeferralReason::WorkerUnavailable),
-                Some(DeliveryWaitingDetail::WorkerIncompatible),
-            ) => "worker_incompatible",
-            (
-                Some(DeliveryDeferralReason::NoEligibleNativeRoute),
-                Some(DeliveryWaitingDetail::NativeExecutableMissing),
-            ) => "native_executable_missing",
-            (
-                Some(DeliveryDeferralReason::NoEligibleNativeRoute),
-                Some(DeliveryWaitingDetail::NativeAgentUnsupported),
-            ) => "native_agent_unsupported",
-            (
-                Some(DeliveryDeferralReason::NoEligibleNativeRoute),
-                Some(DeliveryWaitingDetail::NativeSocketMissing),
-            ) => "native_socket_missing",
-            _ => base_code,
-        };
+        let reason_code =
+            waiting_detail_code(base_code, notice.waiting_detail.as_known()).unwrap_or(base_code);
         let non_submission = notice
             .non_submission
             .as_option()
@@ -613,6 +607,8 @@ struct RecoveryOutput<'a> {
     attempt_count: u64,
     state: &'a str,
     reason_code: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_detail: Option<&'static str>,
     proof_kind: &'a str,
     next_retry_at_unix_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -623,7 +619,10 @@ struct RecoveryOutput<'a> {
 
 impl<'a> From<&'a azami_client::DeliveryRecoverySummary> for RecoveryOutput<'a> {
     fn from(value: &'a azami_client::DeliveryRecoverySummary) -> Self {
-        let guidance = delivery_guidance(&value.reason_code);
+        let waiting_detail = (value.state == "waiting")
+            .then(|| waiting_detail_code(&value.reason_code, value.waiting_detail.as_known()))
+            .flatten();
+        let guidance = delivery_guidance(waiting_detail.unwrap_or(&value.reason_code));
         Self {
             task_id: &value.task_id,
             root_delivery_id: &value.root_delivery_id,
@@ -631,6 +630,7 @@ impl<'a> From<&'a azami_client::DeliveryRecoverySummary> for RecoveryOutput<'a> 
             attempt_count: value.attempt_count,
             state: &value.state,
             reason_code: &value.reason_code,
+            waiting_detail,
             proof_kind: &value.proof_kind,
             next_retry_at_unix_ms: value.next_retry_at_unix_ms,
             guidance: guidance.and_then(|guidance| guidance.render(Language::English)),
@@ -644,7 +644,8 @@ impl RecoveryOutput<'_> {
         let task = escape_terminal_text(self.task_id, false);
         let delivery = escape_terminal_text(self.current_delivery_id, false);
         let state = escape_terminal_text(self.state, false);
-        let reason = escape_terminal_text(self.reason_code, false);
+        let reason_code = self.waiting_detail.unwrap_or(self.reason_code);
+        let reason = escape_terminal_text(reason_code, false);
         let attempt = self.attempt_count.to_string();
         let next = self
             .next_retry_at_unix_ms
@@ -661,7 +662,7 @@ impl RecoveryOutput<'_> {
             .unwrap_or_else(|| format!("{task}: {}", self.state));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         if let Some(guidance) =
-            delivery_guidance(self.reason_code).and_then(|guidance| guidance.render(language))
+            delivery_guidance(reason_code).and_then(|guidance| guidance.render(language))
         {
             writeln!(output, "{guidance}").map_err(Failure::OutputFailed)?;
         }
@@ -2919,6 +2920,43 @@ mod tests {
         assert_eq!(json["state"], "retrying");
         assert_eq!(json["attempt_count"], 2);
     }
+
+    #[test]
+    fn recovery_output_keeps_the_base_reason_with_and_without_wire_detail() {
+        let mut summary = azami_client::DeliveryRecoverySummary {
+            state: "waiting".into(),
+            reason_code: "checking_native_route".into(),
+            ..Default::default()
+        };
+        let without_detail = serde_json::to_value(RecoveryOutput::from(&summary)).unwrap();
+        assert_eq!(without_detail["reason_code"], "checking_native_route");
+        assert!(without_detail.get("waiting_detail").is_none());
+
+        summary.waiting_detail = DeliveryWaitingDetail::NativeAgentUnsupported.into();
+        let detailed = RecoveryOutput::from(&summary);
+        let json = serde_json::to_value(&detailed).unwrap();
+        assert_eq!(json["reason_code"], "checking_native_route");
+        assert_eq!(json["waiting_detail"], "native_agent_unsupported");
+        assert_eq!(
+            json["next_commands"],
+            serde_json::json!(["azami worker status"])
+        );
+        for (language, reason) in [
+            (
+                Language::English,
+                "the destination agent has no supported native route",
+            ),
+            (
+                Language::Japanese,
+                "届け先のエージェントに対応するネイティブ経路がありません",
+            ),
+        ] {
+            let mut text = Vec::new();
+            detailed.write(&mut text, language).unwrap();
+            assert!(String::from_utf8(text).unwrap().contains(reason));
+        }
+    }
+
     #[test]
     fn public_team_json_preserves_opaque_ids() {
         let mut bytes = Vec::new();
@@ -3081,9 +3119,9 @@ mod tests {
                 DeliveryDeferralReason::NoEligibleNativeRoute,
                 DeliveryWaitingDetail::NativeAgentUnsupported,
                 "native_agent_unsupported",
-                Some("azami pane list --json"),
-                "supported agent",
-                "対応するエージェント",
+                Some("azami worker status"),
+                "Check the agent directly in the destination pane",
+                "届け先のペインで動いているエージェントを直接確認",
             ),
             (
                 DeliveryDeferralReason::NoEligibleNativeRoute,

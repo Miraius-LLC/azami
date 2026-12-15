@@ -1240,6 +1240,8 @@ message DeliveryRecoverySummary {
   string reason_code = 6;
   string proof_kind = 7;
   optional int64 next_retry_at_unix_ms = 8;
+  // Optional detail for waiting; reason_code remains readable by older clients.
+  DeliveryWaitingDetail waiting_detail = 9;
 }
 
 // Stage 1 accepts immutable Node IDs, not display names.

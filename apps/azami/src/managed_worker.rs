@@ -272,26 +272,72 @@ impl AdmissionStatus {
 
     fn observe(&self, progress: AdmissionProgress) {
         use AdmissionState as State;
-        self.update(|previous| match progress {
-            AdmissionProgress::Connecting => State::Connecting,
-            AdmissionProgress::ServerUnavailable => State::ServerUnavailable,
-            AdmissionProgress::ServerIncompatible => State::ServerIncompatible,
-            // Keep the last actionable failure visible during another setup attempt.
-            AdmissionProgress::PreparingObservations
-                if matches!(
-                    previous,
-                    State::ObservationSetupFailed
-                        | State::OriginMismatch
-                        | State::OpenNotSent
-                        | State::ConfirmationTimedOut
-                        | State::ConfirmationFailed
-                ) =>
-            {
-                previous
+        self.update(|previous| {
+            if previous == State::ActivationPending {
+                return previous;
             }
-            AdmissionProgress::PreparingObservations => State::PreparingObservations,
-            AdmissionProgress::ObservationSetupFailed => State::ObservationSetupFailed,
+            match progress {
+                AdmissionProgress::Connecting => State::Connecting,
+                AdmissionProgress::ServerUnavailable => State::ServerUnavailable,
+                AdmissionProgress::ServerIncompatible => State::ServerIncompatible,
+                // Keep the last actionable failure visible during another setup attempt.
+                AdmissionProgress::PreparingObservations
+                    if matches!(
+                        previous,
+                        State::ObservationSetupFailed
+                            | State::OriginMismatch
+                            | State::OpenNotSent
+                            | State::ConfirmationTimedOut
+                            | State::ConfirmationFailed
+                    ) =>
+                {
+                    previous
+                }
+                AdmissionProgress::PreparingObservations => State::PreparingObservations,
+                AdmissionProgress::ObservationSetupFailed => State::ObservationSetupFailed,
+            }
         });
+    }
+}
+
+struct HostStatus {
+    delivery: Option<(u32, String)>,
+    admission: AdmissionStatus,
+    recovery_pending: bool,
+}
+
+impl HostStatus {
+    fn new() -> Self {
+        Self {
+            delivery: None,
+            admission: AdmissionStatus::new(),
+            recovery_pending: false,
+        }
+    }
+
+    fn attach(&mut self, child: &DeliveryChild) {
+        self.delivery = child
+            .process
+            .id()
+            .map(|pid| (pid, child.fingerprint.clone()));
+        self.admission = child.admission.clone();
+    }
+
+    fn snapshot(&self, intake_fault: &AtomicBool) -> Status {
+        let admission = self.admission.snapshot();
+        let delivery_ready = self.delivery.is_some() && admission.state == AdmissionState::Open;
+        Status {
+            delivery_pid: self.delivery.as_ref().map(|(pid, _)| *pid),
+            running_fingerprint: self
+                .delivery
+                .as_ref()
+                .filter(|_| delivery_ready)
+                .map(|(_, fingerprint)| fingerprint.clone()),
+            delivery_ready,
+            recovery_pending: self.recovery_pending,
+            receipt_intake_fault: intake_fault.load(Ordering::Acquire),
+            admission: Some(admission),
+        }
     }
 }
 
@@ -881,6 +927,11 @@ async fn replace_child(
     let next = spawn_child(plan, context.child_socket, &committed.target, image).await?;
     // Record the handle before opening admission or awaiting readiness.
     let next = child.insert(next);
+    context
+        .status
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .attach(next);
     let message = tokio::select! {
         biased;
         () = stopping(&context.stop) => return Err(Error::Stopping),
@@ -889,6 +940,11 @@ async fn replace_child(
     next.ready(context, message, true).await?;
     committed.save(plan, "complete")?;
     *recovery = None;
+    context
+        .status
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .recovery_pending = false;
     Ok(InstallResult::Activated)
 }
 
@@ -898,6 +954,7 @@ struct Activation<'a> {
     receipts: &'a ReceiptHost,
     origin: &'a str,
     intake_fault: &'a AtomicBool,
+    status: &'a Mutex<HostStatus>,
     stop: watch::Receiver<bool>,
 }
 
@@ -922,7 +979,12 @@ async fn finish_retirement(
         RetirementOutcome::Released => {
             current.committing = None;
             current.opened = true;
+            let mut status = context
+                .status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             current.admission.record(AdmissionState::Open);
+            status.recovery_pending = false;
             return Ok(InstallResult::Busy);
         }
         RetirementOutcome::Retired => {}
@@ -936,6 +998,11 @@ async fn finish_retirement(
     current.detach(context.receipts);
     *recovery = current.committing.take();
     *child = None;
+    context
+        .status
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .delivery = None;
     replace_child(child, recovery, context, image).await
 }
 
@@ -1074,7 +1141,14 @@ async fn activate(
     publish_record(plan, record)?;
     current.committing = Some(committed);
     current.opened = false;
-    current.admission.record(AdmissionState::ActivationPending);
+    {
+        let mut status = context
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        current.admission.record(AdmissionState::ActivationPending);
+        status.recovery_pending = true;
+    }
     current
         .link
         .send(&ToChild::Commit {
@@ -1122,6 +1196,15 @@ pub(crate) async fn run_host(
     let child_socket = Socket::bind(receipt_path.with_file_name("child.sock"))?;
     let receipts = Arc::new(ReceiptHost::new(store)?);
     let intake_fault = Arc::new(AtomicBool::new(false));
+    let status = Arc::new(Mutex::new(HostStatus::new()));
+    let (installs, mut requests) = mpsc::channel(1);
+    let control_task = {
+        let intake_fault = Arc::clone(&intake_fault);
+        let status = Arc::clone(&status);
+        tokio::spawn(
+            async move { serve_control(&installer, &installs, &status, &intake_fault).await },
+        )
+    };
     let receipt_task = {
         let receipts = Arc::clone(&receipts);
         let fault = Arc::clone(&intake_fault);
@@ -1142,15 +1225,16 @@ pub(crate) async fn run_host(
         }))
     };
     let (stop_signal, stop) = watch::channel(false);
-    let host = supervise_host(
-        &plan,
-        &installer,
-        &child_socket,
-        &receipts,
-        &origin,
-        &intake_fault,
+    let activation = Activation {
+        plan: &plan,
+        child_socket: &child_socket,
+        receipts: &receipts,
+        origin: &origin,
+        intake_fault: &intake_fault,
+        status: &status,
         stop,
-    );
+    };
+    let host = supervise_host(&mut requests, &activation);
     tokio::pin!(host);
     let host = tokio::select! {
         biased;
@@ -1161,37 +1245,68 @@ pub(crate) async fn run_host(
         result = &mut host => result,
     };
     receipt_task.abort();
+    control_task.abort();
     let _ = timeout(Duration::from_millis(250), receipt_task).await;
+    let _ = control_task.await;
     host
 }
 
-async fn supervise_host(
-    plan: &HostPlan,
+async fn serve_control(
     installer: &Socket,
-    child_socket: &Socket,
-    receipts: &ReceiptHost,
-    origin: &str,
+    installs: &mpsc::Sender<(Install, UnixStream)>,
+    status: &Mutex<HostStatus>,
     intake_fault: &AtomicBool,
-    stop: watch::Receiver<bool>,
+) {
+    loop {
+        let connection = tokio::select! {
+            () = installs.closed() => break,
+            connection = installer.accept() => connection,
+        };
+        let Ok(mut connection) = connection else {
+            continue;
+        };
+        let Ok(Ok(request)) =
+            timeout(Duration::from_secs(2), recv::<Install>(&mut connection)).await
+        else {
+            continue;
+        };
+        if request.version != VERSION || request.host_pid != std::process::id() {
+            continue;
+        }
+        if request.inspect {
+            let snapshot = status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .snapshot(intake_fault);
+            let _ = timeout(Duration::from_millis(250), send(&mut connection, &snapshot)).await;
+        } else if let Err(mpsc::error::TrySendError::Full((_, mut connection))) =
+            installs.try_send((request, connection))
+        {
+            // Keep one install waiting without making status wait behind it.
+            let _ = timeout(
+                Duration::from_millis(250),
+                send(&mut connection, &InstallResult::Busy),
+            )
+            .await;
+        }
+    }
+}
+
+async fn supervise_host(
+    requests: &mut mpsc::Receiver<(Install, UnixStream)>,
+    activation: &Activation<'_>,
 ) -> Result<(), Error> {
+    let plan = activation.plan;
     let selected = fingerprint(&plan.executable)?;
     let image = tokio::select! {
         biased;
-        () = stopping(&stop) => return Ok(()),
+        () = stopping(&activation.stop) => return Ok(()),
         image = pin_image(plan, &selected) => image?,
     };
     // Once spawned, keep ownership of the child through the handshake, even
     // when a stop request races startup.
-    let mut child = Some(spawn_child(plan, child_socket, &selected, image).await?);
-    let activation = Activation {
-        plan,
-        child_socket,
-        receipts,
-        origin,
-        intake_fault,
-        stop,
-    };
-    let outcome = serve_host(installer, &mut child, &activation).await;
+    let mut child = Some(spawn_child(plan, activation.child_socket, &selected, image).await?);
+    let outcome = serve_host(requests, &mut child, activation).await;
     if let Some(mut child) = child {
         child.stop(EXIT_BUDGET).await;
     }
@@ -1199,40 +1314,26 @@ async fn supervise_host(
 }
 
 async fn serve_host(
-    installer: &Socket,
+    requests: &mut mpsc::Receiver<(Install, UnixStream)>,
     child: &mut Option<DeliveryChild>,
     activation: &Activation<'_>,
 ) -> Result<(), Error> {
     let mut recovery = None;
-    let mut last_admission = Admission::new(AdmissionState::AwaitingChild);
+    if let Some(child) = child.as_ref() {
+        activation
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .attach(child);
+    }
     let mut tick = tokio::time::interval(Duration::from_millis(150));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             biased;
             () = stopping(&activation.stop) => break,
-            connection = installer.accept() => {
-                let Ok(mut connection) = connection else { continue; };
-                let Ok(Ok(request)) = timeout(Duration::from_secs(2), recv::<Install>(&mut connection)).await else { continue; };
-                if request.inspect {
-                    if request.version == VERSION && request.host_pid == std::process::id() {
-                        let admission = child.as_ref().map_or(last_admission, |child| child.admission.snapshot());
-                        let recovery_pending = recovery.is_some() || child.as_ref().is_some_and(|child| child.committing.is_some());
-                        let delivery_ready = child.as_ref().is_some_and(|child| child.opened)
-                            && admission.state == AdmissionState::Open;
-                        let status = Status {
-                            delivery_pid: child.as_ref().and_then(|child| child.process.id()),
-                            running_fingerprint: child.as_ref().filter(|_| delivery_ready)
-                                .map(|child| child.fingerprint.clone()),
-                            delivery_ready,
-                            recovery_pending,
-                            receipt_intake_fault: activation.intake_fault.load(Ordering::Acquire),
-                            admission: Some(admission),
-                        };
-                        let _ = timeout(Duration::from_millis(250), send(&mut connection, &status)).await;
-                    }
-                    continue;
-                }
+            request = requests.recv() => {
+                let Some((request, mut connection)) = request else { break; };
                 let result = match activate(request, &connection, child, &mut recovery, activation).await {
                     Ok(result) => result,
                     Err(Error::Stopping) => break,
@@ -1262,6 +1363,7 @@ async fn serve_host(
                                 Ok(()) => {
                                     if let Some(pending) = recovery.take() {
                                         pending.save(activation.plan, "complete")?;
+                                        activation.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recovery_pending = false;
                                     }
                                 }
                                 Err(error) => emit(
@@ -1280,7 +1382,7 @@ async fn serve_host(
                             });
                             // No replacement authority follows an unexpected child exit.
                             if current.process.try_wait()?.is_some() && current.committing.is_none() {
-                                last_admission = current.admission.snapshot();
+                                activation.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).delivery = None;
                                 *child = None;
                             } else {
                                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1416,9 +1518,13 @@ async fn child_bridge(
             next = ready.recv() => {
                 let Some(GenerationReady { worker: connection, open, opened }) = next else { return Ok(()); };
                 let generation = connection.generation().to_owned();
-                let retirement_ready = connection.retire_delivery_generation(
+                let retirement = connection.retire_delivery_generation(
                     "readiness", azami_client::WorkerRetirementAction::Check,
-                ).await.is_ok();
+                ).await;
+                if let Err(error) = retirement {
+                    emit(Priority::Routine, format_args!("Managed Worker handover readiness check failed: {}", error.code()));
+                }
+                let retirement_ready = retirement.is_ok();
                 let origin = azami_config::canonical_worker_origin(&origin).ok_or(Error::Protocol)?;
                 link.send(&FromChild::Ready { origin, node: connection.node_id().into(), generation: generation.clone(), retirement_ready }).await?;
                 worker = None;

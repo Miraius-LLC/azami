@@ -9,6 +9,69 @@ use azami_worker::hook_receipts::try_forward_until;
 const ORIGIN: &str = "http://127.0.0.1:1234";
 
 #[tokio::test]
+async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged() {
+    let fixture = Fixture::new();
+    let receipt = fixture.plan.state.join("receipt.sock");
+    let installer = Socket::bind(installer_socket(&receipt)).unwrap();
+    let (installs, mut requests) = mpsc::channel(1);
+    let (initial, mut peer) = fixture.child();
+    let expected_pid = initial.process.id();
+    let mut child = Some(initial);
+    let activation = fixture.activation();
+    let control = serve_control(
+        &installer,
+        &installs,
+        &fixture.status,
+        &fixture.intake_fault,
+    );
+    let supervise = serve_host(&mut requests, &mut child, &activation);
+    let inspect = async {
+        send(
+            &mut peer,
+            &FromChild::Ready {
+                origin: ORIGIN.into(),
+                node: "test-node".into(),
+                generation: "next-generation".into(),
+                retirement_ready: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(recv::<ToChild>(&mut peer).await.unwrap(),
+            ToChild::Open { generation } if generation == "next-generation"));
+
+        let report = status(&receipt, std::process::id())
+            .await
+            .expect("status must answer while Open is unacknowledged");
+        assert_eq!(
+            report.admission.unwrap().state,
+            AdmissionState::AwaitingConfirmation
+        );
+        assert_eq!(report.delivery_pid, expected_pid);
+        assert!(!report.delivery_ready);
+        assert!(report.running_fingerprint.is_none());
+
+        send(
+            &mut peer,
+            &FromChild::Opened {
+                generation: "next-generation".into(),
+            },
+        )
+        .await
+        .unwrap();
+        fixture.stop.send_replace(true);
+    };
+    timeout(Duration::from_secs(2), async {
+        tokio::select! {
+            (result, ()) = async { tokio::join!(supervise, inspect) } => result.unwrap(),
+            () = control => panic!("control listener exited before the inspection"),
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn admission_reports_origin_rejection_without_sending_open() {
     let fixture = Fixture::new();
     let (mut child, mut peer) = fixture.child();
@@ -53,6 +116,7 @@ struct Fixture {
     socket: Socket,
     receipts: ReceiptHost,
     intake_fault: AtomicBool,
+    status: Mutex<HostStatus>,
     stop: watch::Sender<bool>,
 }
 
@@ -73,6 +137,7 @@ impl Fixture {
             socket: Socket::bind(root.join("child.sock")).unwrap(),
             receipts: ReceiptHost::new(store).unwrap(),
             intake_fault: AtomicBool::new(false),
+            status: Mutex::new(HostStatus::new()),
             stop: watch::channel(false).0,
             plan: HostPlan {
                 executable,
@@ -91,6 +156,7 @@ impl Fixture {
             receipts: &self.receipts,
             origin: ORIGIN,
             intake_fault: &self.intake_fault,
+            status: &self.status,
             stop: self.stop.subscribe(),
         }
     }

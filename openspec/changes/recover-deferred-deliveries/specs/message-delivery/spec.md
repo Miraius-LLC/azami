@@ -168,6 +168,7 @@ Status and inbox SHALL distinguish waiting, retrying, recovered, blocked and unc
 - **WHEN** a handoff is deferred because the queue is full, its Worker is offline, paused or incompatible, or native selection finds a missing executable, unsupported agent or missing socket
 - **THEN** Task list or Team status exposes the applicable reason and a safe next step
 - **AND** clients and readers that predate the detail continue to use the base deferral reason
+- **AND** recovery summaries retain their existing reason codes and carry additional waiting detail in a separate optional field
 
 ### Requirement: Gate recovery across supported upgrades
 
