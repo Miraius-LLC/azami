@@ -109,9 +109,11 @@ impl Client {
                 Err(error) => match self.classify_formation_read_error(error.clone()) {
                     // Preparation cannot dispatch the caller's command. Its
                     // temporary infrastructure failures are safe to revisit.
-                    failure @ (ClientError::Unavailable | ClientError::LedgerReaderUnavailable) => {
-                        Err(failure)
-                    }
+                    failure @ (ClientError::Unavailable
+                    | ClientError::LedgerReaderUnavailable
+                    | ClientError::MemberBinding(
+                        MemberBindingFailure::ObservationUnavailable,
+                    )) => Err(failure),
                     _ => Ok(Err(error)),
                 },
                 reply => Ok(reply),
@@ -206,7 +208,11 @@ impl Client {
     }
 
     pub(super) fn classify_formation_read_error(&self, error: ConnectError) -> ClientError {
-        if transient_connect_failure(&error) {
+        if error.code == ErrorCode::Unavailable
+            && error.message.as_deref() == Some(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+        {
+            ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable)
+        } else if transient_connect_failure(&error) {
             ClientError::Unavailable
         } else {
             self.classify_run_rpc_error(error)

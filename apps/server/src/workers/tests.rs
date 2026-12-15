@@ -3359,6 +3359,7 @@ async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
                     definition_digest: "fixture-digest".into(),
                     azami_version: "0.0.3-dev".into(),
                     policy_version: "1".into(),
+                    enrolled_create: None,
                 },
                 operator_id: "operator".into(),
                 communication_tag: None,
