@@ -286,11 +286,10 @@ fails.
 Unattended upgrading directly from v0.0.2 is ineligible. Its Worker does
 not support a managed host, safe-point IPC or a proven retirement barrier.
 A deliberate service transition to a compatible baseline is needed once
-and may have a receipt socket gap. A retained v0.0.2 **hook** is a separate
-case: it may continue to call the same endpoint of an already compatible
-host through later child replacements. Tests use its actual executable
-rather than a candidate substituted at the same path. Package downloads
-and automatic orchestration are future work.
+and may have a receipt socket gap. For transitions that explicitly support
+a retained v0.0.2 hook, test its actual executable against the preserved
+listener. Support for that hook is conditional on the documented transition.
+Package downloads and automatic orchestration are future work.
 
 ### Report the transition through existing commands
 
@@ -328,10 +327,12 @@ continuity tests remain distinct from mixed public deployment acceptance.
 
 Hold replacement startup at a deterministic barrier after the old delivery
 child exits. Keep the live listener at the same address and assert its host
-identity and queue ownership. Fire actual retained v0.0.2 hook executables
-from a versioned address, cached provider commands, stable commands resolving
-to N, and N hooks. Require a durable acknowledgement for a uniquely observed
-native session while no child is running. Send a different session, a duplicate native ID
+identity and queue ownership. Fire the hooks required by the supported
+transition, including cached provider commands, stable commands resolving
+to N, and N hooks. Include the actual v0.0.2 executable only in a transition
+that explicitly supports retaining that hook. Require a durable
+acknowledgement for a uniquely observed native session while no child is
+running. Send a different session, a duplicate native ID
 and an unavailable observation and assert no acknowledgement or queued
 record. Move or end a validated session before reattachment and verify its
 saved evidence still forwards. Separately commit a receipt at the server,
