@@ -37,7 +37,7 @@ terminal rendering in `apps/cli` wired by `apps/azami`, CLI language catalogs,
 focused tests, and the running-Worker section of the getting-started guide.
 No protocol, credential, configuration, storage, or retry-policy change is needed.
 
-[identify-prerelease-builds](../identify-prerelease-builds/proposal.md) owns
-startup build-identity logs. [clarify-worker-pairing](../clarify-worker-pairing/proposal.md)
+[identify-prerelease-builds](../../identify-prerelease-builds/proposal.md) owns
+startup build-identity logs. [clarify-worker-pairing](../2026-12-15-clarify-worker-pairing/proposal.md)
 owns pairing/join input and output. Neither is part of this change. Automatic
 service installation and a persistent status dashboard remain separate work.

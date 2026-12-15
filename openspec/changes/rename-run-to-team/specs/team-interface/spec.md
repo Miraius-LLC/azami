@@ -29,7 +29,7 @@ Authority SHALL derive from verified seats unless supported --operator is explic
 - **THEN** execution stops without writing through a replacement seat
 
 ### Requirement: Explicit operation targets
-team close and team abandon-input SHALL require explicit Team targets; task cancel, task close and task wait SHALL require explicit Tasks. task create SHALL require an explicit recipient Member. Stage 2 team rename SHALL require an explicit Team. A unique default SHALL NOT satisfy these requirements.
+team close and team abandon-input SHALL require explicit Team targets. task cancel, task close and task wait SHALL require explicit Tasks. task create SHALL require an explicit recipient Member. In Stage 2, irreversible Team writes, including close, rename and abandon-input, SHALL require an explicit immutable Team ID. A unique default SHALL NOT satisfy these requirements.
 
 #### Scenario: One Task is not implicit cancellation
 - **WHEN** task cancel omits its Task and only one eligible Task exists
