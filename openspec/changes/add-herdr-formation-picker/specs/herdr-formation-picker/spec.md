@@ -27,8 +27,8 @@ the launch binding. Herdr SHALL own host focus and the popup lifecycle.
 
 ### Requirement: Create a named Team from one confirmed draft
 
-Picker SHALL use one explicitly selected Formation TOML, its declared Role order,
-a required Team name and optional one-line purpose. Picker SHALL submit the confirmed draft under the
+Picker SHALL use one explicitly selected Formation TOML, its declared Role order
+and a required Team name. Picker SHALL submit the confirmed draft under the
 existing enrolled Worker's create authority. The initial seats and Team
 creation SHALL commit as one command.
 
@@ -57,15 +57,8 @@ creation SHALL commit as one command.
 #### Scenario: Name conflict preserves the draft
 
 - **WHEN** the server definitively refuses creation before commit because the name is occupied
-- **THEN** Picker preserves the Formation input, name, purpose and seat choices and focuses the name field
+- **THEN** Picker preserves the Formation input, name and seat choices and focuses the name field
 - **AND** a corrected name requires another explicit confirmation and a new Command ID
-
-#### Scenario: Record the user's purpose on the Team
-
-- **WHEN** Picker or CLI creates a Team with an optional purpose of up to 160 Unicode scalar values after trimming
-- **THEN** the Server commits the purpose with the Team and includes it in exact retry matching
-- **AND** authorized `team show` displays the purpose or says that no purpose was recorded when blank or omitted
-- **AND** the notice and directory omit it
 
 ### Requirement: Use the shared observations and reject stale placements
 
@@ -94,12 +87,6 @@ the immutable Team ID and Command ID. The record SHALL durably contain the
 complete confirmed intent for exact replay and SHALL omit credentials and
 other secrets.
 Picker SHALL resolve pending recovery before a new create.
-
-#### Scenario: Confirm and resume with a normalized purpose
-
-- **WHEN** Picker normalizes an optional purpose before confirmation
-- **THEN** it shows that value in the review and checks it for secrets before saving the complete draft
-- **AND** a resumed submission uses the same saved purpose
 
 #### Scenario: Stop when recovery cannot be saved
 

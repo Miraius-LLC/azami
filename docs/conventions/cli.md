@@ -39,8 +39,6 @@ A verified unseated agent pane on an enrolled machine can run
 `azami team create NAME --formation FILE --seat 'lead=lead-member@Lead pane'`
 without an Operator token. Seat the coordinator Role from the Formation file in
 the invoking pane. The CLI can use the Worker origin recorded at enrollment.
-For explicit `--operator`, select the Client's origin separately. If it is
-missing, the command can suggest the enrolled origin for explicit selection.
 
 ### Human-readable output
 
