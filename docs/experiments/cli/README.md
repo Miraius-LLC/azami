@@ -19,6 +19,7 @@ Experiments for the command-line interface in `apps/cli`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | Latency | Qualify five-second Task wait holds | Adopted | The candidate passed the registered gates, received approval, and was integrated and deployed. | [Record](../cli/held-task-wait-qualification.md) |
 | 2026-12-14 | Latency | Drain pending Task report pages before idle backoff | Adopted | The deterministic eight-target regression passes the five-second observation gate only with global pending-page tracking. | [Record](../cli/task-wait-backoff.md) |
 | 2026-12-11 | Instructions | Return help and version before Tokio startup | Adopted | All presentation cases cleared 5% and their A/A p95, other cases stayed within the regression gate, and output and exits matched. | [Record](../cli/cli-runtime-startup.md#trial-help-and-version) |
 | 2026-12-11 | Instructions | One Tokio worker for short-lived commands | Adopted | Both targeted cases cleared their instruction gates with matched outputs and exits. Server and Worker retained their default runtime settings. | [Record](../cli/cli-runtime-startup.md#trial-single-worker) |
@@ -34,7 +35,6 @@ Experiments for the command-line interface in `apps/cli`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-16 | Latency | Qualify five-second Task wait holds | On hold | The fixed candidate meets the registered loopback resource, p95, CPU and drain gates. Adoption is pending coordinator approval. | [Record](../cli/held-task-wait-qualification.md) |
 | 2026-12-15 | Latency | Start the five-second Task wait hold with its first snapshot | On hold | The fixed-hold candidate passed the four idle count comparisons; the original latency tail gate remains unmeasured. | [Record](../cli/held-task-wait.md#fixed-hold-follow-up) |
 | 2026-12-14 | Diagnosis | Preregister novice-agent help discovery trials | On hold | The pilot exposed missing guidance. Provider variation, sample bias and operating cost need a controlled comparison. | [Record](../cli/help-discovery-trial.md#preregistration) |
 | 2026-12-12 | Wall | Measure baseline Member Report CLI fixture duration | On hold | The passing runs establish a baseline; one run per backend cannot establish a backend difference. | [Record](../decisions/split-member-report-cli-fixture.md#baseline-timing-observation) |
@@ -52,7 +52,6 @@ Experiments for the command-line interface in `apps/cli`.
 
 ## Revisit conditions
 
-- **Qualify five-second Task wait holds** — Review the pinned candidate against these samples and qualify any additional deployment conditions before integration. ([Record](../cli/held-task-wait-qualification.md))
 - **Hold Task wait in the Server and return the matching Report body** — Repeat the same idle workload without the duplicate startup and deadline reads, then qualify latency and CPU. ([Record](../cli/held-task-wait.md#original-implementation))
 - **Start the five-second Task wait hold with its first snapshot** — Run the registered ten-pair latency and CPU qualification with the same bounds and authority checks. ([Record](../cli/held-task-wait.md#fixed-hold-follow-up))
 - **Preregister novice-agent help discovery trials** — When help navigation changes, pin both binaries and the rubric, validate isolation and run the capped A/A and A/B pairs. ([Record](../cli/help-discovery-trial.md#preregistration))
