@@ -80,6 +80,7 @@ fn unconfirmed_native_write_does_not_save_a_fallback_copy() {
 #[ignore = "requires a disposable OS login keyring or headless Linux guest"]
 fn disposable_native_credential_round_trip() {
     const CHILD: &str = "AZAMI_TEST_KEYRING_CHILD";
+    const OVERWRITTEN: &str = "fixture-overwritten";
     let source = match std::env::var("AZAMI_TEST_DISPOSABLE_KEYRING").as_deref() {
         Ok("keyring") => CredentialSource::Keyring,
         Ok("protected_file") if cfg!(target_os = "linux") => CredentialSource::ProtectedFile,
@@ -153,12 +154,19 @@ fn disposable_native_credential_round_trip() {
                 .unwrap()
                 .success()
         );
+        let loaded = store.resolve(&new, None, None, true).unwrap().unwrap();
+        assert_eq!(loaded.source, source);
+        assert!(loaded.secret.expose_secret() == OVERWRITTEN);
     } else {
-        for (target, expected) in [(old, ORIGINAL), (new, "fixture-replacement")] {
-            let loaded = store.resolve(&target, None, None, true).unwrap().unwrap();
+        for (target, expected) in [(&old, ORIGINAL), (&new, "fixture-replacement")] {
+            let loaded = store.resolve(target, None, None, true).unwrap().unwrap();
             assert_eq!(loaded.source, source);
             assert!(loaded.secret.expose_secret() == expected);
         }
+        assert_eq!(
+            store.save_enrollment(&new, Ok(OVERWRITTEN.into())).unwrap(),
+            source
+        );
     }
 }
 

@@ -116,6 +116,9 @@ token use leave saved files unchanged. Workers on the same host save
 their own credential through `azami worker join SERVER` and use the same
 account and data directory on restart.
 
+On Linux, Secret Service can match a same-named entry in another collection, and saving can report an unconfirmed result if there is no default collection.
+Use an explicit Client token via `AZAMI_TOKEN` if either limitation blocks access.
+
 ### Share the local Herdr endpoint
 
 Start the Worker with `azami worker start --config worker.toml` to use an
