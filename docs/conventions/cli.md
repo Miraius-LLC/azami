@@ -94,7 +94,9 @@ The optional `diagnostic` object contains only a required `reason` and either
 nonempty canonical `arguments` or a positive `input_position`, never both.
 Inapplicable fields are omitted. Reasons are `missing_argument`,
 `unknown_argument`, `unknown_command`, `invalid_value`, `missing_local_credential`,
-`remote_credential_rejected`, and `member_binding_rejected`. Unsupported failures
+`remote_credential_rejected`, `member_binding_rejected`, `member_pane_context_missing`,
+`member_observation_unavailable`, `member_binding_changed`, `member_preparation_expired`,
+`member_preparation_timed_out`, `member_exchange_timed_out`, and `member_verification_timed_out`. Unsupported failures
 omit the object. Explanations remain in `message`; actions remain in
 `next_commands`. JSON prose is always English.
 
@@ -111,8 +113,12 @@ agent conversation. A definitive remote rejection has a separate reason from
 local absence. Both retain `client_authentication_failed`, exit 12 and no retry.
 An unusable local credential is not labeled as a remote rejection.
 
-Member binding rejection remains opaque for unknown Teams and mismatched Members,
-retaining existing Worker recovery help and exit 15. Use `azami member show` to inspect verified own seats. Diagnostic rendering performs no
+Unknown Teams, mismatched Members, and unrecognized remote verification reasons
+share the opaque binding rejection, Worker recovery help and exit 15. Verified
+stages include missing pane context, unavailable observation, a changed binding,
+and an elapsed deadline or expired preparation. They retain the connection
+failure code and exit, omit binding and credential values, and point to
+`azami member show` or `azami worker status`. Diagnostic rendering performs no
 communication, identity lookup, actor switching, or automatic retry. Uncertain
 write outcomes and report page-token recovery retain their existing guidance.
 

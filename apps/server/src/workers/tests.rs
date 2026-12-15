@@ -1088,6 +1088,53 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let generation = prepare(verified_binding("session")).await;
     let concurrent = prepare(verified_binding("session")).await;
     let other_preparation = prepare(other_binding.clone()).await;
+    let seat = transport
+        .current_member_seat("node", verified_binding("session"))
+        .await
+        .unwrap()
+        .binding;
+    let expired = transport
+        .connections
+        .with_active_projection("node", |_, projection| {
+            let pending = PendingMemberCredential::prepare("node", &seat, projection).unwrap();
+            transport
+                .members
+                .lock()
+                .unwrap()
+                .prepare_exchange(pending, std::time::Instant::now(), Duration::ZERO)
+                .unwrap()
+                .unwrap()
+        })
+        .unwrap();
+    let expired = (
+        generation.0.clone(),
+        HeaderValue::from_str(expired.expose_secret()).unwrap(),
+    );
+    for binding in [
+        MemberCredentialBinding {
+            run_id: "private-unknown-team".into(),
+            ..verified_binding("session")
+        },
+        other_binding.clone(),
+    ] {
+        let refused = exchange(worker, &expired, binding).send().await.unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert!(!refused.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
+        let refused = refused.text().await.unwrap();
+        assert!(refused.contains("Member binding is no longer current"));
+        assert!(!refused.contains(MEMBER_PREPARATION_EXPIRED));
+        assert!(!refused.contains("private-unknown-team"));
+        assert!(!refused.contains(expired.1.to_str().unwrap()));
+    }
+    let refused = exchange(worker, &expired, verified_binding("session"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(!refused.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
+    let refused = refused.text().await.unwrap();
+    assert!(refused.contains(MEMBER_PREPARATION_EXPIRED));
+    assert!(!refused.contains(expired.1.to_str().unwrap()));
     assert_eq!(generation.0.connection_generation, "generation");
     assert_eq!(
         generation.0.binding_token,
@@ -1552,6 +1599,12 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             .unwrap();
         assert_eq!(response.status(), expected_status);
         assert!(!response.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
+        if credential == worker {
+            let refused = response.text().await.unwrap();
+            assert!(refused.contains(MEMBER_OBSERVATION_CHANGED));
+            assert!(!refused.contains(proof.1.to_str().unwrap()));
+            assert!(!refused.contains("replacement"));
+        }
     }
     // Keep the Worker and its observations current while closing the Run
     // between the exchange's seat read and the issuance boundary.
