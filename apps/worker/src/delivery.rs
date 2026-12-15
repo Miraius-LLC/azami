@@ -1413,6 +1413,23 @@ pub mod native_input {
                     ],
                 )
                 .map_err(|_| ClientError::InvalidConfiguration)?;
+            let header = if message.source_team_id.is_empty() || message.source_member_id.is_empty()
+            {
+                header
+            } else {
+                let source_team = display_id(&message.source_team_id);
+                let source_member = display_id(&message.source_member_id);
+                let sender = catalog
+                    .render(
+                        "worker-team-message-sender",
+                        &[
+                            ("team", MessageValue::Text(&source_team)),
+                            ("member", MessageValue::Text(&source_member)),
+                        ],
+                    )
+                    .map_err(|_| ClientError::InvalidConfiguration)?;
+                format!("{sender}\n{header}")
+            };
             return Ok(frame.append_to(&header));
         }
         if [&offer.run_id, &offer.member_id, &offer.assignment_id]
@@ -3006,16 +3023,20 @@ exit 1
             let message = offer.message.get_or_insert_default();
             message.message_id = "message:fixture-message".into();
             message.body.clear();
+            message.source_team_id = "run:sender".into();
+            message.source_member_id = "sender".into();
             let command = "azami message read 'message:fixture-message' --team='run:fixture'";
-            for (language, resume, reply, result) in [
+            for (language, sender, resume, reply, result) in [
                 (
                     Language::English,
+                    "From run:sender / sender",
                     "continue your current task",
                     "Reply by Message only",
                     "Task Results",
                 ),
                 (
                     Language::Japanese,
+                    "送信元 run:sender / sender",
                     "今の作業を続け",
                     "必要なときだけ Message",
                     "Task の Result",
@@ -3023,6 +3044,7 @@ exit 1
             ] {
                 let catalog = crate::product_catalog(language).unwrap();
                 let text = render_delivery_text(&offer, &"a".repeat(64), &catalog).unwrap();
+                assert_eq!(text.lines().next(), Some(sender));
                 assert_eq!(text.matches("message:fixture-message").count(), 1);
                 assert!(text.lines().any(|line| line == command));
                 assert!(text.contains(resume) && text.contains(reply) && text.contains(result));

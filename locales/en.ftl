@@ -844,6 +844,7 @@ cli-message-recipient-can-read = The recipient can use azami message read from t
 cli-message-none = No received Messages.
 cli-message-expired = The server-managed Message body has expired.
 cli-message-continue = Continue with
+worker-team-message-sender = From { $team } / { $member }
 worker-team-message = A private Team message is available for { $member } on { $run }.
     { $command }
     After reading, continue your current task unless the Message changes it. Reply by Message only when needed. Use Task Results for work outcomes.

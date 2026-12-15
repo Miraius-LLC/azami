@@ -9260,6 +9260,12 @@ pub struct Message {
     ///
     /// Field 2: `body`
     pub body: ::buffa::alloc::string::String,
+    /// Recorded sender, present on a private Team Message notice.
+    ///
+    /// Field 3: `source_team_id`
+    pub source_team_id: ::buffa::alloc::string::String,
+    /// Field 4: `source_member_id`
+    pub source_member_id: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -9268,6 +9274,8 @@ impl ::core::fmt::Debug for Message {
         f.debug_struct("Message")
             .field("message_id", &self.message_id)
             .field("body", &self.body)
+            .field("source_team_id", &self.source_team_id)
+            .field("source_member_id", &self.source_member_id)
             .finish()
     }
 }
@@ -9304,6 +9312,16 @@ impl ::buffa::Message for Message {
         if !self.body.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.body) as u64;
         }
+        if !self.source_team_id.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.source_team_id) as u64;
+        }
+        if !self.source_member_id.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.source_member_id) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -9319,6 +9337,12 @@ impl ::buffa::Message for Message {
         }
         if !self.body.is_empty() {
             ::buffa::types::put_string_field(2u32, &self.body, buf);
+        }
+        if !self.source_team_id.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.source_team_id, buf);
+        }
+        if !self.source_member_id.is_empty() {
+            ::buffa::types::put_string_field(4u32, &self.source_member_id, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -9347,6 +9371,20 @@ impl ::buffa::Message for Message {
                 )?;
                 ::buffa::types::merge_string(&mut self.body, buf)?;
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.source_team_id, buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.source_member_id, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -9357,6 +9395,8 @@ impl ::buffa::Message for Message {
     fn clear(&mut self) {
         self.message_id.clear();
         self.body.clear();
+        self.source_team_id.clear();
+        self.source_member_id.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -39502,6 +39542,12 @@ pub mod __buffa {
             ///
             /// Field 2: `body`
             pub body: &'a str,
+            /// Recorded sender, present on a private Team Message notice.
+            ///
+            /// Field 3: `source_team_id`
+            pub source_team_id: &'a str,
+            /// Field 4: `source_member_id`
+            pub source_member_id: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for MessageView<'a> {
@@ -39554,6 +39600,20 @@ pub mod __buffa {
                         )?;
                         view.body = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.source_team_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.source_member_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -39579,6 +39639,8 @@ pub mod __buffa {
                 ::core::result::Result::Ok(super::super::Message {
                     message_id: self.message_id.to_string(),
                     body: self.body.to_string(),
+                    source_team_id: self.source_team_id.to_string(),
+                    source_member_id: self.source_member_id.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -39602,6 +39664,18 @@ pub mod __buffa {
                 if !self.body.is_empty() {
                     size += 1u64 + ::buffa::types::string_encoded_len(&self.body) as u64;
                 }
+                if !self.source_team_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.source_team_id)
+                                as u64;
+                }
+                if !self.source_member_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.source_member_id)
+                                as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -39618,6 +39692,12 @@ pub mod __buffa {
                 }
                 if !self.body.is_empty() {
                     ::buffa::types::put_string_field(2u32, &self.body, buf);
+                }
+                if !self.source_team_id.is_empty() {
+                    ::buffa::types::put_string_field(3u32, &self.source_team_id, buf);
+                }
+                if !self.source_member_id.is_empty() {
+                    ::buffa::types::put_string_field(4u32, &self.source_member_id, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -39725,6 +39805,18 @@ pub mod __buffa {
             #[must_use]
             pub fn body(&self) -> &'_ str {
                 self.0.reborrow().body
+            }
+            /// Recorded sender, present on a private Team Message notice.
+            ///
+            /// Field 3: `source_team_id`
+            #[must_use]
+            pub fn source_team_id(&self) -> &'_ str {
+                self.0.reborrow().source_team_id
+            }
+            /// Field 4: `source_member_id`
+            #[must_use]
+            pub fn source_member_id(&self) -> &'_ str {
+                self.0.reborrow().source_member_id
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<MessageView<'static>>>

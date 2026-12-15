@@ -34,8 +34,8 @@ Wait defaults to Results. `--progress` includes questions and blockers. Read bod
 
 Before resending, inspect Team state, reports and Delivery evidence. Follow recovery using the original identity and input. Avoid duplicate writes. Reports do not prove receipt.
 
-- Read a notified Message with `azami message read '[MESSAGE ID]' --team '[YOUR TEAM ID]'`. If you expect a Message, read your inbox with `azami message read --team '[YOUR TEAM ID]'`.
-- After reading, continue your current Task unless the Message changes it. Reply by Message only when needed. Use Task Results for work outcomes.
+- Read a notified Message with `azami message read '[MESSAGE ID]' --team '[YOUR TEAM ID]'`. Expecting a Message? Check with `azami message read --team '[YOUR TEAM ID]'`.
+- After reading, continue your Task unless directed otherwise. Reply by Message when needed. Use Task Results for work outcomes.
 - Reply to a sender on your Team by piping the reply to `azami message write member --member '[SENDER ID]' --team '[YOUR TEAM ID]'`.
 - Send or reply to another Team under the same Operator by piping text to `azami message write '[OTHER TEAM ID]' --team '[YOUR TEAM ID]'`. This reaches that Team's coordinator.
 

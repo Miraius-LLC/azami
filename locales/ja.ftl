@@ -844,6 +844,7 @@ cli-message-recipient-can-read = 本文の保存期限内であれば、受信�
 cli-message-none = 受信したメッセージはありません。
 cli-message-expired = サーバーに保存された本文は期限切れです。
 cli-message-continue = 続きを読むには
+worker-team-message-sender = 送信元 { $team } / { $member }
 worker-team-message = { $run } の { $member } 宛てに非公開メッセージが届いています。
     { $command }
     読んだら、指示が変わらない限り今の作業を続けてください。返事は必要なときだけ Message で送り、Task の Result には仕事の結果を書いてください。

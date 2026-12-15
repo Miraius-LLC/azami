@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Identify private Message senders**: The notice shows the sending Team ID and Member ID before you open the Message.
+
 - **Clarify private Message notices**: Copy one read command, reply by Message when needed, and find recorded Messages even if their notices expire.
 
 - **Retry notices when the Worker is busy**: Private Message notices that overflow the Worker’s waiting slot can be offered again before their deadline.
