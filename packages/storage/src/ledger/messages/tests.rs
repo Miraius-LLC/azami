@@ -397,6 +397,20 @@ async fn contract(storage: Storage) {
     assert_eq!(replay.unwrap(), first_write);
     let first = first_write.receipt.clone();
     let writer = storage.begin_ledger_write().await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let exact = storage
+            .read_message(other.scope(), &first.id)
+            .await
+            .unwrap();
+        let page = storage
+            .message_inbox(other.scope(), None, None)
+            .await
+            .unwrap();
+        assert_eq!(exact.body.as_deref(), Some("First cross-Team Message"));
+        assert_eq!(page.messages[0].receipt, exact.receipt);
+    })
+    .await
+    .expect("both reads must finish while the writer fence is held");
     assert_eq!(
         tokio::time::timeout(
             std::time::Duration::from_secs(3),
@@ -419,6 +433,25 @@ async fn contract(storage: Storage) {
         "a foreign receipt must be indistinguishable from an unknown command"
     );
     writer.finish(Ok(())).await.unwrap();
+    let checks = AtomicUsize::new(0);
+    let reject_after_source = |_: &MessagePlacement| {
+        (checks.fetch_add(1, Ordering::Relaxed) == 0)
+            .then_some(())
+            .ok_or(LedgerError::SeatBindingChanged)
+    };
+    let changed = MessageScope {
+        confirm_live: &reject_after_source,
+        ..other.scope()
+    };
+    assert!(matches!(
+        storage.read_message(changed, &first.id).await,
+        Err(MessageError::Source)
+    ));
+    checks.store(0, Ordering::Relaxed);
+    assert!(matches!(
+        storage.message_inbox(changed, None, None).await,
+        Err(MessageError::Source)
+    ));
     storage
         .seal_message(lead.scope(), &prepared.command_id)
         .await
