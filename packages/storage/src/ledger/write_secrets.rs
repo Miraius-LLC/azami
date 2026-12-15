@@ -27,20 +27,21 @@ pub(super) fn validate(
         .chain(actor_fields)
         .flatten()
         .any(contains_secret)
-        || has_secret_text(&payload)
+        || contains_ledger_secret(&payload)
     {
         return Err(LedgerError::ContainsSecret);
     }
     Ok(())
 }
 
-fn has_secret_text(value: &Value) -> bool {
+/// Apply Ledger credential screening to decoded JSON before persisting it.
+pub fn contains_ledger_secret(value: &Value) -> bool {
     match value {
         Value::String(text) => contains_secret(text),
-        Value::Array(elements) => elements.iter().any(has_secret_text),
+        Value::Array(elements) => elements.iter().any(contains_ledger_secret),
         Value::Object(fields) => fields
             .iter()
-            .any(|(name, value)| contains_secret(name) || has_secret_text(value)),
+            .any(|(name, value)| contains_secret(name) || contains_ledger_secret(value)),
         Value::Bool(_) | Value::Null | Value::Number(_) => false,
     }
 }

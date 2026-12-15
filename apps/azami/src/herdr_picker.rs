@@ -88,6 +88,8 @@ enum PaneState {
 }
 
 struct Pane {
+    node: String,
+    id: String,
     label: String,
     state: PaneState,
     binding: Option<Binding>,
@@ -209,7 +211,7 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
                         && !revision.is_empty() =>
                 {
                     Some(Binding {
-                        node: entry.node_id,
+                        node: entry.node_id.clone(),
                         pane: pane.pane_id.clone(),
                         session: session.session_id.clone(),
                         revision,
@@ -232,6 +234,8 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
                 PaneState::Unavailable
             };
             Some(Pane {
+                node: entry.node_id,
+                id: pane.pane_id.clone(),
                 label: pane.label.clone().unwrap_or_default(),
                 state,
                 binding,
@@ -360,6 +364,7 @@ struct Popup {
     draft: Draft,
     edit: Option<Editing>,
     review: Option<Intent>,
+    review_top: usize,
     panes: Vec<Pane>,
     teams: Teams,
     settings: Result<Settings, Failure>,
@@ -387,6 +392,7 @@ impl Popup {
             draft: Draft::default(),
             edit: None,
             review: None,
+            review_top: 0,
             panes: Vec::new(),
             teams: Teams::new(),
             settings,
@@ -502,7 +508,13 @@ impl Popup {
 
     fn begin_review(&mut self) {
         match self.draft.review() {
-            Ok(intent) => self.review = Some(intent),
+            Ok(intent) => match recovery::screened_record(&intent) {
+                Ok(_) => {
+                    self.review = Some(intent);
+                    self.review_top = 0;
+                }
+                Err(error) => self.note_recovery_error(&error),
+            },
             Err(error) => {
                 self.message = Some(match error {
                     DraftError::Inputs => "herdr-picker-required",
@@ -522,14 +534,27 @@ impl Popup {
         let (Some(intent), Some(slot)) = (self.review.as_ref(), self.slot.as_ref()) else {
             return;
         };
+        if let Err(error) = recovery::screened_record(intent) {
+            self.note_recovery_error(&error);
+            return;
+        }
         let Some((operator, command_id)) = prepare(intent) else {
-            self.message = Some("herdr-picker-create-later");
             return;
         };
         let pending = Pending::new(operator, command_id, intent.clone());
-        if slot.save(&pending).is_ok() {
-            self.recovery = Recovery::Pending(Box::new(pending));
+        match slot.save(&pending) {
+            Ok(()) => {
+                self.recovery = Recovery::Pending(Box::new(pending));
+                self.review = None;
+            }
+            Err(error) => self.note_recovery_error(&error),
+        }
+    }
+
+    fn note_recovery_error(&mut self, error: &recovery::Error) {
+        if matches!(error, recovery::Error::ContainsSecret) {
             self.review = None;
+            self.message = Some("herdr-picker-secret");
         } else {
             self.message = Some("herdr-picker-save-error");
         }
@@ -580,11 +605,15 @@ impl Popup {
         }
         match self.tab {
             Tab::Picker if !matches!(self.recovery, Recovery::Empty) => {}
-            Tab::Picker if self.review.is_some() => {
-                if key == KeyCode::Enter {
-                    self.stage_create(|_intent| None);
+            Tab::Picker if self.review.is_some() => match key {
+                KeyCode::Enter => self.stage_create(|_intent| None),
+                KeyCode::Up => self.review_top = self.review_top.saturating_sub(1),
+                KeyCode::Down => {
+                    let count = self.review.as_ref().map_or(0, |intent| intent.seats.len());
+                    self.review_top = (self.review_top + 1).min(count.saturating_sub(1));
                 }
-            }
+                _ => {}
+            },
             Tab::Picker => match key {
                 KeyCode::Char('f' | 'F') => {
                     let value = if self.draft.path.is_empty() {

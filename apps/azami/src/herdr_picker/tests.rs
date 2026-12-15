@@ -92,11 +92,135 @@ async fn three_tabs_preserve_the_draft_without_saving_or_submitting() {
     popup.key(KeyCode::BackTab).await;
     popup.key(KeyCode::Enter).await;
     assert_eq!(popup.review.as_ref().unwrap().seats[0].role, "Lead");
+    let review = frame(&popup);
+    assert!(review.contains("Team creation is unavailable in this build."));
+    assert!(!review.contains("Enter confirm"));
     popup.key(KeyCode::Enter).await;
-    assert_eq!(popup.message, Some("herdr-picker-create-later"));
+    assert!(popup.review.is_some());
+    assert!(matches!(popup.recovery, Recovery::Empty));
     assert!(!home.path().join("state").exists());
     assert!(popup.key(KeyCode::Esc).await);
     assert!(!popup.key(KeyCode::Esc).await);
+}
+
+fn frame(popup: &Popup) -> String {
+    let catalog = product_catalog(Language::English).unwrap();
+    let mut output = Vec::new();
+    terminal::draw(&mut output, popup, &catalog, Language::English, 76, 26).unwrap();
+    String::from_utf8(output).unwrap()
+}
+
+#[test]
+fn list_and_review_distinguish_duplicate_pane_labels_across_nodes() {
+    let home = tempfile::tempdir().unwrap();
+    let mut popup = popup(home.path());
+    let mut first = pane(
+        "pane-01",
+        ObservationFreshness::Current,
+        Some("session-one"),
+    );
+    first.node_id = "node-east".into();
+    first.pane = first
+        .pane
+        .as_option()
+        .unwrap()
+        .clone()
+        .with_label("Editor")
+        .into();
+    let mut second = pane(
+        "pane-01",
+        ObservationFreshness::Current,
+        Some("session-two"),
+    );
+    second.node_id = "node-west".into();
+    second.pane = second
+        .pane
+        .as_option()
+        .unwrap()
+        .clone()
+        .with_label("Editor")
+        .into();
+    popup.panes = observations(ReadPickerViewResponse {
+        panes: vec![first, second],
+        ..Default::default()
+    });
+    popup.draft.cycle(&popup.panes, true);
+    popup.draft.focus = 1;
+    popup.draft.cycle(&popup.panes, false);
+    let list = frame(&popup);
+    assert!(list.contains("Editor"));
+    assert!(list.contains("#1  node-east / pane-01"));
+    assert!(list.contains("#2  node-west / pane-01"));
+    popup.begin_review();
+    let review = frame(&popup);
+    assert!(review.contains("Lead  →  Editor") && review.contains("Verify  →  Editor"));
+    assert!(review.contains("#1  node-east / pane-01"));
+    assert!(review.contains("#2  node-west / pane-01"));
+    assert!(!review.contains("session-one") && !review.contains("fixture-revision"));
+}
+
+#[test]
+fn teams_marks_available_but_stale_activity_as_stale() {
+    use azami_client::{MemberStatusObservation, RunMemberOverview, RunMemberStatus};
+
+    let home = tempfile::tempdir().unwrap();
+    let mut popup = popup(home.path());
+    popup.tab = Tab::Teams;
+    popup.teams.detail = Some(ReadRunStatusResponse {
+        run_id: "run:fixture".into(),
+        member_overview: RunMemberOverview {
+            members: vec![RunMemberStatus {
+                member_id: "member-1".into(),
+                role_id: "Lead".into(),
+                observation: MemberStatusObservation {
+                    available: true,
+                    continuity: "stale".into(),
+                    activity: Some("old activity".into()),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    });
+    let rendered = frame(&popup);
+    assert!(rendered.contains("Lead  ·  member-1  ·  Stale"));
+    assert!(!rendered.contains("old activity"));
+}
+
+#[test]
+fn credential_material_blocks_review_preparation_and_private_storage() {
+    let home = tempfile::tempdir().unwrap();
+    let fake = ["eyJfixture", "example", "signature"].join(".");
+    for field in ["name", "acceptance", "touching"] {
+        let mut popup = popup(home.path());
+        let formation = popup.draft.formation.as_mut().unwrap();
+        match field {
+            "name" => popup.draft.name = fake.clone(),
+            "acceptance" => formation.task_defaults.acceptance.push(fake.clone()),
+            _ => formation.task_defaults.touching.push(fake.clone()),
+        }
+        popup.draft.cycle(&popup.panes, true);
+        popup.begin_review();
+        assert!(popup.review.is_none(), "{field}");
+        assert_eq!(popup.message, Some("herdr-picker-secret"), "{field}");
+
+        // Exercise the preflight and on-disk boundary even if a caller skips review.
+        let input = popup.draft.review().unwrap();
+        popup.review = Some(input.clone());
+        popup.stage_create(|_| panic!("credential material reached preparation"));
+        assert_eq!(popup.message, Some("herdr-picker-secret"), "{field}");
+        let pending = Pending::new(operator(), "fixture-command".into(), input);
+        let slot = popup.slot.as_ref().unwrap();
+        assert!(
+            matches!(slot.save(&pending), Err(recovery::Error::ContainsSecret)),
+            "{field}"
+        );
+        assert!(!slot.0.exists(), "{field}");
+    }
 }
 
 #[test]

@@ -201,6 +201,23 @@ fn wrap(value: &str, width: u16) -> Vec<String> {
     lines
 }
 
+fn pane_identity(index: Option<usize>, node: &str, pane: &str) -> String {
+    fn compact(id: &str) -> String {
+        let id = plain(id);
+        if id.chars().count() <= 14 {
+            return id;
+        }
+        let prefix: String = id.chars().take(4).collect();
+        let mut tail: Vec<_> = id.chars().rev().take(8).collect();
+        tail.reverse();
+        format!("{prefix}…{}", tail.into_iter().collect::<String>())
+    }
+    let row = index
+        .map(|index| format!("#{}  ", index + 1))
+        .unwrap_or_default();
+    format!("    {row}{} / {}", compact(node), compact(pane))
+}
+
 fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<String>, String) {
     match &popup.recovery {
         Recovery::Pending(pending) => {
@@ -236,16 +253,26 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
     if let Some(intent) = &popup.review {
         let mut lines = vec![
             t("herdr-picker-review"),
+            t("herdr-picker-create-later"),
             format!("{}  {}", t("herdr-picker-name"), intent.name),
         ];
-        for seat in &intent.seats {
-            let label = popup
+        let capacity = height.saturating_sub(lines.len()) / 2;
+        for seat in intent.seats.iter().skip(popup.review_top).take(capacity) {
+            let target = popup
                 .panes
                 .iter()
-                .find(|pane| pane.binding.as_ref() == Some(&seat.binding))
-                .map(|pane| pane.label.as_str())
-                .unwrap_or_default();
+                .enumerate()
+                .find(|(_, pane)| pane.binding.as_ref() == Some(&seat.binding));
+            let label = target
+                .map(|(_, pane)| pane.label.as_str())
+                .filter(|name| !name.is_empty())
+                .unwrap_or("—");
             lines.push(format!("{}  →  {}", seat.role, label));
+            lines.push(pane_identity(
+                target.map(|(index, _)| index),
+                &seat.binding.node,
+                &seat.binding.pane,
+            ));
         }
         return (lines, t("herdr-picker-review-help"));
     }
@@ -294,7 +321,7 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
     if popup.panes.is_empty() {
         lines.push(t("herdr-picker-no-panes"));
     }
-    let limit = height.saturating_sub(lines.len()).saturating_sub(1);
+    let limit = height.saturating_sub(lines.len()).saturating_sub(1) / 2;
     let start = popup.draft.focus.saturating_sub(limit.saturating_sub(1));
     for (index, pane) in popup.panes.iter().enumerate().skip(start).take(limit) {
         let state = match pane.state {
@@ -326,6 +353,7 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
             t(state),
             role
         ));
+        lines.push(pane_identity(Some(index), &pane.node, &pane.id));
     }
     if let Some(pane) = popup.panes.get(popup.draft.focus) {
         match pane.state {
@@ -372,13 +400,13 @@ fn teams(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Stri
             for member in &overview.members {
                 let observation = member.observation.as_option();
                 let state = match observation {
+                    Some(observation) if observation.continuity == "stale" => {
+                        t("herdr-picker-stale")
+                    }
                     Some(observation) if observation.available => observation
                         .activity
                         .clone()
                         .unwrap_or_else(|| t("herdr-picker-observed")),
-                    Some(observation) if observation.continuity == "stale" => {
-                        t("herdr-picker-stale")
-                    }
                     _ => t("herdr-picker-unavailable"),
                 };
                 lines.push(format!(
