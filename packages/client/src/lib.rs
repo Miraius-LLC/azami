@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod formation_entry;
+pub mod team_messages;
 
 use std::{
     error::Error,

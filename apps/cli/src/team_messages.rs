@@ -1,0 +1,249 @@
+//! Command syntax and diagnostics for private Team Messages.
+
+use azami_client::{ClientError, team_messages::MessageCallError};
+use azami_i18n::{Language, MessageValue};
+use clap::{Args, Subcommand};
+
+use crate::{Failure, catalog::cached_product_catalog};
+pub use azami_formation::message::{MESSAGE_BODY_LIMIT, MessageBodyError};
+
+#[derive(Subcommand)]
+pub enum MessageCommand {
+    /// Send private text from standard input, or look up one previous write.
+    Write(MessageWriteArgs),
+    /// Read received Messages, or one Message you sent or received.
+    Read(MessageReadArgs),
+}
+
+#[derive(Args)]
+pub struct MessageWriteArgs {
+    /// Choose coordinator, an immutable Team ID, or member with --member.
+    #[arg(value_name = "DESTINATION", required_unless_present = "command_id")]
+    pub destination: Option<String>,
+    /// Choose the acting Team with an immutable ID.
+    #[arg(long, value_name = "TEAM")]
+    pub team: Option<String>,
+    /// Select a recipient Member in your own Team.
+    #[arg(long, value_name = "MEMBER", requires = "destination")]
+    pub member: Option<String>,
+    /// Check an earlier write. Use the original Team ID and redirect stdin from the null device.
+    #[arg(long, requires = "team", conflicts_with_all = ["destination", "member"])]
+    pub command_id: Option<String>,
+}
+
+#[derive(Args)]
+pub struct MessageReadArgs {
+    /// Read one immutable Message ID.
+    #[arg(value_name = "MESSAGE")]
+    pub message: Option<String>,
+    /// Choose the acting Team with an immutable ID.
+    #[arg(long, value_name = "TEAM")]
+    pub team: Option<String>,
+    /// Continue the same inbox traversal.
+    #[arg(long, conflicts_with = "message")]
+    pub page_token: Option<String>,
+    /// Return 1 to 50 Messages. The default is 20.
+    #[arg(long, conflicts_with = "message", value_parser = clap::value_parser!(u32).range(1..=50))]
+    pub page_size: Option<u32>,
+}
+
+impl MessageCommand {
+    pub(crate) fn validate(&self) -> Result<(), Failure> {
+        let (team, next) = match self {
+            Self::Write(args) => {
+                let valid = match args.destination.as_deref() {
+                    Some("coordinator") => args.member.is_none(),
+                    Some("member") => args.member.as_deref().is_some_and(identifier),
+                    Some(team) => args.member.is_none() && team_id(team),
+                    None => args.command_id.as_deref().is_some_and(identifier),
+                };
+                if !valid {
+                    return Err(message_failure(
+                        MessageCallError::InvalidInput,
+                        "azami message write --help",
+                    ));
+                }
+                (args.team.as_deref(), "azami message write --help")
+            }
+            Self::Read(args) => (args.team.as_deref(), "azami message read --help"),
+        };
+        if team.is_some_and(|team| !team_id(team)) {
+            return Err(message_failure(MessageCallError::InvalidInput, next));
+        }
+        Ok(())
+    }
+}
+
+fn identifier(value: &str) -> bool {
+    !value.trim().is_empty() && !value.chars().any(char::is_control)
+}
+
+fn team_id(value: &str) -> bool {
+    value.strip_prefix("run:").is_some_and(identifier)
+}
+
+/// A failure and its operation-specific recovery target.
+#[derive(Debug)]
+pub struct MessageFailure {
+    pub error: MessageCallError,
+    pub next: String,
+    pub lookup: bool,
+}
+
+pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Failure {
+    Failure::Message(MessageFailure {
+        error,
+        next: next.into(),
+        lookup: false,
+    })
+}
+
+impl MessageFailure {
+    pub(crate) fn classification(&self) -> (&'static str, bool, &str, u8) {
+        use MessageCallError as Error;
+        let (code, retry, exit) = match self.error {
+            Error::InvalidInput
+            | Error::Blank
+            | Error::TooLarge
+            | Error::Encoding
+            | Error::Unreadable
+            | Error::Page => ("invalid_arguments", false, 2),
+            Error::Secret => ("ledger_contains_secret", false, 2),
+            Error::Source => ("message_source_seat_required", false, 6),
+            Error::DestinationUnavailable => ("message_destination_unavailable", false, 5),
+            Error::DestinationChanged => ("message_destination_changed", false, 5),
+            Error::Conflict => ("ledger_command_conflict", false, 5),
+            Error::Unknown => ("client_outcome_unknown", false, 9),
+            Error::OutcomeUnavailable => ("message_outcome_unavailable", false, 9),
+            Error::NotFound => ("message_not_found", false, 5),
+            Error::Rate { .. } => ("message_rate_limited", false, 5),
+            Error::Capacity => ("message_capacity_exhausted", false, 5),
+            Error::Pending { .. } => ("message_outcome_pending", true, 9),
+            Error::Connection(error) => (
+                error.code(),
+                self.lookup && error.retry_safe(),
+                error.exit_code(),
+            ),
+        };
+        (code, retry, &self.next, exit)
+    }
+
+    pub(crate) fn message(&self, language: Language) -> String {
+        use MessageCallError as Error;
+        let seconds = match self.error {
+            Error::Rate { retry_after_ms } => retry_after_ms.map(|ms| ms.div_ceil(1000)),
+            Error::Pending { remaining_ms } => Some(remaining_ms.div_ceil(1000)),
+            _ => None,
+        }
+        .map(|seconds| seconds.to_string())
+        .unwrap_or_default();
+        let key = match self.error {
+            Error::InvalidInput => "cli-message-invalid-input",
+            Error::Blank => "cli-message-body-blank",
+            Error::TooLarge => "cli-message-body-too-large",
+            Error::Encoding => "cli-message-body-encoding",
+            Error::Unreadable => "cli-message-body-unreadable",
+            Error::Secret => "cli-message-secret",
+            Error::Source => "cli-message-source-required",
+            Error::DestinationUnavailable => "cli-message-destination-unavailable",
+            Error::DestinationChanged => "cli-message-destination-changed",
+            Error::Conflict => "cli-message-conflict",
+            Error::Unknown => "cli-message-unknown",
+            Error::OutcomeUnavailable => "cli-message-unavailable-outcome",
+            Error::NotFound => "cli-message-not-found",
+            Error::Page => "cli-message-page-invalid",
+            Error::Rate {
+                retry_after_ms: Some(_),
+            } => "cli-message-rate-after",
+            Error::Rate {
+                retry_after_ms: None,
+            } => "cli-message-rate",
+            Error::Capacity => "cli-message-capacity",
+            Error::Pending { .. } => "cli-message-pending",
+            Error::Connection(ClientError::ProtocolIncompatible) => "cli-message-incompatible",
+            Error::Connection(_) if self.lookup => "cli-message-lookup-connection",
+            Error::Connection(_) => "cli-message-connection",
+        };
+        render(language, key, &[("seconds", MessageValue::Text(&seconds))])
+    }
+}
+
+pub fn render(language: Language, key: &str, values: &[(&str, MessageValue<'_>)]) -> String {
+    let lookup = |language| cached_product_catalog(language)?.render(key, values).ok();
+    lookup(language)
+        .or_else(|| lookup(Language::English))
+        .unwrap_or_else(|| key.to_owned())
+}
+
+pub fn escape_body(body: &str) -> String {
+    crate::formation::escape_terminal_text(body, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn routes_and_help_use_the_same_command_tree() {
+        for args in [
+            &["message", "write", "coordinator"][..],
+            &["message", "write", "member", "--member", "test"][..],
+            &["message", "write", "run:target"][..],
+            &[
+                "message",
+                "write",
+                "--team",
+                "run:source",
+                "--command-id",
+                "command",
+            ][..],
+            &["message", "read", "message:fixture"][..],
+            &["message", "read", "--page-size", "10"][..],
+        ] {
+            let parsed =
+                crate::Cli::try_parse_from(["azami"].into_iter().chain(args.iter().copied()))
+                    .unwrap();
+            let crate::Command::Message(command) = parsed.command else {
+                panic!("expected Message command")
+            };
+            command.validate().unwrap();
+        }
+        for args in [
+            &["message", "write", "member"][..],
+            &["message", "write", "named-team"][..],
+            &["message", "write", "coordinator", "--operator"][..],
+            &[
+                "message",
+                "write",
+                "coordinator",
+                "--team",
+                "run:source",
+                "--command-id",
+                "command",
+            ][..],
+            &["message", "read", "message:fixture", "--page-size", "5"][..],
+        ] {
+            let parsed =
+                crate::Cli::try_parse_from(["azami"].into_iter().chain(args.iter().copied()));
+            if let Ok(parsed) = parsed {
+                let crate::Command::Message(command) = parsed.command else {
+                    panic!("expected Message command")
+                };
+                assert!(command.validate().is_err());
+            }
+        }
+        for language in [Language::English, Language::Japanese] {
+            let mut command = crate::help::command(language);
+            let help = command
+                .find_subcommand_mut("message")
+                .unwrap()
+                .find_subcommand_mut("write")
+                .unwrap()
+                .render_long_help()
+                .to_string();
+            assert!(help.contains("</dev/null"));
+            assert!(help.contains("16 KiB"));
+        }
+    }
+}
