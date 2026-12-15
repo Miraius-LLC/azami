@@ -923,8 +923,7 @@ herdr-picker-binding = キーを割り当てる場合は Herdr で未使用の�
 cli-error-task-close-input-unresolved =
     まだ閉じられません。この Task がメンバーの窓に届いたかを確認できていません。下のコマンドで Receipt を確かめ、記録されていたら同じコマンドをもう一度実行してください。
     記録されないままなら、Operator に azami team abandon-input --help の手順を頼んでください。
-cli-error-task-close-input-active = 結果は届いています。配送入力のリースと猶予期間が過ぎたら、task close をもう一度実行してください。
-cli-next-task-close-input-wait = あと約 { $minutes } 分でやり直せます。
+cli-error-task-close-input-active = 結果は届いています。入力の期限と猶予が過ぎたら、同じ task close をもう一度実行してください。
 cli-delivery-deferral-history = 過去の延期記録。Task { $assignment }、Delivery { $delivery }。{ cli-delivery-reason }。
 cli-service-install-unchanged = Worker は選択済みの実行ファイルで動作しています。
 cli-service-install-switched = Worker を選択した実行ファイルに切り替えました。

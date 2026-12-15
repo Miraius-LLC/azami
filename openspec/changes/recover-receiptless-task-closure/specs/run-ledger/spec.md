@@ -12,7 +12,7 @@ create a Receipt or authorize another input attempt.
 
 - **WHEN** a Task has a Result and its Delivery has unresolved admitted input
 - **THEN** closing before expiry is refused and the CLI explains that the Result
-  was recorded and when to retry if a deadline is available
+  was recorded and advises retrying the same close after expiry
 - **AND** closing after expiry records abandonment and closure together
 
 #### Scenario: The current assignment has no Result

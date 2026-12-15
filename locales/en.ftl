@@ -923,8 +923,7 @@ herdr-picker-binding = To add a shortcut, bind azami.open to an unused key in He
 cli-error-task-close-input-unresolved =
     This Task cannot be closed yet. Azami has not confirmed that it reached the member's window. Check the Receipt with the command below, then run the same command again once it is recorded.
     If it is never recorded, ask the Operator to follow azami team abandon-input --help.
-cli-error-task-close-input-active = The Result is recorded. The Delivery input lease and grace period are still active. Run task close again after they expire.
-cli-next-task-close-input-wait = Retry in about { $minutes } min.
+cli-error-task-close-input-active = The Result is recorded. Run the same task close command again after the input lease and grace period expire.
 cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
 cli-service-install-unchanged = The Worker is already running the selected executable.
 cli-service-install-switched = Switched the Worker to the selected executable.

@@ -12,8 +12,7 @@ The CLI SHALL explain what confirmation is pending when unresolved Delivery inpu
 #### Scenario: A current Result is recorded while the input lease is active
 
 - **WHEN** the CLI receives a lease refusal for ordinary Task close
-- **THEN** it confirms the Result was recorded and advises retrying after expiry
-- **AND** it includes the approximate remaining time when the server supplies a deadline
+- **THEN** it confirms the Result was recorded and advises retrying the same close after expiry
 
 ### Requirement: Distinguish past deferral from current recovery
 
