@@ -104,7 +104,7 @@ returns no observations. A per-Task refusal or invalid position stops
 the authorized prefix and returns the first typed item failure in
 visit order. No data for the refused target or suffix is included. Identify
 the failed Task, include the consumed progress cursor and offer a wait for the
-remaining targets with that cursor when Progress mode accepts it.
+remaining targets with that cursor in the original wait mode.
 Keep existing local binding verification and check the same live
 Worker observation before disclosing the batch. Do not acquire the
 writer fence for a batch read or hold a database snapshot across polls.
@@ -122,8 +122,8 @@ For a fully consumed page, advance that Task's in-memory position
 and preserve it across empty replies, timeout handling and verified
 reader renewal. Read beyond that position on each subsequent visit.
 Advance the public progress cursor only for consumed rows. On a new
-invocation, keep the existing semantics where a supplied progress
-cursor suppresses old Progress while stored Results always match.
+invocation, a supplied cursor suppresses already-consumed Progress in
+both wait modes, while stored Results always match.
 It is not a transport high-water mark for a new invocation. An
 unconsumed page can be fetched again after a failed transport or a
 subsequent invocation. Terminal notices and JSON output remain as
@@ -133,10 +133,10 @@ documented.
 
 Use the existing per-visit delay function, starting at 250 ms and
 capped at five seconds divided by the number of distinct targets.
-Account for each consumed visit as before. Sleep once between groups
-using the sum for trailing idle visits since the last reset, with no
-sleep while initial visits or continuations remain pending. Active
-visits reset the delay. This preserves the five-second idle sweep
+Account for each consumed visit as before. End each group at the sweep
+boundary or the eight-target limit. Accumulate the delays for trailing idle
+visits and sleep once at the end of a sweep. Keep polling immediate while
+initial visits or continuations remain pending. Active visits reset the delay. This preserves the five-second idle sweep
 budget excluding RPC time without sleeping between pages already
 observed. Retain the original monotonic deadline and interrupt
 handling around prepares, reads, retries and sleeps. Retry only

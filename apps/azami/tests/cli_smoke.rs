@@ -5862,7 +5862,7 @@ mod worker_connection {
             .unwrap();
         assert!(progress.status.success(), "{progress:?}");
 
-        if addition == Addition::Vacant {
+        let resume_result_wait = if addition == Addition::Vacant {
             let args = [
                 "task",
                 "wait",
@@ -5899,7 +5899,10 @@ mod worker_connection {
             assert!(matched.status.success(), "{matched:?}");
             let output: serde_json::Value = serde_json::from_slice(&matched.stdout).unwrap();
             assert_eq!(output["result"]["report_id"], "report:progress-fixture");
-        }
+            Some(next.to_owned())
+        } else {
+            None
+        };
 
         let wait = [
             "task",
@@ -6209,6 +6212,31 @@ mod worker_connection {
             "1",
         ];
         let before_read = source_history().await;
+        if let Some(resume) = resume_result_wait {
+            // Execute the exact diagnostic, including its quoted cursor, in the
+            // same pane as the rejected wait. The Result is now recorded.
+            let script = format!("azami() {{ \"$AZAMI_TEST_BINARY\" \"$@\"; }}\n{resume}");
+            let mut shell = std::process::Command::new("/bin/sh");
+            shell
+                .env_clear()
+                .current_dir(&fixture.directory.0)
+                .env("AZAMI_TEST_BINARY", env!("CARGO_BIN_EXE_azami"))
+                .env("XDG_CONFIG_HOME", fixture.directory.0.join("xdg"))
+                .env("XDG_DATA_HOME", fixture.directory.0.join("data"))
+                .env("HERDR_PANE_ID", "lead-pane")
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .args(["-c", &script]);
+            let output = tokio::task::spawn_blocking(move || shell.output().unwrap())
+                .await
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stdout.contains("report:report-fixture"), "{stdout}");
+            assert!(!stdout.contains("report:progress-fixture"), "{stdout}");
+            assert!(!stderr.contains("report:progress-fixture"), "{stderr}");
+        }
+
         // The new Task noun composes the existing authorized Report read.
         // A second target remains unconfirmed when the first already matches.
         let wait_args = [
