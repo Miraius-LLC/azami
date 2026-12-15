@@ -4,8 +4,8 @@ topic = "storage"
 trial_kind = "diagnosis"
 title = "Count SQL operations before and after shared Formation command entry"
 status = "On hold"
-reason = "The serial one-Team and ten-Team baselines agree. Shared entry has no measured candidate yet."
-revisit_when = "Run the same disposable PostgreSQL 19 fixtures with shared entry, reconcile each command's phases, and preserve the baseline behavior checks."
+reason = "The candidate passed the counted one-Team and ten-Team fixtures with fewer exchanges. Mixed-version and recovery verification govern adoption."
+revisit_when = "Complete the mixed-version and recovery matrix, then compare latency on the preregistered off-host TLS path."
 +++
 
 # SQL counts for shared Formation command entry
@@ -75,6 +75,39 @@ The two cohorts' normalized CLI success markers are in
 [baseline outcomes](fixtures/shared-command-entry/baseline-outcomes.txt).
 SHA-256: `08d7cfee099e1870927e4eca18e9cb81cea0063bd711cd230c961c79cbed003e`.
 
+The candidate passed the same two fixtures with these exact budgets:
+
+| Command | Entry | Body | Total | Change |
+| --- | ---: | ---: | ---: | ---: |
+| `task create` | 6 | 17 | 23 | 50 → 23 |
+| `task write` | 6 | 12 | 18 | 45 → 18 |
+| `task read` | 6 | 14 | 20 | 38 → 20 |
+| `task list` | 6 | 9 | 15 | 35 → 15 |
+| `member show` | 6 | 9 | 15 | 35 → 15 |
+| Seated `team show` | 6 | 9 | 15 | 35 → 15 |
+| Operator `team show` | 0 | 3 | 3 | 3 → 3 |
+| `task wait`, first Result page | 6 | 14 | 20 | 38 → 20 |
+
+The [one-Team candidate](fixtures/shared-command-entry/candidate-one-team.txt)
+and [ten-Team candidate](fixtures/shared-command-entry/candidate-ten-teams.txt)
+have SHA-256
+`b71d6fc4ca0c514a7bf57c645e3887bac2abece74818927dc0e2be471998e31c`.
+The [candidate outcomes](fixtures/shared-command-entry/candidate-outcomes.txt)
+have SHA-256
+`4a1f8f4a376027542812fcb622f08610d30f2a40781bf22a696a5fed57e14379`.
+The first candidate invocation completed all eight commands and triggered
+the old exact budgets, before the revised budgets passed both cohorts.
+
+The measured write paths take two transactions each. They exceed the
+design's 12–14 and 11–13 exchange estimates because admission separately
+verifies Worker registration and the eligible placement set under the
+writer fence, and command replay, Event activation, and fenced delivery
+still issue their own statements. Reads retain fenced proof admission
+and authorize data inside the read snapshots, including a separate
+authority check when fetching retained Report bodies. These fixtures
+count successful first attempts only. They provide no new latency,
+volume or lock occupancy measurement.
+
 Excluded attempts: the first database setup failed before sampling
 because the bundled `createdb` could not load its `libpq` symbol.
 A concurrent fixture invocation produced a mismatched count and a
@@ -87,13 +120,25 @@ from 32 to 34 ordinary statements (one at negotiation and one at the
 command). The exact budget rejected it. The extra query is removed
 from the baseline.
 
+The disposable real-process SQLite comparison used Homebrew v0.0.2,
+the clean `ad501e9` development binary, and the candidate. The current
+CLI used the preceding path against `ad501e9` and matched its seated
+`member show` output except for the advancing observation age. The
+`ad501e9` CLI returned the same seated view against the candidate
+Server. Homebrew v0.0.2 lacks Member discovery. The candidate and
+`ad501e9` CLI both reported the existing incompatibility there, and
+the candidate Operator status agreed with the release CLI on the Team
+ID, formation, seat count, Task counts, end state, and Ledger sequence.
+Invalid Worker credentials were rejected in all three configurations.
+
 ## Decision
 
-On hold until the baseline count and the candidate are both recorded.
+Keep the exact measured budgets as regression checks. The count results
+support the shared-entry path. Adoption remains on hold until the
+mixed-version and recovery checks pass.
 
 ## Revisit conditions
 
-Run the same one-Team and ten-Team command fixtures before and after
-shared entry and verify the statement counter on an extra non-history
-query. Preserve the original budget where a safe result requires the
-existing operations.
+Complete the mixed-version and recovery checks. Repeat the fixture when
+the protected authority reads or the command's SQL change, and use the
+separately preregistered off-host test before making a latency claim.

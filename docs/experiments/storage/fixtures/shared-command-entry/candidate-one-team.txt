@@ -1,0 +1,8 @@
+task create: 6 entry + 17 body; BEGIN/statement/COMMIT = [2, 19, 2]
+task write: 6 entry + 12 body; BEGIN/statement/COMMIT = [2, 14, 2]
+task read: 6 entry + 14 body; BEGIN/statement/COMMIT = [4, 12, 4]
+task list: 6 entry + 9 body; BEGIN/statement/COMMIT = [3, 9, 3]
+member show: 6 entry + 9 body; BEGIN/statement/COMMIT = [3, 9, 3]
+team show: 6 entry + 9 body; BEGIN/statement/COMMIT = [3, 9, 3]
+team show --operator: 0 entry + 3 body; BEGIN/statement/COMMIT = [1, 1, 1]
+task wait: 6 entry + 14 body; BEGIN/statement/COMMIT = [4, 12, 4]
