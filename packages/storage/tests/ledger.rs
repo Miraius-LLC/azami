@@ -1,8 +1,9 @@
 use azami_formation::{
-    DeliveryId, FormationDefinition, MemberId, Report, ReportId, ReportKind, RoleId, RunEvent,
+    DeliveryId, FormationDefinition, MemberId, Report, ReportId, ReportKind, RoleId, Run, RunEvent,
     RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
+    TeamName,
 };
-use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage};
+use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage, TeamRename};
 use sqlx::{Connection, PgConnection, SqliteConnection};
 
 struct Fixture {
@@ -56,11 +57,15 @@ impl Fixture {
     }
 
     async fn with_storage(directory: tempfile::TempDir, storage: Storage) -> Self {
+        Self::with_run(directory, storage, RunId("run".into())).await
+    }
+
+    async fn with_run(directory: tempfile::TempDir, storage: Storage, run: RunId) -> Self {
         let _reader = storage.register_ledger_reader().await.unwrap();
         let fixture = Self {
             _directory: directory,
             storage,
-            run: RunId("run".into()),
+            run,
             operator: SeatingActor::Operator {
                 operator_id: "operator".into(),
             },
@@ -74,7 +79,7 @@ impl Fixture {
                 "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'worker'\n",
             ).unwrap(),
             definition_digest: "fixture-digest".into(),
-            azami_version: "0.0.2".into(),
+            azami_version: env!("CARGO_PKG_VERSION").into(),
             policy_version: "1".into(),
             enrolled_create: None,
         };
@@ -176,6 +181,178 @@ fn member_actor(member: &MemberId, role: &str, binding: &SeatBinding) -> LedgerA
         role: Some(RoleId(role.into())),
         session_id: Some(binding.session_id.clone()),
     }
+}
+
+// The old migrator recorded this generation floor alongside the SQLx history.
+const PRE_NAMING_GENERATION: &str = "CREATE TABLE azami_ledger_compatibility (
+        singleton BIGINT PRIMARY KEY NOT NULL CHECK (singleton = 1),
+        minimum_generation BIGINT NOT NULL CHECK (minimum_generation > 0)
+    );
+    INSERT INTO azami_ledger_compatibility VALUES (1, 1);";
+
+async fn resume_active_team_from_develop_ledger(url: &str) {
+    let previous = Storage::connect(url).await.unwrap();
+    let f = Fixture::with_run(
+        tempfile::tempdir().unwrap(),
+        previous,
+        RunId("run:pre-naming-team".into()),
+    )
+    .await;
+    let reader = f.storage.register_ledger_reader().await.unwrap();
+    f.storage
+        .append_bound_member_command(&f.create_task(), &f.lead_binding)
+        .await
+        .unwrap();
+    let before = f.storage.read_run_events(&f.run).await.unwrap();
+    let task = TaskId("assignment".into());
+    let report = f.event(
+        "report-after-restart",
+        "report-after-restart",
+        member_actor(&f.worker, "worker", &f.worker_binding),
+        RunTransition::RecordReport {
+            task: task.clone(),
+            report: Report {
+                id: ReportId("result".into()),
+                kind: ReportKind::Result,
+                by: f.worker.clone(),
+            },
+        },
+    );
+    let close = f.event(
+        "close-after-restart",
+        "close-after-restart",
+        member_actor(&f.lead, "coordinator", &f.lead_binding),
+        RunTransition::CloseTask {
+            by: f.lead.clone(),
+            task: task.clone(),
+        },
+    );
+    reader.retire().await.unwrap();
+    drop(reader);
+    let Fixture {
+        storage,
+        run,
+        operator,
+        lead_binding,
+        worker_binding,
+        ..
+    } = f;
+    drop(storage);
+
+    let replacement = Storage::open_ledger(
+        url,
+        MigrationMode::Startup {
+            budget: std::time::Duration::from_secs(10),
+        },
+    )
+    .await
+    .unwrap();
+    let reader = replacement.register_ledger_reader().await.unwrap();
+    assert_eq!(replacement.read_run_events(&run).await.unwrap(), before);
+    let teams = replacement.read_team_directory_snapshot().await.unwrap();
+    let team = teams.iter().find(|team| team.id() == &run).unwrap();
+    assert!(team.name().is_none());
+    assert!(!team.task(&task).unwrap().is_closed());
+    replacement
+        .append_bound_member_command(&report, &worker_binding)
+        .await
+        .unwrap();
+    replacement
+        .append_bound_member_command(&close, &lead_binding)
+        .await
+        .unwrap();
+    let name = TeamName::parse("continuing-team").unwrap();
+    let rename = || TeamRename {
+        run: &run,
+        command_id: "name-after-restart",
+        occurred_at: 2,
+        name: &name,
+        actor: &operator,
+        member: None,
+    };
+    assert_eq!(
+        replacement.rename_team(rename(), || Ok(())).await.unwrap(),
+        name
+    );
+    assert_eq!(
+        replacement.rename_team(rename(), || Ok(())).await.unwrap(),
+        name
+    );
+    let after = replacement.read_run_events(&run).await.unwrap();
+    assert_eq!(&after[..before.len()], before.as_slice());
+    assert_eq!(after.len(), before.len() + 3);
+    assert_eq!(after[before.len()].entry.event, report.event);
+    assert_eq!(after[before.len() + 1].entry.event, close.event);
+    assert!(matches!(
+        &after.last().unwrap().entry.event.transition,
+        RunTransition::TeamRenamed { previous: None, .. }
+    ));
+    let history: Vec<_> = after
+        .iter()
+        .map(|entry| entry.entry.event.clone())
+        .collect();
+    let team = Run::replay(&history).unwrap();
+    assert_eq!(team.id(), &run);
+    assert_eq!(team.name(), Some(&name));
+    assert!(team.task(&task).unwrap().is_closed());
+    assert_eq!(
+        replacement
+            .read_operator_team_by_name("operator", &name)
+            .await
+            .unwrap(),
+        after
+    );
+    reader.retire().await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_admission_resumes_active_team_from_develop_ledger() {
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("ledger.db").display()
+    );
+    let mut connection = SqliteConnection::connect(&url).await.unwrap();
+    sqlx::migrate!("./migrations/sqlite")
+        .run_to(7, &mut connection)
+        .await
+        .unwrap();
+    sqlx::raw_sql(PRE_NAMING_GENERATION)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    resume_active_team_from_develop_ledger(&url).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_admission_resumes_active_team_from_develop_ledger() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let mut control = PgConnection::connect(&url).await.unwrap();
+    sqlx::query("CREATE SCHEMA azami_admission_team_contract")
+        .execute(&mut control)
+        .await
+        .unwrap();
+    let mut isolated = url::Url::parse(&url).unwrap();
+    isolated
+        .query_pairs_mut()
+        .append_pair("options", "-csearch_path=azami_admission_team_contract");
+    let mut connection = PgConnection::connect(isolated.as_str()).await.unwrap();
+    sqlx::migrate!("./migrations/postgres")
+        .run_to(3, &mut connection)
+        .await
+        .unwrap();
+    sqlx::raw_sql(PRE_NAMING_GENERATION)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    resume_active_team_from_develop_ledger(isolated.as_str()).await;
+    sqlx::query("DROP SCHEMA azami_admission_team_contract CASCADE")
+        .execute(&mut control)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

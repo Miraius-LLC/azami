@@ -226,7 +226,8 @@ enum Payload {
     #[serde(rename = "team_renamed")]
     TeamRenamed {
         operator_id: String,
-        previous: azami_formation::TeamName,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<azami_formation::TeamName>,
         name: azami_formation::TeamName,
         placement_event_id: Option<String>,
     },

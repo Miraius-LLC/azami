@@ -9,12 +9,16 @@ allowing the current development Ledger to continue under the startup rule.
 
 ## Decision
 
-- Initialize an empty database. Open an existing Ledger when its Azami
-  migration history matches, including checksums. Otherwise, refuse
-  startup before writing anything and explain why.
+- Server startup and explicit migration initialize an empty database. Open
+  an existing Ledger when its Azami migration versions and checksums match.
+  Otherwise, refuse before applying migrations and explain why. SQLite
+  still performs its normal journal recovery.
 - Migration from a v0.0.2 Ledger is outside the release commitment.
   Start with a new Ledger when upgrading from v0.0.2. Archive its old
-  Ledger and matching deployment artifacts for access or rollback.
+  Ledger and matching deployment artifacts for access or rollback. Start
+  v0.0.3 with matching Server, Worker, and CLI builds. Verify the cutover
+  destination separately, since identical migration histories can pass
+  startup checks.
 - Take and verify a backup before replacing a development deployment.
   Keep migration history and Event versions independent. Preserve command
   replay fences and explicit protocol mismatch errors.
