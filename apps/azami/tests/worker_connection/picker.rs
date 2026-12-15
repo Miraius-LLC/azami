@@ -17,6 +17,24 @@ use rustix::{
 
 use super::{ServerFixture, enrolled_team_create_fixture};
 
+pub(super) enum Scenario {
+    Create(&'static str),
+    ShortReview,
+}
+
+fn resize(terminal: &File, height: u16) {
+    tcsetwinsize(
+        terminal,
+        Winsize {
+            ws_row: height,
+            ws_col: 92,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        },
+    )
+    .unwrap();
+}
+
 struct Popup {
     child: Child,
     terminal: File,
@@ -34,16 +52,7 @@ impl Popup {
             .write(true)
             .open(Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())))
             .unwrap();
-        tcsetwinsize(
-            &slave,
-            Winsize {
-                ws_row: 29,
-                ws_col: 92,
-                ws_xpixel: 0,
-                ws_ypixel: 0,
-            },
-        )
-        .unwrap();
+        resize(&slave, 29);
         let child = fixture
             .directory
             .azami()
@@ -122,12 +131,20 @@ impl Drop for Popup {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn enrolled_popup_creates_with_the_reviewed_seats_in_english() {
-    enrolled_team_create_fixture(ServerFixture::new("popup-create-en"), Some("en")).await;
+    enrolled_team_create_fixture(
+        ServerFixture::new("popup-create-en"),
+        Some(Scenario::Create("en")),
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn enrolled_popup_explains_a_stale_seat_and_preserves_the_draft_in_japanese() {
-    enrolled_team_create_fixture(ServerFixture::new("popup-create-ja"), Some("ja")).await;
+    enrolled_team_create_fixture(
+        ServerFixture::new("popup-create-ja"),
+        Some(Scenario::Create("ja")),
+    )
+    .await;
 }
 
 pub(super) async fn exercise(
@@ -227,4 +244,104 @@ pub(super) async fn exercise(
             .exists()
     );
     println!("review {language}: {reviewed}\ncreated {language}: {success}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enrolled_popup_blocks_creation_until_the_complete_review_fits() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("popup-short-review"),
+        Some(Scenario::ShortReview),
+    )
+    .await;
+}
+
+pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path, operator: &Client) {
+    for (language, height, guidance, ready, confirm) in [
+        (
+            "en",
+            13,
+            "Make this window taller to review every seat.",
+            "This window",
+            "C create Team",
+        ),
+        (
+            "ja",
+            15,
+            "すべての席を確認できるよう、窓を縦に広げてください。",
+            "この窓",
+            "C チームを作成",
+        ),
+    ] {
+        let mut popup = Popup::open(fixture, socket, language);
+        let draft = tokio::task::block_in_place(|| popup.frame(ready));
+        assert!(draft.contains(if language == "ja" {
+            "←→ 役割を割り当て"
+        } else {
+            "←→ assign role"
+        }));
+        popup.press(b"ndemo\r\x1b[C\r");
+        let vacant = tokio::task::block_in_place(|| popup.frame(confirm));
+        assert!(vacant.contains(if language == "ja" {
+            "verify — 空席"
+        } else {
+            "verify — Unseated"
+        }));
+        popup.press(b"\x1b");
+        tokio::task::block_in_place(|| popup.frame(ready));
+        popup.press(b"\x1b[B\x1b[D\r");
+        let review = tokio::task::block_in_place(|| popup.frame(confirm));
+        assert!(review.contains("lead  →  lead desk") && review.contains("verify  →  verify desk"));
+
+        resize(&popup.terminal, height);
+        popup.press(b"?");
+        let short = tokio::task::block_in_place(|| popup.frame(guidance));
+        assert!(!short.contains(confirm) && !short.contains("→"), "{short}");
+        println!("{language} ({height} rows): {short}");
+        // Escape proves the application consumed the preceding C and stayed in the review.
+        popup.press(b"c\x1b");
+        tokio::task::block_in_place(|| popup.frame("formation.toml"));
+        assert!(
+            operator
+                .list_active_teams(ListActiveTeamsRequest::default())
+                .await
+                .unwrap()
+                .teams
+                .is_empty()
+        );
+
+        if language == "ja" {
+            resize(&popup.terminal, 29);
+            // Remove the second assignment. The review still names that Role as vacant.
+            popup.press(b"\x1b[C\r");
+            let review = tokio::task::block_in_place(|| popup.frame(confirm));
+            assert!(review.contains("verify — 空席"));
+            popup.press(b"c");
+            tokio::task::block_in_place(|| popup.frame("チームを作成しました"));
+            assert_eq!(
+                operator
+                    .list_active_teams(ListActiveTeamsRequest::default())
+                    .await
+                    .unwrap()
+                    .teams
+                    .len(),
+                1
+            );
+            let team = operator
+                .list_active_teams(ListActiveTeamsRequest::default())
+                .await
+                .unwrap()
+                .teams
+                .pop()
+                .unwrap();
+            let status = operator
+                .read_run_status(ReadRunStatusRequest {
+                    run_id: team.team_id,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(status.seated_roles, 1);
+            assert_eq!(status.vacant_role_ids, ["verify"]);
+        }
+    }
 }
