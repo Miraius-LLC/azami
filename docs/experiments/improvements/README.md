@@ -110,6 +110,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | cli | Qualify five-second Task wait holds | In progress | Test the fixed hold against the registered latency, idle cost, CPU, and drain limits. | [Record](../cli/held-task-wait-qualification.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped

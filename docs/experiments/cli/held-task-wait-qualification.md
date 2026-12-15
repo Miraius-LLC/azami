@@ -1,0 +1,67 @@
++++
+date = "2026-12-15"
+topic = "cli"
+trial_kind = "latency"
+title = "Qualify five-second Task wait holds"
+status = "In progress"
+reason = "Test the fixed hold against the registered latency, idle cost, CPU, and drain limits."
++++
+
+# Qualify five-second Task wait holds
+
+## Preregistration
+
+Follow the [original hold experiment](held-task-wait.md) and its fixed-hold
+diagnostic. Test baseline `1b0e5177` and candidate `f58d6f5d` on one shared
+macOS arm64 host with disposable loopback PostgreSQL and synthetic panes.
+Use the same test-profile CLI and Server builds and the pinned
+[held wait fixture](held-task-wait-fixture/run.sh). The binary digests,
+load and observed timestamps belong in the original sample journal.
+
+1. Use the existing 15-second idle fixture with one A/B pair each for
+   1, 8, 9 and 12 Tasks. Count command SQL exchanges and wait batch RPCs.
+   Stop if any candidate exceeds 7/39, 4/27, 8/43 and 8/43, respectively.
+2. Qualify time from successful commit to exact matched body for 1, 8,
+   9 and 12 Tasks and the last-target pre-subscription race. Use ten
+   A/A pairs and ten A/B pairs per cohort with alternating A/B order.
+   The first measured pairs follow one warm-up per revision. Retain
+   invalid samples and use nearest-rank p95. Require p95 at most 500 ms
+   and an improvement beyond A/A spread in the ordinary idle cohorts.
+   The pre-subscription race must observe the committed Result without
+   waiting another sweep.
+3. Compare ten A/A and ten A/B pairs of fixture process CPU with 40
+   unrelated Progress writes, using the same fixed write spacing.
+   Record CPU milliseconds and wall time. Use the original greater-of
+   10 percent and A/A spread stop boundary. A single difference at
+   the measurement step cannot qualify or disqualify the candidate.
+4. Use 32 concurrent waiters sharing one Team and one Task. Verify all
+   readers open, existing Result body authority survives, and foreground
+   writes continue while readers are idle. Count wait RPCs and SQL
+   exchanges. Measure graceful shutdown with no Report pending while the
+   32 waiters are active. Verify the old Server exits successfully within
+   the existing two-second drain budget plus uncontended fixture exit
+   overhead, and compare A/A variance and A/B elapsed shutdown. Keep
+   measurements separate from process-kill tests.
+
+Collect the targeted crate checks and PostgreSQL report/count fixtures.
+Use the shared heavy-check queue. Run one owned comparison workload at
+a time. Stop on an unauthorized or missed committed body or a
+reproducible cost or drain regression. Keep incomplete attempts and do
+not adopt on incomplete qualification.
+
+## Conditions
+
+Pending. See fixture, input and traces above.
+
+## Results
+
+Pending.
+
+## Decision
+
+In progress.
+
+## Revisit conditions
+
+Repeat any unqualified cohort with the same Revision, workload, time
+limits, and original adoption thresholds.
