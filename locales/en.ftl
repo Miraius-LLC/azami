@@ -112,11 +112,17 @@ cli-delivery-reason = { $reason ->
     [recovery_unavailable] required Worker or Ledger reader support is unavailable
     [handoff_outcome_unknown] the handoff outcome is unknown
     [worker_unavailable] the Worker is unavailable
+    [worker_offline] the destination Worker is disconnected
+    [worker_maintenance] the Worker paused delivery for maintenance
+    [worker_incompatible] the connected Worker lacks delivery support
+    [native_executable_missing] the Worker could not find the Codex executable on its PATH
+    [native_agent_unsupported] the destination agent has no supported native route
+    [native_socket_missing] the destination session has no native socket
     [binding_changed] the seat binding changed
     [no_eligible_native_route] no eligible native route was available
     [observation_unavailable] the pane observation is unavailable
     [payload_too_large] the rendered message exceeds the Codex queue limit
-    [worker_at_capacity] the Worker is at capacity
+    [worker_at_capacity] the Worker delivery queue is full
     [operator_reported_unknown_outcome] the Operator recorded an unknown input outcome
    *[other] the reason is unknown
     }
@@ -659,3 +665,30 @@ cli-worker-enrolled = Enrolled Worker Node { $node } for { $origin }.
 cli-worker-revoked = Revoked Worker Node { $node } on { $origin }.
 cli-hook-settings-updated = Installed the receipt hook in { $path }.
 cli-hook-settings-current = The receipt hook is already configured in { $path }.
+
+cli-service-admission-awaiting-child = Delivery is closed. The host is waiting for the delivery child.
+cli-service-admission-connecting = Delivery is closed. The child is connecting to the server.
+cli-service-admission-server-unavailable = Delivery is closed. The child could not establish or retain a server connection. Check the Worker logs below.
+cli-service-admission-server-incompatible = Delivery is closed. The child and server could not agree on delivery or observation support. Check their versions and the Worker logs below.
+cli-service-admission-preparing-observations = Delivery is closed. The child is preparing the initial pane observations.
+cli-service-admission-observation-failed = Delivery is closed. Initial pane observation setup failed. Check Herdr availability and the Worker logs below.
+cli-service-admission-child-ready = Delivery is closed. The child reported readiness and the host is checking it.
+cli-service-admission-origin-mismatch = Delivery is closed. The host rejected child readiness because the server origins differed. Check the saved Worker configuration and the Worker logs below.
+cli-service-admission-retirement-unsupported = Delivery is closed. The replacement child could not verify server support for safe handover. Check the Worker logs below and compare the Worker and server versions.
+cli-service-admission-receipt-failed = Delivery is closed. The host could not attach the child to the Receipt store. Check the Worker logs below.
+cli-service-admission-open-not-sent = Delivery is closed. The host could not send Open to the child. Check the Worker logs below.
+cli-service-admission-awaiting-confirmation = Delivery is closed. The host sent Open and is waiting for the child to confirm it.
+cli-service-admission-confirmation-timeout = Delivery is closed. The host sent Open, but the child did not confirm it before the deadline. Check the Worker logs below.
+cli-service-admission-confirmation-failed = Delivery is closed. The host sent Open but did not receive a valid confirmation. Check the Worker logs below.
+cli-service-admission-open = Delivery is open.
+cli-service-admission-child-disconnected = Delivery is closed. The child disconnected from the host. Check the Worker logs below.
+cli-service-admission-activation-pending = Delivery is closed while the host verifies the committed handover.
+cli-service-admission-stopping = Delivery is closed while the managed Worker is stopping.
+
+cli-delivery-check-worker = On the destination machine, inspect { $command } and its logs before taking further action.
+cli-delivery-check-compatibility = On the destination machine, inspect { $command } and compare the Worker and server versions for delivery support.
+cli-delivery-wait-maintenance = Wait for Worker maintenance to finish, then check the Task again. Azami retries when automatic recovery is available.
+cli-delivery-wait-capacity = Leave the original delivery pending. Azami retries when capacity returns and automatic recovery is available.
+cli-delivery-check-executable = On the destination machine, use { $command } to check whether the Worker can find Codex on its saved PATH.
+cli-delivery-check-agent = Check the agent directly in the destination pane. On that machine, use { $command } to find the Worker logs.
+cli-delivery-check-socket = On the destination machine, use { $command } to inspect the Worker logs and check that the destination session has opened its native socket.

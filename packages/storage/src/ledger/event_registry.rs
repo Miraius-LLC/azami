@@ -128,6 +128,10 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
                 GatedEventKind::DeliveryDeferred.name(),
                 PAYLOAD_SIZE_DEFERRAL_VERSION,
             ),
+            (
+                GatedEventKind::DeliveryDeferred.name(),
+                super::DETAILED_DEFERRAL_VERSION,
+            ),
         ])
 }
 
@@ -142,6 +146,11 @@ pub(super) async fn register_reader_without_payload_size_version(
                     GatedEventKind::DeliveryDeferred.name(),
                     PAYLOAD_SIZE_DEFERRAL_VERSION,
                 )
+                && *pair
+                    != (
+                        GatedEventKind::DeliveryDeferred.name(),
+                        super::DETAILED_DEFERRAL_VERSION,
+                    )
         })
         .collect();
     advertise(storage, &readable, |_| {}).await.unwrap()
@@ -942,10 +951,18 @@ mod tests {
 
     #[tokio::test]
     async fn payload_size_deferral_waits_for_readers_with_the_new_version() {
+        assert_deferral_codec_activation(PAYLOAD_SIZE_DEFERRAL_VERSION).await;
+    }
+
+    #[tokio::test]
+    async fn detailed_deferral_activation_blocks_rollback_before_the_first_event() {
+        assert_deferral_codec_activation(super::super::DETAILED_DEFERRAL_VERSION).await;
+    }
+
+    async fn assert_deferral_codec_activation(version: i64) {
         let storage = Storage::connect("sqlite://:memory:").await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let kind = GatedEventKind::DeliveryDeferred.name();
-        let version = PAYLOAD_SIZE_DEFERRAL_VERSION;
         let legacy: Vec<_> = gated_event_versions()
             .filter(|pair| *pair != (kind, version))
             .collect();

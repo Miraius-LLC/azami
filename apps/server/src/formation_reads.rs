@@ -238,14 +238,38 @@ fn wire_abandonment(
     }
 }
 
+fn wire_waiting_detail(
+    reason: azami_formation::DeliveryDeferralReason,
+) -> azami_protocol::azami::v1::DeliveryWaitingDetail {
+    use azami_formation::DeliveryDeferralReason as Reason;
+    use azami_protocol::azami::v1::DeliveryWaitingDetail as Detail;
+    match reason {
+        Reason::WorkerOffline => Detail::WorkerOffline,
+        Reason::WorkerMaintenance => Detail::WorkerMaintenance,
+        Reason::WorkerIncompatible => Detail::WorkerIncompatible,
+        Reason::NativeExecutableMissing => Detail::NativeExecutableMissing,
+        Reason::NativeAgentUnsupported => Detail::NativeAgentUnsupported,
+        Reason::NativeSocketMissing => Detail::NativeSocketMissing,
+        _ => Detail::Unspecified,
+    }
+}
+
 fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryDeferralNotice {
     use azami_formation::DeliveryDeferralReason as Reason;
     let reason = match notice.reason {
-        Reason::WorkerUnavailable => DeliveryDeferralReason::WorkerUnavailable,
+        Reason::WorkerUnavailable
+        | Reason::WorkerOffline
+        | Reason::WorkerMaintenance
+        | Reason::WorkerIncompatible => DeliveryDeferralReason::WorkerUnavailable,
         Reason::ObservationUnavailable => DeliveryDeferralReason::ObservationUnavailable,
         Reason::BindingChanged => DeliveryDeferralReason::BindingChanged,
-        Reason::NoEligibleNativeRoute => DeliveryDeferralReason::NoEligibleNativeRoute,
-        Reason::WorkerAtCapacity => DeliveryDeferralReason::WorkerAtCapacity,
+        Reason::NoEligibleNativeRoute
+        | Reason::NativeExecutableMissing
+        | Reason::NativeAgentUnsupported
+        | Reason::NativeSocketMissing => DeliveryDeferralReason::NoEligibleNativeRoute,
+        Reason::WorkerAtCapacity | Reason::WorkerQueueFull => {
+            DeliveryDeferralReason::WorkerAtCapacity
+        }
         Reason::PayloadTooLarge => DeliveryDeferralReason::PayloadTooLarge,
         Reason::WorkerCancellationUnsupported => {
             DeliveryDeferralReason::WorkerCancellationUnsupported
@@ -279,6 +303,7 @@ fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryD
         assignment_id: notice.task.0,
         reason: reason.into(),
         non_submission: non_submission.into(),
+        waiting_detail: wire_waiting_detail(notice.reason).into(),
         ..Default::default()
     }
 }
@@ -452,6 +477,7 @@ fn wire_recovery(
     {
         summary.state = "blocked".into();
         summary.reason_code = "recovery_unavailable".into();
+        summary.waiting_detail = None;
     }
     azami_protocol::azami::v1::DeliveryRecoverySummary {
         next_retry_at_unix_ms: (summary.state == "waiting")
@@ -464,8 +490,39 @@ fn wire_recovery(
         state: summary.state,
         reason_code: summary.reason_code,
         proof_kind: summary.proof_kind,
+        waiting_detail: summary
+            .waiting_detail
+            .map(wire_waiting_detail)
+            .unwrap_or_default()
+            .into(),
         ..Default::default()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn recovery_wire_retains_the_base_reason_for_older_clients() {
+    use azami_formation::{DeliveryDeferralReason as DomainReason, DeliveryRecoverySummary};
+    use azami_protocol::azami::v1::DeliveryWaitingDetail;
+
+    let connections = crate::workers::WorkerConnections::new(std::time::Duration::from_secs(30));
+    let summary = DeliveryRecoverySummary {
+        node_id: "node".into(),
+        task_id: "task".into(),
+        root_delivery_id: "delivery".into(),
+        current_delivery_id: "delivery".into(),
+        attempt_count: 1,
+        state: "waiting".into(),
+        reason_code: "worker_unavailable".into(),
+        waiting_detail: Some(DomainReason::WorkerOffline),
+        proof_kind: "before_admission".into(),
+    };
+    let result = wire_recovery(summary, &connections);
+    assert_eq!(result.reason_code, "worker_unavailable");
+    assert_eq!(
+        result.waiting_detail.as_known(),
+        Some(DeliveryWaitingDetail::WorkerOffline)
+    );
 }
 
 pub(crate) fn wire_cancellation_notice(

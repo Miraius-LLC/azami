@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use azami_client::{ClientError, ConnectedWorker, WorkerRetirementAction as Action};
+use serde::{Deserialize, Serialize};
 use tokio::{
     sync::{mpsc, oneshot},
     time::{Instant, timeout_at},
@@ -29,9 +30,30 @@ pub struct Retirement {
 pub struct ManagedConnection {
     pub ready: mpsc::Sender<GenerationReady>,
     pub retirements: mpsc::Receiver<Retirement>,
+    pub admission: Option<tokio::sync::watch::Sender<AdmissionProgress>>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdmissionProgress {
+    Connecting,
+    ServerUnavailable,
+    ServerIncompatible,
+    PreparingObservations,
+    ObservationSetupFailed,
 }
 
 impl ManagedConnection {
+    pub(crate) fn report(&self, progress: AdmissionProgress) {
+        if let Some(admission) = &self.admission {
+            admission.send_if_modified(|previous| {
+                let changed = *previous != progress;
+                *previous = progress;
+                changed
+            });
+        }
+    }
+
     pub(crate) async fn allow_input(&self, worker: &ConnectedWorker) -> Result<(), ClientError> {
         let (open, wait) = oneshot::channel();
         let (opened, verified) = oneshot::channel();
