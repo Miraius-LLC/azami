@@ -63,3 +63,11 @@
   stopped record. If long holds fail the cost gate, keep the short
   fallback and evaluate a shorter hold with the same authorized
   commit/read path before adding transport or per-Task infrastructure.
+
+## Candidate decision
+
+The [held wait trial](../../../docs/experiments/cli/held-task-wait.md)
+stopped at the idle cost gate. The candidate is available for inspection.
+Keep this change out of develop pending a candidate that satisfies the
+idle count and completes the registered qualification. The remaining
+unchecked scenarios are open.

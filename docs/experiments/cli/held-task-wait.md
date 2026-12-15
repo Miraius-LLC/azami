@@ -3,8 +3,9 @@ date = "2026-12-15"
 topic = "cli"
 trial_kind = "latency"
 title = "Hold Task wait in the Server and return the matching Report body"
-status = "In progress"
-reason = "Compare held and paced reads before adopting the change."
+status = "Stopped"
+reason = "One idle Task increased from 7 to 9 batch RPCs and from 39 to 47 SQL exchanges in 15 seconds."
+revisit_when = "Repeat the same idle workload without the duplicate startup and deadline reads, then qualify latency and CPU."
 +++
 
 # Held Task wait
@@ -79,18 +80,121 @@ sample per arm. Preserve attempted rows with failures.
 
 ## Conditions
 
-Disposable PostgreSQL and in-process Server with real CLI children.
-Environment and actual load are recorded in the sample journal.
+Disposable PostgreSQL 19.0, direct HTTP on the same host, one in-process
+Server with real CLI children and a synthetic Worker and pane provider.
+The machine was a shared macOS arm64 development host with 18 logical
+CPUs and 64 GiB memory. The journals record Rust 1.100.1, binary digests,
+and load averages. Caches were warm after the common setup. No quiet
+reservation, remote provider, or live Ledger was used.
+
+To reproduce, extract both pinned revisions with `git archive` to separate
+temporary directories. Run `bun instrument.ts` from each extracted root
+with its absolute script path, adding `--candidate` for the second. Build
+with `cargo test --locked -p azami --test cli_smoke --no-run` in each
+checkout. Pass the two emitted test executable paths as `BASE_TEST` and
+`CANDIDATE_TEST` to `sh run.sh`, along with `PG_SERVER_BIN`,
+`PG_CLIENT_BIN`, and an unused `EVIDENCE` directory. Each built test
+uses the matching CLI path baked into that test build. For the diagnostic
+pass, use `WARMUPS=0 AA_PAIRS=0 PAIRS=1` and the cohort names in the
+journal. The idle screen used one warm-up, one A/A pair and one A/B pair.
+The original count case used the same idle scenario in the final harness.
 
 ## Results
 
-Pending.
+Targets are the CLI batch loop at `apps/azami/src/main.rs:3239`,
+the held read at `apps/server/src/workers/formation_entry.rs:1180`, and
+the post-commit publication in `apps/server/src/run_commands.rs:1007`.
+Candidate size is 359 added and 114 removed product Rust lines,
+excluding tests and generated bindings. This includes moving the
+existing CLI retry path so that metadata and body share one reader.
+There is no extra read command in the success path, periodic server
+poll, database listener, or durable subscription.
+
+### Resource gate
+
+| Targets | Baseline batch RPCs | Candidate batch RPCs | Baseline SQL exchanges | Candidate SQL exchanges |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 7 | 9 | 39 | 47 |
+| 8 | 4 | 6 | 27 | 35 |
+| 9 | 8 | 6 | 43 | 35 |
+| 12 | 8 | 6 | 43 | 35 |
+
+For one idle target the two baseline A/A values and the baseline A/B
+value were identical. The candidate increased the number of idle
+reads by two in both its warm-up and its measured arm. The two
+incremental batches account for eight SQL exchanges. The first idle
+hold takes a new snapshot after the initial short sweep. The CLI can
+also shorten a hold near the deadline, start the next read, and then
+expire while pacing. These are code paths capable of the extra
+queries; the fixture counts calls without attributing each extra
+query to a specific branch.
+
+For a Result already available at the first read, the PostgreSQL
+contract fixture measured 24 SQL exchanges with the selected body.
+The baseline wait's 15 plus the separate read's 20 total 35. The
+continuation case with its body used 28. An interrupted empty wait
+before the next RPC used 15 on either revision. That one-sweep count
+does not describe the 15-second measurement.
+
+### Time to the matched body
+
+| Cohort | Baseline, ms | Candidate, ms |
+| --- | ---: | ---: |
+| 1 Task | 5014.2 | 6.2 |
+| 8 Tasks | 4998.8 | 6.5 |
+| 9 Tasks | 5025.9 | 6.8 |
+| 12 Tasks | 5005.6 | 5.7 |
+| 12 Tasks, commit immediately before the next batch | 27.5 | 9.5 |
+
+Baseline includes a separate CLI body read. The race gate holds the
+next batch before its subscription (candidate) or read (baseline); it
+releases only after the final Task's Result write succeeds. Both arms
+verified the final Task and Report. These elapsed times depend on the
+machine and the selected point in the sweep. One pair per row cannot
+estimate a p95 or p99 or establish the noise margin.
+
+With 40 unrelated Progress writes on the same Team, the baseline used
+180 CPU ms over 2.14 s and the candidate used 190 CPU ms over 2.11 s.
+This includes fixture work and a 10 ms measurement step. The one-step
+difference cannot establish an effect outside A/A spread. The targeted
+Result took 2880.3 versus 7.0 ms in this same pair.
+
+### Attempts and originals
+
+| Journal | SHA-256 | Disposition |
+| --- | --- | --- |
+| [Uninstrumented setup](held-task-wait-fixture/setup-no-probes.txt) | `81c21873f69cd28014e3f8905d271f87b5e3f31918694993fbd651849cc5f15d` | The temporary checkout did not apply the instrumentation under the original tool invocation. All 60 cases entered the contract fixture without its other database URLs. No elapsed sample was used. |
+| [Short unary setting](held-task-wait-fixture/short-unary-stopped.txt) | `4b3264c7efe55f82a48afab4928d973192d11c32c34bb5f0d85e7c8867d233ba` | Stopped with the inherited 1,200 ms unary budget. The one-target pair completed. The baseline eight-target fixture deadline expired before the final poll in two attempts. |
+| [Idle screen](held-task-wait-fixture/idle-screen.txt) | `50daadc00689d353415829e43014cd850098c414375cc713ac8ce4ea1c483c4b` | Completed all six idle samples. Stopped the next warm-up after the idle count gate failed. |
+| [Diagnostic matrix](held-task-wait-fixture/diagnostic.txt) | `72bdac743230f8da5c697c57e24c1dd4a716c828fd65e7d63c72b8f5771890c4` | One A/B pair per cohort after the stop decision. |
+
+The first instrumented build also caught a missing qualifier on the
+fixture's asynchronous sleep. The setup compiler log is retained locally
+with SHA-256
+`43e84845fc3054d066648ce8d6df4f11a0a05a3359ad6c9a9aed2105c7ca9add`.
+The numeric journals preserve sample records and exit states. Build
+outputs, disposable checkout copies and full logs stay outside the repo.
+The final instrument, scenario and runner SHA-256 digests are
+`c602b91cac0416f2de55f85a6b4e4e8c89918bab213b1975e5ae698c94a03693`,
+`410e3d958bd6b16f40d8c1658570767c09745a587befe610e8f405a8f0f81594`, and
+`d7ad2e3cf1fba7b06c6c4255c6f37367e898d3c1851e4b6197785597c4b34893`.
+All experiment PostgreSQL clusters were stopped after exit.
 
 ## Decision
 
-In progress.
+Stopped. Keep this candidate off develop. It reduced observed time from
+Report commit to the matching body and reduced the sum of SQL exchanges
+needed to obtain an already-recorded Result body. One idle waiter used
+two more batch RPCs and eight more SQL exchanges over 15 seconds, which
+fails the preregistered idle limit. The ten-pair percentile series,
+32-waiter capacity test and direct TLS measurements were not run.
 
 ## Revisit conditions
 
-Use the same bounds, target counts, commit position, exact body checks,
-and idle Resource measurements when comparing another candidate.
+Use one held snapshot before the first idle interval, and let the
+overall deadline end the last request at its original boundary.
+Test the same 15-second one-target fixture before increasing the
+sample matrix. Require at most seven batch RPCs and 39 SQL exchanges
+at that input, with unchanged Report authorization, exact match,
+cursor recovery and drain. Then run the registered count, load and
+ten-pair latency matrix and apply the original 500 ms p95 ceiling.
