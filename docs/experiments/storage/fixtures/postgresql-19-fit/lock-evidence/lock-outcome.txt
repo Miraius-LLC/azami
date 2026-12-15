@@ -1,0 +1,2 @@
+Timed-out contender: exit=1 SQLSTATE=55P03
+Waiting contender: advisory lock and one blocker observed

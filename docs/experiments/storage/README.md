@@ -24,6 +24,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | Diagnosis | Verify PostgreSQL 19 advisory lock counters | Adopted | The cumulative counter recorded the successful long wait but excluded the timed-out contender. Use it with pg_locks and Azami traces during diagnosis. | [Record](../storage/postgresql-19-fit.md#lock-observation) |
 | 2026-12-16 | Latency | Use read snapshots for Team status, seat discovery and Message lookup | Adopted | Team status 2 to 0, lookup 4 to 2 and send 5 to 4 locks. Mixed send and Progress waits cleared the variance gate. | [Record](../storage/read-snapshots-without-writer.md#results) |
 | 2026-12-16 | CPU | Reuse one Team restoration per delivery candidate page | Adopted | The same snapshot under three idle Workers used 9–11 MiB/s after page-local restoration, down from 141–251 MiB/s. | [Record](../storage/restore-team-once.md) |
 | 2026-12-15 | Diagnosis | Scope enrolled Team creation occupancy reads | Adopted | With 32 closed Teams, both backends return 4 events for replay instead of 104. A PostgreSQL CLI create still uses 44 application SQL exchanges. | [Record](../storage/enrolled-create-occupancy-reads.md) |
@@ -36,6 +37,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | Latency | Compare PostgreSQL 19 TOAST codecs on ordered Ledger reads | Declined | The bundled LZ4 default cut warm synthetic history execution from 28.745 to 17.547 ms. Keep the upstream default without adding a codec override or rewriting stored Events. | [Record](../storage/postgresql-19-fit.md#ordered-history) |
 | 2026-12-07 | Latency | Enable SQLite WAL with full synchronization | Declined | Keep the current journal settings for v0.0.1. The 100-event result falls short of the adoption criterion. Revisit under quieter matched conditions with a fresh A/A baseline, full synchronization, and recovery verification. | [Record](../decisions/sqlite-wal-full.md) |
 
 ## On hold
@@ -59,6 +61,7 @@ Experiments for the storage adapter in `packages/storage`.
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-16 | CPU | Seed the initial idle Delivery history fixture | Stopped | The domain rejected a standalone seat change without a seating batch header, before measurement. | [Record](../storage/idle-history-reads.md#stopped-fixture) |
 | 2026-12-16 | Latency | Open the initial 40 ms database-link fixture | Stopped | The original setup deadline expired during disposable Team creation, before any timed command. | [Record](../storage/live-read-latency.md#stopped-setup) |
+| 2026-12-16 | Latency | Open the first PostgreSQL 19 codec fixture | Stopped | The bundled psql failed to resolve a libpq symbol before any samples were taken. | [Record](../storage/postgresql-19-fit.md#first-attempt) |
 | 2026-12-16 | Latency | Trace the first read snapshot candidate | Stopped | The shared transaction lost a completion trace for the retained Progress preparation lock. | [Record](../storage/read-snapshots-without-writer.md#discarded-trace-comparison) |
 
 ## Revisit conditions
@@ -68,6 +71,8 @@ Experiments for the storage adapter in `packages/storage`.
 - **Measure Ledger writer contention with eight seated callers** — Measure residual Task append and Message sweep contention before testing either remaining proposal against the 10,000-Event eight-seat baseline. ([Record](../storage/ledger-lock-contention.md))
 - **Attribute seated command latency across CLI, RPC and PostgreSQL** — After page reuse is deployed, measure residual client and Server latency. Reopen round-trip work if correlated Server spans and warm same-driver SQL timings show a material remaining cost. ([Record](../storage/live-read-latency.md#results))
 - **Open the initial 40 ms database-link fixture** — Start a fresh database with the expanded setup-only deadline, and retain the original uncertain outcome. ([Record](../storage/live-read-latency.md#stopped-setup))
+- **Compare PostgreSQL 19 TOAST codecs on ordered Ledger reads** — Repeat paired ordered reads with a sanitized production-shaped distribution on both codecs if residual Team history execution exceeds 10 ms after reuse and large Events are common. Use the same 15% regression gate and A/A spread check. ([Record](../storage/postgresql-19-fit.md#ordered-history))
+- **Open the first PostgreSQL 19 codec fixture** — Repeat the same fixture with a working psql 19 client and keep the server binary fixed. Require a successful settings query before timing. ([Record](../storage/postgresql-19-fit.md#first-attempt))
 - **Trace the first read snapshot candidate** — Use the read and write transaction wrappers to complete the shared placement check, then require both Progress lock samples in every measured run. ([Record](../storage/read-snapshots-without-writer.md#discarded-trace-comparison))
 - **Attribute CLI latency to remote PostgreSQL exchanges** — Use the registered one-seat fixture on a disposable server VM and separate TLS PostgreSQL host. Reconcile the exchanges in the baseline, quantify the A/A spread, then test one candidate against the registered latency and correctness criteria. ([Record](../storage/postgres-cli-round-trips.md))
 - **Count SQL operations before and after shared Formation command entry** — Complete simultaneous mixed-Server and backup recovery checks. Preregister the off-host TLS comparison when a separate infrastructure team can provide isolated resources. ([Record](../storage/shared-command-entry-counts.md))
