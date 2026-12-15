@@ -76,6 +76,23 @@ command table. Each goes through research, need reviews, design and reviews.
   meets its revisit conditions.
 - [ ] Complete the [Phase 1 acceptance Team](docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance)
   across three Nodes and two clients.
+- [ ] Close a Task that has a Result but no Receipt through an existing
+  recovery path ([review](docs/research/whole-system-review-2026-12-15.md#do-in-order) Do 3).
+  Close when receipt intake failures are distinguishable in diagnostics.
+- [ ] Record why every withheld delivery waits (review Do 4). Close when a
+  native route timeout records a deferral reason and a transient foreground
+  change cannot block safe recovery for good.
+- [ ] Keep Worker cutover free of reservations held by closed Tasks (review
+  Do 5). Close when a cutover proceeds with only closed Tasks reserved.
+- [ ] Stop `task wait` from rereading consumed history (review Do 6). Close
+  when a long Team wait reads each page once and keeps its idle backoff.
+- [ ] Record a CI baseline experiment from existing runs (review Do 8). Close
+  when per-step times, cache use and local queue time are recorded apart.
+- [ ] Cut database round trips: pre-register and measure trips, time per trip
+  and TLS reconnects, then try fewer trips and warm pools, keeping fences and
+  commits. Close when results, decisions and adopted changes are on develop.
+- [ ] Run the two drafted slow-test trials in the shared queue (review Do 9).
+  Close when both decisions are recorded in the experiment index.
 - [ ] Decide on `azami doctor` after Stage 2. Close when a need review
   accepts or rejects it.
 
