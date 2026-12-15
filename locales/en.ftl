@@ -923,7 +923,7 @@ herdr-picker-binding = To add a shortcut, bind azami.open to an unused key in He
 cli-error-task-close-input-unresolved =
     This Task cannot be closed yet. Azami has not confirmed that it reached the member's window. Check the Receipt with the command below, then run the same command again once it is recorded.
     If it is never recorded, ask the Operator to follow azami team abandon-input --help.
-cli-error-task-close-input-active = The Result is recorded. Run the same task close command again after the input lease and grace period expire.
+cli-error-task-close-input-active = The Result is recorded. Repeat the same task close command after the input lease and grace period expire.
 cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
 cli-service-install-unchanged = The Worker is already running the selected executable.
 cli-service-install-switched = Switched the Worker to the selected executable.
@@ -943,7 +943,7 @@ herdr-picker-coordinator-local = Seat the coordinator in the window marked This 
 herdr-picker-create-name-conflict = Team creation refused. The name is in use. Press N to choose another name.
 herdr-picker-create-changed = Team creation refused. A selected window changed or is occupied. Press R and review the seats again.
 herdr-picker-create-denied = Team creation refused. The Worker or launching window is no longer authorized. Check azami worker status, then reopen Picker.
-herdr-picker-create-connection = Could not connect to the server. Run azami worker status, then press R.
+herdr-picker-create-connection = Could not connect to the server. Check azami worker status, then press R.
 herdr-picker-create-refused = The server refused this draft. Check the Formation and window choices, then review again.
 herdr-picker-created = Team created
 herdr-picker-prompt-accepted = Coordinator guide sent to this pane (accepted by Herdr).

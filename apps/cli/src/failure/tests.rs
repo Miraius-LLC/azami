@@ -1045,7 +1045,7 @@ fn task_close_with_a_result_explains_the_active_input_lease_in_both_languages() 
     for (language, waiting, closed) in [
         (
             Language::English,
-            "The Result is recorded. Run the same task close command again after the input lease and grace period expire.",
+            "The Result is recorded. Repeat the same task close command after the input lease and grace period expire.",
             "Closed Task",
         ),
         (
