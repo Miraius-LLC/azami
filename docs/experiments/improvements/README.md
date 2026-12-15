@@ -104,13 +104,13 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
-| 2026-12-15 | server | Run the isolated TLS Server replacement sample | In progress | Repeat the registered 67-operation HTTPS sample once with disposable PostgreSQL over a private Unix socket forward. | [Record](../server/develop-server-swap-stage-one.md#isolated-tls-resume) |
 
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-15 | server | Qualify command recovery with 67-operation Server swaps | Stopped | Three local samples passed. The isolated TLS runner stopped before its workload because PostgreSQL Server executables were absent. | [Record](../server/develop-server-swap-stage-one.md#67-operation-qualification) |
+| 2026-12-15 | server | Run the isolated TLS Server replacement sample | Stopped | The isolated HTTPS workload stopped after one sample with three Member credential refusals during replacement. | [Record](../server/develop-server-swap-stage-one.md#isolated-tls-resume) |
 | 2026-12-12 | formation | Codex PostgreSQL warm-up with default Worker credentials | Stopped | The warm-up used the default Worker credential directory and failed authentication before samples entered the timed cohort. | [Record](../formation/cross-machine-delivery-latency.md#trial-codex-authentication-warm-up) |
 | 2026-12-12 | formation | Codex PostgreSQL warm-up with an unexpected Report | Stopped | The agent attempted its own Report after the hook Receipt. The trial timed out before the expected reply. | [Record](../formation/cross-machine-delivery-latency.md#trial-codex-report-warm-up) |
 | 2026-12-12 | formation | SQLite survey warm-up with incomplete hook arguments | Stopped | The installed hook argument assertion stopped the fixture before the sequence completed. | [Record](../formation/release-latency-p2.md#cli-and-service-lifecycle) |
@@ -138,6 +138,7 @@ No recorded trials.
 - **Narrow the build identity Git isolation fixture** — Repeat paired suite measurements with the same workload and qualifying negative controls. ([Record](../check/slow-test-fixture-trials.md#build-identity))
 - **Count disk sync calls in selected SQLite tests** — Reopen if a slow test shows significant sync time attributable to repeated fixture preparation that its contract permits sharing. ([Record](../check/sqlite-test-sync-audit.md))
 - **Qualify command recovery with 67-operation Server swaps** — Provide PostgreSQL 19 in disposable storage and run the registered 67-operation HTTPS sample with zero failed operations, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap-stage-one.md#67-operation-qualification))
+- **Run the isolated TLS Server replacement sample** — Instrument the preparation and dispatch boundaries to identify the refusals, then rerun the same 67-operation HTTPS workload with zero failed operations, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap-stage-one.md#isolated-tls-resume))
 - **Replace a development Server under active PostgreSQL work** — Repeat the same SCRAM workload with bounded pre-dispatch recovery and a tested compatible fallback. Require zero failed commands, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap.md))
 - **Attribute CLI latency to remote PostgreSQL exchanges** — Use the registered one-seat fixture on a disposable server VM and separate TLS PostgreSQL host. Reconcile the exchanges in the baseline, quantify the A/A spread, then test one candidate against the registered latency and correctness criteria. ([Record](../storage/postgres-cli-round-trips.md))
 - **Count SQL operations before and after shared Formation command entry** — Complete simultaneous mixed-Server and backup recovery checks. Preregister the off-host TLS comparison when isolated ai-lab resources are available. ([Record](../storage/shared-command-entry-counts.md))

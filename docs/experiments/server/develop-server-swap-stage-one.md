@@ -23,8 +23,9 @@ date = "2026-12-15"
 topic = "server"
 trial_kind = "latency"
 title = "Run the isolated TLS Server replacement sample"
-status = "In progress"
-reason = "Repeat the registered 67-operation HTTPS sample once with disposable PostgreSQL over a private Unix socket forward."
+status = "Stopped"
+reason = "The isolated HTTPS workload stopped after one sample with three Member credential refusals during replacement."
+revisit_when = "Instrument the preparation and dispatch boundaries to identify the refusals, then rerun the same 67-operation HTTPS workload with zero failed operations, duplicate or missing effects, and manual recovery."
 anchor = "isolated-tls-resume"
 +++
 
@@ -363,3 +364,43 @@ Run one sample with the same 67 operations and 45-second sample cap.
 There is no control or rollback rerun. Keep the original stop record.
 Stop at an unsuccessful sample and retain its observed counts. Stop
 if preparation cannot reach the test within 30 minutes.
+
+#### TLS resumption results
+
+`SELECT 1` returned `1` through the forwarded socket before admission.
+The Server reported PostgreSQL 19.0. The Azami route used HTTPS between
+separate Linux namespaces and the disposable client trusted the test CA
+with normal certificate and IP name verification enabled. The actual
+deployment route under the default roots remains unmeasured.
+
+| Sample | Planned | Executed | Failed | Duplicate effects | Missing acknowledged effects | Manual recovery | Largest CLI response gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Isolated TLS 1](develop-server-swap-qualification-tls-1.jsonl) | 67 | 66 | 3 | 0 | 0 | 0 | 1,126.0 ms |
+
+All 52 CLI probes ran. Three commands failed with
+`client_member_credential_rejected` (exit 15). The failed create had
+no Ledger record and generated no Hook, so 14 of the planned 15 Hooks
+ran. All 14 were acknowledged and recorded. The Ledger contains 12
+probe creates, 13 writes and 14 Receipts, each once.
+
+| Boundary | Time from SIGTERM |
+| --- | ---: |
+| Old Server exit | 26.8 ms |
+| Replacement ready | 189.5 ms |
+| Failed read | 246.5 ms |
+| Failed wait | 257.1 ms |
+| Failed create | 297.3 ms |
+| Worker subscribed | 330.4 ms |
+| New-generation snapshot accepted | 375.2 ms |
+
+All three failed commands were in flight before SIGTERM and returned
+after replacement readiness, before the Worker resubscribed. The trace
+does not identify which RPC refused the credential or establish that
+missing observation was its only cause. The longest response gap was
+in the write probe stream. The result is specific to this isolated path,
+where SQL also crossed the private SSH forward. No comparison run or
+second HTTPS sample was started. The runner exited 1, closed the
+forward and stopped the disposable database.
+
+The raw trace SHA-256 is
+`2d8cbad388a048218b52411463738ff870eb63ad453fef8e77f33678cb183239`.
