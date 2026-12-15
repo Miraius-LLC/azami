@@ -8,8 +8,9 @@ use azami_agent_runtime::{AgentDefinition, NativeRoute};
 use azami_client::{
     ClientError, ConnectedWorker, Delivery, DeliveryAction, DeliveryDeferralReason,
     DeliveryInputPermit, DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
-    DeliveryReceipt, DeliveryRecoveryOutcome as RecoveryOutcome, ReceiptSource, ReceiptStage,
-    RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest,
+    DeliveryReceipt, DeliveryRecoveryOutcome as RecoveryOutcome, DeliveryWaitingDetail,
+    ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest,
+    ReportDeliveryRecoveryRequest,
 };
 use azami_message::{DeliveryFrame, HandoffAdapter, HandoffKey, HandoffOutcome};
 use azami_plugin::{
@@ -772,6 +773,24 @@ pub mod native_input {
         }
     }
 
+    async fn defer_native_selection(
+        worker: &ConnectedWorker,
+        offer: Delivery,
+        rejection: NativeRouteRejection,
+    ) -> Result<(), ClientError> {
+        let waiting_detail = match rejection {
+            NativeRouteRejection::ExecutableMissing => {
+                DeliveryWaitingDetail::NativeExecutableMissing
+            }
+            NativeRouteRejection::AgentUnsupported => DeliveryWaitingDetail::NativeAgentUnsupported,
+            NativeRouteRejection::SocketMissing => DeliveryWaitingDetail::NativeSocketMissing,
+            _ => return defer_unroutable_offer(worker, offer).await,
+        };
+        let mut request = deferral_request(offer, OfferDeferralReason::NoEligibleRoute)?;
+        request.waiting_detail = waiting_detail.into();
+        report_offer_deferral(worker, request).await.map(|_| ())
+    }
+
     #[cfg(any(target_os = "macos", test))]
     const fn foreground_count_mismatch(reason: NativeRouteRejection) -> Option<&'static str> {
         match reason {
@@ -920,7 +939,8 @@ pub mod native_input {
             if recovery_check {
                 return report_recovery(worker, offer, RecoveryOutcome::UnsupportedRuntime).await;
             }
-            return defer_unroutable_offer(worker, offer).await;
+            return defer_native_selection(worker, offer, NativeRouteRejection::AgentUnsupported)
+                .await;
         };
         let mut endpoint = None;
         let mut rejection = NativeRouteRejection::NoEligibleRoute;
@@ -1013,7 +1033,7 @@ pub mod native_input {
                     .report(worker, offer)
                     .await;
             }
-            return defer_unroutable_offer(worker, offer).await;
+            return defer_native_selection(worker, offer, rejection).await;
         };
         let token = if recovery_check {
             "0".repeat(64)
@@ -1220,11 +1240,12 @@ pub mod native_input {
             Some(environment) => environment.get("PATH").map(std::ffi::OsString::from),
             None => std::env::var_os("PATH"),
         };
-        let executable = std::env::split_paths(&path.ok_or(unavailable)?)
+        let missing = NativeRouteRejection::ExecutableMissing;
+        let executable = std::env::split_paths(&path.ok_or(missing)?)
             .filter(|path| path.is_absolute())
             .map(|path| path.join("codex"))
             .find(|path| path.is_file())
-            .ok_or(unavailable)?;
+            .ok_or(missing)?;
         let mut command = Command::new(&executable);
         if let Some(directory) = working_directory {
             command.current_dir(directory);
@@ -2147,7 +2168,7 @@ exit 1
             };
             for (available, reason) in [
                 (true, &b"\x20\x03\x32\x04\x08\x01\x10\x01"[..]),
-                (false, &b"\x20\x03"[..]),
+                (false, &b"\x20\x03\x38\x04"[..]),
             ] {
                 let (worker, server) = connect_fixture_worker(vec![deferral_ack()]).await;
                 let offer = offer();

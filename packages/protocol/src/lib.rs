@@ -77,6 +77,11 @@ pub const MEMBER_CREDENTIAL_HEADER: &str = "azami-member-credential";
 /// Sensitive single-use proof binding a credential preparation to its exchange.
 pub const MEMBER_PREPARATION_HEADER: &str = "azami-member-preparation";
 
+/// Fixed Connect error messages for Member verification after binding or proof checks.
+pub const MEMBER_OBSERVATION_UNAVAILABLE: &str = "member_observation_unavailable";
+pub const MEMBER_OBSERVATION_CHANGED: &str = "member_observation_changed";
+pub const MEMBER_PREPARATION_EXPIRED: &str = "member_preparation_expired";
+
 /// Binding-scoped discovery of active Member seats.
 pub const MEMBER_IDENTITY_CAPABILITY: &str = "worker.member_identity";
 

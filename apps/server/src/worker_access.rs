@@ -3,6 +3,7 @@
 mod member_tokens;
 
 pub use member_tokens::MemberCredentials;
+pub(crate) use member_tokens::PreparationRejection;
 
 use std::{collections::HashSet, time::Instant};
 

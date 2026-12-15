@@ -8,17 +8,125 @@ use azami_worker::hook_receipts::try_forward_until;
 
 const ORIGIN: &str = "http://127.0.0.1:1234";
 
+#[tokio::test]
+async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged() {
+    let fixture = Fixture::new();
+    let receipt = fixture.plan.state.join("receipt.sock");
+    let installer = Socket::bind(installer_socket(&receipt)).unwrap();
+    let (installs, mut requests) = mpsc::channel(1);
+    let (initial, mut peer) = fixture.child();
+    let expected_pid = initial.process.id();
+    let mut child = Some(initial);
+    let activation = fixture.activation();
+    let control = serve_control(
+        &installer,
+        &installs,
+        &fixture.status,
+        &fixture.intake_fault,
+    );
+    let supervise = serve_host(&mut requests, &mut child, &activation);
+    let inspect = async {
+        send(
+            &mut peer,
+            &FromChild::Ready {
+                origin: ORIGIN.into(),
+                node: "test-node".into(),
+                generation: "next-generation".into(),
+                retirement_ready: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(recv::<ToChild>(&mut peer).await.unwrap(),
+            ToChild::Open { generation } if generation == "next-generation"));
+
+        let report = status(&receipt, std::process::id())
+            .await
+            .expect("status must answer while Open is unacknowledged");
+        assert_eq!(
+            report.admission.unwrap().state,
+            AdmissionState::AwaitingConfirmation
+        );
+        assert_eq!(report.delivery_pid, expected_pid);
+        assert!(!report.delivery_ready);
+        assert!(report.running_fingerprint.is_none());
+
+        send(
+            &mut peer,
+            &FromChild::Opened {
+                generation: "next-generation".into(),
+            },
+        )
+        .await
+        .unwrap();
+        fixture.stop.send_replace(true);
+    };
+    timeout(Duration::from_secs(2), async {
+        tokio::select! {
+            (result, ()) = async { tokio::join!(supervise, inspect) } => result.unwrap(),
+            () = control => panic!("control listener exited before the inspection"),
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn admission_reports_origin_rejection_without_sending_open() {
+    let fixture = Fixture::new();
+    let (mut child, mut peer) = fixture.child();
+    child.detach(&fixture.receipts);
+    let ready = FromChild::Ready {
+        origin: "https://elsewhere.example".into(),
+        node: "test-node".into(),
+        generation: "new".into(),
+        retirement_ready: true,
+    };
+    assert!(matches!(
+        child.ready(&fixture.activation(), ready, false).await,
+        Err(Error::ChildOriginMismatch)
+    ));
+    assert_eq!(
+        child.admission.snapshot().state,
+        AdmissionState::OriginMismatch
+    );
+    assert!(
+        timeout(Duration::from_millis(20), peer.read_u32())
+            .await
+            .is_err()
+    );
+}
+
+#[test]
+fn admission_is_optional_in_status_from_an_old_host() {
+    let status: Status = serde_json::from_value(serde_json::json!({
+        "delivery_pid": null,
+        "running_fingerprint": null,
+        "delivery_ready": false,
+        "recovery_pending": false,
+        "receipt_intake_fault": false
+    }))
+    .unwrap();
+    assert!(status.admission.is_none());
+}
+
 struct Fixture {
     _directory: tempfile::TempDir,
+    origin: String,
     plan: HostPlan,
     socket: Socket,
     receipts: ReceiptHost,
     intake_fault: AtomicBool,
+    status: Mutex<HostStatus>,
     stop: watch::Sender<bool>,
 }
 
 impl Fixture {
     fn new() -> Self {
+        Self::for_origin(ORIGIN)
+    }
+
+    fn for_origin(origin: &str) -> Self {
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let root = std::fs::canonicalize(directory.path()).unwrap();
         let executable = root.join("candidate");
@@ -28,12 +136,14 @@ impl Fixture {
         )
         .unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let store = ReceiptStore::open(&root, ORIGIN).unwrap();
+        let store = ReceiptStore::open(&root, origin).unwrap();
         Self {
             _directory: directory,
+            origin: origin.to_owned(),
             socket: Socket::bind(root.join("child.sock")).unwrap(),
             receipts: ReceiptHost::new(store).unwrap(),
             intake_fault: AtomicBool::new(false),
+            status: Mutex::new(HostStatus::new()),
             stop: watch::channel(false).0,
             plan: HostPlan {
                 executable,
@@ -50,8 +160,9 @@ impl Fixture {
             plan: &self.plan,
             child_socket: &self.socket,
             receipts: &self.receipts,
-            origin: ORIGIN,
+            origin: &self.origin,
             intake_fault: &self.intake_fault,
+            status: &self.status,
             stop: self.stop.subscribe(),
         }
     }
@@ -66,7 +177,7 @@ impl Fixture {
             .spawn()
             .unwrap();
         let identity = ReceiptChild {
-            origin: ORIGIN.into(),
+            origin: self.origin.clone(),
             node: "test-node".into(),
             instance: "test-child".into(),
             generation: "old-generation".into(),
@@ -80,6 +191,7 @@ impl Fixture {
                 instance: identity.instance.clone(),
                 identity: Some(identity),
                 opened: true,
+                admission: AdmissionStatus::new(),
                 fingerprint: "previous-build".into(),
                 committing: None,
             },
@@ -100,6 +212,97 @@ impl Fixture {
         );
         saved.unwrap();
         acknowledged.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn managed_host_admission_compares_canonical_origins() {
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Expected {
+        Opened,
+        ChildOriginMismatch,
+        InvalidHostOrigin,
+    }
+    use Expected::*;
+
+    let cases = [
+        ("https://example.test", "https://example.test", Opened),
+        ("https://example.test/", "https://example.test", Opened),
+        ("https://EXAMPLE.test/", "https://example.test", Opened),
+        ("https://example.test:443/", "https://example.test", Opened),
+        (
+            "https://example.test:8443/",
+            "https://example.test:8443",
+            Opened,
+        ),
+        (
+            "https://example.test/",
+            "https://other.test",
+            ChildOriginMismatch,
+        ),
+        (
+            "https://example.test/",
+            "https://example.test:8443",
+            ChildOriginMismatch,
+        ),
+        (
+            "https://127.0.0.1/",
+            "http://127.0.0.1",
+            ChildOriginMismatch,
+        ),
+        (
+            "http://example.test/",
+            "https://example.test",
+            InvalidHostOrigin,
+        ),
+    ];
+
+    for (host_origin, peer_origin, expected) in cases {
+        let label = format!("{host_origin} against {peer_origin}");
+        let canonical = parse_host_origin(host_origin);
+        if expected == InvalidHostOrigin {
+            assert!(matches!(canonical, Err(Error::Protocol)), "{label}");
+            continue;
+        }
+        let fixture = Fixture::for_origin(&canonical.unwrap());
+        let activation = fixture.activation();
+        let (mut child, mut peer) = fixture.child();
+        child.detach(&fixture.receipts);
+        let generation = "test-generation";
+        let message = FromChild::Ready {
+            origin: peer_origin.into(),
+            node: "test-node".into(),
+            generation: generation.into(),
+            retirement_ready: false,
+        };
+        if expected == Opened {
+            let (result, ()) = tokio::join!(child.ready(&activation, message, false), async {
+                let open: ToChild = timeout(Duration::from_secs(2), recv(&mut peer))
+                    .await
+                    .unwrap_or_else(|_| panic!("{label}: missing Open"))
+                    .unwrap();
+                assert!(
+                    matches!(open, ToChild::Open { generation: id } if id == generation),
+                    "{label}"
+                );
+                send(
+                    &mut peer,
+                    &FromChild::Opened {
+                        generation: generation.into(),
+                    },
+                )
+                .await
+                .unwrap();
+            });
+            assert!(result.is_ok() && child.opened, "{label}: {result:?}");
+        } else {
+            let result = child.ready(&activation, message, false).await;
+            assert!(
+                matches!(result, Err(Error::ChildOriginMismatch)),
+                "{label}: {result:?}"
+            );
+            assert!(!child.opened && child.identity.is_none(), "{label}");
+        }
     }
 }
 

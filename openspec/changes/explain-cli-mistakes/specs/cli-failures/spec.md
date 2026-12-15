@@ -45,6 +45,15 @@ For a missing option value followed by an unexpected hyphen-leading argument, th
 
 Definitive Member binding rejection SHALL offer available Worker help as a static next command. This version SHALL NOT advertise the unavailable `azami member current` command. Missing Run and mismatched Member outcomes SHALL remain indistinguishable in messages and structured details. Rendering SHALL perform no additional IPC, network requests, discovery or actor-switch retries and SHALL preserve failure classification.
 
+#### Scenario: Explain proven Member verification stages
+
+- **WHEN** Member verification stops because the local pane context is missing, there is no usable observation, the observed binding changed, or a verification deadline elapsed
+- **THEN** the diagnostic reports the verified stage and offers an existing command to inspect or restore the seat
+- **AND** the diagnostic omits supplied identities, observations and credentials
+- **AND** server errors distinguish an observation or expired preparation only after verifying ownership of the relevant binding or proof
+- **AND** missing, unknown or foreign seats and unrecognized server reasons retain the opaque rejection and its recovery guidance
+- **AND** peers using older versions retain the existing transport status and can continue to verify seats
+
 #### Scenario: Missing Run or different Member
 
 - **WHEN** Member authority is rejected for a missing Run or a Member binding mismatch

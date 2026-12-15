@@ -1514,6 +1514,9 @@ fn render_status(result: &Status, json: bool, language: Language) -> std::io::Re
                 .delivery_pid
                 .map_or_else(|| "-".to_owned(), |pid| pid.to_string()),
         )?;
+        if let Some(admission) = managed.admission {
+            writeln!(output, "{}", message(admission.state.message()))?;
+        }
         if managed.recovery_pending {
             writeln!(output, "{}", message("activation-pending"))?;
         }
