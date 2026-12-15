@@ -273,7 +273,12 @@ fn wire_abandonment(
     DeliveryAbandonmentNotice {
         delivery_id: notice.delivery.0,
         assignment_id: notice.task.0,
-        reason: DeliveryAbandonmentReason::OperatorReportedUnknownOutcome.into(),
+        reason: if notice.operator_reported {
+            DeliveryAbandonmentReason::OperatorReportedUnknownOutcome
+        } else {
+            DeliveryAbandonmentReason::Unspecified
+        }
+        .into(),
         detail: notice.detail,
         ..Default::default()
     }

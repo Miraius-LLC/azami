@@ -573,6 +573,7 @@ impl Storage {
                 expected,
                 content: None,
                 reserve_delivery: None,
+                close_lease: None,
             },
         )
         .await
@@ -621,6 +622,7 @@ impl Storage {
                 expected,
                 content: None,
                 reserve_delivery: Some(&mut reserve),
+                close_lease: None,
             },
         )
         .await
@@ -648,6 +650,32 @@ impl Storage {
                 expected,
                 content: Some(content),
                 reserve_delivery: None,
+                close_lease: None,
+            },
+        )
+        .await
+    }
+
+    /// Closes a Task, recording expired input as unknown under the same writer lock.
+    ///
+    /// # Errors
+    /// Rejects stale seats, missing Results, active leases, and failed writes.
+    pub async fn append_task_close(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        confirm_lease: impl Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        if !matches!(entry.event.transition, RunTransition::CloseTask { .. }) {
+            return Err(LedgerError::InvalidCommand);
+        }
+        self.write_command(
+            std::slice::from_ref(entry),
+            CommandWrite::BoundMember {
+                expected,
+                content: None,
+                reserve_delivery: None,
+                close_lease: Some(&confirm_lease),
             },
         )
         .await
@@ -2426,6 +2454,8 @@ type WorkerDeferralEvidence<'a> = (
 );
 
 type InputLeaseCheck<'a> = &'a (dyn Fn(i64, i64, i64) -> Result<(), LedgerError> + Sync);
+type CloseLeaseCheck<'a> =
+    &'a (dyn Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync);
 
 type DeliveryReservation<'a> = &'a mut (
             dyn FnMut(&SeatBinding, Option<&str>) -> Result<(String, bool), DeliveryDeferralReason>
@@ -2443,6 +2473,7 @@ enum CommandWrite<'a> {
         expected: &'a SeatBinding,
         content: Option<ReportContent<'a>>,
         reserve_delivery: Option<DeliveryReservation<'a>>,
+        close_lease: Option<CloseLeaseCheck<'a>>,
     },
     End {
         actor: &'a SeatingActor,
@@ -2523,7 +2554,7 @@ fn require_member_binding(
     Ok(())
 }
 
-fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError> {
+fn apply_command_event(run: &mut Run, entry: &NewLedgerEvent) -> Result<(), LedgerError> {
     run.apply(&entry.event).map_err(|error| match error {
         TransitionError::RunEnded => LedgerError::RunEnded,
         TransitionError::RunHasOpenTasks => LedgerError::RunHasOpenTasks,
@@ -2569,7 +2600,11 @@ fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError
             LedgerError::TaskClosure(error)
         }
         _ => LedgerError::InvalidEvent,
-    })?;
+    })
+}
+
+fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError> {
+    apply_command_event(&mut run, entry)?;
     Ok(run)
 }
 
@@ -3201,6 +3236,28 @@ async fn project_command(
 ) -> Result<Run, LedgerError> {
     let run = &first.event.run;
     let rows = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
+    let admissions = match (&write, &first.event.transition) {
+        (
+            CommandWrite::BoundMember {
+                close_lease: Some(_),
+                ..
+            },
+            RunTransition::CloseTask { .. },
+        ) => rows
+            .iter()
+            .filter_map(|row| match &row.entry.event.transition {
+                RunTransition::AdmitDeliveryInput {
+                    delivery,
+                    admission,
+                } => Some((
+                    delivery.clone(),
+                    (row.entry.occurred_at, admission.abandon_after_ms),
+                )),
+                _ => None,
+            })
+            .collect::<std::collections::HashMap<_, _>>(),
+        _ => Default::default(),
+    };
     let lease = match (write.lease_check(), &first.event.transition) {
         (
             Some(check),
@@ -3237,8 +3294,12 @@ async fn project_command(
         return apply_delivery_event(replay_delivery_projection(&history)?, &first.event);
     }
     match write {
-        CommandWrite::BoundMember { expected, .. } => {
-            let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+        CommandWrite::BoundMember {
+            expected,
+            close_lease,
+            ..
+        } => {
+            let mut projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
             require_member_binding(
                 &projection,
                 first.actor.member.as_ref(),
@@ -3264,6 +3325,60 @@ async fn project_command(
                         TransitionError::MemberNotSeated,
                     ));
                 }
+            }
+            while let (Some(check), RunTransition::CloseTask { task, by }) =
+                (close_lease, &first.event.transition)
+            {
+                let delivery = match apply_command_event(&mut projection, first) {
+                    Err(LedgerError::DeliveryTransition(
+                        TransitionError::DeliveryInputUnresolved { delivery },
+                    )) if projection
+                        .task(task)
+                        .is_some_and(|state| state.has_current_result()) =>
+                    {
+                        delivery
+                    }
+                    outcome => return outcome.map(|()| projection),
+                };
+                let &(admitted_at, deadline) =
+                    admissions.get(&delivery).ok_or(LedgerError::InvalidEvent)?;
+                let now = database_time_ms(transaction).await?;
+                check(&delivery, admitted_at, deadline, now)?;
+                let actor = SeatingActor::Member {
+                    member: by.clone(),
+                    role: first.actor.role.clone().ok_or(LedgerError::InvalidEvent)?,
+                    session_id: expected.session_id.clone(),
+                };
+                let abandonment = NewLedgerEvent {
+                    event_id: format!("close-input-unknown:{}", delivery.0),
+                    command_id: None,
+                    occurred_at: now,
+                    causation_id: Some(format!("delivery-input:{}", delivery.0)),
+                    event: RunEvent {
+                        run: run.clone(),
+                        transition: RunTransition::AbandonDeliveryInput {
+                            delivery,
+                            reason: "Current assignee Result recorded before Task closure".into(),
+                            checked_at_ms: now,
+                        },
+                    },
+                    ..first.clone()
+                };
+                apply_command_event(&mut projection, &abandonment)?;
+                require_active(
+                    transaction,
+                    GatedEventKind::DeliveryInputAbandoned.name(),
+                    SCHEMA_VERSION,
+                )
+                .await?;
+                append(
+                    transaction.connection(),
+                    &abandonment,
+                    Some(&actor),
+                    None,
+                    None,
+                )
+                .await?;
             }
             apply_single(projection, first)
         }

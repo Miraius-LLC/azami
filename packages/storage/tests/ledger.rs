@@ -2844,3 +2844,268 @@ async fn verify_closed_task_retirement(f: Fixture, fenced: bool) {
     assert!(sealed);
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReceiptlessClose {
+    Expired,
+    NoResult,
+    Active,
+    Reassigned,
+}
+
+const RECEIPTLESS_CASES: [ReceiptlessClose; 4] = [
+    ReceiptlessClose::Expired,
+    ReceiptlessClose::NoResult,
+    ReceiptlessClose::Active,
+    ReceiptlessClose::Reassigned,
+];
+
+#[tokio::test]
+async fn close_after_result_preserves_delivery_evidence() {
+    for case in RECEIPTLESS_CASES {
+        check_receiptless_close(Fixture::new().await, case).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+async fn postgres_close_after_result_preserves_delivery_evidence() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let mut control = PgConnection::connect(&url).await.unwrap();
+    for case in RECEIPTLESS_CASES {
+        sqlx::query("CREATE SCHEMA azami_close_after_result")
+            .execute(&mut control)
+            .await
+            .unwrap();
+        let mut isolated = url::Url::parse(&url).unwrap();
+        isolated
+            .query_pairs_mut()
+            .append_pair("options", "-csearch_path=azami_close_after_result");
+        let storage = Storage::connect(isolated.as_str()).await.unwrap();
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        check_receiptless_close(
+            Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await,
+            case,
+        )
+        .await;
+        sqlx::query("DROP SCHEMA azami_close_after_result CASCADE")
+            .execute(&mut control)
+            .await
+            .unwrap();
+    }
+}
+
+async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
+    use azami_formation::{
+        DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, TransitionError,
+    };
+
+    let task = TaskId("assignment".into());
+    let delivery = DeliveryId("delivery:assign".into());
+    let assigned = f
+        .storage
+        .append_task_delivery(&f.create_task(), &f.lead_binding, |_| {
+            Ok("generation".into())
+        })
+        .await
+        .unwrap();
+    if case != ReceiptlessClose::NoResult {
+        let mut report = f.event(
+            "result",
+            "result",
+            member_actor(&f.worker, "worker", &f.worker_binding),
+            RunTransition::RecordReport {
+                task: task.clone(),
+                report: Report {
+                    id: ReportId("result".into()),
+                    by: f.worker.clone(),
+                    kind: ReportKind::Result,
+                },
+            },
+        );
+        report.occurred_at = std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap()
+            .as_millis()
+            .try_into()
+            .unwrap();
+        f.storage
+            .append_bound_member_report(&report, &f.worker_binding, "Observed Result")
+            .await
+            .unwrap();
+    }
+    if case == ReceiptlessClose::Reassigned {
+        let successor = MemberId("replacement".into());
+        let transfer = |tasks| SeatingChange::Transfer {
+            role: RoleId("worker".into()),
+            outgoing: f.worker.clone(),
+            successor: successor.clone(),
+            binding: binding("replacement"),
+            tasks,
+        };
+        let revision = assigned
+            .projection
+            .seating_revision(&[transfer(vec![task.clone()])]);
+        let seating = [
+            RunTransition::SeatingPlanApplied { entries: 2 },
+            RunTransition::ChangeSeat(transfer(vec![])),
+            RunTransition::SeatingHandover {
+                task: task.clone(),
+                successor: successor.clone(),
+                by: None,
+            },
+        ];
+        let entries = seating
+            .into_iter()
+            .enumerate()
+            .map(|(index, transition)| {
+                f.event(
+                    &format!("transfer-{index}"),
+                    "transfer",
+                    LedgerActor::default(),
+                    transition,
+                )
+            })
+            .collect::<Vec<_>>();
+        let transferred = f
+            .storage
+            .append_seating_command(&entries, &f.operator, Some(&revision), |_| true)
+            .await
+            .unwrap();
+        let state = transferred.projection.task(&task).unwrap();
+        assert_eq!(state.task().member, successor);
+        assert_eq!(state.reports()[0].by, f.worker);
+    } else {
+        let mut bind = f.event(
+            "bind",
+            "bind",
+            LedgerActor::default(),
+            RunTransition::BindDeliverySession {
+                delivery: delivery.clone(),
+                evidence: DeliveryHookEvidence {
+                    session_id: f.worker_binding.session_id.clone(),
+                    token_digest: [7; 32],
+                },
+                native_session_id: Some("native".into()),
+            },
+        );
+        bind.node_id = Some(f.worker_binding.node_id.clone());
+        f.storage.append_run_command(&[bind]).await.unwrap();
+        let lease = if case == ReceiptlessClose::Active {
+            60_000
+        } else {
+            1
+        };
+        f.storage
+            .append_delivery_input_admission(
+                &delivery,
+                &f.worker_binding.node_id,
+                DeliveryInputBinding {
+                    generation: "generation",
+                    expected_session_id: &f.worker_binding.session_id,
+                    bind_event_id: "bind",
+                },
+                (lease, 1),
+                || Ok(()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        if case != ReceiptlessClose::Active {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+    let close = f.event(
+        "close",
+        "close",
+        member_actor(&f.lead, "coordinator", &f.lead_binding),
+        RunTransition::CloseTask {
+            by: f.lead.clone(),
+            task: task.clone(),
+        },
+    );
+    let before = f.storage.read_run_events(&f.run).await.unwrap();
+    let close_with = |entry| {
+        f.storage
+            .append_task_close(entry, &f.lead_binding, |_, _, _, _| Ok(()))
+    };
+    match case {
+        ReceiptlessClose::Expired => {
+            assert!(matches!(
+                f.storage
+                    .append_task_close(&close, &f.lead_binding, |_, _, deadline, _| {
+                        Err(LedgerError::DeliveryTransition(
+                            TransitionError::DeliveryInputLeaseActive {
+                                abandon_after_ms: deadline,
+                            },
+                        ))
+                    })
+                    .await,
+                Err(LedgerError::DeliveryTransition(
+                    TransitionError::DeliveryInputLeaseActive { .. }
+                ))
+            ));
+            assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+            let conflicting_event = NewLedgerEvent {
+                event_id: "result".into(),
+                ..close.clone()
+            };
+            assert!(close_with(&conflicting_event).await.is_err());
+            assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+
+            let recorded = close_with(&close).await.unwrap();
+            assert!(recorded.projection.task(&task).unwrap().is_closed());
+            assert!(!recorded.projection.delivery_is_pending(&delivery));
+            assert!(recorded.projection.delivery_receipts(&delivery).is_empty());
+            assert_eq!(close_with(&close).await.unwrap(), recorded);
+            let after = f.storage.read_run_events(&f.run).await.unwrap();
+            assert_eq!(&after[..before.len()], before);
+            let [abandoned, closed] = &after[before.len()..] else {
+                panic!("expected abandonment and close");
+            };
+            assert!(
+                matches!(&abandoned.entry.event.transition, RunTransition::AbandonDeliveryInput { delivery: id, .. } if id == &delivery)
+            );
+            assert!(
+                matches!(&closed.entry.event.transition, RunTransition::CloseTask { task: id, .. } if id == &task)
+            );
+            assert_eq!(abandoned.entry.actor.member.as_ref(), Some(&f.lead));
+            let result = before
+                .iter()
+                .find(|row| {
+                    matches!(
+                        row.entry.event.transition,
+                        RunTransition::RecordReport { .. }
+                    )
+                })
+                .unwrap();
+            assert_eq!(
+                f.storage
+                    .read_report_bodies(&f.run, &[result.sequence])
+                    .await
+                    .unwrap()
+                    .get(&result.sequence)
+                    .map(String::as_str),
+                Some("Observed Result")
+            );
+            return;
+        }
+        ReceiptlessClose::NoResult => assert_eq!(
+            close_with(&close).await.unwrap_err(),
+            LedgerError::DeliveryTransition(TransitionError::DeliveryInputUnresolved { delivery })
+        ),
+        ReceiptlessClose::Active => assert!(matches!(
+            close_with(&close).await.unwrap_err(),
+            LedgerError::DeliveryTransition(TransitionError::DeliveryInputLeaseActive { .. })
+        )),
+        ReceiptlessClose::Reassigned => assert_eq!(
+            close_with(&close).await.unwrap_err(),
+            LedgerError::TaskClosure(TransitionError::ResultRequired)
+        ),
+    }
+    assert_eq!(
+        f.storage.read_run_events(&f.run).await.unwrap(),
+        before,
+        "{case:?}"
+    );
+}

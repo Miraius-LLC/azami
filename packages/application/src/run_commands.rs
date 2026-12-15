@@ -500,14 +500,28 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
         task: &TaskId,
+        confirm_lease: impl Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.write_member_command(command, principal, RunIntent::CloseTask, None, |by| {
+        let actor = self
+            .authorize_command(command, principal, RunIntent::CloseTask)
+            .await?;
+        let (SeatingActor::Member { member, .. }, RunPrincipal::Member { binding, .. }) =
+            (&actor, principal)
+        else {
+            return Err(RunAuthorizationError::Denied.into());
+        };
+        let entry = command.event(
             RunTransition::CloseTask {
-                by,
+                by: member.clone(),
                 task: task.clone(),
-            }
-        })
-        .await
+            },
+            &actor,
+            Some(binding),
+        );
+        Ok(self
+            .storage
+            .append_task_close(&entry, binding, confirm_lease)
+            .await?)
     }
 
     /// Cancels open work as its Run Operator or current coordinator.

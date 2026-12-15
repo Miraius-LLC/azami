@@ -1038,6 +1038,36 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
 }
 
 #[test]
+fn task_close_with_a_result_explains_the_active_input_lease_in_both_languages() {
+    for (language, waiting, closed) in [
+        (
+            Language::English,
+            "The Result is recorded. Run the same task close command again after the input lease and grace period expire.",
+            "Closed Task",
+        ),
+        (
+            Language::Japanese,
+            "結果は届いています。入力の期限と猶予が過ぎたら、同じ task close をもう一度実行してください。",
+            "を閉じました",
+        ),
+    ] {
+        let message = product_message(language, "cli-error-task-close-input-active").unwrap();
+        assert_eq!(message, waiting);
+        let success = crate::formation::render_run_message(
+            language,
+            "cli-task-closed",
+            &[
+                ("id", MessageValue::Text("task:fixture")),
+                ("command", MessageValue::Text("close-fixture")),
+            ],
+        )
+        .unwrap();
+        assert!(success.contains(closed), "{success}");
+        println!("{message}\n{success}");
+    }
+}
+
+#[test]
 fn exhausted_reader_wait_keeps_readiness_guidance_when_seat_preparation_has_no_retry_command() {
     let failure = Failure::MemberConnection(ClientError::LedgerReaderDeadlineExceeded);
     let report = failure.report();
