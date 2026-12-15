@@ -760,6 +760,125 @@ async fn replays_the_same_v1_run_start_with_the_remaining_budget() {
 }
 
 #[tokio::test]
+async fn run_start_keeps_the_original_outcome_unknown_after_retry_handshake_refusal() {
+    use std::sync::Mutex;
+
+    use azami_protocol::{
+        ENROLLED_TEAM_CREATE_CAPABILITY,
+        azami::v1::{
+            FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_START_RUN_SPEC,
+            ReadPickerViewRequest, ReadPickerViewResponse, StartRunRequest, StartRunResponse,
+            WorkerCreateSource,
+        },
+    };
+
+    #[derive(Default)]
+    struct Trace {
+        handshakes: AtomicUsize,
+        committed: Mutex<Vec<StartRunRequest>>,
+        lookups: AtomicUsize,
+    }
+    let trace = Arc::new(Trace::default());
+    let server = TestServer::start(
+        Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(|State(trace): State<Arc<Trace>>| async move {
+                    let attempt = trace.handshakes.fetch_add(1, Ordering::Relaxed);
+                    let capabilities = if attempt == 1 {
+                        Vec::new()
+                    } else {
+                        vec![ENROLLED_TEAM_CREATE_CAPABILITY.into()]
+                    };
+                    protobuf(&HandshakeResponse {
+                        peer: PeerCompatibility {
+                            minimum_supported_version: 1,
+                            version: 1,
+                            capabilities,
+                            ..Default::default()
+                        }
+                        .into(),
+                        outcome: Some(Outcome::NegotiatedVersion(1)),
+                        ..Default::default()
+                    })
+                }),
+            )
+            .route(
+                FORMATION_SERVICE_START_RUN_SPEC.procedure,
+                post(|State(trace): State<Arc<Trace>>, body: Bytes| async move {
+                    let request = StartRunRequest::decode(&mut body.as_ref()).unwrap();
+                    trace.committed.lock().unwrap().push(request);
+                    StatusCode::SERVICE_UNAVAILABLE
+                }),
+            )
+            .route(
+                FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure,
+                post(|State(trace): State<Arc<Trace>>, body: Bytes| async move {
+                    let request = ReadPickerViewRequest::decode(&mut body.as_ref()).unwrap();
+                    trace.lookups.fetch_add(1, Ordering::Relaxed);
+                    let committed = trace.committed.lock().unwrap();
+                    let [original] = committed.as_slice() else {
+                        panic!("expected one write");
+                    };
+                    assert_eq!(
+                        request.worker_create_command_id.as_deref(),
+                        Some(original.command_id.as_str())
+                    );
+                    assert_eq!(request.worker_create, original.worker_create);
+                    protobuf(&ReadPickerViewResponse {
+                        committed_worker_create: StartRunResponse {
+                            run_id: super::start_run_id(&original.command_id),
+                            team_name: original.team_name.clone(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    })
+                }),
+            )
+            .with_state(Arc::clone(&trace)),
+    )
+    .await;
+    let client = Client::new(
+        &server.origin,
+        4_000,
+        Credential::Worker("fixture-worker".into()),
+    )
+    .unwrap();
+    let source = WorkerCreateSource {
+        pane_id: "fixture-pane".into(),
+        session_id: "fixture-session".into(),
+        intent_digest: vec![0; 32],
+        ..Default::default()
+    };
+    let request = StartRunRequest {
+        command_id: "fixture-command".into(),
+        team_name: "fixture-team".into(),
+        worker_create: source.clone().into(),
+        ..Default::default()
+    };
+    let error = client.start_run(request.clone()).await.unwrap_err();
+    assert_eq!(error, ClientError::OutcomeUnknown);
+    assert_eq!(error.next_action(), super::RecoveryAction::InspectOutcome);
+    assert!(!error.retry_safe());
+    assert_eq!(trace.handshakes.load(Ordering::Relaxed), 2);
+    assert_eq!(trace.lookups.load(Ordering::Relaxed), 0);
+    let view = client
+        .read_picker_view(ReadPickerViewRequest {
+            worker_create_command_id: Some(request.command_id.clone()),
+            worker_create: source.into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let recorded = view.committed_worker_create.as_option().unwrap();
+    assert_eq!(recorded.run_id, super::start_run_id(&request.command_id));
+    assert_eq!(recorded.team_name, request.team_name);
+    assert_eq!(*trace.committed.lock().unwrap(), [request]);
+    assert_eq!(trace.lookups.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
 async fn does_not_replay_a_possibly_dispatched_run_start_without_a_command_id() {
     use azami_protocol::azami::v1::{FORMATION_SERVICE_START_RUN_SPEC, StartRunRequest};
 
