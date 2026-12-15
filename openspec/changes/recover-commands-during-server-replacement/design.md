@@ -36,6 +36,10 @@ command. The client may retry a temporary infrastructure failure while
 preparing or determining capability support, subject to the same deadline.
 The Member credential exchange has the same pre-dispatch boundary. Retry
 from preparation with the same binding so no exchange reuses a proof.
+On a generic binding rejection from that exchange, prepare once more
+within the original deadline. The Server keeps issuing credentials only
+after validating a fresh proof against the current seat and observation.
+Return a definitive refusal of the new preparation or exchange as usual.
 For an active Result wait, distinguish missing Worker observations after
 the Ledger confirms the reader's seat. Reopen the reader through the existing
 retry path when observations return.
@@ -57,10 +61,11 @@ the Worker and a matching active seat. A known mismatch or an unverified
 seat remains a refusal. A changed seat,
 revoked Worker, denied operation or opaque proof remains an immediate refusal.
 
-Keep the original issuer identity from this invocation's authenticated
-preparation response. Reprepare across an issuer change only with positive
-evidence from the same authenticated Worker/origin and proof that the
-request stopped before execution. One option is an opaque Server incarnation
+For the shared Formation entry, keep the original issuer identity from the
+invocation's authenticated preparation response. Reprepare across an issuer
+change only with positive evidence from the same authenticated Worker/origin
+and proof that the request stopped before execution. One option is an opaque
+Server incarnation
 returned on authenticated preparation and on the pre-execution rejection
 path. The client compares the two authenticated responses for its own
 pinned preparation. A caller-provided incarnation, an unknown proof, or

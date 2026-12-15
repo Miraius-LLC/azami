@@ -18,17 +18,16 @@ pub enum MemberCredentialExchangeError {
 
 /// Exchange a freshly verified local binding for the same Member's credential.
 ///
-/// Recovery calls this function again with the original Run and binding. It
-/// never submits or replays a Run command. The observation deadline only bounds
-/// the local binding check. Server calls keep the client's unary deadlines.
+/// The caller retains the reprepare allowance across transient retries and
+/// bounds this function by the invocation deadline. This never dispatches a Run command.
 pub async fn exchange_member_credential(
     host: &dyn WorkerHost,
     worker_client: &Client,
-    run_id: &str,
-    member_id: &str,
+    (run_id, member_id): (&str, &str),
     pane: &TargetId,
     session: &SessionId,
     observation_deadline: Duration,
+    reprepare: &mut bool,
 ) -> Result<Option<Credential>, MemberCredentialExchangeError> {
     let binding = MemberCredentialBinding {
         run_id: run_id.to_owned(),
@@ -38,18 +37,21 @@ pub async fn exchange_member_credential(
         ..Default::default()
     };
     let exchange = worker_client.member_credential_exchange().await?;
-    let revision = prepare_verified_revision(
-        exchange.prepare_member_credential(binding.clone()),
-        check_local_member_binding(host, pane, session),
-        observation_deadline,
-    )
-    .await?;
-    member_credential(
-        exchange
-            .exchange_member_credential(binding, revision)
-            .await?,
-    )
-    .map_err(Into::into)
+    loop {
+        let revision = prepare_verified_revision(
+            exchange.prepare_member_credential(binding.clone()),
+            check_local_member_binding(host, pane, session),
+            observation_deadline,
+        )
+        .await?;
+        match exchange
+            .exchange_member_credential(binding.clone(), revision)
+            .await
+        {
+            Err(ClientError::MemberCredentialRejected) if std::mem::take(reprepare) => {}
+            result => return member_credential(result?).map_err(Into::into),
+        }
+    }
 }
 
 /// Discover a complete point-in-time seat set for a freshly observed local binding.

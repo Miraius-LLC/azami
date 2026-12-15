@@ -23,6 +23,13 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **AND** a deadline reached while waiting for a Ledger reader or Worker observation retains that reason
 - **AND** a write keeps its existing dispatch and reconciliation behavior
 
+#### Scenario: Reprepare once after a Member credential exchange rejection
+
+- **WHEN** the Member credential exchange rejects the binding without a more specific reason
+- **THEN** the client may prepare once more for the same Team, Member, pane and session within the original deadline
+- **AND** a fresh proof and current authorization are required before the Server issues a credential
+- **AND** a definitive refusal during preparation or the second exchange is returned to the caller
+
 #### Scenario: Resume a pending Task wait after observation loss
 
 - **WHEN** a pending Task wait uses a prepared reader and the Ledger still confirms its seat but the Worker observation is temporarily missing
@@ -37,7 +44,7 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **AND** it verifies the same Team, Member, placement, pane, and session before resuming at the first unconfirmed cursor
 - **AND** it preserves a definitive refusal and does not repeat a confirmed Report
 
-#### Scenario: Reprepare an authorized seat after restart
+#### Scenario: Reprepare a shared Formation entry after restart
 
 - **WHEN** the Server verifies the Worker, current placement and operation authority in the same Ledger view, sees no known binding mismatch, and identifies missing observation as the only barrier
 - **THEN** the Server returns a typed transient refusal before execution and the client revalidates the original seat before resuming
