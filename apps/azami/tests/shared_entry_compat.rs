@@ -482,10 +482,36 @@ const PREPARE_ENTRY: &str = "WorkerService/PrepareFormationEntry";
 const EXECUTE_ENTRY: &str = "WorkerService/ExecuteFormationEntry";
 const TEAM_MESSAGE: &str = "WorkerService/TeamMessage";
 
+#[derive(Clone, Copy)]
+struct Refusal {
+    status: u16,
+    message: &'static str,
+}
+
+const READER_UNAVAILABLE: Refusal = Refusal {
+    status: 503,
+    message: "ledger_reader_unavailable",
+};
+const OBSERVATION_UNAVAILABLE: Refusal = Refusal {
+    status: 503,
+    message: "member_observation_unavailable",
+};
+const PERMISSION_DENIED: Refusal = Refusal {
+    status: 403,
+    message: "permission denied",
+};
+
+#[derive(Clone, Copy)]
+struct RefusalInjection {
+    route: &'static str,
+    response: Refusal,
+    repeat: bool,
+}
+
 struct RpcTrace {
     address: SocketAddr,
     paths: Arc<Mutex<Vec<&'static str>>>,
-    refusal: Arc<Mutex<Option<(&'static str, u16)>>>,
+    refusal: Arc<Mutex<Option<RefusalInjection>>>,
     listener: tokio::task::JoinHandle<()>,
 }
 
@@ -495,7 +521,7 @@ impl RpcTrace {
         let address = socket.local_addr().unwrap();
         let paths = Arc::new(Mutex::new(Vec::new()));
         let observations = Arc::clone(&paths);
-        let refusal = Arc::new(Mutex::new(None));
+        let refusal = Arc::new(Mutex::new(None::<RefusalInjection>));
         let refused = Arc::clone(&refusal);
         let listener = tokio::spawn(async move {
             while let Ok((front, _)) = socket.accept().await {
@@ -508,62 +534,65 @@ impl RpcTrace {
                     let (mut front_read, mut front_write) = front.into_split();
                     let (mut server_read, mut server_write) = upstream.into_split();
                     let (inject, response) = tokio::sync::oneshot::channel();
-                    let send = async {
-                        let patterns: Vec<_> = PATHS
-                            .iter()
-                            .map(|path| (*path, format!("POST /azami.v1.{path} HTTP/1.1\r\n")))
-                            .collect();
-                        let mut tail = Vec::new();
-                        let mut buffer = [0; 8192];
-                        loop {
-                            let size = front_read.read(&mut buffer).await?;
-                            if size == 0 {
-                                return server_write.shutdown().await;
-                            }
-                            let previous_end = tail.len();
-                            tail.extend_from_slice(&buffer[..size]);
-                            // Keep only recognized request paths in the observation record.
-                            for (path, pattern) in &patterns {
-                                if tail
-                                    .windows(pattern.len())
-                                    .enumerate()
-                                    .any(|(offset, bytes)| {
-                                        offset + pattern.len() > previous_end
-                                            && bytes == pattern.as_bytes()
-                                    })
-                                {
-                                    observations.lock().unwrap().push(*path);
-                                    let refusal = {
-                                        let mut refusal = refused.lock().unwrap();
-                                        if refusal.is_some_and(|(expected, _)| expected == *path) {
-                                            refusal.take().map(|(_, status)| status)
-                                        } else {
-                                            None
+                    let send =
+                        async {
+                            let patterns: Vec<_> = PATHS
+                                .iter()
+                                .map(|path| (*path, format!("POST /azami.v1.{path} HTTP/1.1\r\n")))
+                                .collect();
+                            let mut tail = Vec::new();
+                            let mut buffer = [0; 8192];
+                            loop {
+                                let size = front_read.read(&mut buffer).await?;
+                                if size == 0 {
+                                    return server_write.shutdown().await;
+                                }
+                                let previous_end = tail.len();
+                                tail.extend_from_slice(&buffer[..size]);
+                                // Keep only recognized request paths in the observation record.
+                                for (path, pattern) in &patterns {
+                                    if tail.windows(pattern.len()).enumerate().any(
+                                        |(offset, bytes)| {
+                                            offset + pattern.len() > previous_end
+                                                && bytes == pattern.as_bytes()
+                                        },
+                                    ) {
+                                        observations.lock().unwrap().push(*path);
+                                        let refusal = {
+                                            let mut refusal = refused.lock().unwrap();
+                                            refusal
+                                                .filter(|injection| injection.route == *path)
+                                                .map(|injection| {
+                                                    if !injection.repeat {
+                                                        *refusal = None;
+                                                    }
+                                                    injection.response
+                                                })
+                                        };
+                                        if let Some(response) = refusal {
+                                            let _ = inject.send(response);
+                                            return Ok(());
                                         }
-                                    };
-                                    if let Some(status) = refusal {
-                                        let _ = inject.send(status);
-                                        return Ok(());
                                     }
                                 }
+                                tail.drain(..tail.len().saturating_sub(128));
+                                server_write.write_all(&buffer[..size]).await?;
                             }
-                            tail.drain(..tail.len().saturating_sub(128));
-                            server_write.write_all(&buffer[..size]).await?;
-                        }
-                    };
+                        };
                     let receive = async {
                         let forward = tokio::io::copy(&mut server_read, &mut front_write);
                         let refusal = tokio::select! {
                             Ok(status) = response => Some(status),
                             result = forward => { result?; None }
                         };
-                        if let Some(status) = refusal {
+                        if let Some(Refusal { status, message }) = refusal {
                             let (label, code) = match status {
                                 503 => ("Service Unavailable", "unavailable"),
                                 403 => ("Forbidden", "permission_denied"),
                                 _ => unreachable!("unsupported fixture response"),
                             };
-                            let body = format!(r#"{{"code":"{code}"}}"#);
+                            let body =
+                                serde_json::json!({"code": code, "message": message}).to_string();
                             let reply = format!(
                                 "HTTP/1.1 {status} {label}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
                                 body.len()
@@ -611,12 +640,16 @@ impl RpcTrace {
         });
     }
 
-    fn refuse_once(&self, route: &'static str, status: u16) {
+    fn refuse(&self, route: &'static str, response: Refusal, repeat: bool) {
         assert!(
             self.refusal
                 .lock()
                 .unwrap()
-                .replace((route, status))
+                .replace(RefusalInjection {
+                    route,
+                    response,
+                    repeat
+                })
                 .is_none()
         );
     }
@@ -862,7 +895,7 @@ fn assert_route(trace: &RpcTrace, cli_new: bool, server_new: bool, legacy_body: 
 async fn team_list_restarts_credential_preparation_on_unavailable() {
     check_read_credential_refusal(
         PREPARE_CREDENTIAL,
-        503,
+        READER_UNAVAILABLE,
         &[
             PREPARE_CREDENTIAL,
             PREPARE_CREDENTIAL,
@@ -877,7 +910,7 @@ async fn team_list_restarts_credential_preparation_on_unavailable() {
 async fn team_list_prepares_a_new_proof_after_an_unavailable_exchange() {
     check_read_credential_refusal(
         EXCHANGE_CREDENTIAL,
-        503,
+        OBSERVATION_UNAVAILABLE,
         &[
             PREPARE_CREDENTIAL,
             EXCHANGE_CREDENTIAL,
@@ -893,7 +926,7 @@ async fn team_list_prepares_a_new_proof_after_an_unavailable_exchange() {
 async fn team_list_does_not_retry_a_definitive_credential_refusal() {
     check_read_credential_refusal(
         EXCHANGE_CREDENTIAL,
-        403,
+        PERMISSION_DENIED,
         &[PREPARE_CREDENTIAL, EXCHANGE_CREDENTIAL],
     )
     .await;
@@ -903,7 +936,7 @@ async fn team_list_does_not_retry_a_definitive_credential_refusal() {
 async fn message_write_reprepares_credentials_before_sending_once() {
     check_credential_refusal(
         EXCHANGE_CREDENTIAL,
-        503,
+        OBSERVATION_UNAVAILABLE,
         &[
             "message", "write", "member", "--member", "reviewer", "--team", TEAM,
         ],
@@ -920,41 +953,122 @@ async fn message_write_reprepares_credentials_before_sending_once() {
     .await;
 }
 
-async fn check_read_credential_refusal(route: &'static str, refusal: u16, expected: &[&str]) {
+#[tokio::test]
+async fn message_write_lookup_reprepares_credentials_without_sending() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let sent = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "message", "write", "member", "--member", "reviewer", "--team", TEAM,
+        ],
+        Some("Look up this Message"),
+    )
+    .await;
+    let command_id = sent["result"]["command_id"].as_str().unwrap();
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    trace.refuse(PREPARE_CREDENTIAL, READER_UNAVAILABLE, false);
+    let lookup = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "message",
+            "write",
+            "--team",
+            TEAM,
+            "--command-id",
+            command_id,
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(lookup["result"]["command_id"], command_id);
+    assert_eq!(lookup["result"]["message_id"], sent["result"]["message_id"]);
+    assert_eq!(
+        trace
+            .take()
+            .into_iter()
+            .filter(|path| *path != "WorkerService/DiscoverMemberSeats")
+            .collect::<Vec<_>>(),
+        [
+            PREPARE_CREDENTIAL,
+            PREPARE_CREDENTIAL,
+            EXCHANGE_CREDENTIAL,
+            TEAM_MESSAGE
+        ]
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn typed_credential_unavailability_retains_its_reason_at_the_deadline() {
+    let binary = Path::new(CURRENT);
+    for (refusal, code, reason) in [
+        (
+            READER_UNAVAILABLE,
+            "client_ledger_reader_deadline_exceeded",
+            None,
+        ),
+        (
+            OBSERVATION_UNAVAILABLE,
+            "client_unavailable",
+            Some("member_observation_unavailable"),
+        ),
+    ] {
+        let (mut fixture, mut worker, herdr) = credential_fixture().await;
+        std::fs::write(
+            fixture.directory.path().join("config/azami/config.toml"),
+            format!(
+                "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 500\n",
+                fixture.origin
+            ),
+        )
+        .unwrap();
+        let trace = fixture.trace.as_ref().unwrap();
+        trace.take();
+        trace.refuse(PREPARE_CREDENTIAL, refusal, true);
+        let (_, report) = fixture
+            .invoke_from(binary, PANE, &["team", "list"], None, false)
+            .await;
+        let attempts = trace
+            .take()
+            .into_iter()
+            .filter(|path| *path != "WorkerService/DiscoverMemberSeats")
+            .collect::<Vec<_>>();
+        assert_eq!(report["code"], code, "{report}");
+        assert_eq!(report["diagnostic"]["reason"].as_str(), reason, "{report}");
+        assert!(
+            attempts.len() > 1 && attempts.iter().all(|path| *path == PREPARE_CREDENTIAL),
+            "{attempts:?}"
+        );
+        stop(&mut worker).await;
+        stop(&mut fixture.server).await;
+        herdr.abort();
+    }
+}
+
+async fn check_read_credential_refusal(route: &'static str, refusal: Refusal, expected: &[&str]) {
     check_credential_refusal(route, refusal, &["team", "list"], None, expected).await;
 }
 
 async fn check_credential_refusal(
     route: &'static str,
-    refusal: u16,
+    refusal: Refusal,
     command: &[&str],
     body: Option<&str>,
     expected: &[&str],
 ) {
     let binary = Path::new(CURRENT);
-    let mut fixture = Fixture::start_with_database(binary, false, None, true).await;
-    let herdr = start_fake_herdr(&fixture.socket);
-    let operator = Client::new(
-        &fixture.origin,
-        4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
-    )
-    .unwrap();
-    register_worker(&fixture, &operator).await;
-    let (mut worker, seats) = start_worker(&fixture, binary, &operator).await;
-    operator
-        .start_run(StartRunRequest {
-            team_name: "entry-compat".into(),
-            command_id: "entry-compat".into(),
-            formation_toml: "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
-            initial_seats: seats,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let trace = fixture.trace.as_ref().unwrap();
     trace.take();
-    trace.refuse_once(route, refusal);
+    trace.refuse(route, refusal, false);
     let (status, report) = fixture
         .invoke_from(binary, PANE, command, body, false)
         .await;
@@ -962,10 +1076,11 @@ async fn check_credential_refusal(
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
-    if refusal == 503 {
+    if refusal.status == 503 {
         assert!(status.success(), "{status}: {report}; {paths:?}");
         assert!(report["result"].to_string().contains(TEAM), "{report}");
     } else {
+        assert_eq!(status.code(), Some(15), "{report}");
         assert_eq!(
             report["code"], "client_member_credential_rejected",
             "{status}: {report}"
@@ -987,10 +1102,9 @@ async fn check_credential_refusal(
     assert_eq!(attempts, expected);
 }
 
-#[tokio::test]
-async fn pending_result_wait_survives_worker_observation_gap_and_server_replacement() {
+async fn credential_fixture() -> (Fixture, Child, tokio::task::JoinHandle<()>) {
     let binary = Path::new(CURRENT);
-    let mut fixture = Fixture::start_with_database(binary, false, None, true).await;
+    let fixture = Fixture::start_with_database(binary, false, None, true).await;
     let herdr = start_fake_herdr(&fixture.socket);
     let operator = Client::new(
         &fixture.origin,
@@ -999,14 +1113,30 @@ async fn pending_result_wait_survives_worker_observation_gap_and_server_replacem
     )
     .unwrap();
     register_worker(&fixture, &operator).await;
-    let (mut worker, seats) = start_worker(&fixture, binary, &operator).await;
-    operator.start_run(StartRunRequest {
-        team_name: "entry-compat".into(),
-        command_id: "entry-compat".into(),
-        formation_toml: "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
-        initial_seats: seats,
-        ..Default::default()
-    }).await.unwrap();
+    let (worker, seats) = start_worker(&fixture, binary, &operator).await;
+    operator
+        .start_run(StartRunRequest {
+            team_name: "entry-compat".into(),
+            command_id: "entry-compat".into(),
+            formation_toml: "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
+            initial_seats: seats,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    (fixture, worker, herdr)
+}
+
+#[tokio::test]
+async fn pending_result_wait_survives_worker_observation_gap_and_server_replacement() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
     successful_member(&fixture, binary, PANE, CREATE, None).await;
     let trace = fixture.trace.as_ref().unwrap();
     trace.take();
