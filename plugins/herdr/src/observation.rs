@@ -691,7 +691,7 @@ mod tests {
     #[tokio::test]
     async fn keeps_one_lifecycle_subscription_across_pane_additions_and_removals() {
         timeout(Duration::from_secs(5), async {
-            let directory = tempfile::tempdir().unwrap();
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = Arc::new(directory.path().join("herdr.sock"));
             let listener = UnixListener::bind(path.as_ref()).unwrap();
             let pane = |id, status| {
@@ -740,7 +740,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn quiet_reconciliation_reports_only_differences() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
         let path = Arc::new(directory.path().join("herdr.sock"));
         let listener = UnixListener::bind(path.as_ref()).unwrap();
         let pane = |activity| {
@@ -786,7 +786,7 @@ mod tests {
     #[tokio::test]
     async fn refreshes_in_order_and_requires_a_new_snapshot_after_continuity_loss() {
         timeout(Duration::from_secs(5), async {
-            let directory = tempfile::tempdir().unwrap();
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = Arc::new(directory.path().join("herdr.sock"));
             let listener = UnixListener::bind(path.as_ref()).unwrap();
             let (mut observed, mut host) =
@@ -829,7 +829,7 @@ mod tests {
     #[tokio::test]
     async fn reconnects_to_a_recreated_socket_and_discards_the_invalidated_snapshot() {
         timeout(Duration::from_secs(5), async {
-            let directory = tempfile::tempdir().unwrap();
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = Arc::new(directory.path().join("herdr.sock"));
             let listener = UnixListener::bind(path.as_ref()).unwrap();
             let (mut observed, host) = observe_fixture(Arc::clone(&path), &listener, "old").await;
@@ -874,7 +874,7 @@ mod tests {
     #[tokio::test]
     async fn continuous_invalidation_reports_a_gap_instead_of_retrying_forever() {
         timeout(Duration::from_secs(5), async {
-            let directory = tempfile::tempdir().unwrap();
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = Arc::new(directory.path().join("herdr.sock"));
             let listener = UnixListener::bind(path.as_ref()).unwrap();
             let (mut observed, mut host) = observe_fixture(path, &listener, "initial").await;
@@ -909,7 +909,7 @@ mod tests {
     #[tokio::test]
     async fn reports_the_codex_session_when_herdr_publishes_its_id() {
         timeout(Duration::from_secs(5), async {
-            let directory = tempfile::tempdir().unwrap();
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = Arc::new(directory.path().join("herdr.sock"));
             let listener = UnixListener::bind(path.as_ref()).unwrap();
             let (mut observed, mut host) = observe_fixture(path, &listener, "Codex").await;
@@ -953,7 +953,7 @@ mod tests {
     #[ignore = "manual latency reference with a fixed socket fixture"]
     async fn measure_provider_snapshot() {
         timeout(Duration::from_secs(30), async {
-            let directory = tempfile::tempdir().unwrap();
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = Arc::new(directory.path().join("herdr.sock"));
             let listener = UnixListener::bind(path.as_ref()).unwrap();
             let mut samples = Vec::with_capacity(200);

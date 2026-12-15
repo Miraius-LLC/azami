@@ -2647,7 +2647,7 @@ async fn member_status_bounds_a_stalled_herdr_observation() {
         "xdg/azami/config.toml",
         "version = 1\nserver_url = 'http://127.0.0.1:1'\n[client]\nunary_deadline_ms = 500\n",
     );
-    let socket_directory = tempfile::tempdir().unwrap();
+    let socket_directory = tempfile::tempdir_in("/tmp").unwrap();
     let socket = socket_directory.path().join("herdr.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let mut command = fixture.azami();
@@ -2691,7 +2691,7 @@ async fn task_wait_initial_preparation_obeys_the_unary_deadline() {
         "xdg/azami/config.toml",
         "version = 1\nserver_url = 'http://127.0.0.1:1'\n[client]\nunary_deadline_ms = 500\n",
     );
-    let socket_directory = tempfile::tempdir().unwrap();
+    let socket_directory = tempfile::tempdir_in("/tmp").unwrap();
     let socket = socket_directory.path().join("herdr.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let mut command = fixture.azami();
@@ -2744,7 +2744,7 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
         "xdg/azami/config.toml",
         "version = 1\nserver_url = 'http://127.0.0.1:1'\n[client]\nunary_deadline_ms = 500\n",
     );
-    let socket_directory = tempfile::tempdir().unwrap();
+    let socket_directory = tempfile::tempdir_in("/tmp").unwrap();
     let socket = socket_directory.path().join("herdr.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let body = "A private report body";
@@ -5679,7 +5679,9 @@ mod worker_connection {
             .await
             .unwrap();
 
-        let socket = fixture.database_directory.join("herdr.sock");
+        // Keep Unix socket paths short even when the runner's temporary path is long.
+        let socket_directory = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = socket_directory.path().join("herdr.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         enum SnapshotReply {
             Pause(
@@ -5982,7 +5984,7 @@ mod worker_connection {
                 .await
                 .unwrap();
             let sender_heartbeat = FixtureHeartbeat::start(&sender_after_restart);
-            let native_path = fixture.database_directory.join("native.sock");
+            let native_path = socket_directory.path().join("native.sock");
             let listener = UnixListener::bind(&native_path).unwrap();
             let host = MessageFixtureHost {
                 path: native_path,
