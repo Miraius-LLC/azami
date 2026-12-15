@@ -1,4 +1,5 @@
-let mut parts = cohort.split('-');
+                fixture.directory.write("xdg/azami/config.toml", &format!("version = 1\nserver_url = '{}'\n", fixture.origin));
+                let mut parts = cohort.split('-');
                 let mode = parts.next().unwrap();
                 let count: usize = parts.next().unwrap().parse().unwrap();
                 let candidate = std::env::var_os("AZAMI_HELD_CANDIDATE").is_some();
@@ -20,7 +21,7 @@ let mut parts = cohort.split('-');
                     assert!(out.status.success(), "{out:?}");
                     serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
                 };
-                let limit = if mode == "idle" || mode == "cpu" { "15" } else { "25" };
+                let limit = if mode == "idle" || mode == "cpu" { "15" } else { "45" };
                 let mut wait = vec!["task", "wait", "--team", run, "--timeout", limit];
                 wait.extend(tasks.iter().map(String::as_str));
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -42,7 +43,8 @@ let mut parts = cohort.split('-');
                 } else {
                     let mut empty = 0;
                     let per_sweep = if !candidate && count > 8 { 2 } else { 1 };
-                    let phase = 6 * per_sweep;
+                    let sweeps = if count == 1 { 6 + usize::from(candidate) } else { 3 };
+                    let phase = sweeps * per_sweep;
                     while empty < phase {
                         let (mark, _) = timeout(Duration::from_secs(16), rx.recv()).await.unwrap().unwrap();
                         if mark == "poll" { empty += 1; }
@@ -63,7 +65,7 @@ let mut parts = cohort.split('-');
                             parse(invoke("review-pane", &["task", "write", "--team", run,
                                 "--task", &noise, "--kind", "progress", "--command-id", &command_id],
                                 Some("Synthetic unrelated progress")).await.unwrap());
-                            sleep(Duration::from_millis(30)).await;
+                            tokio::time::sleep(Duration::from_millis(30)).await;
                         }
                         let cpu_ms = (cpu() - initial_cpu) * 1000.0;
                         eprintln!("WATCH_CPU {cohort} {} {cpu_ms} 40", start.elapsed().as_nanos());

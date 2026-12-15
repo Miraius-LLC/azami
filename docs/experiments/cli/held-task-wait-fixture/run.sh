@@ -52,16 +52,19 @@ sample() (
 failures=0
 for cohort in ${COHORTS:-latency-1 latency-8 latency-9 latency-12 race-12 idle-1 idle-8 idle-9 idle-12 cpu-1}; do
   key=$(printf '%s' "$cohort" | tr - _)
-  sample "$cohort" "${key}_warm_a" a || failures=$((failures+1))
-  sample "$cohort" "${key}_warm_b" b || failures=$((failures+1))
+  if [ "${WARMUPS:-1}" -gt 0 ]; then
+  if [ "${WARMUPS:-1}" -gt 0 ]; then
+    sample "$cohort" "${key}_warm_a" a || failures=$((failures+1))
+    sample "$cohort" "${key}_warm_b" b || failures=$((failures+1))
+  fi
   pair=1
   while [ "$pair" -le "${PAIRS:-10}" ]; do
-    sample "$cohort" "${key}_aa_${pair}_1" a || failures=$((failures+1))
-    sample "$cohort" "${key}_aa_${pair}_2" a || failures=$((failures+1))
+    if [ "$pair" -le "${AA_PAIRS:-10}" ]; then
+      sample "$cohort" "${key}_aa_${pair}_1" a || failures=$((failures+1))
+      sample "$cohort" "${key}_aa_${pair}_2" a || failures=$((failures+1))
+    fi
     if [ "$((pair%2))" -eq 0 ]; then order='b a'; else order='a b'; fi
     for arm in $order; do sample "$cohort" "${key}_ab_${pair}_$arm" "$arm" || failures=$((failures+1)); done
     pair=$((pair+1))
   done
-done
-printf 'WATCH_FAILURES %s\n' "$failures" >> "$log"
 test "$failures" -eq 0

@@ -18,12 +18,14 @@ replace(server, "        let mut result = WaitReportBatch::default();", [
   '        let mut result = WaitReportBatch::default();',
 ].join("\n"));
 const gate = [
-  '        if matches!(command, WireCommand::ReadWaitBatch(_)) {',
+  '        if let WireCommand::ReadWaitBatch(wait) = &command',
+  '            && wait.visits.iter().any(|visit| visit.task_id.starts_with("task:watch-target-"))',
+  '        {',
   '            tracing::trace!(target: "hot_wait_probe", boundary = "rpc");',
   '            if let Ok(gate) = std::env::var("AZAMI_HELD_GATE") {',
   '                static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);',
   '                let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;',
-  '                if call == ' + (candidate ? '7' : '13') + ' {',
+  '                if call == ' + (candidate ? '4' : '7') + ' {',
   '                    tracing::trace!(target: "hot_wait_probe", boundary = "before_read");',
   '                    while !std::path::Path::new(&gate).exists() {',
   '                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;',
