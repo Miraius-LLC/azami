@@ -2931,6 +2931,8 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
+    mod picker;
+    #[cfg(unix)]
     mod running;
 
     use std::{net::TcpListener, path::PathBuf, time::Duration};
@@ -4025,7 +4027,7 @@ mod worker_connection {
     #[cfg(unix)]
     #[tokio::test]
     async fn enrolled_team_create_uses_saved_origin() {
-        enrolled_team_create_fixture(ServerFixture::new("enrolled-team-create")).await;
+        enrolled_team_create_fixture(ServerFixture::new("enrolled-team-create"), None).await;
     }
 
     #[cfg(unix)]
@@ -4033,15 +4035,15 @@ mod worker_connection {
     #[ignore = "requires the disposable PostgreSQL database supplied by CI"]
     async fn postgres_enrolled_team_create_uses_saved_origin() {
         let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-        enrolled_team_create_fixture(ServerFixture::with_database_url(
-            "postgres-enrolled-team-create",
-            Some(&url),
-        ))
+        enrolled_team_create_fixture(
+            ServerFixture::with_database_url("postgres-enrolled-team-create", Some(&url)),
+            None,
+        )
         .await;
     }
 
     #[cfg(unix)]
-    async fn enrolled_team_create_fixture(fixture: ServerFixture) {
+    async fn enrolled_team_create_fixture(fixture: ServerFixture, popup: Option<picker::Scenario>) {
         use azami_client::{
             ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationReport,
         };
@@ -4053,7 +4055,7 @@ mod worker_connection {
 
         fixture.directory.write(
             "formation.toml",
-            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'verify'\n",
         );
         let server = fixture.start().await;
         let operator =
@@ -4084,36 +4086,69 @@ mod worker_connection {
             .await
             .unwrap();
         let _delivery = worker.subscribe_deliveries().await.unwrap();
-        worker
-            .report_observations(
-                1,
-                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
-                    panes: vec![ObservedPane {
-                        pane_id: "lead-pane".into(),
-                        label: Some("lead desk".into()),
-                        session: ObservedSession {
-                            session_id: r#"["fixture","claude","lead-session"]"#.into(),
-                            ..Default::default()
-                        }
-                        .into(),
+        let report_panes = |sequence, verification_session: &'static str| {
+            let worker = &worker;
+            async move {
+                let panes = [
+                    ("lead-pane", "lead desk", "lead-session"),
+                    ("verify-pane", "verify desk", verification_session),
+                ]
+                .into_iter()
+                .map(|(pane, label, session)| ObservedPane {
+                    pane_id: pane.into(),
+                    label: Some(label.into()),
+                    session: ObservedSession {
+                        session_id: format!(r#"["fixture","claude","{session}"]"#),
                         ..Default::default()
-                    }],
+                    }
+                    .into(),
                     ..Default::default()
-                })),
-            )
-            .await
-            .unwrap();
+                })
+                .collect();
+                worker
+                    .report_observations(
+                        sequence,
+                        WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                            panes,
+                            ..Default::default()
+                        })),
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+        report_panes(1, "verify-session").await;
 
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let withhold_prompt_reply = matches!(popup, Some(picker::Scenario::Create("ja")));
+        let prompts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = prompts.clone();
         let herdr = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
+                let captured = captured.clone();
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut request = String::new();
                     stream.read_line(&mut request).await.unwrap();
+                    let frame: serde_json::Value = serde_json::from_str(&request).unwrap();
+                    if frame["method"] == "agent.prompt" {
+                        captured.lock().unwrap().push(frame.clone());
+                        if !withhold_prompt_reply {
+                            let reply = serde_json::json!({
+                                "id": frame["id"],
+                                "result": {"type": "agent_prompted", "agent": {"pane_id": "lead-pane"}}
+                            });
+                            stream
+                                .get_mut()
+                                .write_all(format!("{reply}\n").as_bytes())
+                                .await
+                                .unwrap();
+                        }
+                        return;
+                    }
                     let reply = if request.contains("events.subscribe") {
                         r#"{"id":"observations","result":{"type":"subscription_started"}}"#
                     } else {
@@ -4122,11 +4157,28 @@ mod worker_connection {
                     };
                     stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
                     stream.get_mut().write_all(b"\n").await.unwrap();
-                    request.clear();
-                    let _ = stream.read_line(&mut request).await;
+                    if frame["method"] == "events.subscribe" {
+                        let _ = stream.read_line(&mut request).await;
+                    }
                 });
             }
         });
+        if let Some(scenario) = popup {
+            match scenario {
+                picker::Scenario::Create(language) => {
+                    picker::exercise(&fixture, &socket, &operator, language, &prompts, || async {
+                        report_panes(2, "replacement-session").await;
+                    })
+                    .await;
+                }
+                picker::Scenario::ShortReview => {
+                    picker::exercise_short(&fixture, &socket, &operator).await;
+                }
+            }
+            herdr.abort();
+            server.abort();
+            return;
+        }
         let invoke = |prefix: &[&str], name: &str, id: &str, as_operator: bool| {
             let mut command = fixture.directory.azami();
             command

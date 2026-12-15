@@ -239,13 +239,24 @@ The [Herdr Formation picker design](../../openspec/changes/add-herdr-formation-p
 uses one centered popup. Picker prepares initial seating from the server's
 Worker observations. Teams and Settings show authorized Team data and
 effective public configuration. The checkout manifest is under
-`plugins/herdr/popup`. Named Team creation and the published installation
-procedure are pending.
+`plugins/herdr/popup`. The published plugin installation procedure is pending.
 
 With the manifest linked in a development Herdr session, use
 `herdr plugin action invoke azami.open`. Tab and Shift+Tab switch views.
 Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
+
+### Create a Team from Picker
+
+Open Picker from a vacant agent window on a machine with an active Worker
+enrollment. Picker uses that window for the coordinator. If the invoking
+directory has a valid `formation.toml`, Picker loads it. Press F to choose
+another [Formation TOML](../formation-file.md#minimal-example) and N to name
+the Team. Use Up and Down to select windows and Left and Right to assign
+Roles. Press Enter to review the seating and C to create. The result shows
+the Team name and ID. If the outcome is unknown, press Enter to check the
+original submission while the popup is open. Keep the Team ID for
+inspection if you close the popup first.
 
 ### Auto Title coexistence
 

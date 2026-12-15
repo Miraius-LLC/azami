@@ -1716,22 +1716,41 @@ impl Client {
         &self,
         request: StartRunRequest,
     ) -> Result<StartRunResponse, ClientError> {
-        let has_command_id = !request.command_id.trim().is_empty();
-        self.formation_unary(
-            ReplayPolicy::IdempotentCommand { has_command_id },
-            request
-                .worker_create
-                .as_option()
-                .map(|_| azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY),
-            |error| self.classify_ledger_write_rpc_error(error, false),
-            async |client, options| {
-                client
-                    .start_run_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
-        .await
+        let policy = ReplayPolicy::IdempotentCommand {
+            has_command_id: !request.command_id.trim().is_empty(),
+        };
+        let capability = request
+            .worker_create
+            .as_option()
+            .map(|_| azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY);
+        let send = async |client: &FormationServiceClient<OriginTransport>, options| {
+            client
+                .start_run_with_options(request.clone(), options)
+                .await
+                .map(|response| response.into_owned())
+        };
+        let mut possibly_committed = false;
+        let result = self
+            .retry_unary(policy, async |deadline| {
+                self.formation_attempt(
+                    deadline,
+                    policy,
+                    capability,
+                    &|error| self.classify_ledger_write_rpc_error(error, false),
+                    &send,
+                    Some(&mut possibly_committed),
+                )
+                .await
+            })
+            .await;
+        // A later refusal cannot settle an earlier write whose response was lost.
+        result.map_err(|error| {
+            if possibly_committed {
+                ClientError::OutcomeUnknown
+            } else {
+                error
+            }
+        })
     }
 
     /// Rename an explicitly identified Team through the selected credential.
@@ -1961,7 +1980,7 @@ impl Client {
                             .await
                             .map(|response| response.into_owned())
                     },
-                    &mut false,
+                    Some(&mut false),
                 )
                 .await
         })
@@ -1998,7 +2017,7 @@ impl Client {
                     None,
                     &|error| client.classify_ledger_write_rpc_error(error, true),
                     &send,
-                    &mut possibly_committed,
+                    Some(&mut possibly_committed),
                 )
                 .await;
             let error = match result {
@@ -2252,7 +2271,7 @@ impl Client {
                 required_capability,
                 &classify_error,
                 &call,
-                &mut false,
+                None,
             )
             .await
         })
@@ -2269,7 +2288,7 @@ impl Client {
             &FormationServiceClient<OriginTransport>,
             CallOptions,
         ) -> Result<T, ConnectError>,
-        possibly_committed: &mut bool,
+        possibly_committed: Option<&mut bool>,
     ) -> Result<T, ClientError> {
         let (transport, config, bearer) = self.prepare()?;
         let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
@@ -2277,11 +2296,9 @@ impl Client {
             .handshake(&handshake, &bearer, deadline, required_capability)
             .await?;
         let replay_safe = policy.permits_replay(wire_version);
-        let response_failed = matches!(
-            policy,
-            ReplayPolicy::Report { .. } | ReplayPolicy::UnreconciledReport
-        )
-        .then(|| Arc::new(AtomicBool::new(false)));
+        let response_failed = possibly_committed
+            .is_some()
+            .then(|| Arc::new(AtomicBool::new(false)));
         let transport = match &response_failed {
             Some(failed) => transport.observe_body(BodyObservation::Error(Arc::clone(failed))),
             None => transport,
@@ -2306,15 +2323,25 @@ impl Client {
                         || matches!(policy, ReplayPolicy::UnreconciledReport)
                             && error == ClientError::ServerErrorUnknown)
                 {
-                    *possibly_committed = true;
+                    if let Some(possibly_committed) = possibly_committed {
+                        *possibly_committed = true;
+                    }
                     if !replay_safe {
                         return Err(ClientError::OutcomeUnknown);
                     }
                 }
                 Err(error)
             }
-            Err(_) if !replay_safe => Err(ClientError::OutcomeUnknown),
-            Err(_) => Err(ClientError::DeadlineExceeded),
+            Err(_) => {
+                if let Some(possibly_committed) = possibly_committed {
+                    *possibly_committed = true;
+                }
+                Err(if replay_safe {
+                    ClientError::DeadlineExceeded
+                } else {
+                    ClientError::OutcomeUnknown
+                })
+            }
         }
     }
 

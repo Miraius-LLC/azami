@@ -44,7 +44,7 @@ unicode-width = "0.2"
 rustix = { version = "1", features = ["fs", "net", "process", "termios"] }
 
 [target.'cfg(unix)'.dev-dependencies]
-rustix = { version = "1", features = ["pipe", "pty", "process"] }
+rustix = { version = "1", features = ["event", "pipe", "pty", "process"] }
 
 [dev-dependencies]
 clap.workspace = true

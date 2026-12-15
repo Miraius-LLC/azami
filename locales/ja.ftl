@@ -872,9 +872,10 @@ herdr-picker-tab-picker = 席の選択
 herdr-picker-tab-teams = チーム
 herdr-picker-tab-settings = 設定
 herdr-picker-tabs-help = Tab / Shift+Tab タブ切替  ·  Esc 閉じる
-herdr-picker-draft-help = F 定義  N 名前  ↑↓ 窓  ←→ 役割  Enter 確認  R 更新  Tab タブ  Esc 閉じる
+herdr-picker-draft-help = F 定義  N 名前  ↑↓ 窓  ←→ 役割を割り当て  Enter 確認  R 更新  Tab タブ  Esc 閉じる
 herdr-picker-edit-help = Enter 適用  ·  Esc 戻る
-herdr-picker-review-help = ↑↓ 席  ·  Esc 戻る  ·  Tab タブ切替
+herdr-picker-review-help = Esc 戻る
+herdr-picker-review-resize = すべての席を確認できるよう、窓を広げてください。
 herdr-picker-teams-help = ↑↓ 選択  Enter 詳細  R 更新  M 続き  Tab タブ  Esc 閉じる
 herdr-picker-file = Formation TOML
 herdr-picker-name = チーム名
@@ -903,12 +904,8 @@ herdr-picker-required = Formation TOML とチーム名が必要です。F と N 
 herdr-picker-conflict = 同じ役割か窓が複数選ばれています。重複する選択を直してください。
 herdr-picker-coordinator-required = 司令塔が空席です。準備済みの窓を割り当ててください。
 herdr-picker-review = 最初の着席を確認
-herdr-picker-create-later = この版ではチームを作成できません。
+herdr-picker-review-unseated = 空席
 herdr-picker-secret = チーム名か Formation に含まれる資格情報を取り除き、下書きを確認し直してください。
-herdr-picker-recovery = 作成結果の確認待ち
-herdr-picker-recovery-later = 記録を残してください。名前付き作成に対応した版で元のサーバーと Operator を使って再開します。
-herdr-picker-state-error = 保護された復旧記録を読み取れません。Azami の状態ディレクトリの権限を確かめ、開き直してください。
-herdr-picker-save-error = 復旧記録を保存できません。状態ディレクトリの権限を確かめるか、開き直して既存の記録を確認してください。
 herdr-picker-empty-teams = この一覧に稼働中のチームはありません。
 herdr-picker-teams-unavailable = チーム一覧を取得できません。
 herdr-picker-settings-readonly = 実効設定 · 読み取り専用
@@ -932,3 +929,28 @@ cli-service-install-unconfirmed = Worker の切り替えを確認できません
 cli-service-install-left-stopped = Worker は停止したままです。
 
 formation-recovery-waiting = Azami サーバーの応答を待っています。
+
+herdr-picker-review-create-help = C チームを作成  ·  Esc 戻る
+herdr-picker-source-hint = 司令塔は「この窓」と表示された窓に割り当てます。
+herdr-picker-source-pane = この窓
+herdr-picker-source-occupied = 開いた窓にはすでに席があります。空いている準備済みの窓で開いてください。
+herdr-picker-name-invalid = チーム名が無効です。N を押し、1〜63 字の小文字英数字を使い、区切りはハイフン 1 個にしてください。
+herdr-picker-create-connect = 窓または Worker を確認できません。azami worker status を確認し、準備済みの窓で開いてください。
+herdr-picker-create-window = 開いた窓を使えません。空いている準備済みの窓で開いてください。
+herdr-picker-coordinator-local = 「この窓」に司令塔を割り当て、もう一度確認してください。
+herdr-picker-create-name-conflict = チームを作成できません。名前が使われています。N を押して別の名前にしてください。
+herdr-picker-create-changed = 窓が変わったか使用中のため作成できません。R を押し、席を確認し直してください。
+herdr-picker-create-denied = Worker または窓の権限が無効です。azami worker status を確認し、開き直してください。
+herdr-picker-create-connection = サーバーに接続できず作成できません。azami worker status を確認し、R を押してください。
+herdr-picker-create-refused = 作成が拒否されました。Formation と選んだ窓を見直し、もう一度確認してください。
+herdr-picker-created = チームを作成しました
+herdr-picker-prompt-accepted = この窓に手順を送りました（Herdr 受付）。
+herdr-picker-prompt-unconfirmed = 案内の送信を確認できません。この窓で azami skills show coordinator を読むよう頼んでください。
+herdr-picker-coordinator-prompt =
+    { $team }（{ $run }）の司令塔に着席しました。
+    まず `azami skills show coordinator` を実行し、手順を読んでください。
+    この Team の仕事をまだ人から頼まれていなければ、「この Team で何をしますか？」と聞き、返事を待ってください。
+    依頼を受けたら `azami team show --team='{ $run }'` で担当者の Member ID を確認し、この Team に最初の Task を出してください。
+herdr-picker-unknown = チームの作成結果を確認できません
+herdr-picker-unknown-next = 別のチームを作る前に、このチーム ID を確認してください。
+herdr-picker-unknown-help = Enter 元の結果を確認  ·  Esc 閉じる
