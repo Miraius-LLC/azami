@@ -62,7 +62,8 @@ closure with submission so a delayed submission cannot reopen a preparation.
 
 - **WHEN** the original authorized actor looks up a recorded Message whose notice has since expired or been suppressed
 - **THEN** the result reports the Message as recorded and the present notice state separately
-- **AND** the CLI directs the sender to the recipient's private inbox as the retrieval path, subject to authorization and retention, without claiming that the recipient read or replied
+- **AND** the CLI explains that the authorized recipient can use `azami message read` within the body's retention period
+- **AND** the CLI reports notice expiry independently of body retention and whether the recipient read the Message
 
 #### Scenario: Reuse a command with a different intent
 

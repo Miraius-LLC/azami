@@ -60,7 +60,7 @@ adapter, once.
 
 #### Scenario: Select one macOS Claude Code socket among other processes
 
-- **WHEN** the foreground process group contains one process with an eligible private Claude Code socket
+- **WHEN** the foreground process group contains one eligible private Claude Code socket and no other candidate socket
 - **THEN** the Worker SHALL verify that process and session and MAY use the socket regardless of unrelated processes entering or leaving the group
 - **AND** it SHALL decline input if the selected process generation changes or the connected peer does not match
 
@@ -69,6 +69,11 @@ adapter, once.
 - **WHEN** no eligible private socket exists, or more than one such socket exists in the foreground group
 - **THEN** the Worker SHALL defer input and distinguish absence from ambiguity in its diagnostics
 - **AND** the native deferral diagnostic SHALL include the Delivery ID, purpose, and notice attempt without including the socket path, process arguments, or message text
+
+#### Scenario: Refuse a macOS Claude Code socket with invalid permissions
+
+- **WHEN** a candidate socket exists with invalid ownership or permissions
+- **THEN** the Worker SHALL defer input with the permissions reason even if another candidate socket passes those checks
 
 #### Scenario: Defer an offer when the Worker is at capacity
 

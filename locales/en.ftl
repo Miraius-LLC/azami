@@ -838,7 +838,7 @@ cli-message-lookup-connection = The lookup could not obtain a server reply. The 
 cli-message-connection = The operation could not obtain a valid server reply. Check the connection and command help.
 cli-message-recorded = Recorded Message
 cli-message-notice = Pane notice
-cli-message-recipient-can-read = The recipient can use azami message read from their verified seat. To check the notice, use the command below.
+cli-message-recipient-can-read = The recipient can use azami message read from their verified seat until the body’s retention period ends. To check the notice, use the command below.
 cli-message-none = No received Messages.
 cli-message-expired = The server-managed Message body has expired.
 cli-message-continue = Continue with
@@ -846,7 +846,7 @@ worker-team-message = A private Team message is available for { $member } on { $
     Message { $message }: Read it with { $command }.
 cli-message-notice-pending = Waiting to notify the recipient.
 cli-message-notice-capacity = Skipped because the notice queue is full.
-cli-message-notice-expired = The notice expired before it could be delivered. The Message is still saved.
+cli-message-notice-expired = The notice expired.
 cli-message-notice-suppressed = Skipped because the selected seat is no longer current.
 cli-message-notice-deferred = The Worker could not submit the notice.
 cli-message-notice-received = The Worker confirmed handoff.
