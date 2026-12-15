@@ -6382,7 +6382,10 @@ mod worker_connection {
             assert!(deferred.contains(field), "{deferred}");
         }
 
-        for (language, hint) in [("en", "Check the Worker log"), ("ja", "Worker ログ")] {
+        for (language, history, hint) in [
+            ("en", "Past deferral", "Check the Worker log"),
+            ("ja", "過去の延期記録", "Worker ログ"),
+        ] {
             let output = invoke_with_format(
                 "lead-pane",
                 &["--lang", language],
@@ -6395,6 +6398,7 @@ mod worker_connection {
             let text = String::from_utf8(output.stdout).unwrap();
             assert!(text.contains("azami pane list --json"), "{text}");
             assert!(text.contains(hint), "{text}");
+            assert!(text.contains(history), "{text}");
         }
 
         for args in [vec!["task", "list"], vec!["task", "list", "--team", run]] {
@@ -7214,14 +7218,26 @@ mod worker_connection {
             report["next_commands"],
             serde_json::json!([format!("azami team show --team='{run}'")])
         );
-        for output in [close_en, close_ja] {
+        for (output, wait, retry) in [
+            (
+                close_en,
+                "Check the Receipt with the command below",
+                "run the same command again once it is recorded",
+            ),
+            (
+                close_ja,
+                "下のコマンドで Receipt を確かめ",
+                "記録されていたら同じコマンドをもう一度",
+            ),
+        ] {
             let output = output.unwrap();
             assert_eq!(output.status.code(), Some(5), "{output:?}");
             let diagnostic = String::from_utf8(output.stderr).unwrap();
             for expected in [
                 delivery,
-                "Receipt",
-                "azami team abandon-input",
+                wait,
+                retry,
+                "azami team abandon-input --help",
                 "azami team show",
             ] {
                 assert!(diagnostic.contains(expected), "{diagnostic}");
