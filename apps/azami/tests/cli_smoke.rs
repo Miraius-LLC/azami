@@ -3760,7 +3760,7 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    async fn enrolled_team_create_fixture(fixture: ServerFixture, popup_language: Option<&str>) {
+    async fn enrolled_team_create_fixture(fixture: ServerFixture, popup: Option<picker::Scenario>) {
         use azami_client::{
             ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationReport,
         };
@@ -3859,11 +3859,18 @@ mod worker_connection {
                 });
             }
         });
-        if let Some(language) = popup_language {
-            picker::exercise(&fixture, &socket, &operator, language, || async {
-                report_panes(2, "replacement-session").await;
-            })
-            .await;
+        if let Some(scenario) = popup {
+            match scenario {
+                picker::Scenario::Create(language) => {
+                    picker::exercise(&fixture, &socket, &operator, language, || async {
+                        report_panes(2, "replacement-session").await;
+                    })
+                    .await;
+                }
+                picker::Scenario::ShortReview => {
+                    picker::exercise_short(&fixture, &socket, &operator).await;
+                }
+            }
             herdr.abort();
             server.abort();
             return;

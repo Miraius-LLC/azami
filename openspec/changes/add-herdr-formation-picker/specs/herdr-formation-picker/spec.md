@@ -64,8 +64,13 @@ keep their exact binding revisions for submission.
 #### Scenario: Confirm initial seating
 
 - **WHEN** the user selects a valid Team name and initial seats with the coordinator in the invoking agent window
-- **THEN** Picker shows which window holds each Role before any write
-- **AND** only explicit confirmation submits one atomic create through the shared path
+- **THEN** Picker shows each assigned window and each unseated Role before any write
+- **AND** C on the complete review submits one atomic create through the shared path
+
+#### Scenario: The window cannot show all seats
+
+- **WHEN** the window is too short to show the complete seating review
+- **THEN** Picker asks the user to make the window taller and C sends no create
 
 #### Scenario: Cancel or return to the draft
 
