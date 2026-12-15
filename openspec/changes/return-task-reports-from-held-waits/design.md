@@ -56,7 +56,7 @@ before selecting the value that ships.
 ### Hold a batch only when a sweep is idle
 
 Use a bounded optional hold duration on the existing prepared
-`ReadWaitReportBatch`. Ordinary and continuation visits remain short.
+`ReadWaitReportBatch`. Continuation visits remain short.
 The first complete batch begins with a five-second hold budget. The CLI
 requests the same budget on later idle sweeps after every page from the
 preceding sweep was drained. Any report metadata, a continuation,
@@ -82,8 +82,7 @@ double-sleep or spin under saturation. A resumed partial sweep never
 adds a second hold. If the unary budget cannot fit the hold and reply,
 use ordinary paced short requests. The overall monotonic deadline
 cancels the last read in place, including a partly elapsed hold.
-Do not stretch the regular unary
-timeout for unrelated reads.
+Preserve the regular unary timeout.
 
 Every recheck obtains a new prepared-reader check and current
 ledger read/authority snapshot. Reuse placement Event, Worker/Node

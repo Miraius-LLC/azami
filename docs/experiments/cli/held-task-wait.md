@@ -14,8 +14,9 @@ date = "2026-12-15"
 topic = "cli"
 trial_kind = "latency"
 title = "Start the five-second Task wait hold with its first snapshot"
-status = "In progress"
-reason = "Measure the same idle and Report cohorts after correcting the startup and deadline pacing."
+status = "On hold"
+reason = "The fixed-hold candidate passed the four idle count comparisons; the original latency tail gate remains unmeasured."
+revisit_when = "Run the registered ten-pair latency and CPU qualification with the same bounds and authority checks."
 anchor = "fixed-hold-follow-up"
 +++
 
@@ -233,3 +234,63 @@ boundary, original thresholds and reproducible counts. First use the
 one-target timestamped screen to determine the cause. For the follow-up
 diagnostic comparisons use one pair per cohort and preserve them as
 point observations. They cannot satisfy the original tail gate.
+
+### Fixed-hold conditions and result
+
+The stopped candidate's [timestamped screen](held-task-wait-fixture/pacing-original.txt)
+repeated 9 batch RPCs and 47 SQL exchanges. It prepared its reader once.
+At approximately 22 and 25 ms it sent two snapshots, the first with
+no hold and the second with a 250 ms hold. It kept the previous 500,
+1,000, 2,000 and 4,000 ms startup intervals. At 12.80 seconds it requested only 2,112 ms after the client reserved
+room for a response.
+That shortened hold returned and permitted another empty read at
+about 14.92 seconds. Those two reads account for the measured excess
+over the paced baseline. The clock-controlled regression failed on
+the stopped candidate and passed after the fix.
+
+Candidate `f58d6f5d` holds on the initial authorized snapshot and uses
+the same five-second duration on subsequent idle sweeps. The overall
+deadline cancels the final outstanding read. The configured unary
+budget can instead select the existing paced short reads. The
+one-target run prepared one reader and sent three 5,000 ms batches
+at about 14, 5,019 and 10,022 ms.
+
+Use base `1b0e5177` and candidate `f58d6f5d` with the same local
+PostgreSQL and two-pane fixture. For the fixed arm add `--fixed-hold`
+to the instrumentation command and set `AZAMI_FIXED_HOLD=1`. Apply
+[pacing telemetry](held-task-wait-fixture/pacing.ts) to both source
+copies, passing `--candidate` on the candidate. Its timing starts
+after the second full-duration batch begins. For the race, the gate
+holds that second batch before subscription. The first diagnostic
+build failed because the base lacks the hold field. The probe now
+records zero on the base and reads the field on the candidate.
+
+| Tasks | Base batch RPCs | Fixed batch RPCs | Base SQL exchanges | Fixed SQL exchanges | Base commit-to-body, ms | Fixed commit-to-body, ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 7 | 3 | 39 | 23 | 5001.6 | 4.3 |
+| 8 | 4 | 3 | 27 | 23 | 5007.3 | 4.2 |
+| 9 | 8 | 3 | 43 | 23 | 5017.6 | 8.5 |
+| 12 | 8 | 3 | 43 | 23 | 4990.9 | 6.6 |
+
+With a commit before the next subscription for the last of 12 Tasks,
+both arms found the selected body in 32.7 versus 10.7 ms. With 40
+unrelated Progress writes, the Server fixture process used 160 versus
+210 CPU ms. The 50 ms increase is from a single pair without a CPU A/A
+comparison. Timing and CPU results are diagnostic and machine-dependent. The
+RPC and SQL counts are measured for these fixed inputs.
+
+[Original pacing journal](held-task-wait-fixture/pacing-original.txt)
+SHA-256 `0b0ae677a5b460c9db6e0ba9b7ace6d7f834b42df1f8d0f889e33f4cd32ad862`.
+[Fixed pacing journal](held-task-wait-fixture/pacing-fixed.txt)
+SHA-256 `7ccf3e261d030300c58d72210d92f00b646d587e626bcd54325dd7f1b77753da`.
+The journals include binary hashes, host shape, load and original numeric events. Both disposable PostgreSQL
+clusters were stopped.
+
+### Fixed-hold decision
+
+On hold for coordinator review. The repaired candidate meets the
+idle RPC and SQL limits in this comparison. The paired measurements
+show a short commit-to-body delay. One pair per cohort cannot establish
+p95, CPU variation, or performance under TLS and concurrent waiters.
+Run the earlier ten-pair treatment with the corrected hold behavior
+and same bounds and authority checks before making the adoption decision.

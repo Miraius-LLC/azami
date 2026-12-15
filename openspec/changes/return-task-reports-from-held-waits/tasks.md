@@ -87,3 +87,14 @@ unchecked scenarios are open.
 - The full workspace check, deployment TLS, the sustained latency tail
   comparison and the full capacity and pool-occupancy matrix were
   not run.
+
+## Fixed-hold follow-up
+
+Candidate `f58d6f5d` passes the repeated 15-second idle count checks in
+all four target counts. The fixed-hold diagnostic and remaining tail
+and CPU qualification are recorded in the
+[follow-up](../../../docs/experiments/cli/held-task-wait.md#fixed-hold-follow-up).
+The new paused-clock regression failed before the pacing fix. After it,
+17 focused Nextest checks passed, including the pending wait replacement
+and closed-Team body refusal. The disposable PostgreSQL count fixture,
+including its short unary budget, and targeted Clippy passed.
