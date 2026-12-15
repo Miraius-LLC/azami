@@ -3762,12 +3762,7 @@ mod core_contract {
         let pool = PgPoolOptions::new().connect_with(options).await.unwrap();
         let outcome = tokio::spawn({
             let pool = pool.clone();
-            async move {
-                ledger_core_roundtrip(&Storage {
-                    pool: Pool::Postgres(pool),
-                })
-                .await
-            }
+            async move { ledger_core_roundtrip(&Storage::from_pool(Pool::Postgres(pool))).await }
         })
         .await;
         pool.close().await;
@@ -4462,10 +4457,7 @@ async fn postgres_worker_delivery_fence_and_credentials() {
         reason = "This storage test isolates its fixture in a disposable schema."
     )]
     let fixture_pool = sqlx::PgPool::connect_with(options).await.unwrap();
-    worker_delivery_fence_contract(Storage {
-        pool: Pool::Postgres(fixture_pool),
-    })
-    .await;
+    worker_delivery_fence_contract(Storage::from_pool(Pool::Postgres(fixture_pool))).await;
     sqlx::query("DROP SCHEMA azami_worker_fence_contract CASCADE")
         .execute(pool)
         .await
@@ -4883,9 +4875,7 @@ async fn both_ledger_backends_support_member_credentials_and_delivery_receipts()
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgresql://localhost/azami")
         .unwrap();
-    let postgres = Storage {
-        pool: Pool::Postgres(pool),
-    };
+    let postgres = Storage::from_pool(Pool::Postgres(pool));
     assert!(postgres.supports_member_credentials());
     assert!(postgres.supports_delivery_receipts());
 }
@@ -4950,9 +4940,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
             .connect(&url)
             .await
             .unwrap();
-        let storage = Storage {
-            pool: Pool::Sqlite(pool.clone()),
-        };
+        let storage = Storage::from_pool(Pool::Sqlite(pool.clone()));
         storage
             .migrate(crate::MigrationMode::Explicit)
             .await

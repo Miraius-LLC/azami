@@ -32,10 +32,7 @@ async fn postgres_member_discovery_is_complete_scoped_and_read_only() {
         reason = "Storage test uses an isolated disposable schema."
     )]
     let fixture = sqlx::PgPool::connect_with(options).await.unwrap();
-    contract(Storage {
-        pool: Pool::Postgres(fixture),
-    })
-    .await;
+    contract(Storage::from_pool(Pool::Postgres(fixture))).await;
     sqlx::query("DROP SCHEMA azami_member_discovery CASCADE")
         .execute(pool)
         .await
@@ -53,10 +50,7 @@ async fn postgres_member_discovery_is_complete_scoped_and_read_only() {
         reason = "Storage test uses an isolated disposable schema."
     )]
     let fixture = sqlx::PgPool::connect_with(options).await.unwrap();
-    discovery_exchange_contract(Storage {
-        pool: Pool::Postgres(fixture),
-    })
-    .await;
+    discovery_exchange_contract(Storage::from_pool(Pool::Postgres(fixture))).await;
     sqlx::query("DROP SCHEMA azami_member_discovery_budget CASCADE")
         .execute(pool)
         .await
@@ -237,10 +231,7 @@ async fn postgres_team_directory_preserves_owner_node_and_lifecycle_scope() {
         reason = "Storage test uses an isolated disposable schema."
     )]
     let fixture = sqlx::PgPool::connect_with(options).await.unwrap();
-    team_directory_contract(Storage {
-        pool: Pool::Postgres(fixture),
-    })
-    .await;
+    team_directory_contract(Storage::from_pool(Pool::Postgres(fixture))).await;
     sqlx::query("DROP SCHEMA azami_team_directory CASCADE")
         .execute(pool)
         .await
