@@ -337,7 +337,7 @@ fn reject_task_create_input() -> Result<(), Failure> {
 }
 
 async fn run(
-    mut command: Command,
+    command: Command,
     json: bool,
     language: Language,
     language_option: Option<OsString>,
@@ -347,6 +347,70 @@ async fn run(
     if matches!(command, Command::Task(TaskCommand::Create(_))) {
         reject_task_create_input()?;
     }
+    let deadline = formation_invocation_deadline(&command)?;
+    let work = run_with_context(command, json, language, language_option, worker_output);
+    if let Some(deadline) = deadline {
+        azami_client::formation_entry::with_invocation_deadline(deadline, work).await
+    } else {
+        work.await
+    }
+}
+
+fn formation_invocation_deadline(
+    command: &Command,
+) -> Result<Option<tokio::time::Instant>, Failure> {
+    use std::time::Duration;
+
+    let started = tokio::time::Instant::now();
+    if let Command::Task(TaskCommand::Wait(args)) = command {
+        return started
+            .checked_add(Duration::from_secs(args.timeout))
+            .map(Some)
+            .ok_or(Failure::InvalidArguments);
+    }
+    if !matches!(
+        command,
+        Command::Run { .. } | Command::Member(_) | Command::Task(_) | Command::Pane { .. }
+    ) {
+        return Ok(None);
+    }
+    let (local, environment) = capture_config_environment(|xdg, home| {
+        LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(formation_configuration_failure)
+    })?;
+    let settings = resolve(local.inputs(), &environment, &Invocation::default())
+        .map_err(formation_configuration_failure)?;
+    let budget = if matches!(
+        command,
+        Command::Task(TaskCommand::Write(_))
+            | Command::Run {
+                action: azami_cli::RunSubcommand::Status { operator: true, .. }
+                    | azami_cli::RunSubcommand::List(_)
+            }
+            | Command::Pane { .. }
+    ) {
+        settings.unary_deadline_ms.value
+    } else {
+        settings.non_replayable_unary_deadline_ms()
+    };
+    started
+        .checked_add(Duration::from_millis(budget.get()))
+        .map(Some)
+        .ok_or(Failure::InvalidArguments)
+}
+
+fn formation_configuration_failure(error: impl std::fmt::Display) -> Failure {
+    Failure::InvalidConfiguration {
+        diagnostic: error.to_string(),
+    }
+}
+
+async fn run_with_context(
+    mut command: Command,
+    json: bool,
+    language: Language,
+    language_option: Option<OsString>,
+    worker_output: &mut worker_output::WorkerOutput,
+) -> Result<(), Failure> {
     let mut binding = None;
     let mut report_input = None;
     #[cfg(unix)]
@@ -377,9 +441,8 @@ async fn run(
         command => command,
     };
     let wait = if let Command::Task(TaskCommand::Wait(args)) = &mut command {
-        let deadline = tokio::time::Instant::now()
-            .checked_add(std::time::Duration::from_secs(args.timeout))
-            .ok_or(Failure::InvalidArguments)?;
+        let deadline = azami_client::formation_entry::invocation_deadline()
+            .expect("the Task wait deadline was selected at entry");
         #[cfg(unix)]
         let reader = {
             let preparation = task_wait_step(
@@ -1361,16 +1424,11 @@ fn capture_config_environment_with<T>(
 fn configured_operator_client() -> Result<Client, Failure> {
     use std::io::IsTerminal as _;
 
-    fn config_failure(error: impl std::fmt::Display) -> Failure {
-        Failure::InvalidConfiguration {
-            diagnostic: error.to_string(),
-        }
-    }
     let (local, environment) = capture_config_environment(|xdg, home| {
-        LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(config_failure)
+        LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(formation_configuration_failure)
     })?;
-    let settings =
-        resolve(local.inputs(), &environment, &Invocation::default()).map_err(config_failure)?;
+    let settings = resolve(local.inputs(), &environment, &Invocation::default())
+        .map_err(formation_configuration_failure)?;
     operator_client(
         &settings,
         &CredentialStore::from_environment(),
@@ -1572,9 +1630,8 @@ async fn observe_member_connection(
     let host = azami_worker::activate_provider(Some(&provider), settings)
         .map_err(|_| unavailable())?
         .ok_or_else(no_observation)?;
-    let deadline =
-        std::time::Duration::from_millis(settings.non_replayable_unary_deadline_ms().get());
-    let observation = tokio::time::timeout(deadline, host.observe())
+    let deadline = member_phase_deadline(settings)?;
+    let observation = tokio::time::timeout_at(deadline, host.observe())
         .await
         .map_err(|_| Failure::MemberPreparationTimedOut)?
         .map_err(|_| unavailable())?;
@@ -1608,9 +1665,8 @@ async fn configured_member_seats_with_binding(
 ) -> Result<Vec<azami_client::DiscoveredMemberSeat>, Failure> {
     let configuration = MemberConfiguration::capture()?;
     let settings = configuration.resolve()?;
-    let budget =
-        std::time::Duration::from_millis(settings.non_replayable_unary_deadline_ms().get());
-    tokio::time::timeout(budget, async {
+    let deadline = member_phase_deadline(&settings)?;
+    tokio::time::timeout_at(deadline, async {
         let (host, binding) =
             configured_member_binding(&configuration.pane, &settings, verified_binding).await?;
         let worker = enrolled_worker_client(
@@ -1622,7 +1678,7 @@ async fn configured_member_seats_with_binding(
             &worker,
             &binding.pane,
             &binding.session,
-            budget,
+            deadline.saturating_duration_since(tokio::time::Instant::now()),
         )
         .await
         .map_err(|error| match error {
@@ -2064,16 +2120,21 @@ pub async fn formation_member_client(
         server.value.as_str(),
         settings.non_replayable_unary_deadline_ms().get(),
     )?;
-    let exchange = azami_worker::exchange_member_credential(
-        host,
-        &worker,
-        run_id,
-        member_id,
-        pane,
-        session,
-        std::time::Duration::from_millis(settings.non_replayable_unary_deadline_ms().get()),
+    let deadline = member_phase_deadline(settings)?;
+    let exchange = tokio::time::timeout_at(
+        deadline,
+        azami_worker::exchange_member_credential(
+            host,
+            &worker,
+            run_id,
+            member_id,
+            pane,
+            session,
+            deadline.saturating_duration_since(tokio::time::Instant::now()),
+        ),
     )
     .await
+    .map_err(|_| Failure::MemberPreparationTimedOut)?
     .map_err(|error| match error {
         azami_worker::MemberCredentialExchangeError::ObservationTimedOut => {
             Failure::MemberPreparationTimedOut
@@ -2083,6 +2144,18 @@ pub async fn formation_member_client(
         }
     })?;
     member_client(settings, Ok(exchange))
+}
+
+#[cfg(unix)]
+fn member_phase_deadline(settings: &ResolvedSettings<'_>) -> Result<tokio::time::Instant, Failure> {
+    let budget =
+        std::time::Duration::from_millis(settings.non_replayable_unary_deadline_ms().get());
+    let deadline = azami_client::formation_entry::deadline_within_invocation(budget)
+        .map_err(Failure::MemberConnection)?;
+    if deadline <= tokio::time::Instant::now() {
+        return Err(Failure::MemberPreparationTimedOut);
+    }
+    Ok(deadline)
 }
 
 fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client, Failure> {
@@ -2960,6 +3033,7 @@ async fn task_wait_read<C, T>(
             match prepare().await {
                 Ok(client) => {
                     *cached = Some(client);
+                    drop(recovery.take());
                     continue;
                 }
                 Err(error) => Err(error),
@@ -3389,6 +3463,46 @@ mod task_wait_deadline_tests {
             assert_eq!(attempts.get(), 1);
             assert_eq!(reads.get(), if binding_rejected { 1 } else { 2 });
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_recovery_notice_stops_before_an_ordinary_slow_read() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let notices = Arc::new(AtomicUsize::new(0));
+        let notice = Arc::clone(&notices);
+        azami_client::formation_entry::with_recovery_notice(
+            move || {
+                notice.fetch_add(1, Ordering::Relaxed);
+            },
+            async {
+                let attempts = Cell::new(0);
+                let mut cached = None;
+                let result = task_wait_read(
+                    &mut cached,
+                    async || {
+                        attempts.set(attempts.get() + 1);
+                        if attempts.get() == 1 {
+                            Err(Failure::MemberConnection(ClientError::Unavailable))
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    async |_: &()| {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        Ok(17)
+                    },
+                )
+                .await;
+                assert_eq!(result.unwrap(), 17);
+                assert_eq!(attempts.get(), 2);
+            },
+        )
+        .await;
+        assert_eq!(notices.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test(start_paused = true)]

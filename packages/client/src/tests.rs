@@ -109,6 +109,64 @@ fn handshake_response(
 }
 
 #[tokio::test]
+async fn report_without_recorded_lookup_retries_gate_but_stops_after_generic_503() {
+    use azami_protocol::azami::v1::SubmitReportRequest;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    let requests = std::sync::Arc::new(AtomicUsize::new(0));
+    let router = Router::new()
+        .route(
+            "/azami.v1.HandshakeService/Handshake",
+            post(|| async { handshake_response(1, 1, 1) }),
+        )
+        .route(
+            "/azami.v1.FormationService/SubmitReport",
+            post({
+                let requests = std::sync::Arc::clone(&requests);
+                move || async move {
+                    let message = match requests.fetch_add(1, Ordering::Relaxed) {
+                        0 => azami_protocol::LEDGER_READER_UNAVAILABLE,
+                        _ => "unclassified failure",
+                    };
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        axum::Json(serde_json::json!({
+                            "code": "unavailable", "message": message,
+                        })),
+                    )
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let running = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let result = Client::submit_report_with_member(
+        SubmitReportRequest {
+            command_id: "original-report".into(),
+            ..Default::default()
+        },
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+        async || {
+            Client::new(
+                &origin,
+                2_000,
+                Credential::Member(SecretString::from("fixture-member")),
+            )
+        },
+        |error| *error,
+        |error| error,
+    )
+    .await;
+    assert!(matches!(result, Err(ClientError::OutcomeUnknown)));
+    assert_eq!(requests.load(Ordering::Relaxed), 2);
+    running.abort();
+}
+
+#[tokio::test]
 async fn worker_subscription_distinguishes_truncation_from_peer_errors() {
     use crate::WorkerHandshake;
     use azami_protocol::{

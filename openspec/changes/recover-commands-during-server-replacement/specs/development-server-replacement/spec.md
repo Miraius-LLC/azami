@@ -34,6 +34,14 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **THEN** the client may wait and submit the same write with its original authority, input, and Command ID within the original deadline
 - **AND** a generic error after possible execution cannot trigger that submission
 
+#### Scenario: Preserve a Ledger reader refusal through the deadline
+
+- **WHEN** the Ledger reader gate refuses a request before dispatch
+- **THEN** the Server returns the typed reader-unavailable reason
+- **AND** preparation, reads, and Worker retirement Check classify it through the shared retry policy
+- **AND** reaching the deadline while awaiting recovery retains the reader reason
+- **AND** an uncertain write remains uncertain if its recorded-command lookup cannot complete
+
 #### Scenario: Show a notice only during prolonged recovery
 
 - **WHEN** reconnect, seat recovery or outcome lookup has continued for one second and is still ongoing
