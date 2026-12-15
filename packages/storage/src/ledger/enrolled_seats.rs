@@ -1,0 +1,106 @@
+//! Limit enrolled-create occupancy reads before decoding or replaying the Ledger.
+
+use std::collections::HashSet;
+
+use super::{EventRow, LedgerConnection, LedgerError, LedgerEvent, Run, visit_team_histories};
+
+// The named Team projection contains only active Teams. Active unnamed
+// histories can still hold seats, so also consider their start events.
+// Read binding keys from the v1 event codec to select candidates. Replay
+// resolves vacated or moved seats.
+macro_rules! histories_sql {
+    ($targets:literal, $node:literal, $pane:literal $(,)?) => {
+    concat!(
+        "WITH targets(node_id, pane_id) AS (", $targets, "),
+         active AS (
+             SELECT run_id FROM azami_active_team_names
+             UNION ALL
+             SELECT started.run_id FROM azami_ledger_events AS started
+             WHERE started.event_type IN ('run_started', 'run_started_with_communication')
+               AND NOT EXISTS (
+                   SELECT 1 FROM azami_active_team_names AS named
+                   WHERE named.run_id = started.run_id
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM azami_ledger_events AS ended
+                   WHERE ended.run_id = started.run_id AND ended.event_type = 'run_ended'
+               )
+         )
+         SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
+                occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id,
+                node_id, command_id, causation_id, transition, actor_kind, actor_operator_id
+         FROM azami_ledger_events
+         WHERE run_id IN (
+             SELECT active.run_id FROM active WHERE EXISTS (
+                 SELECT 1 FROM azami_ledger_events AS seat
+                 JOIN targets ON targets.node_id = ", $node, " AND targets.pane_id = ", $pane, "
+                 WHERE seat.run_id = active.run_id
+                   AND seat.event_type IN ('member_seated_with_actor', 'member_transferred', 'member_reseated')
+             )
+         )
+         ORDER BY run_id, sequence"
+    )
+    };
+}
+
+pub(super) async fn visit_target_histories(
+    connection: LedgerConnection<'_>,
+    targets: &HashSet<(String, String)>,
+    visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
+) -> Result<(), LedgerError> {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let pairs = targets.iter().collect::<Vec<_>>();
+    let input = serde_json::to_string(&pairs).map_err(|_| LedgerError::InvalidCommand)?;
+    let mut rows = match connection {
+        LedgerConnection::Sqlite(conn) => {
+            const SQL: &str = histories_sql!(
+                "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each($1)",
+                "json_extract(seat.transition, '$.' || seat.event_type || '.binding.node_id')",
+                "json_extract(seat.transition, '$.' || seat.event_type || '.binding.pane_id')",
+            );
+            sqlx::query_as::<_, EventRow>(SQL).bind(&input).fetch(conn)
+        }
+        LedgerConnection::Postgres(conn) => {
+            const SQL: &str = histories_sql!(
+                "SELECT value ->> 0, value ->> 1 FROM json_array_elements(CAST($1 AS json))",
+                "CAST(seat.transition AS jsonb) -> seat.event_type -> 'binding' ->> 'node_id'",
+                "CAST(seat.transition AS jsonb) -> seat.event_type -> 'binding' ->> 'pane_id'",
+            );
+            sqlx::query_as::<_, EventRow>(SQL).bind(&input).fetch(conn)
+        }
+    };
+    #[cfg(test)]
+    super::member_discovery_tests::count_history_statement();
+    visit_team_histories(|cx| rows.as_mut().poll_next(cx), visit).await
+}
+
+pub(super) async fn occupied_panes(
+    connection: LedgerConnection<'_>,
+    targets: &HashSet<(String, String)>,
+) -> Result<HashSet<(String, String)>, LedgerError> {
+    let mut occupied = HashSet::new();
+    visit_target_histories(connection, targets, |history| {
+        let events = history
+            .drain(..)
+            .map(|row| row.entry.event)
+            .collect::<Vec<_>>();
+        let team = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+        if !team.is_ended() {
+            for binding in team
+                .effective_roles()
+                .filter_map(|role| team.occupant(&role.id))
+                .filter_map(|member| team.seat_binding(member))
+            {
+                let target = (binding.node_id.clone(), binding.pane_id.clone());
+                if targets.contains(&target) {
+                    occupied.insert(target);
+                }
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(occupied)
+}
