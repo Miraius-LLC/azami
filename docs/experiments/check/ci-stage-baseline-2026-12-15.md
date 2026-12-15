@@ -1,4 +1,5 @@
 +++
+[[trials]]
 date = "2026-12-15"
 topic = "check"
 trial_kind = "ci-time"
@@ -8,6 +9,17 @@ result = "Six develop pushes took 259–309 s in Rust, including a 142–226 s w
 reason = "The baseline distinguishes admission, compilation, test execution and cache transfer. Different commits and conditions prevent a paired estimate of any change."
 revisit_when = "Compare a matched candidate only after measuring same-SHA A/A spread for the complete required check."
 anchor = "preregistration"
+
+[[trials]]
+date = "2026-12-15"
+topic = "check"
+trial_kind = "diagnosis"
+title = "Diagnose the Rust job timeout during Docker cleanup"
+status = "On hold"
+result = "Three green jobs had 605–629 s of headroom. The cancelled job spent 151.937 s in Docker force-removal."
+reason = "The runner trace places the delay in force-removal. A PostgreSQL shutdown change has no measured benefit."
+revisit_when = "If force-removal recurs, collect Docker daemon and host I/O evidence before testing a shutdown change."
+anchor = "rust-job-timeout-follow-up"
 +++
 
 # CI and workspace check stage baseline
@@ -207,3 +219,118 @@ minimum useful wall improvement beyond that spread. Use job and suite
 markers to explain the result, with queue time reported separately.
 For local follow-up, use the approved shared queue and the same
 `mise run check` entry point with matched target state and coverage.
+
+## Rust job timeout follow-up
+
+### Follow-up preregistration
+
+**Date:** 2026-12-15. **Researcher:** member-8. Compare the reported
+cancellation (49377608522) with the three newest successful develop pushes
+returned by the run listing at selection (49425473535, 49423204086, and
+49376196939). This is a retrospective diagnosis with one selected failure
+and three successes. The original Do 8 cohort remains fixed.
+
+Use GitHub's Rust job and step timestamps for total wall time, creation to
+job start, signed headroom against 900 s, time remaining when workspace
+checks end, and the duration of all post-workspace steps. Preserve the
+allowlisted records and source hashes. Check the incident job log for the
+workspace result, cancellation notice, and timestamps for the runner's
+individual cleanup commands. Distinguish the named cleanup step from the
+full interval after failure. Treat cancellation as censored where the logs
+do not establish what an unfinished operation would have taken.
+
+Keep the 15-minute limit. Consider a small workflow change only if the
+trace identifies controllable work, the change preserves the original
+check result and fixture coverage, and the operation does not add a
+second unbounded cleanup wait. This diagnosis uses existing runs only.
+It cannot establish savings from an untried change. A future timing
+comparison must match the cache and checkout, include a failure case,
+and measure total wall time as well as the affected step.
+
+### Follow-up results
+
+All four Rust jobs used runner 2.338.2 and reported fallback compiler
+caches. The observed checkout matched each push SHA. Queue time was 4 s
+for each job. Job and step walls below use Actions API timestamps rounded
+to whole seconds. The Docker removals use the first invocation and the
+matching response line in the runner log, rounded to milliseconds. The
+archive interval starts at the download-complete marker and ends at the
+restore-success marker.
+
+| Rust step or interval (s) | [Incident][timeout-incident] `522037d` | [Green][timeout-green-1] `16343da` | [Green][timeout-green-2] `ad501e9` | [Green][timeout-green-3] `04a9cca` |
+| --- | ---: | ---: | ---: | ---: |
+| Runner setup / container initialization | 2 / 10 | 2 / 10 | 1 / 11 | 2 / 12 |
+| Checkout / mise / Cargo cache restore | 1 / 3 / 16 | 1 / 4 / 12 | 2 / 4 / 13 | 1 / 4 / 13 |
+| Workflow lint / dist install / release verification | 0 / 1 / 25 | 0 / 1 / 14 | 0 / 1 / 14 | 0 / 2 / 15 |
+| sccache install / compiler cache restore | 13 / 135 | 1 / 10 | 0 / 11 | 1 / 10 |
+| Compiler download complete to restore success | 125.456 | 1.914 | 1.452 | 1.626 |
+| Prepare PostgreSQL fixture databases | 65 | 1 | 1 | 1 |
+| Workspace checks | 489, exit 1 | 199 | 226 | 199 |
+| Compiler cache save / post Cargo cache | skipped / skipped | 6 / 6 | 5 / 0 | 7 / 0 |
+| Post mise / post checkout | 0 / 14 | 1 / 0 | 1 / 0 | 0 / 0 |
+| Runner's Stop containers step | 152 | 0 | 0 | 1 |
+| Docker force-removal within that step | 151.937 | 0.186 | 0.260 | 0.175 |
+| All time after workspace step | 168 | 17 | 10 | 11 |
+| **Job wall** | **928** | **273** | **295** | **271** |
+| Time remaining at workspace completion | 140 | 644 | 615 | 640 |
+| **Headroom at job completion (900 − wall)** | **−28** | **627** | **605** | **629** |
+
+[timeout-incident]: https://github.com/Miraius-LLC/azami/actions/runs/49377608522/job/151967175591
+[timeout-green-1]: https://github.com/Miraius-LLC/azami/actions/runs/49425473535/job/152136592776
+[timeout-green-2]: https://github.com/Miraius-LLC/azami/actions/runs/49423204086/job/152128723119
+[timeout-green-3]: https://github.com/Miraius-LLC/azami/actions/runs/49376196939/job/151962116860
+
+In the incident, two normal nextest cases failed. The workspace step
+ended at 20:04:02 UTC with exit 1. Docker began force-removal at
+20:04:16.540 UTC, with about 126 s left against the nominal deadline of
+20:06:22 UTC. The container ID returned at 20:06:48.477 UTC, followed by
+network removal in about 0.057 s. The job displayed cancellation at
+20:06:50 UTC. Its check annotations independently identify the 15-minute
+execution limit and the workspace exit 1. The annotation does not
+timestamp the instant that cancellation was requested. The green jobs
+finished with 10:05–10:29 of headroom in this cohort.
+
+Other stages also ran slowly in the incident. The failed job and the
+`ad501e9` green job restored the same fallback key and archive size
+(1,055,217,742 bytes), with markedly different post-download intervals.
+The normal nextest build marker was about 259 s in the failure and
+57.71–64 s in the successful runs. Those observations support looking
+for a runner-wide delay. They leave the cause of the slow Docker command
+unresolved because the logs contain no daemon or host I/O timings.
+
+### Decision on the 15-minute limit
+
+Keep the 15-minute limit and leave the workflow unchanged. The
+[runner's cleanup implementation at 2.338.2](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/ContainerOperationProvider.cs)
+collects service logs, removes the service container, and removes its
+network. Its
+[Docker command implementation](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/Container/DockerCommandManager.cs)
+uses `docker rm --force`, which
+[uses SIGKILL for a running container](https://docs.docker.com/reference/cli/docker/container/rm/).
+The fast-shutdown line in the cleanup log is timestamped 19:51:33 UTC
+inside PostgreSQL's log, during image initialization. The slow interval
+is the Docker removal call. Changing PostgreSQL's graceful stop timeout
+cannot bound that call. An explicit `docker stop` or `pg_ctl stop` step
+would add another wait while the runner would still own removal. Its
+effect on total cleanup time remains unmeasured.
+
+If force-removal recurs, retain its daemon and host I/O timings if
+available, and compare them with archive extraction and test build
+markers. Test an explicit shutdown only if that trace points to
+container process exit as the slow part. Preserve the original workspace
+exit status and the PostgreSQL fixture checks when comparing candidates.
+The observed incident establishes a risk near the job limit, while
+the three green jobs support retaining it for the observed workload.
+No replacement workflow, CI rerun, or local workspace check was run.
+
+### Follow-up evidence
+
+[Sanitized job metadata and log markers](ci-job-timeout-2026-12-15.jsonl),
+SHA-256 `074c5b50cc68777bbbc1ded18d433b1d99aa7dd87b97049b59175fde5efc7f58`.
+The four rows retain ordered steps, selected log lines, original-file
+hashes and Rust job IDs. The incident row includes the time-limit and
+test-exit annotations. Retrieve the source with
+`gh run view RUN --json attempt,headSha,createdAt,updatedAt,event,status,conclusion,url,jobs`,
+`gh run view RUN --job JOB --log`, and
+`gh api repos/{owner}/{repo}/check-runs/JOB/annotations` for the incident.
+Original full logs remain available subject to GitHub retention.
