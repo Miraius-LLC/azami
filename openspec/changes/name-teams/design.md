@@ -21,7 +21,7 @@ labels and messaging have separate proposals.
 | Form | Contract |
 | --- | --- |
 | `azami team create NAME` | `NAME` is mandatory new-name content. `--team NAME-OR-ID` selects the existing source for a seated coordinator, with the existing omission rule. Operator creation uses `--operator` and has no source. |
-| `azami team rename TEAM --name NAME --command-id ID` | `TEAM` can be spelled as `--team TEAM`. An explicit name or immutable ID is required. When both target forms are supplied, require the same resolved ID. Only the current coordinator for that Team or its owning Operator may rename it. |
+| `azami team rename TEAM --name NAME --command-id ID` | `TEAM` can be spelled as `--team TEAM`. A first attempt can use an explicit name or immutable ID. Both targets must resolve to the same ID if supplied together. A retry after an uncertain outcome requires the original immutable ID in every supplied target form. Only the current coordinator for that Team or its owning Operator may start a rename. |
 | `azami team list` and `azami team show [TEAM]` | Show the current name and immutable ID. Directory rows retain existing visibility, filters and pagination. An authorized ID lookup can inspect a closed Team and its last recorded name. |
 
 Creation has one spelling for the new name. `--name` is rename content and
@@ -39,8 +39,9 @@ repository paths have no role in reservation. Other Operators cannot observe
 whether a name is reserved in this scope. Closing a Team or successfully
 renaming it releases the old name.
 
-Use a single shared resolver. An immutable ID is unambiguous by syntax, while
-a name resolves by exact comparison in the operation's authorized context.
+Use a single shared resolver. Treat the existing `run:` ID form as opaque
+and preserve its existing validation. Apply the name grammar only to names.
+Resolve a name by exact comparison in the operation's authorized context.
 For Member-scoped commands, use only the verified seats and their supported
 operations when selecting the acting Team. Return the name alongside each
 eligible active Team ID in the verified discovery response to avoid guessing
@@ -63,25 +64,37 @@ Team ID, authenticated actor, timestamp, sequence and Command ID. A thin
 active-name projection keyed by Operator and name enforces uniqueness and can
 be rebuilt from those events and Team ends. Use the storage adapter's existing
 writer fence on SQLite and PostgreSQL. Reserve or release names, append the
-event and record its command receipt in that transaction. Recheck ownership,
-authorization and active state within the write fence. Reject a new command
-that proposes the current name and direct the caller to choose a different
-name. This avoids recording an event with identical old and new values.
+event and record its command receipt in that transaction.
 
-Resolve the target once for dispatch and retain its immutable ID across
-authorization, write and recovery. Match recorded commands by the existing
-actor, canonical Team ID, and input intent. For create, match the requested
-name and original source ID as part of intent. For rename, compare the new
-name with the recorded request before checking current-name or availability
-conditions. Return the original recorded result, with the name and ID as of
-that result, subject to the existing actor verification rules. A reused
-Command ID that now resolves to a different Team conflicts without a write.
-If only the original name was supplied and it no longer resolves, recover by
-the immutable ID identified in the original invocation or verified history.
-On an uncertain outcome, show the pinned Team ID and Command ID and direct the
-caller to inspect the Team before retrying. Use the same ID and inputs on
-retry. Name reuse is allowed for fresh operations, so unattended callers
-should retain immutable IDs before issuing a write they may need to retry.
+Resolve the target once before dispatch and keep its immutable ID for
+authorization, the write and recovery. For create, include the requested
+name and original source ID in the command intent. For rename, use this
+order under the writer fence:
+
+1. Verify authority on the explicitly identified Team. An Operator must
+   still own it. A Member must still hold that active Team's verified
+   coordinator seat. A Member from a closed Team or a lost seat cannot
+   retrieve a rename receipt, even after taking a different seat.
+2. Check for a recorded Command ID before testing active state, current
+   name or name availability for a new mutation. Match the authenticated
+   actor, immutable Team ID and proposed new name. Return the original
+   result on a match, including for the same owning Operator after Team
+   close. A different actor, Team or intent conflicts once authorized to
+   reach this check. The conflict reveals no other command's data.
+3. With no receipt, require an active Team. An authorized new rename on
+   a closed Team returns `team_ended`. Reject a new command that proposes
+   the current name and ask for a different name. Then validate the new
+   reservation and commit the change.
+
+Name reuse is available to fresh invocations. After an uncertain rename,
+a retry must use the original immutable Team ID, Command ID, actor mode
+and new name. A name-only submission with no receipt is indistinguishable
+from a fresh request after the name moves to another Team. A Command ID
+cannot recover a target the server never recorded. The CLI must never
+generate or recommend a name-based retry. Callers that may need to retry
+after losing all output should keep the ID before submitting. If that ID
+is unknown, stop and locate it from independently verified records of the
+original attempt. A fresh name lookup cannot establish it.
 
 ### Diagnostics and release
 
@@ -89,7 +102,7 @@ should retain immutable IDs before issuing a write they may need to retry.
 | --- | ---: | --- | --- |
 | `invalid_arguments` | 2 | No | Creation or rename stopped at input validation. Name the missing input, explain the grammar or that a new rename needs a different name, and show the verb's help. |
 | `team_name_conflict` | 5 | No | The write could not reserve the requested name in the authorized Operator's active Teams. Choose another name and consult the verb's help. |
-| `team_name_ambiguous` | 5 | No | The selector matched multiple authorized Teams. Show their immutable IDs in deterministic order and instruct the caller to pass one with `--team`. |
+| `team_name_ambiguous` | 5 | No | The selector matched multiple authorized Teams. Show their immutable IDs in deterministic order. Tell the caller to replace the existing positional Team or `--team` value with one ID. If both forms were supplied, replace both consistently or keep one form. |
 | `team_name_not_found` | 5 | No | The selector found no active Team visible for this command. Offer `azami team list` when directory access is established, retaining `--operator` for an Operator. Otherwise offer `azami member show`. |
 
 For ambiguous names, use the same scoped inspection command and escape the
@@ -97,6 +110,17 @@ authorized IDs in terminal prose. Reuse existing permission, conflict and
 uncertain-outcome classifications for their respective write failures.
 Keep user input and foreign Team metadata out of diagnostics. Update English
 and Japanese text, English JSON and the CLI failure table in implementation.
+
+After an uncertain write, report the pinned Team ID and original Command ID.
+Offer `azami team show --team ORIGINAL_ID`, preserving `--operator` if the
+original invocation used it. The status view shows current state. Establish
+that a specific rename succeeded from its recorded result or a verified
+record for that Command ID. If a Member no longer has the original seat,
+stop and ask the owning Operator to inspect
+`azami team show --operator --team ORIGINAL_ID` in their own terminal.
+The CLI keeps Member authority on that attempt. Operator inspection does
+not turn a Member's command into an Operator retry. If the available
+records do not establish the outcome, continue to treat it as uncertain.
 
 Start with the new ledger. Install matching CLI, Server and Worker versions
 before enabling naming. Keep the storage adapter's compatibility declaration,
