@@ -8992,10 +8992,11 @@ mod worker_connection {
         *assign_cancel.last_mut().unwrap() = "assign-cancel-fixture";
         let assigned = invoke("lead-pane", &assign_cancel, None).await.unwrap();
         assert!(assigned.status.success(), "{assigned:?}");
+        let cancellation_target = "task:assign-cancel-fixture";
         let cancel_args = [
             "task",
             "cancel",
-            "task:assign-cancel-fixture",
+            cancellation_target,
             "--team",
             run,
             "--reason",
@@ -9020,16 +9021,37 @@ mod worker_connection {
         .unwrap();
         assert!(before_cancel.status.success());
         let before: serde_json::Value = serde_json::from_slice(&before_cancel.stdout).unwrap();
-        let previous = before["result"]["contexts"][0]["result"]["entries"]
+        let entries = before["result"]["contexts"][0]["result"]["entries"]
             .as_array()
-            .unwrap()
-            .last()
             .unwrap();
-        let cursor = previous["cursor"].as_str().unwrap();
-        let sequence_before_cancel = previous["sequence"].as_i64().unwrap();
+        // Continue history from its observed end, which can be an older Task's notice.
+        let history_end = entries.last().unwrap();
+        let cursor = history_end["cursor"].as_str().unwrap();
+        let sequence_before_cancel = history_end["sequence"].as_i64().unwrap();
         if addition == Addition::Vacant {
             Box::pin(async {
-                assert_eq!(previous["status"], "open");
+                use azami_client::InboxEntryKind;
+
+                let issued = entries
+                    .iter()
+                    .find(|entry| {
+                        entry["task_id"] == cancellation_target
+                            && entry["kind"] == InboxEntryKind::AssignmentIssued as i32
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("missing issuance for {cancellation_target}: {entries:?}")
+                    });
+                assert_eq!(issued["status"], "open", "Task {cancellation_target}");
+                let older_task = "task:assign-input-fixture";
+                let canceled = entries
+                    .iter()
+                    .find(|entry| {
+                        entry["task_id"] == older_task
+                            && entry["kind"] == InboxEntryKind::AssignmentCanceled as i32
+                    })
+                    .unwrap_or_else(|| panic!("missing cancellation for {older_task}: {entries:?}"));
+                assert_eq!(canceled["status"], "canceled", "Task {older_task}");
+                let issued_cursor = issued["cursor"].as_str().unwrap();
                 for (lang, message) in [
                     ("en", "No open Tasks after this cursor. Remove --after to start from the beginning."),
                     ("ja", "この続きに、未完了の Task はありません。最初から見るには --after を外してください。"),
@@ -9037,7 +9059,7 @@ mod worker_connection {
                     let output = invoke_with_format(
                         "review-pane",
                         &["--lang", lang],
-                        &["task", "list", "--team", run, "--after", cursor],
+                        &["task", "list", "--team", run, "--after", issued_cursor],
                         None,
                     ).await.unwrap();
                     assert!(output.status.success(), "{output:?}");
@@ -9185,10 +9207,11 @@ mod worker_connection {
             previous = sequence;
             let row = history.iter().find(|row| row.sequence == sequence).unwrap();
             if let RunTransition::CancelTask { task, reason } = &row.entry.event.transition {
-                assert_eq!(task.0, "task:assign-cancel-fixture");
+                assert_eq!(task.0, cancellation_target);
                 assert_eq!(reason, "No further work is needed");
                 assert_eq!(entry["kind"], 21);
-                assert_eq!(entry["status"], "canceled");
+                assert_eq!(entry["task_id"], cancellation_target);
+                assert_eq!(entry["status"], "canceled", "Task {cancellation_target}");
                 assert_eq!(
                     entry["task_cancellation"],
                     serde_json::from_str::<serde_json::Value>(cancellation).unwrap()
