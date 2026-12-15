@@ -645,7 +645,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         .unwrap();
     let node = enrollment.node_id;
     // PostgreSQL integration tests can share one Ledger.
-    let run = RunId(format!("running-worker-replacement:{node}"));
+    let run = RunId(format!("run:running-worker-replacement:{node}"));
     let command_id = |action| format!("{}:{action}", run.0);
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let _reader = storage.register_ledger_reader().await.unwrap();

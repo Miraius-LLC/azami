@@ -241,6 +241,7 @@ fn invalid_stage_one_targets_stop_before_credentials() {
             &[
                 "team",
                 "create",
+                "fixture-team",
                 "--formation",
                 "unused",
                 "--seat",
@@ -3285,8 +3286,9 @@ mod worker_connection {
     #[tokio::test]
     async fn operator_starts_seats_and_ends_a_run_using_observed_labels() {
         use azami_client::{
-            ObservationSnapshot, ObservedPane, ObservedSession, ReadPickerViewRequest,
-            WorkerObservationOutcome, WorkerObservationReport,
+            AbandonDeliveryInputRequest, EndRunRequest, ObservationSnapshot, ObservedPane,
+            ObservedSession, ReadPickerViewRequest, RenameTeamRequest, WorkerObservationOutcome,
+            WorkerObservationReport,
         };
 
         let fixture = ServerFixture::new("operator-run-lifecycle");
@@ -3382,10 +3384,11 @@ mod worker_connection {
             invoke(&[
                 "team",
                 "create",
+                "fixture-team",
                 "--formation",
                 "formation.toml",
                 "--command-id",
-                "start-fixture",
+                "start fixture's",
                 "--seat",
                 &assigned,
                 "--seat",
@@ -3405,8 +3408,8 @@ mod worker_connection {
             .split_once('"')
             .unwrap()
             .0;
-        assert!(result.contains("start-fixture"));
-        assert_eq!(run, azami_client::start_run_id("start-fixture"));
+        assert!(result.contains("start fixture's"));
+        assert_eq!(run, azami_client::start_run_id("start fixture's"));
         let status = |args: &[&str], id: &str| {
             let mut command = fixture.directory.azami();
             command
@@ -3470,11 +3473,8 @@ mod worker_connection {
         let directory: serde_json::Value = serde_json::from_slice(&directory.stdout).unwrap();
         let rows = directory["result"]["teams"].as_array().unwrap();
         let listed = rows.iter().find(|row| row["team_id"] == run).unwrap();
-        for field in [
-            "team_name",
-            "formation_display_name",
-            "coordinator_node_name",
-        ] {
+        assert_eq!(listed["team_name"], "fixture-team");
+        for field in ["formation_display_name", "coordinator_node_name"] {
             assert_eq!(
                 listed.get(field),
                 Some(&serde_json::Value::Null),
@@ -3525,7 +3525,9 @@ mod worker_connection {
 
         let committed = status(&["--json"], run).await.unwrap();
         assert!(committed.status.success(), "{committed:?}");
-        let replayed = invoke(&seating_plan).await.unwrap();
+        let mut by_name = seating_plan;
+        by_name[4] = "fixture-team";
+        let replayed = invoke(&by_name).await.unwrap();
         assert!(replayed.status.success(), "{replayed:?}");
         assert_eq!(seated.stdout, replayed.stdout);
         let unchanged = status(&["--json"], run).await.unwrap();
@@ -3545,7 +3547,11 @@ mod worker_connection {
             "--command-id",
             "seat-fixture",
         ];
-        let inspection = format!("azami team show --team='{run}' --operator");
+        let inspection = azami_cli::team_inspection_command(run, true);
+        assert_eq!(
+            inspection,
+            "azami team show --team='run:start fixture'\\''s' --operator"
+        );
         let before = status(&["--json"], run).await.unwrap();
         assert!(before.status.success(), "{before:?}");
         let terminal = invoke_with_format(false, &conflicting_plan).await.unwrap();
@@ -3570,8 +3576,8 @@ mod worker_connection {
             assert!(diagnostic.contains(field), "{diagnostic}");
         }
 
-        let next = format!(r#""next_commands":["{inspection}"]"#);
-        assert!(diagnostic.contains(&next), "{diagnostic}");
+        let error: serde_json::Value = serde_json::from_str(&diagnostic).unwrap();
+        assert_eq!(error["next_commands"][0], inspection);
         let after = status(&["--json"], run).await.unwrap();
         assert!(after.status.success(), "{after:?}");
         assert_eq!(
@@ -3603,7 +3609,7 @@ mod worker_connection {
             "tester=owner",
             &move_tester,
             "--team",
-            run,
+            "fixture-team",
             "--command-id",
             "swap-fixture",
         ])
@@ -3688,6 +3694,162 @@ mod worker_connection {
         assert_ne!(tester.member_id, "owner");
         assert_ne!(tester.member_id, "reviewer-member");
         assert_eq!(tester.session_id, "session-1");
+        let by_name = status(&["--json"], "fixture-team").await.unwrap();
+        assert!(by_name.status.success(), "{by_name:?}");
+        let opened: serde_json::Value = serde_json::from_slice(&by_name.stdout).unwrap();
+        assert_eq!(opened["result"]["team_id"], run);
+        assert_eq!(opened["result"]["team_name"], "fixture-team");
+        let directory = invoke(&["team", "list"]).await.unwrap();
+        assert!(directory.status.success(), "{directory:?}");
+        let directory: serde_json::Value = serde_json::from_slice(&directory.stdout).unwrap();
+        assert!(
+            directory["result"]["teams"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|team| { team["team_id"] == run && team["team_name"] == "fixture-team" })
+        );
+
+        // Bypass CLI validation to cover all three server entry points.
+        let rejected = operator
+            .end_run(EndRunRequest {
+                run_id: "fixture-team".into(),
+                command_id: "end-fixture".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(rejected.code(), "team_target_id_required");
+        let rejected = operator
+            .rename_team(RenameTeamRequest {
+                team_id: "fixture-team".into(),
+                command_id: "rename-fixture".into(),
+                name: "renamed-team".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(rejected.code(), "team_target_id_required");
+        let rejected = operator
+            .abandon_delivery_input(AbandonDeliveryInputRequest {
+                run_id: "fixture-team".into(),
+                command_id: "abandon-name".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(rejected.code(), "team_target_id_required");
+
+        let named_close = [
+            "team",
+            "close",
+            "fixture-team",
+            "--command-id",
+            "end-fixture",
+        ];
+        let close = invoke(&named_close).await.unwrap();
+        assert_eq!(close.status.code(), Some(2), "{close:?}");
+        let diagnostic: serde_json::Value = serde_json::from_slice(&close.stderr).unwrap();
+        assert_eq!(diagnostic["code"], "team_target_id_required");
+        assert_eq!(diagnostic["next_commands"][0], inspection);
+        let conflict = invoke(&[
+            "team",
+            "rename",
+            run,
+            "--name",
+            "fixture-team",
+            "--command-id",
+            "unchanged-name",
+        ])
+        .await
+        .unwrap();
+        let diagnostic: serde_json::Value = serde_json::from_slice(&conflict.stderr).unwrap();
+        assert_eq!(diagnostic["code"], "invalid_arguments");
+        assert_eq!(diagnostic["next_commands"][0], "azami team rename --help");
+        let explicit_rename = [
+            "team",
+            "rename",
+            run,
+            "--name",
+            "renamed-team",
+            "--command-id",
+            "rename-fixture",
+        ];
+        let renamed = invoke(&explicit_rename).await.unwrap();
+        assert!(renamed.status.success(), "{renamed:?}");
+        assert!(String::from_utf8_lossy(&renamed.stdout).contains("renamed-team"));
+
+        let b = invoke(&[
+            "team",
+            "create",
+            "fixture-team",
+            "--formation",
+            "formation.toml",
+            "--command-id",
+            "replacement-fixture",
+            "--seat",
+            "coordinator=owner@coordinator desk",
+        ])
+        .await
+        .unwrap();
+        assert!(b.status.success(), "{b:?}");
+        let replacement = "run:replacement-fixture";
+        let ledger = azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap();
+        let original = azami_formation::RunId(run.into());
+        let replacement = azami_formation::RunId(replacement.into());
+        let before_a = ledger.read_run_events(&original).await.unwrap();
+        let before_b = ledger.read_run_events(&replacement).await.unwrap();
+        for args in [
+            &named_close[..],
+            &[
+                "team",
+                "rename",
+                "--team",
+                "fixture-team",
+                "--name",
+                "unused-name",
+                "--command-id",
+                "uncommitted-rename",
+            ],
+            &[
+                "team",
+                "rename",
+                "fixture-team",
+                "--name",
+                "unused-name",
+                "--command-id",
+                "uncommitted-rename",
+            ],
+            &[
+                "team",
+                "abandon-input",
+                "fixture-team",
+                "--delivery",
+                "delivery:unused",
+                "--reason",
+                "fixture",
+                "--command-id",
+                "abandon-name",
+            ],
+        ] {
+            let rejected = invoke(args).await.unwrap();
+            assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+            let diagnostic: serde_json::Value = serde_json::from_slice(&rejected.stderr).unwrap();
+            assert_eq!(diagnostic["code"], "team_target_id_required");
+            assert_eq!(diagnostic["retry_safe"], false);
+            assert_eq!(
+                diagnostic["next_commands"][0],
+                "azami team show --team='run:replacement-fixture' --operator"
+            );
+        }
+        assert_eq!(before_a, ledger.read_run_events(&original).await.unwrap());
+        assert_eq!(
+            before_b,
+            ledger.read_run_events(&replacement).await.unwrap()
+        );
+
         let ended = invoke(&[
             "team",
             "close",
@@ -3705,6 +3867,27 @@ mod worker_connection {
         let final_status = String::from_utf8(final_status.stdout).unwrap();
         assert!(final_status.contains(run), "{final_status}");
         assert!(final_status.contains("終了済み"), "{final_status}");
+        assert!(final_status.contains("renamed-team"), "{final_status}");
+        assert_eq!(
+            before_b,
+            ledger.read_run_events(&replacement).await.unwrap()
+        );
+        let missing_original_rename = invoke(&[
+            "team",
+            "rename",
+            run,
+            "--name",
+            "unused-name",
+            "--command-id",
+            "uncommitted-rename",
+        ])
+        .await
+        .unwrap();
+        let error: serde_json::Value =
+            serde_json::from_slice(&missing_original_rename.stderr).unwrap();
+        assert_eq!(error["code"], "team_ended");
+        let replay = invoke(&explicit_rename).await.unwrap();
+        assert_eq!(renamed.stdout, replay.stdout);
 
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
@@ -4361,6 +4544,7 @@ mod worker_connection {
             &[
                 "team",
                 "create",
+                "member-cli",
                 "--operator",
                 "--formation",
                 "formation.toml",
@@ -4495,6 +4679,7 @@ mod worker_connection {
                     &[
                         "team",
                         "create",
+                        &start_id,
                         "--operator",
                         "--formation",
                         "formation.toml",
@@ -4669,7 +4854,7 @@ mod worker_connection {
                         "task",
                         "create",
                         "--team",
-                        run,
+                        "member-cli",
                         "--member",
                         "reviewer",
                         "--summary",
@@ -4688,7 +4873,7 @@ mod worker_connection {
                         "task",
                         "write",
                         "--team",
-                        run,
+                        "member-cli",
                         "--task",
                         "task:count-task",
                         "--kind",
@@ -4701,26 +4886,33 @@ mod worker_connection {
                 (
                     "task read",
                     "lead-pane",
-                    &["task", "read", "--team", run, "--task", "task:count-task"],
+                    &[
+                        "task",
+                        "read",
+                        "--team",
+                        "member-cli",
+                        "--task",
+                        "task:count-task",
+                    ],
                     None,
                 ),
                 (
                     "task list",
                     "review-pane",
-                    &["task", "list", "--team", run],
+                    &["task", "list", "--team", "member-cli"],
                     None,
                 ),
                 ("member show", "review-pane", &["member", "show"], None),
                 (
                     "team show",
                     "lead-pane",
-                    &["team", "show", "--team", run],
+                    &["team", "show", "--team", "member-cli"],
                     None,
                 ),
                 (
                     "team show --operator",
                     "lead-pane",
-                    &["team", "show", "--team", run, "--operator"],
+                    &["team", "show", "--team", "member-cli", "--operator"],
                     None,
                 ),
                 (
@@ -4731,7 +4923,7 @@ mod worker_connection {
                         "wait",
                         "task:count-task",
                         "--team",
-                        run,
+                        "member-cli",
                         "--timeout",
                         "3",
                     ],
@@ -6823,6 +7015,7 @@ mod worker_connection {
         let follow_on = [
             "team",
             "create",
+            "seated-follow-on",
             "--formation",
             "formation.toml",
             "--team",
@@ -6844,8 +7037,8 @@ mod worker_connection {
                 &definition.replacen("id = 'team'", "id = 'other-team'", 1),
             );
             let mut wrong_formation = follow_on;
-            wrong_formation[3] = "other-formation.toml";
-            wrong_formation[9] = "different-formation";
+            wrong_formation[4] = "other-formation.toml";
+            wrong_formation[10] = "different-formation";
             let rejected = invoke_seated("lead-pane", &wrong_formation).await.unwrap();
             assert_eq!(rejected.status.code(), Some(5), "{rejected:?}");
             assert!(rejected.stdout.is_empty());
@@ -7125,6 +7318,7 @@ mod worker_connection {
             &[
                 "team",
                 "create",
+                "seated-follow-on",
                 "--formation",
                 "formation.toml",
                 "--seat",
@@ -8867,6 +9061,7 @@ fn cli_mistakes_redact_input_and_explain_local_operator_credentials() {
         vec![
             "team",
             "create",
+            "fixture-team",
             "--formation",
             "private-path-fixture",
             "--seat",
@@ -8981,6 +9176,7 @@ fn legacy_formation_defaults_are_rejected_before_network_dispatch() {
                 "en",
                 "team",
                 "create",
+                "legacy-start",
                 "--operator",
                 "--formation",
                 "formation.toml",
@@ -9011,4 +9207,105 @@ fn legacy_formation_defaults_are_rejected_before_network_dispatch() {
             std::io::ErrorKind::WouldBlock
         );
     }
+}
+
+#[tokio::test]
+async fn irreversible_team_names_dispatch_inspection_only() {
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+    use tokio::time::timeout;
+
+    let fixture = ServerConfigFixture::new("team-name-pre-dispatch");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fixture.write(
+        "xdg/azami/config.toml",
+        &format!(
+            "version = 1\nserver_url = 'http://{}'\n",
+            listener.local_addr().unwrap()
+        ),
+    );
+    let methods = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let received = methods.clone();
+    let peer = tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            let method = line.split_whitespace().nth(1).unwrap().to_owned();
+            received.lock().unwrap().push(method.clone());
+            let mut length = 0;
+            loop {
+                line.clear();
+                assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                let (header, value) = line.split_once(':').unwrap();
+                if header.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            stream.read_exact(&mut body).await.unwrap();
+            let response: &[u8] = match method.as_str() {
+                "/azami.v1.HandshakeService/Handshake" => b"\x0a\x04\x08\x01\x10\x01\x10\x01",
+                // ReadRunStatusResponse: run_id (field 1), team_name (field 33).
+                "/azami.v1.FormationService/ReadRunStatus" => {
+                    b"\x0a\x0frun:replacement\x8a\x02\x06reused"
+                }
+                _ => panic!("Unexpected write RPC: {method}"),
+            };
+            stream.write_all(format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                response.len()
+            ).as_bytes()).await.unwrap();
+            stream.write_all(response).await.unwrap();
+        }
+    });
+
+    for args in [
+        &["close", "reused"][..],
+        &["rename", "--team", "reused", "--name", "proposed"],
+        &["rename", "reused", "--name", "proposed"],
+        &[
+            "abandon-input",
+            "reused",
+            "--delivery",
+            "delivery:1",
+            "--reason",
+            "test",
+        ],
+    ] {
+        let mut command = fixture.azami();
+        command
+            .env(azami_config::CLIENT_TOKEN_ENV, "fixture-operator")
+            .args(["--json", "team"])
+            .args(args)
+            .args(["--operator", "--command-id", "uncommitted-original"]);
+        let output = timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || command.output().unwrap()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(report["code"], "team_target_id_required");
+        assert_eq!(
+            report["next_commands"],
+            serde_json::json!(["azami team show --team='run:replacement' --operator"])
+        );
+    }
+    assert_eq!(
+        *methods.lock().unwrap(),
+        [
+            "/azami.v1.HandshakeService/Handshake",
+            "/azami.v1.FormationService/ReadRunStatus"
+        ]
+        .repeat(4)
+    );
+    peer.abort();
 }

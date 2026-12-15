@@ -3690,6 +3690,7 @@ const READ_DISCOVERY_HISTORIES: &str =
         command_id, causation_id, transition, actor_kind, actor_operator_id
      FROM azami_ledger_events
      WHERE ($1 IS NULL OR run_id = $1)
+       AND ($2 IS NULL OR run_id IN (SELECT run_id FROM azami_active_team_names WHERE name = $2))
      ORDER BY run_id, sequence";
 
 async fn read_discovery_seats(
@@ -3697,7 +3698,7 @@ async fn read_discovery_seats(
     binding: &SeatBinding,
 ) -> Result<Vec<ActiveMemberSeat>, LedgerError> {
     let mut seats = Vec::new();
-    visit_discovery_histories(connection, None, |history| {
+    visit_discovery_histories(connection, None, None, |history| {
         collect_discovery_seats(history, binding, &mut seats)
     })
     .await?;
@@ -3707,6 +3708,7 @@ async fn read_discovery_seats(
 async fn visit_discovery_histories(
     connection: LedgerConnection<'_>,
     team: Option<&RunId>,
+    team_name: Option<&azami_formation::TeamName>,
     mut visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
 ) -> Result<(), LedgerError> {
     #[cfg(test)]
@@ -3715,9 +3717,11 @@ async fn visit_discovery_histories(
     let mut rows = match connection {
         LedgerConnection::Sqlite(conn) => sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES)
             .bind(team)
+            .bind(team_name.map(azami_formation::TeamName::as_str))
             .fetch(conn),
         LedgerConnection::Postgres(conn) => sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES)
             .bind(team)
+            .bind(team_name.map(azami_formation::TeamName::as_str))
             .fetch(conn),
     };
     let mut history: Vec<LedgerEvent> = Vec::new();

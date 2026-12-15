@@ -710,3 +710,14 @@ cli-delivery-check-agent = 届け先のペインで動いているエージェ�
 cli-delivery-check-socket = 届け先の機械で { $command } から Worker ログを確認し、届け先のセッションがネイティブソケットを開いているか確かめてください。
 cli-hook-settings-removed = { $provider }: 管理対象の受領フックを削除しました。
 cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見つかりませんでした。
+
+cli-error-team-name-invalid = 名前は小文字の ASCII 英数字で1〜63バイトとし、区切りにはハイフンを1個ずつ使ってください。
+cli-error-team-name-conflict = この Operator の別の稼働中の Team が同じ名前を使用しています。別の名前を選んでください。
+cli-error-team-name-not-found = この名前に一致する、参照可能な稼働中の Team がありません。
+cli-error-team-name-ambiguous = 参照可能な Team が複数あります。位置引数か --team を候補の ID に置き換えてください。両方を書く場合は同じ ID にそろえてください。
+cli-error-team-name-ambiguous-candidates = 参照可能な Team が複数あります。位置引数か --team を候補の ID に置き換えてください。両方を書く場合は同じ ID にそろえてください。候補: { $candidates }
+cli-error-team-target-id-required = 書き込みは送信されていません。Team を ID で確認してください。以前の試行を調べる場合は、その試行の Team ID と Command ID を使ってください。元の ID が分からなければ記録を確認してください。
+cli-error-team-rename-authority-lost = 元の司令塔の席では認可できません。所有する Operator に、ご自身の端末で確認するよう依頼してください。
+cli-error-team-rename-unknown = Command ID { $command } の結果は未確認です。元の Team ID、Command ID、資格の種類、新しい名前で照合してください。現在の名前だけでは確定を判断できません。
+cli-team-name = Team 名: { $name }
+cli-named-team-recorded = Team { $name }（{ $run }）を Command ID { $command } で記録しました。

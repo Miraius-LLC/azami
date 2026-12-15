@@ -238,13 +238,18 @@ async fn resolve_member_selection(
     actor: &mut MemberArgs,
     binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<(), Failure> {
-    if actor.run.is_empty() || actor.as_member.is_empty() {
-        let seats = configured_member_seats_with_binding(binding)
+    if actor.run.is_empty() || actor.as_member.is_empty() || team_selector_is_name(&actor.run) {
+        let mut seats = configured_member_seats_with_binding(binding)
             .await
             .map_err(|error| Failure::SelectedActor {
                 mode: "member",
                 error: Box::new(error),
             })?;
+        if team_selector_is_name(&actor.run) {
+            seats.retain(|seat| actor.as_member.is_empty() || seat.member_id == actor.as_member);
+            select_team_seats(&mut seats, Some(&actor.run))?;
+            actor.run.clone_from(&seats[0].run_id);
+        }
         *actor = azami_cli::member_selection::resolve(actor, &seats).map_err(|error| {
             Failure::SelectedActor {
                 mode: "member",
@@ -266,6 +271,83 @@ async fn resolve_member_selection(
         })?;
     }
     Ok(())
+}
+
+fn team_selector_is_name(value: &str) -> bool {
+    azami_cli::TeamName::parse(value).is_ok()
+}
+
+fn ambiguous_team_ids(mut ids: Vec<String>) -> Failure {
+    ids.sort();
+    ids.dedup();
+    Failure::TeamNameAmbiguous {
+        candidates: ids
+            .iter()
+            .map(|id| id.escape_debug().to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+fn select_team_seats(
+    seats: &mut Vec<azami_client::DiscoveredMemberSeat>,
+    team: Option<&str>,
+) -> Result<(), Failure> {
+    let Some(team) = team else {
+        return Ok(());
+    };
+    if !team_selector_is_name(team) {
+        seats.retain(|seat| seat.run_id == team);
+        return Ok(());
+    }
+    seats.retain(|seat| seat.team_name.as_deref() == Some(team));
+    let mut ids: Vec<_> = seats.iter().map(|seat| seat.run_id.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    match ids.len() {
+        0 => Err(Failure::TeamNameNotFound { operator: false }),
+        1 => Ok(()),
+        _ => Err(ambiguous_team_ids(ids)),
+    }
+}
+
+async fn operator_team_id(client: &Client, team: &str) -> Result<String, Failure> {
+    let name = azami_cli::TeamName::parse(team).map_err(|_| Failure::InvalidArguments)?;
+    let status = client
+        .read_run_status(azami_client::ReadRunStatusRequest {
+            team_name: Some(name.into()),
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| {
+            if error.code() == "team_name_not_found" {
+                Failure::TeamNameNotFound { operator: true }
+            } else {
+                Failure::OperatorConnection(error)
+            }
+        })?;
+    if status.team_name.as_deref() != Some(team) || !status.run_id.starts_with("run:") {
+        return Err(Failure::OperatorConnection(
+            ClientError::ProtocolIncompatible,
+        ));
+    }
+    Ok(status.run_id)
+}
+
+async fn inspect_unconfirmed_team(team: &str, operator: bool) -> Result<(), Failure> {
+    if !team_selector_is_name(team) {
+        return Err(Failure::InvalidArguments);
+    }
+    let run = if operator {
+        operator_team_id(&configured_operator_client()?, team).await?
+    } else {
+        let mut seats = configured_member_seats_with_binding(&mut None).await?;
+        select_team_seats(&mut seats, Some(team))?;
+        seats[0].run_id.clone()
+    };
+    Err(Failure::TeamTargetIdRequired {
+        inspect: azami_cli::team_inspection_command(&run, operator),
+    })
 }
 
 #[cfg(unix)]
@@ -388,8 +470,26 @@ async fn run(
     };
     match &mut command {
         Command::Run { action } => {
+            action.validate_proposed_name()?;
+            if let Some((team, operator)) = action.unconfirmed_target() {
+                return inspect_unconfirmed_team(team, operator).await;
+            }
             if let Some(mut actor) = action.member_actor() {
-                resolve_member_selection(&mut actor, &mut binding).await?;
+                if matches!(action, azami_cli::RunSubcommand::Rename { .. }) {
+                    resolve_member_selection(&mut actor, &mut binding)
+                        .await
+                        .map_err(|error| {
+                            if error.report().code == "member_selection_no_match" {
+                                Failure::TeamRenameAuthorityLost {
+                                    inspect: azami_cli::team_inspection_command(&actor.run, true),
+                                }
+                            } else {
+                                error
+                            }
+                        })?;
+                } else {
+                    resolve_member_selection(&mut actor, &mut binding).await?;
+                }
                 action.set_member_actor(&actor);
                 selected = Some(actor);
             }
@@ -754,7 +854,24 @@ async fn run_command(
         }
         Command::Run { action } => {
             let client = if let Some(actor) = action.member_actor() {
-                configured_member_client(&actor, &mut binding).await?
+                configured_member_client(&actor, &mut binding)
+                    .await
+                    .map_err(|error| {
+                        if matches!(action, azami_cli::RunSubcommand::Rename { .. })
+                            && matches!(
+                                error.report().code,
+                                "client_member_credential_rejected"
+                                    | "team_ended"
+                                    | "seat_binding_changed"
+                            )
+                        {
+                            Failure::TeamRenameAuthorityLost {
+                                inspect: azami_cli::team_inspection_command(&actor.run, true),
+                            }
+                        } else {
+                            error
+                        }
+                    })?
             } else {
                 configured_operator_client()?
             };
@@ -905,7 +1022,7 @@ async fn run_scoped_read(
         return formation_entry::write_prepared_scoped_read(prepared, json, language);
     }
     let mut seats = configured_member_seats_with_binding(&mut binding).await?;
-    seats.retain(|seat| team.is_none_or(|id| seat.run_id == id));
+    select_team_seats(&mut seats, team)?;
     seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
     if seats.is_empty() {
         return Err(Failure::MemberSelection(
@@ -1007,7 +1124,12 @@ async fn write_member_contexts(
         };
         #[cfg(not(unix))]
         let mut seats = configured_member_seats_with_binding(&mut binding).await?;
-        seats.retain(|seat| team.is_none_or(|id| seat.run_id == id));
+        #[cfg(unix)]
+        if prepared.is_none() {
+            select_team_seats(&mut seats, team)?;
+        }
+        #[cfg(not(unix))]
+        select_team_seats(&mut seats, team)?;
         seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
         if seats.is_empty() {
             if team.is_none() && target == Some("self") {
@@ -1058,16 +1180,33 @@ async fn write_member_contexts(
                 configured_member_client(&actor, &mut binding).await
             }
             .map_err(classify)?;
+            let team_name = operator
+                .then(|| azami_cli::TeamName::parse(&actor.run).ok())
+                .flatten()
+                .map(Into::into);
             let status = client
                 .read_run_status(azami_client::ReadRunStatusRequest {
-                    run_id: actor.run.clone(),
+                    run_id: if team_name.is_some() {
+                        String::new()
+                    } else {
+                        actor.run.clone()
+                    },
+                    team_name,
                     ..Default::default()
                 })
                 .await
-                .map_err(|error| classify(Failure::MemberConnection(error)))?;
+                .map_err(|error| {
+                    classify(if error.code() == "team_name_not_found" {
+                        Failure::TeamNameNotFound { operator }
+                    } else {
+                        Failure::MemberConnection(error)
+                    })
+                })?;
             (status, client.origin().to_string())
         };
-        if status.run_id != actor.run {
+        if status.run_id != actor.run
+            && !(operator && status.team_name.as_deref() == Some(actor.run.as_str()))
+        {
             return Err(classify(Failure::MemberConnection(
                 ClientError::ProtocolIncompatible,
             )));

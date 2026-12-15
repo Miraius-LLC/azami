@@ -817,6 +817,8 @@ message CancelAssignmentRequest {
   string run_id = 2;
   string assignment_id = 3;
   string reason = 4;
+  // Exact active Team name, only available to the owning Operator.
+  optional string team_name = 5;
 }
 
 // Confirms cancellation, including on a matching retry.
@@ -1134,6 +1136,7 @@ message ReadPickerViewRequest {
   // Both fields are present only when looking up a seating command for a Run.
   optional string seating_command_id = 2;
   optional bytes seating_intent = 3;
+  optional string team_name = 4;
 }
 
 message ReadPickerViewResponse {
@@ -1201,6 +1204,7 @@ message PickerSeating {
   // The Run's current Members and their seating.
   repeated PickerSeat seats = 4;
   repeated string added_role_ids = 5;
+  optional string team_name = 6;
 }
 
 message PickerSeat {

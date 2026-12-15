@@ -1,4 +1,4 @@
-//! Minimal active Team directory; names are deliberately absent in Stage 1.
+//! Active Team directory.
 use crate::Failure;
 use clap::Args;
 use serde::Serialize;
@@ -47,7 +47,7 @@ pub async fn write(
             .iter()
             .map(|team| Row {
                 team_id: &team.team_id,
-                team_name: None,
+                team_name: team.team_name.as_deref(),
                 formation_display_name: None,
                 coordinator_node_name: None,
                 coordinator_node_id: team.coordinator_node_id.as_deref(),
@@ -85,13 +85,14 @@ pub async fn write(
             .map_err(Failure::OutputFailed)?;
         }
     }
-    writeln!(output, "team_id\tcoordinator_node_id").map_err(Failure::OutputFailed)?;
+    writeln!(output, "team_id\tcoordinator_node_id\tteam_name").map_err(Failure::OutputFailed)?;
     for team in result.teams {
         writeln!(
             output,
-            "{}\t{}",
+            "{}\t{}\t{}",
             team.team_id.escape_debug(),
-            team.coordinator_node_id.unwrap_or_default().escape_debug()
+            team.coordinator_node_id.unwrap_or_default().escape_debug(),
+            team.team_name.unwrap_or_default().escape_debug()
         )
         .map_err(Failure::OutputFailed)?;
     }

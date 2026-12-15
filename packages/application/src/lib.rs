@@ -159,6 +159,33 @@ impl RunLifecycle {
         .await
     }
 
+    /// Load the active Team addressed by the owning Operator.
+    ///
+    /// # Errors
+    /// Rejects access to names outside the authenticated Operator's scope.
+    pub async fn load_operator_named_team(
+        &self,
+        principal: &RunPrincipal,
+        name: &azami_formation::TeamName,
+    ) -> Result<Option<(Run, Vec<azami_storage::LedgerEvent>)>, LoadRunError> {
+        let RunPrincipal::Operator { operator_id } = principal else {
+            return Err(RunAuthorizationError::Denied.into());
+        };
+        let events = self
+            .storage
+            .read_operator_team_by_name(operator_id, name)
+            .await?;
+        if events.is_empty() {
+            return Ok(None);
+        }
+        let history: Vec<_> = events.iter().map(|row| row.entry.event.clone()).collect();
+        let run = Run::replay(&history)?;
+        Ok((!run.is_ended()
+            && run.operator_id() == Some(operator_id.as_str())
+            && run.name() == Some(name))
+        .then_some((run, events)))
+    }
+
     /// Rename using the original authenticated Team and placement.
     ///
     /// # Errors

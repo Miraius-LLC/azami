@@ -2047,7 +2047,18 @@ impl Client {
             .await?;
 
         let seating = view.seating.as_option();
-        if seating.map(|seating| seating.run_id.as_str()) != request.run_id.as_deref()
+        let target_matches = if let Some(name) = &request.team_name {
+            seating.is_some_and(|seating| {
+                seating.team_name.as_ref() == Some(name)
+                    && seating
+                        .run_id
+                        .strip_prefix("run:")
+                        .is_some_and(|suffix| !suffix.is_empty())
+            })
+        } else {
+            seating.map(|seating| seating.run_id.as_str()) == request.run_id.as_deref()
+        };
+        if !target_matches
             || seating.is_some_and(|seating| seating.seating_plan_revision.is_empty())
         {
             return Err(ClientError::ProtocolIncompatible);

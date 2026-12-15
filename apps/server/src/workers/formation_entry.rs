@@ -275,6 +275,7 @@ impl WorkerTransport {
         let selected_team = scope.team.as_ref().map(|value| RunId(value.clone()));
         let query = MemberEntryQuery {
             binding: &binding,
+            team_name: team_name.as_ref(),
             team: selected_team.as_ref(),
             allow_ended_coordinator: scope.route == Route::TeamShow,
             infer_task: scope.targets.is_empty()
@@ -606,6 +607,7 @@ impl WorkerTransport {
         let admission = MemberWriteAdmission {
             query: MemberEntryQuery {
                 binding: &pending.binding,
+                team_name: None,
                 team: team.as_ref(),
                 allow_ended_coordinator: false,
                 infer_task: false,
@@ -750,6 +752,7 @@ impl WorkerTransport {
             .with_member_entry(
                 MemberEntryQuery {
                     binding: &pending.binding,
+                    team_name: None,
                     team: team.as_ref(),
                     allow_ended_coordinator: pending.request.route == Route::TeamShow,
                     infer_task: false,

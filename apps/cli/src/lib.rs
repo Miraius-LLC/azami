@@ -29,6 +29,7 @@ use std::{
     path::PathBuf,
 };
 
+pub use azami_formation::TeamName;
 pub use azami_i18n::Language;
 pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
@@ -38,7 +39,7 @@ pub use failure::{Failure, FailureReport, ServiceFailure};
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand,
     TaskReportsArgs, end_run, list_member_panes, list_panes, member_client, operator_client,
-    read_report_input, write_member_status, write_prepared_member_status,
+    read_report_input, team_inspection_command, write_member_status, write_prepared_member_status,
     write_recorded_command_result, write_run_end_result, write_run_status,
     write_task_create_result, write_task_reports,
 };
@@ -892,6 +893,7 @@ mod tests {
                 "azami",
                 "team",
                 "create",
+                "test-team",
                 "--formation",
                 "team.toml",
                 "--seat",
@@ -912,6 +914,7 @@ mod tests {
                 "azami",
                 "team",
                 "create",
+                "test-team",
                 "--operator",
                 "--team",
                 "run:x",

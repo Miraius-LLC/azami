@@ -312,6 +312,7 @@ async fn compare_real_processes(
         .expect("current fixture binding");
     let result = operator
         .start_run(StartRunRequest {
+            team_name: "fixture-one".into(),
             command_id: "entry-compat".into(),
             formation_toml:
                 "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
@@ -750,6 +751,7 @@ async fn exercise_matrix_case(
     register_worker(&fixture, &operator).await;
     let (mut worker_process, seats) = start_worker(&fixture, bins[worker], &operator).await;
     let team = operator.start_run(StartRunRequest {
+        team_name: "fixture-two".into(),
         command_id: "entry-compat".into(),
         formation_toml: "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
         initial_seats: seats,

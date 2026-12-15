@@ -21,6 +21,7 @@ pub struct MemberPlacement {
 pub struct MemberEntryQuery<'a> {
     pub binding: &'a SeatBinding,
     pub team: Option<&'a RunId>,
+    pub team_name: Option<&'a azami_formation::TeamName>,
     pub allow_ended_coordinator: bool,
     pub infer_task: bool,
 }
@@ -54,44 +55,49 @@ pub(super) async fn read_member_placements(
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
     crate::workers::require_worker(transaction, &query.binding.node_id, origin, digest).await?;
     let mut placements = Vec::new();
-    visit_discovery_histories(transaction.connection(), query.team, |history| {
-        let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
-        let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-        for role in run.effective_roles() {
-            if run.is_ended()
-                && !(query.allow_ended_coordinator
-                    && run.has_late_delivery_receipts()
-                    && role.id == run.start_facts().definition.coordinator)
-            {
-                continue;
+    visit_discovery_histories(
+        transaction.connection(),
+        query.team,
+        query.team_name,
+        |history| {
+            let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
+            let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+            for role in run.effective_roles() {
+                if run.is_ended()
+                    && !(query.allow_ended_coordinator
+                        && run.has_late_delivery_receipts()
+                        && role.id == run.start_facts().definition.coordinator)
+                {
+                    continue;
+                }
+                if let Some(member) = run.occupant(&role.id)
+                    && run.seat_binding(member) == Some(query.binding)
+                {
+                    let event_id = placement_event_id(history, member)
+                        .ok_or(LedgerError::InvalidEvent)?
+                        .to_owned();
+                    placements.push(MemberPlacement {
+                        seat: ActiveMemberSeat {
+                            run: run.id().clone(),
+                            team_name: run.name().cloned(),
+                            member: member.clone(),
+                            role: role.id.clone(),
+                        },
+                        event_id,
+                        ended: run.is_ended(),
+                        inferred_task: query.infer_task.then(|| {
+                            match run.unique_open_task_for(member) {
+                                Ok(Some(task)) => MemberTaskSelection::One(task.clone()),
+                                Ok(None) => MemberTaskSelection::None,
+                                Err(_) => MemberTaskSelection::Ambiguous,
+                            }
+                        }),
+                    });
+                }
             }
-            if let Some(member) = run.occupant(&role.id)
-                && run.seat_binding(member) == Some(query.binding)
-            {
-                let event_id = placement_event_id(history, member)
-                    .ok_or(LedgerError::InvalidEvent)?
-                    .to_owned();
-                placements.push(MemberPlacement {
-                    seat: ActiveMemberSeat {
-                        run: run.id().clone(),
-                        team_name: run.name().cloned(),
-                        member: member.clone(),
-                        role: role.id.clone(),
-                    },
-                    event_id,
-                    ended: run.is_ended(),
-                    inferred_task: query.infer_task.then(|| {
-                        match run.unique_open_task_for(member) {
-                            Ok(Some(task)) => MemberTaskSelection::One(task.clone()),
-                            Ok(None) => MemberTaskSelection::None,
-                            Err(_) => MemberTaskSelection::Ambiguous,
-                        }
-                    }),
-                });
-            }
-        }
-        Ok(())
-    })
+            Ok(())
+        },
+    )
     .await?;
     placements
         .sort_by(|a, b| (&a.seat.run.0, &a.seat.member.0).cmp(&(&b.seat.run.0, &b.seat.member.0)));
