@@ -124,6 +124,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | storage | Measure full Team history and reuse the Execute read snapshot | In progress | The history decomposition and paired Execute comparison are preregistered. | [Record](../storage/one-snapshot-execute-read.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
