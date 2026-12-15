@@ -1,0 +1,16 @@
+postgres (PostgreSQL) 19.0 (Homebrew)
+Darwin 27.3.0 arm64
+18
+rustc 1.100.1 (20ddd0171 2026-11-25)
+1.4.5
+probe caab49e862c065ac54d1e7c0b4af0f4ce0622844cff34efffa38297086ca627b
+cli 853716286da073a5cf26ccbabecb154f67bb618ded18e6cd7d2449ac42980385
+load-start base-1  33.06 29.86 27.19
+load-end base-1  31.54 29.69 27.27
+load-start half  31.54 29.69 27.27
+load-end half  37.08 31.34 27.97
+load-start double  37.08 31.34 27.97
+load-end double  34.41 31.77 28.49
+load-start base-2  34.41 31.77 28.49
+load-end base-2  31.84 31.47 28.55
+cleanup complete
