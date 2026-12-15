@@ -34,7 +34,7 @@ pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
-pub use failure::{Failure, FailureReport, ServiceFailure};
+pub use failure::{Failure, FailureReport, OperatorRead, ServiceFailure};
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, RecordedWrite, ReportArgs,
     RunSubcommand, TaskReportsArgs, end_run, list_member_panes, list_panes, member_client,
@@ -46,7 +46,8 @@ pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};
 pub use worker_pairing::{
     EnrollmentImpact, WorkerRegistrationStatus, replacement_completed, replacement_prompt,
-    worker_join_prompt, write_worker_pairing, write_worker_recovery,
+    worker_join_prompt, worker_pairing_operator_prompt, write_worker_pairing,
+    write_worker_recovery,
 };
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
