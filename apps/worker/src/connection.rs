@@ -1144,10 +1144,9 @@ fn is_message_notice_offer(offer: &Delivery) -> bool {
     offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage)
 }
 
-// Hold one next work offer and one optional notice. After a work deferral,
-// probe the stream before
-// giving the handler a turn. A ready EOF closes the gate first. A further
-// offer stays in the overflow slot until its deferral has been reported.
+// Hold one next work offer and one optional notice. Report overflow before
+// it reaches input admission. Probe the stream before giving the current
+// handler a turn so a ready EOF can close its gate first.
 async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(
     mut receive: impl AsyncFnMut() -> Result<Option<Delivery>, ClientError>,
     mut defer_overflow: impl FnMut(Delivery) -> F,
@@ -1162,27 +1161,23 @@ async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(
     let mut capacity_report = None;
     let interrupted = loop {
         if let Some(offer) = overflow.take() {
-            // Optional overflow stays unadmitted. A later generation can
-            // recover the durable notice until its deadline.
-            if !is_message_notice_offer(&offer) {
-                let mut report = Box::pin(defer_overflow(offer));
-                let mut started = false;
-                let result = tokio::select! {
-                    biased;
-                    result = &mut stop => {
-                        if started && result.is_ok() {
-                            capacity_report = Some(report);
-                        }
-                        break result;
+            let mut report = Box::pin(defer_overflow(offer));
+            let mut started = false;
+            let result = tokio::select! {
+                biased;
+                result = &mut stop => {
+                    if started && result.is_ok() {
+                        capacity_report = Some(report);
                     }
-                    result = poll_fn(|cx| {
-                        started = true;
-                        report.as_mut().poll(cx)
-                    }) => result,
-                };
-                if let Err(error) = result {
-                    break Err(error);
+                    break result;
                 }
+                result = poll_fn(|cx| {
+                    started = true;
+                    report.as_mut().poll(cx)
+                }) => result,
+            };
+            if let Err(error) = result {
+                break Err(error);
             }
             if let Some(result) = completed {
                 return DeliveryStep::Completed(result);

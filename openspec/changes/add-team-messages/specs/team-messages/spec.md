@@ -188,6 +188,12 @@ pinned recipient, current placement and authority, and the Node generation.
 - **THEN** no notice is submitted to another endpoint and the Message remains recorded
 - **AND** while the route is temporarily unavailable before binding, the Server backs off and offers the same Delivery again within its original deadline, even on the same Worker connection. An invalidated pinned endpoint suppresses the notice.
 
+#### Scenario: Overflow the Worker notice slot before native input
+
+- **WHEN** a reserved notice exceeds the connected Worker’s pending notice slot before input starts
+- **THEN** the Worker reports capacity for that attempt and the Server may reoffer the same Delivery on the same connection within its original deadline
+- **AND** an attempt that may already have sent native input is ineligible for that retry
+
 #### Scenario: Lose confirmation after possible input
 
 - **WHEN** native input could have been submitted and confirmation is missing

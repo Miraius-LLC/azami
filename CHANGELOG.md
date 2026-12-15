@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Retry notices when the Worker is busy**: Private Message notices that overflow the Worker’s waiting slot can be offered again before their deadline.
+
 - **Keep report pages on the selected Task**: Reject a page token from a different Task and show how to start again.
 - **Explain invalid report page tokens**: Restart the same Task read with a command that keeps its Team and page size.
 - **Show matching Progress once**: A Progress report that ends a Task wait appears once in the terminal.

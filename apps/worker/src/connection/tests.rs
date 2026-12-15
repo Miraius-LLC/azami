@@ -1023,3 +1023,50 @@ fn pending_message_notices_leave_the_work_queue_available() {
     assert_eq!(queued.take().unwrap().delivery_id, "notice");
     assert!(queued.take().is_none());
 }
+
+#[tokio::test]
+async fn overflow_reports_only_notices_that_have_not_started_input() {
+    use std::collections::VecDeque;
+
+    let gate = handoff_gate();
+    let mut queued = QueuedOffers::default();
+    let mut incoming = VecDeque::from(["second", "third", "fourth"].map(|id| Delivery {
+        delivery_id: id.into(),
+        purpose: DeliveryPurpose::TeamMessage.into(),
+        notice_attempt: 1,
+        ..Delivery::default()
+    }));
+    let reports = std::cell::RefCell::new(Vec::new());
+    // Keep the first handoff active while three more notices reach this Worker.
+    let handoff = pending::<Result<(), ClientError>>();
+    tokio::pin!(handoff);
+    let outcome = supervise_delivery(
+        async || match incoming.pop_front() {
+            Some(offer) => Ok(Some(offer)),
+            None => Ok(None),
+        },
+        async |offer: Delivery| {
+            reports
+                .borrow_mut()
+                .push((offer.delivery_id, offer.notice_attempt));
+            Ok(())
+        },
+        pending(),
+        handoff.as_mut(),
+        &gate,
+        &mut queued,
+    )
+    .await;
+    assert_eq!(
+        reports.borrow().as_slice(),
+        [("third".into(), 1), ("fourth".into(), 1)]
+    );
+    assert!(matches!(
+        outcome,
+        DeliveryStep::Interrupted {
+            completed: None,
+            ..
+        }
+    ));
+    assert_eq!(queued.take().unwrap().delivery_id, "second");
+}

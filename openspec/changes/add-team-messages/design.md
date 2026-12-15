@@ -259,7 +259,9 @@ Message notice scanner discovers committed, never-reserved notices at startup
 and on Worker reconnection, then follows normal dispatch wakeups and periodic
 pending scans. Discovery includes registrations before any prior scan cursor
 and does not use the Task-specific reoffer predicate. Temporary Worker absence
-or capacity leaves an eligible notice pending until its deadline.
+or capacity leaves an eligible notice pending until its deadline. A full
+Worker notice slot reports capacity before input admission so the Server can
+reoffer that attempt on the same connection.
 
 Normal dispatch and recovery share the same conditional reservation under
 the serialized storage write. Recheck that there is no prior reservation,
