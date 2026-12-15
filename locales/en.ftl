@@ -244,6 +244,8 @@ cli-service-readiness-ready = Server ready. This check confirmed a current Ledge
 cli-service-connection-log-evidence = Check the Worker logs for worker_connection_lost and worker_reconnected. Match events to the same process and incident.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-worker-credential-store = Use an owner-only Worker credential file and directory, or enroll this Worker again.
+cli-error-worker-credential-save-failed = The server enrolled Node { $node_id }, but this machine could not save its new Worker credential. The pairing input has been used. Fix the local credential store and have an Operator revoke that Node with their token on standard input before issuing fresh pairing input.
+cli-error-worker-enrollment-origin-save-failed = The server enrolled Node { $node_id } and its Worker credential was saved, but this machine could not save its server origin. Fix the Worker configuration directory and use the recovery command for the same server.
 cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami worker recover with the same server.
 cli-error-worker-receipt-socket-path-too-long = The Worker receipt socket path exceeds the Unix socket limit: { $path }. Use a shorter XDG_RUNTIME_DIR or unset it to use the default.
 cli-error-output-failed = The result could not be written. Check the output destination and inspect the command's effects before retrying.
@@ -259,8 +261,12 @@ cli-error-resource-exhausted = Work stopped because resources were exhausted.
 cli-error-invalid-configuration = The client settings are invalid.
 cli-error-missing-formation-server-origin = Set server_url to the Formation server origin.
 cli-error-member-preparation-timeout = Verifying the Member seat timed out before the binding could be confirmed. Check the local Herdr session and Worker connection, then run azami member show.
-cli-member-no-pane = Member seat verification stopped before observation because no Herdr pane context is available. Use azami member show from your seated agent pane.
+cli-member-no-pane = This terminal has no Herdr pane context for a Member seat, so verification stopped before observation. Use the command from your seated agent pane.
+cli-read-unseated-operator = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator from a terminal configured with the Operator credential.
+cli-read-unseated-operator-team = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator and an explicit Team from a terminal configured with the Operator credential.
+cli-read-unseated-operator-member = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator, an explicit Team, and a Member other than self from a terminal configured with the Operator credential.
 cli-member-observation-unavailable = Member seat verification stopped at observation because no usable pane and agent session observation is available. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then interact with the agent in that pane once and run azami member show.
+cli-member-observation-missing = The selected Herdr observation could not verify this pane. Compare the socket shown by azami worker status with the socket of the session containing this pane.
 cli-member-binding-changed = Member seat verification stopped because the observed binding changed during the check. Interact with the agent in that pane once, then run azami member show to verify your seat.
 cli-member-preparation-expired = Member credential exchange stopped because the verified preparation expired. Use azami member show to check your seat before issuing the command again.
 cli-member-prepare-rpc-timeout = The client could not confirm the Member credential preparation response before the deadline. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then run azami member show.
@@ -332,6 +338,7 @@ cli-error-service-activation-uncertain = The Worker replacement could not be con
 cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
 
 cli-error-service-provider-unavailable = The selected Herdr socket is unavailable or did not answer as Herdr. Start Herdr at that path before installing.
+cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the default Herdr socket could not verify the current pane. Find the socket of the Herdr session containing this pane, then run azami worker install with AZAMI_WORKER_PROVIDER_SOCKET set to that path.
 
 cli-command-worker-install = Start the enrolled Worker at login in this user session.
 
@@ -385,6 +392,9 @@ cli-repair-equals = If the intended value begins with a hyphen, use equals synta
 cli-repair-candidate = Did you mean { $candidate }?
 cli-repair-local-credential = No local Operator credential is configured. A Member seat does not supply Operator credentials. Ask the Operator to perform this operation from a terminal with their configured credentials; use configuration help to inspect local setup. Do not copy credentials into the agent conversation.
 cli-repair-remote-credential = The server rejected the supplied credential. Ask the Operator to verify its enrollment and permissions using their configured terminal.
+cli-worker-pairing-operator-rejected = The server rejected the Operator token supplied on standard input. Check that it is the Operator token for this server, then supply it on standard input.
+cli-worker-pairing-operator-reference = The Operator token supplied on standard input was not sent. You passed a 1Password reference without resolving it. Resolve it and supply the token value on standard input.
+cli-worker-pairing-operator-invalid = The Operator token supplied on standard input has an invalid format and was not sent. Check the token and supply it on standard input.
 cli-repair-missing-command = A required command or argument is missing. See the command help.
 
 cli-repair-allowed-values = Allowed values: { $values }.
@@ -402,11 +412,22 @@ cli-pairing-input = Pairing input
 cli-pairing-next = On the Worker machine: { $command }
     When prompted, paste only the pairing input.
 cli-join-prompt = Paste the pairing input and press Enter (input is hidden):
+cli-pairing-operator-prompt = Paste the Operator token and press Enter (input is hidden):
+cli-operator-token-input-cancelled = Operator token entry was cancelled. No request was sent.
+cli-operator-token-input-failed = Could not read the Operator token with echo disabled or restore the terminal. No request was sent. Check your terminal settings, then use hidden terminal input or redirect standard input from a private token file.
+cli-error-worker-pairing-interrupted = Pairing was interrupted while awaiting confirmation from the server. { -worker-pairing-recovery }
+cli-error-worker-pairing-outcome-unknown = The server did not confirm the result of Worker pairing. { -worker-pairing-recovery }
+-worker-pairing-recovery = The server may have issued a pairing input. If none was displayed, run azami worker pairing again to get a fresh one. Any unseen pairing input expires on the server.
 
 cli-error-worker-input-cancelled = Worker pairing input was cancelled. No enrollment was attempted.
 cli-error-worker-input-failed = Could not read hidden Worker pairing input or restore terminal settings. Check the terminal before retrying; no enrollment was attempted.
 
-cli-error-worker-enrollment-interrupted = Worker enrollment was interrupted and may have completed on the server. No new credential was saved. Verify any previously saved credential with azami worker recover SERVER; that does not confirm this attempt. If still unresolved, ask the Operator to use azami worker revoke SERVER NODE for the Node from the pairing output before issuing fresh pairing input.
+cli-error-worker-enrollment-interrupted = The wait for Worker enrollment was interrupted. { -worker-enrollment-recovery }
+cli-error-worker-enrollment-outcome-unknown = The server did not confirm the result of Worker enrollment. { -worker-enrollment-recovery }
+-worker-enrollment-recovery = Enrollment may have completed on the server. No new credential was saved. Do not reuse the pairing input. Verify any previously saved credential with azami worker recover SERVER. This only checks that saved credential. Before attempting enrollment again, ask the Operator to revoke the Node ID from the pairing output with azami worker revoke SERVER NODE, then issue fresh pairing input.
+cli-error-worker-revocation-interrupted = The wait for Worker revocation was interrupted. { -worker-revocation-recovery }
+cli-error-worker-revocation-outcome-unknown = The server did not confirm the result of Worker revocation. { -worker-revocation-recovery }
+-worker-revocation-recovery = The server may have revoked the Node. Verify the original server and Node ID, then run azami worker revoke again with that same server and Node ID. Revoking the same Node twice is safe.
 
 cli-heading-advanced = Advanced
 cli-command-pane = Inspect observed panes.
@@ -472,6 +493,7 @@ cli-skills-retained = Retained files (not loaded as skills; inspect before manua
 cli-skills-cross-device = Skills at { $path } are on a different filesystem from HOME backups. Cross-filesystem installation is unsupported; files were preserved. Use azami skills show.
 
 cli-error-member-selection-no-match = No active seat matches. Use azami member show to check your seats. If retrying, confirm the original Team ID in the record and keep that Team on retry.
+cli-error-member-pane-unseated = This pane has no active Member seat. Open a seated pane to act as a Member.
 cli-error-member-selection-ambiguous = Several seats match. Use azami member show and choose the intended Team explicitly with --team.
 
 cli-member-added = Added { $count } Members.

@@ -244,6 +244,8 @@ cli-service-readiness-ready = サーバーは準備完了です。有効な台�
 cli-service-connection-log-evidence = Worker のログで worker_connection_lost と worker_reconnected を確認し、同じプロセスと障害の時刻に対応付けてください。
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
 cli-error-worker-credential-store = Worker の資格ファイルと保存先を所有者だけがアクセスできる状態にするか、Worker を再登録してください。
+cli-error-worker-credential-save-failed = サーバーは Node { $node_id } を登録しましたが、この端末で新しい Worker の資格情報を保存できませんでした。ペアリング入力は使用済みです。この端末の資格情報の保存先を直し、Operator に標準入力でトークンを渡してその Node を取り消してもらってから、新しいペアリング入力を発行してください。
+cli-error-worker-enrollment-origin-save-failed = サーバーは Node { $node_id } を登録し、Worker の資格情報も保存しましたが、この端末でサーバーの origin を保存できませんでした。Worker の設定ディレクトリを直し、案内された復旧コマンドを同じサーバーに対して実行してください。
 cli-error-worker-origin-save-failed = Worker の資格は保存されていますが、サーバーの origin を保存できませんでした。Worker の設定ディレクトリを直し、同じサーバーを指定して azami worker recover を実行してください。
 cli-error-worker-receipt-socket-path-too-long = Worker の受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。XDG_RUNTIME_DIR を短くするか、設定を解除して既定の保存先を使ってください。
 cli-error-output-failed = 結果を書き込めませんでした。再試行する前に、出力先とコマンドの実行結果を確認してください。
@@ -259,8 +261,12 @@ cli-error-resource-exhausted = リソース不足のため、作業が中断さ�
 cli-error-invalid-configuration = クライアント設定が無効です。
 cli-error-missing-formation-server-origin = server_url に Formation サーバーの接続先を設定してください。
 cli-error-member-preparation-timeout = 結び付きが確認できる前に、Member の席の確認が期限を超えました。ローカルの Herdr セッションと Worker の接続を確認し、azami member show を実行してください。
-cli-member-no-pane = Herdr の窓の情報が得られず、観察に進む前に Member の席の確認が止まりました。着席しているエージェントの窓で azami member show を実行してください。
+cli-member-no-pane = この端末には Herdr の窓情報がなく、観察に進む前に Member の席の確認が止まりました。着席しているエージェントの窓で実行してください。
+cli-read-unseated-operator = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator を指定してください。
+cli-read-unseated-operator-team = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator と Team を明示してください。
+cli-read-unseated-operator-member = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator、Team、self 以外の Member を明示してください。
 cli-member-observation-unavailable = 窓とエージェントの会話を確認できる観察がなく、Member の席の確認が止まりました。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その窓でエージェントと一度やり取りしてから、azami member show を実行してください。
+cli-member-observation-missing = 選択した Herdr の観察で、この窓を確認できませんでした。azami worker status を実行し、表示された Herdr の socket と、この窓があるセッションの socket を比べてください。
 cli-member-binding-changed = 確認中に観察された結び付きが変わったため、Member の席の確認が止まりました。その窓でエージェントと一度やり取りしてから、azami member show で席を確認してください。
 cli-member-preparation-expired = 確認済みの準備が期限切れになり、Member 資格情報の交換が止まりました。もう一度コマンドを実行する前に、azami member show で席を確認してください。
 cli-member-prepare-rpc-timeout = Member 資格情報の準備の応答を期限内に確認できませんでした。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
@@ -332,6 +338,7 @@ cli-error-service-activation-uncertain = Worker の切り替えを確認でき�
 cli-error-service-foreground-worker = 手動で起動した Worker が動いています。その端末で Ctrl+C を押して停止してから、登録または再起動してください。
 
 cli-error-service-provider-unavailable = 選んだ Herdr socket が利用できないか、Herdr として応答しませんでした。その場所で Herdr を起動してから登録してください。
+cli-error-service-provider-pane-unverified = 既定の Herdr socket で現在の窓を確認できなかったため、Worker の登録前に停止しました。この窓がある Herdr セッションの socket を確認し、そのパスを AZAMI_WORKER_PROVIDER_SOCKET に指定して azami worker install を実行してください。
 
 cli-command-worker-install = ユーザーセッションへのログイン時に登録済みの Worker を起動します。
 
@@ -385,6 +392,9 @@ cli-repair-equals = 値がハイフンで始まる場合は、{ $option }='--exa
 cli-repair-candidate = 候補: { $candidate }。
 cli-repair-local-credential = 手元にOperatorの資格情報が設定されていません。Memberの席からOperatorの資格情報は得られません。Operatorに、資格情報を設定した端末からこの操作を行うよう依頼してください。手元の設定は設定ヘルプで確認できます。資格情報をagentの会話に貼らないでください。
 cli-repair-remote-credential = サーバーが指定された資格情報を拒否しました。Operatorに、設定済みの端末で登録と権限を確認するよう依頼してください。
+cli-worker-pairing-operator-rejected = サーバーが標準入力で渡された Operator トークンを拒否しました。このサーバー用の Operator トークンか確認し、標準入力で渡してください。
+cli-worker-pairing-operator-reference = 標準入力で渡された Operator トークンはサーバーに送信されませんでした。1Password の参照が解決されないまま渡されています。参照を解決し、トークンの値を標準入力で渡してください。
+cli-worker-pairing-operator-invalid = 標準入力で渡された Operator トークンの形式が不正なため、送信されませんでした。トークンを確認し、標準入力で渡してください。
 cli-repair-missing-command = 必須のコマンドまたは引数がありません。コマンドのヘルプを確認してください。
 
 cli-repair-allowed-values = 指定できる値: { $values }。
@@ -402,11 +412,22 @@ cli-pairing-input = ペアリング入力
 cli-pairing-next = Worker の端末で実行してください: { $command }
     入力を求められたら、ペアリング入力だけを貼り付けてください。
 cli-join-prompt = ペアリング入力を貼り付けて Enter を押してください（入力は表示されません）:
+cli-pairing-operator-prompt = Operator トークンを貼り付けて Enter を押してください（入力は表示されません）:
+cli-operator-token-input-cancelled = Operator トークンの入力を取り消しました。要求は送信されていません。
+cli-operator-token-input-failed = Operator トークンを非表示で読み取れなかったか、端末設定を復元できませんでした。要求は送信されていません。端末設定を確認して非表示入力を使うか、アクセスを制限したトークンファイルを標準入力にリダイレクトしてください。
+cli-error-worker-pairing-interrupted = サーバーからの応答を確認する前にペアリングが中断されました。{ -worker-pairing-recovery }
+cli-error-worker-pairing-outcome-unknown = サーバーから Worker のペアリング結果を確認できませんでした。{ -worker-pairing-recovery }
+-worker-pairing-recovery = サーバーはペアリング入力を発行済みの可能性があります。入力が画面に表示されなかった場合は、azami worker pairing をもう一度実行して新しい入力を取得してください。受け取っていないペアリング入力はサーバー側で期限切れになります。
 
 cli-error-worker-input-cancelled = Worker のペアリング入力を取り消しました。登録は試みていません。
 cli-error-worker-input-failed = Worker の非表示入力、または端末設定の復元に失敗しました。端末を確認してからやり直してください。登録は試みていません。
 
-cli-error-worker-enrollment-interrupted = Worker の登録待ちを中断しました。サーバーでは登録が完了した可能性があります。新しい資格情報は保存していません。以前の資格情報があれば azami worker recover SERVER で確認できますが、今回の登録結果の確認にはなりません。解決しない場合は Operator に、ペアリング出力の Node を azami worker revoke SERVER NODE で取り消してから新しいペアリング入力を発行するよう依頼してください。
+cli-error-worker-enrollment-interrupted = Worker の登録待ちを中断しました。{ -worker-enrollment-recovery }
+cli-error-worker-enrollment-outcome-unknown = サーバーから Worker の登録結果を確認できませんでした。{ -worker-enrollment-recovery }
+-worker-enrollment-recovery = サーバーでは登録が完了した可能性があります。新しい資格情報は保存していません。ペアリング入力は使い回さないでください。以前の資格情報があれば azami worker recover SERVER で確認できます。この操作で確認できるのは保存済みの資格情報だけです。登録をやり直す場合は、Operator にペアリング出力の Node ID を azami worker revoke SERVER NODE で取り消してから、新しいペアリング入力を発行するよう依頼してください。
+cli-error-worker-revocation-interrupted = Worker の登録取り消しの応答待ちを中断しました。{ -worker-revocation-recovery }
+cli-error-worker-revocation-outcome-unknown = サーバーから Worker の登録取り消しの結果を確認できませんでした。{ -worker-revocation-recovery }
+-worker-revocation-recovery = サーバーでは取り消しが完了した可能性があります。元のサーバーと Node ID を確認し、同じサーバーと Node ID を指定して azami worker revoke をもう一度実行してください。同じ Node を取り消し直しても安全です。
 
 cli-heading-advanced = 詳細設定
 cli-command-pane = 観測されたペインを確認します。
@@ -472,6 +493,7 @@ cli-skills-retained = 保持したファイル（スキルとして読み込ま�
 cli-skills-cross-device = スキルの配置先は HOME の退避先とは別のファイルシステムです: { $path }。この配置への導入は非対応です。ファイルは保持しています。azami skills show で読んでください。
 
 cli-error-member-selection-no-match = 一致する有効な席がありません。azami member show で自分の席を確認してください。打ち直すときは記録で元の Team ID を確かめ、同じ Team を指定してください。
+cli-error-member-pane-unseated = このペインに有効な Member の席がありません。Member として操作するには、席のあるペインを開いてください。
 cli-error-member-selection-ambiguous = 一致する席が複数あります。azami member show で確認し、目的の Team を --team で指定してください。
 
 cli-member-added = Member を { $count } 人追加しました。
