@@ -3,9 +3,8 @@ date = "2026-12-16"
 topic = "cli"
 trial_kind = "latency"
 title = "Qualify five-second Task wait holds"
-status = "On hold"
-reason = "The fixed candidate meets the registered loopback resource, p95, CPU and drain gates. Adoption is pending coordinator approval."
-revisit_when = "Review the pinned candidate against these samples and qualify any additional deployment conditions before integration."
+status = "Adopted"
+reason = "The candidate passed the registered gates, received approval, and was integrated and deployed."
 +++
 
 # Qualify five-second Task wait holds
@@ -210,7 +209,20 @@ warm-up per arm.
 
 ## Decision
 
-The fixed candidate meets the registered loopback resource, p95, CPU and drain gates. Adoption is pending coordinator approval.
+The qualification found that the fixed candidate met the registered
+loopback resource, p95, CPU and drain gates. Coordinator approval was
+pending at the time.
+
+### 2026-12-16 deployment follow-up
+
+The coordinator approved the candidate. It entered `develop` and is
+in use in the deployed environment.
+
+Six deployed waits returned 635, 586, 774, 566, 566 and 736 ms after
+the Report was recorded, a range of 566–774 ms. Each sample subtracts
+the Ledger's Report recording timestamp from the command's exit
+timestamp. These observations use deployment clocks and are separate
+from the loopback qualification.
 
 ## Revisit conditions
 

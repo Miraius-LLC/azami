@@ -4,8 +4,8 @@ topic = "storage"
 trial_kind = "latency"
 title = "Measure Ledger writer contention with eight seated callers"
 status = "On hold"
-reason = "Eight-seat PostgreSQL baseline measured. Read-only writer occupancy is the first candidate."
-revisit_when = "Compare against 10,000 Events and eight simultaneous callers with the same lock boundaries and authority checks."
+reason = "The separate read snapshot trial adopted removing writer locks from status and discovery. Task append replay and the Message sweep remain open."
+revisit_when = "Measure residual Task append and Message sweep contention before testing either remaining proposal against the 10,000-Event eight-seat baseline."
 +++
 
 # Ledger writer contention with eight seated callers
@@ -276,6 +276,15 @@ separate fixture measures their occupancy and preserves their ordering.
 The member-provided count for those paths was three locks before input
 and one for Receipt. This trial directly verified five through send
 commit and four on lookup.
+
+### 2026-12-16 follow-up
+
+Proposal 1 was adopted in the
+[read snapshot trial](read-snapshots-without-writer.md#results).
+Its measured writer-lock counts fell from two to zero for Team status,
+four to two for Message lookup, and five to four for Message send.
+Proposals 2 and 3 remain open. The original contention results above
+describe the baseline.
 
 ## Revisit conditions
 
