@@ -3,8 +3,10 @@ date = "2026-12-15"
 topic = "check"
 trial_kind = "ci-time"
 title = "Refresh the develop CI stage baseline"
-status = "In progress"
-reason = "A read-only cohort was registered before retrieval."
+status = "On hold"
+result = "Seven successful Rust jobs took 235–347 s. The workspace step took 172–282 s, or 72.6–81.3% of Rust job wall."
+reason = "Workspace checks dominate active CI time. Differences in checkouts, tools and caches prevent a causal comparison."
+revisit_when = "Measure same-SHA A/A with fixed coverage, then require the candidate's median Rust job wall reduction to clear both 10% and the measured A/A spread."
 +++
 
 # Develop CI stage baseline refresh
