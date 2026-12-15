@@ -46,6 +46,12 @@ identify the Message and endpoints without returning its body. The Server
 SHALL bound the acceptance window for each prepared attempt and serialize
 closure with submission so a delayed submission cannot reopen a preparation.
 
+#### Scenario: Check a notice after recording a Message
+
+- **WHEN** a Message write or lookup confirms a recorded Message
+- **THEN** human output SHALL show the exact read-only lookup command for the sender
+- **AND** JSON output SHALL include the Command ID
+
 #### Scenario: Recover after a lost response
 
 - **WHEN** the original authorized actor reconciles the command under the same Command ID

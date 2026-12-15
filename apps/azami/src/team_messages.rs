@@ -89,14 +89,14 @@ pub(super) async fn run(
                 let command_id = args.command_id.expect("lookup mode requires a Command ID");
                 let recovery = lookup_command(&actor.run, &command_id);
                 let result = call(Action::Lookup(Box::new(LookupTeamMessage {
-                    command_id,
+                    command_id: command_id.clone(),
                     ..Default::default()
                 })))
                 .await
                 .map_err(|error| lookup_failure(error, &recovery))?;
                 match result {
                     WireResult::Recorded(receipt) => {
-                        write_receipt(&receipt, json, language, recovery)
+                        write_receipt(&receipt, json, language, &command_id, recovery)
                     }
                     WireResult::Pending(pending) => Err(lookup_failure(
                         MessageCallError::Pending {
@@ -155,9 +155,10 @@ pub(super) async fn run(
                         WRITE_HELP,
                     ));
                 }
-                let recovery = lookup_command(&actor.run, &prepared.command_id);
+                let command_id = prepared.command_id;
+                let recovery = lookup_command(&actor.run, &command_id);
                 let result = call(Action::Submit(Box::new(SubmitTeamMessage {
-                    command_id: prepared.command_id,
+                    command_id: command_id.clone(),
                     body: body.into_bytes(),
                     ..Default::default()
                 })))
@@ -166,7 +167,7 @@ pub(super) async fn run(
                 let WireResult::Recorded(receipt) = result else {
                     return Err(message_failure(MessageCallError::Unknown, recovery));
                 };
-                write_receipt(&receipt, json, language, recovery)
+                write_receipt(&receipt, json, language, &command_id, recovery)
             }
             MessageCommand::Read(args) => {
                 let action = Action::Read(Box::new(ReadTeamMessage {
@@ -316,15 +317,18 @@ fn write_receipt(
     receipt: &TeamMessageReceipt,
     json: bool,
     language: Language,
+    command_id: &str,
     recovery: String,
 ) -> Result<(), Failure> {
     let mut output = io::stdout().lock();
     let result = if json {
-        write_json(&mut output, &json!({"result": receipt_json(receipt)}))
+        let mut result = receipt_json(receipt);
+        result["command_id"] = json!(command_id);
+        write_json(&mut output, &json!({"result": result}))
     } else {
         writeln!(
             output,
-            "{} {} → {} / {}\n{}: {}\n{}",
+            "{} {} → {} / {}\n{}: {}\n{}\n{}",
             render(language, "cli-message-recorded", &[]),
             receipt.message_id.escape_debug(),
             receipt.recipient_team_id.escape_debug(),
@@ -346,6 +350,7 @@ fn write_receipt(
                 &[]
             ),
             render(language, "cli-message-recipient-can-read", &[]),
+            recovery,
         )
     };
     result

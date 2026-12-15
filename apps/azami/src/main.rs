@@ -2206,13 +2206,6 @@ async fn run_worker(
             let shutdown = worker_shutdown()?;
             #[cfg(unix)]
             let provider = azami_plugin_herdr::HerdrWorkerProvider::default();
-            #[cfg(target_os = "macos")]
-            let provider = provider.with_diagnostic_sink(|line| {
-                azami_worker::diagnostics::emit(
-                    azami_worker::diagnostics::Priority::Routine,
-                    format_args!("{line}"),
-                );
-            });
             #[cfg(unix)]
             let host = azami_worker::activate_provider(Some(&provider), &settings)
                 .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
