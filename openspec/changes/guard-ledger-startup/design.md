@@ -5,8 +5,9 @@ history matches the known versions and checksums. Refuse other destinations
 before applying migrations, distinguishing an unrecognized database from a
 Ledger with mismatched or newer history.
 
-Check inside the existing migration lock. PostgreSQL uses the selected
-schema. SQLite handles normal journal recovery when opening the file.
+Check and apply inside the existing migration transaction and lock.
+PostgreSQL uses the current schema from the configured search path.
+SQLite handles normal journal recovery when opening the file.
 Migration policy still determines which pending changes may run at startup.
 
 Compatible histories can belong to either v0.0.2 or a development build.

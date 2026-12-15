@@ -229,7 +229,6 @@ cli-error-ledger-generation-incompatible = この Azami の台帳は、このサ
 cli-error-ledger-metadata-invalid = 台帳の互換性メタデータが無効です。台帳の復旧手順に従い、メタデータを確認してからサーバーを再起動してください。
 cli-error-ledger-history-invalid = この Azami の台帳のマイグレーション履歴は、このサーバーのビルドと一致しません。データベースの設定を確認し、履歴に合うビルドを使ってください。履歴が壊れている場合は、検証済みのバックアップから復元してください。
 cli-error-ledger-unrecognized = 選択したデータベースを Azami の台帳として確認できませんでした。接続設定を確認し、新しい台帳を作る場合は空の保存先を指定してください。
-cli-error-ledger-target-changed = 台帳を開いている間に PostgreSQL のスキーマが変わりました。設定した保存先を確認してからやり直してください。
 cli-error-ledger-migration-policy-missing = このリリースには互換性ポリシーが未定義のマイグレーションがあります。すべてのマイグレーションにポリシーを定義したリリースを使ってください。
 cli-error-ledger-schema-incomplete = 台帳のスキーマが不完全です。検証済みの完全な台帳バックアップを復元してから起動またはマイグレーションをやり直してください。
 cli-error-ledger-migration-failed = 台帳のマイグレーションに失敗しました。データベースの稼働を確認し、台帳の復旧手順に従ってから起動またはマイグレーションをやり直してください。

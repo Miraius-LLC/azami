@@ -229,7 +229,6 @@ cli-error-ledger-generation-incompatible = This Azami Ledger is newer than this 
 cli-error-ledger-metadata-invalid = The Ledger compatibility metadata is invalid. Follow the Ledger recovery procedure and verify the metadata before starting the Server again.
 cli-error-ledger-history-invalid = This Azami Ledger has a migration history that does not match this Server build. Check the database setting and use the matching build, or restore a verified backup if the history is damaged.
 cli-error-ledger-unrecognized = The selected database was not recognized as an Azami Ledger. Check the database setting and choose an empty destination if you intend to create a Ledger.
-cli-error-ledger-target-changed = The selected PostgreSQL schema changed while opening the Ledger. Verify the configured destination before trying again.
 cli-error-ledger-migration-policy-missing = This release has a migration without a compatibility policy. Use a release that declares a policy for every migration before trying again.
 cli-error-ledger-schema-incomplete = The Ledger schema is incomplete. Restore a verified complete Ledger backup before trying startup or migration again.
 cli-error-ledger-migration-failed = The Ledger migration failed. Check database availability and follow the Ledger recovery procedure before starting the Server or migrating again.
