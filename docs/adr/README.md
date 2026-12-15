@@ -12,3 +12,4 @@
 - [0010 — Start services at boot](0010-start-services-at-boot.md)
 - [0011 — Seated Team authority and membership expansion (proposed)](0011-seated-run-authority.md)
 - [0012 — Shared Formation command entry (proposed)](0012-shared-formation-command-entry.md)
+- [0013 — Fresh Ledger for the v0.0.3 cutover](0013-fresh-ledger-release-cutover.md)

@@ -48,12 +48,18 @@ There is no crash respawn; inspect the failure and explicitly restart.
 
 ## Inspect and replace a build
 
+To restart on the same build, verify the selected Worker executable matches
+the running server and CLI builds:
+
 ```sh
 azami worker status
-# Replace the executable at the same entry with a compatible build.
-azami worker install
+azami worker restart
 azami worker status
 ```
+
+To switch builds, follow the
+[coordinated development replacement](operations/upgrade-v0-0-3.md#replace-a-development-build)
+and the candidate's Ledger reuse decision.
 
 `--executable /absolute/path/azami` at install supports a stable Homebrew
 entry or a development build. `--working-directory` and the existing

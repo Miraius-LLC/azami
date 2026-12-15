@@ -286,11 +286,10 @@ fails.
 Unattended upgrading directly from v0.0.2 is ineligible. Its Worker does
 not support a managed host, safe-point IPC or a proven retirement barrier.
 A deliberate service transition to a compatible baseline is needed once
-and may have a receipt socket gap. A retained v0.0.2 **hook** is a separate
-case: it may continue to call the same endpoint of an already compatible
-host through later child replacements. Tests use its actual executable
-rather than a candidate substituted at the same path. Package downloads
-and automatic orchestration are future work.
+and may have a receipt socket gap. For transitions that explicitly support
+a retained v0.0.2 hook, test its actual executable against the preserved
+listener. Support for that hook is conditional on the documented transition.
+Package downloads and automatic orchestration are future work.
 
 ### Report the transition through existing commands
 
@@ -304,20 +303,36 @@ stop or an unsupported bootstrap, with its receipt limitation clear.
 
 ## Acceptance suites and release gate
 
-### Steady-state mixed-version acceptance
+### Steady-state deployment acceptance
 
-Use exact previous stable (P) and candidate (N) artifacts with recorded versions and digests. Exercise the eight server/Worker/CLI combinations on supported macOS and Linux targets with Claude Code and Codex fixtures. Run actual delivered text unchanged and verify one input, task and member association, receipts, and the report reaching the coordinator. Use `team` and `task write` in candidate guidance and retain the previous release's emitted text.
+Under [ADR 0012](../../../docs/adr/0013-fresh-ledger-release-cutover.md),
+v0.0.3 acceptance uses matching build artifacts and a fresh public Ledger.
+Record exact versions and digests. Exercise supported macOS and Linux targets
+with Claude Code and Codex fixtures. Run actual delivered text unchanged and
+verify one input, Task and Member association, receipts, and the report
+reaching the coordinator. Use `team` and `task write` in candidate guidance.
+Verify that unsupported pairings fail clearly and are ineligible for
+automatic updates.
 
-With the Worker already listening, run the actual P and N hook executables against both Worker versions. Include a retained P command that still invokes P and the same stable entry resolving to N after package replacement. Record both the stored command and effective executable. Use disposable homes, databases, provider endpoints and service managers.
+Keep the eight server/Worker/CLI combinations as a gate for a future
+release that explicitly promises full previous-stable (P) and candidate
+(N) interoperability. For each supported transition, run the actual hook
+executables with a listening Worker. Include a retained P command and a
+stable entry resolving to N wherever those paths are supported. Record the
+stored command and effective executable. Use disposable homes, databases,
+provider endpoints, and service managers. Local hook and host/child
+continuity tests remain distinct from mixed public deployment acceptance.
 
 ### Stage 2 activation acceptance
 
 Hold replacement startup at a deterministic barrier after the old delivery
 child exits. Keep the live listener at the same address and assert its host
-identity and queue ownership. Fire actual retained v0.0.2 hook executables
-from a versioned address, cached provider commands, stable commands resolving
-to N, and N hooks. Require a durable acknowledgement for a uniquely observed
-native session while no child is running. Send a different session, a duplicate native ID
+identity and queue ownership. Fire the hooks required by the supported
+transition, including cached provider commands, stable commands resolving
+to N, and N hooks. Include the actual v0.0.2 executable only in a transition
+that explicitly supports retaining that hook. Require a durable
+acknowledgement for a uniquely observed native session while no child is
+running. Send a different session, a duplicate native ID
 and an unavailable observation and assert no acknowledgement or queued
 record. Move or end a validated session before reattachment and verify its
 saved evidence still forwards. Separately commit a receipt at the server,
@@ -349,7 +364,7 @@ The matrix must not rewrite emitted commands or install compatibility aliases in
 - Durable late-receipt handling is broader than a service restart → implement and test it before claiming safe activation; retain existing delivery evidence boundaries.
 - Continuous work may exhaust the bounded drain → report busy and keep working; avoid an indefinite install command or hidden scheduled restart.
 - Content identity races with package replacement → retain startup evidence, recheck the target, and fail visibly on uncertainty.
-- Run the Stage 1 naming fixtures against actual release artifacts. Use the acceptance gate to expose incompatible old emitted commands.
+- Run the Stage 1 naming fixtures against actual release artifacts. Use unchanged delivered text for every supported combination.
 
 ## Migration Plan
 

@@ -103,10 +103,10 @@ then obtain stable publication approval. Rebuild stable artifacts; never relabel
 RC binaries or change an RC Release into a stable Release. Run fresh version,
 readiness and Worker smoke checks on the stable artifacts.
 
-Compatibility depends on included changes, not the suffix. This implementation
-makes **no in-place downgrade promise to 0.0.2**. Until a candidate has target-reader
-SQLite and PostgreSQL evidence, rollback is backup-only. Candidate records must
-name schema generation, activated Events and matching configuration/toolchain.
+Use matching server, Worker, and CLI builds during RC acceptance. Start the
+v0.0.3 line on a fresh Ledger. Record the candidate's schema generation,
+activated Events, and matching configuration and toolchain. Treat a return
+to v0.0.2 as a separate deployment with its preserved Ledger and artifacts.
 
 Before either direction: pause commands, resolve uncertain Team/Task creations
 with the originating toolchain and original command identity, and inspect status
@@ -115,11 +115,11 @@ take consistent database and protected configuration/Worker-state/launcher/Forma
 backups following [server operations](operations/server.md). Never copy only a
 live SQLite main file. Keep tokens out of release evidence.
 
-For RC-to-final, preserve data only after final readers have replayed RC-written
-Events on disposable copies; start server, verify readiness, then matching Workers
-and CLI sessions. For RC-to-0.0.2 without proven compatibility, preserve RC data
-separately and restore a verified pre-RC backup plus matching old configuration
-and binaries. All records after that backup cutoff are absent: there is no merge,
-and restoring does not undo external work. Obtain acceptance of that loss before
-restoring. Do not lower compatibility floors or rewrite Events. See the
-[Task rename cutover](../openspec/changes/rename-assignment-to-task/design.md).
+For RC-to-final, declare Ledger reuse for the exact candidate. Preserve data
+only after the final readers replay RC-written Events on disposable SQLite
+and PostgreSQL copies. Start the server, verify readiness, then start matching
+Workers and CLI sessions. For RC-to-v0.0.2, preserve RC data separately and
+use the preserved v0.0.2 Ledger, configuration, and binaries. If restoring
+that Ledger from backup, confirm its cutoff and obtain acceptance of any
+lost records first. Keep external work separate from database restoration.
+See the [cutover guide](operations/upgrade-v0-0-3.md).

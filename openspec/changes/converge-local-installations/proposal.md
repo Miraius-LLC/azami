@@ -9,7 +9,7 @@ Replacing an installed binary leaves the Worker running its previous build, whil
 - **Stage 1 — installation convergence.** Preserve the owned Worker configuration and report the existing state on repeated installation. Keep same-build installs idempotent, converge verifiably owned hook entries through a stable executable entry where available, and keep explicit skill installation under its existing ownership and revision rules.
 - **Stage 2 — Worker activation.** Pause admission, finish accepted work, keep the existing hook listener receiving and saving receipts while the delivery child is replaced, and verify the new child. Resume only a stop attributable to an unfinished activation. Report deliberately stopped or unexplained stopped services and guide the operator to explicit restart.
 - Separate package acquisition from activation: Homebrew continues to own Homebrew binaries. Add no `update` command, downloader, server updater, or implicit installation of other integrations.
-- Require previous-stable/candidate acceptance of delivered commands, hooks, and reports before automatic updates may ship. Use first-stage vocabulary (`team`, `task write`) in new guidance and candidate fixtures.
+- Require acceptance of delivered commands, hooks, and reports on the deployment combinations supported by the release before enabling automatic updates. Under [ADR 0012](../../../docs/adr/0013-fresh-ledger-release-cutover.md), use matching v0.0.3 deployments. Use first-stage vocabulary (`team`, `task write`) in new guidance and candidate fixtures.
 
 ## Capabilities
 
@@ -19,7 +19,7 @@ Replacing an installed binary leaves the Worker running its previous build, whil
 
 ### Modified Capabilities
 
-- `release-distribution`: Gate automatic updates on executable mixed-version acceptance.
+- `release-distribution`: Gate automatic updates on executable deployment and activation acceptance.
 
 ## Impact
 
