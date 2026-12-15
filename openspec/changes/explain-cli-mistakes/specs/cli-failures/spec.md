@@ -106,6 +106,18 @@ The diagnostic SHALL distinguish credentials absent locally from credentials rej
 - **WHEN** Worker pairing is interrupted after submitting a request without confirming a response
 - **THEN** the diagnostic says issuance may have happened and explains that a user who received no pairing input can request a fresh one and any unseen input expires on the server
 
+#### Scenario: Fail to save a Worker credential after enrollment
+
+- **WHEN** the server confirms Worker enrollment but the CLI cannot save the new credential
+- **THEN** the diagnostic identifies the enrolled Node ID and the failed step, and directs the Operator to revoke that Node before obtaining new pairing input
+- **AND** it omits the credential and pairing input and does not mark the original join as safe to retry
+
+#### Scenario: Fail to save the origin of an enrolled Worker
+
+- **WHEN** the credential is saved but the CLI cannot save the selected server origin
+- **THEN** the diagnostic identifies the enrolled Node ID and directs the user to recover with the saved credential on the same server
+- **AND** it omits the credential and pairing input and does not mark the original join as safe to retry
+
 #### Scenario: Read from a terminal without a seat
 
 - **WHEN** a Member read has no local pane context or discovery verifies no current seats for that pane

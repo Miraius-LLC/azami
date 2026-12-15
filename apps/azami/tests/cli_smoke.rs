@@ -7104,6 +7104,74 @@ mod worker_connection {
         assert!(server.await.unwrap_err().is_cancelled());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn worker_join_reports_confirmed_node_when_credential_save_fails() {
+        use super::pairing_terminal::{Terminal, finish};
+        use secrecy::ExposeSecret as _;
+        use std::{fs, os::unix::fs::PermissionsExt as _, process::Stdio};
+
+        let fixture = ServerFixture::new("worker-credential-save-failure");
+        let server = fixture.start().await;
+        let operator = Client::new(
+            &fixture.origin,
+            4_000,
+            Credential::Client(SecretString::from(OPERATOR)),
+        )
+        .unwrap();
+        let pairing = operator.grant_worker_pairing().await.unwrap();
+        let mut join = fixture.directory.azami();
+        join.args(["--json", "worker", "join", &fixture.origin]);
+        let credentials = fixture.directory.0.join("data/azami/credentials");
+        let input = pairing.pairing_input.clone();
+        let output = tokio::task::spawn_blocking(move || {
+            let mut terminal = Terminal::new();
+            let mut child = join
+                .stdin(terminal.slave.try_clone().unwrap())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            terminal.wait_hidden(&mut child);
+            // Preflight saw no store. The save must now refuse this unsafe directory.
+            fs::create_dir_all(&credentials).unwrap();
+            fs::set_permissions(&credentials, fs::Permissions::from_mode(0o755)).unwrap();
+            terminal.send(format!("{}\n", input.expose_secret()).as_bytes());
+            let output = finish(child);
+            terminal.assert_restored();
+            assert!(terminal.output().is_empty());
+            assert_eq!(fs::read_dir(credentials).unwrap().count(), 0);
+            output
+        })
+        .await
+        .unwrap();
+        assert_eq!(output.status.code(), Some(78));
+        assert!(output.stdout.is_empty());
+        let stderr = std::str::from_utf8(&output.stderr).unwrap();
+        assert!(!stderr.contains(pairing.pairing_input.expose_secret()));
+        assert!(!stderr.contains(OPERATOR));
+        let report: serde_json::Value = serde_json::from_str(stderr).unwrap();
+        assert_eq!(report["code"], "worker_credential_save_failed");
+        assert_eq!(report["retry_safe"], false);
+        assert_eq!(report["node_id"], pairing.node_id);
+        assert_eq!(
+            report["next_commands"],
+            serde_json::json!([format!(
+                "azami worker revoke {} {}",
+                azami_cli::quote_shell_word(&fixture.origin),
+                azami_cli::quote_shell_word(&pairing.node_id),
+            )])
+        );
+        assert_eq!(
+            Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
+                .await
+                .err(),
+            Some(ClientError::WorkerPairingInvalid),
+        );
+        operator.revoke_worker(&pairing.node_id).await.unwrap();
+        server.abort();
+    }
+
     #[tokio::test]
     async fn worker_recovers_origin_after_pairing_was_consumed() {
         worker_recovers_origin(None).await;
@@ -7158,8 +7226,15 @@ mod worker_connection {
             &failed.stderr,
             "worker_origin_save_failed",
             false,
-            "azami worker recover --help",
+            &format!(
+                "azami worker recover {}",
+                azami_cli::quote_shell_word(&fixture.origin)
+            ),
         );
+        assert!(failed.stdout.is_empty());
+        let diagnostic = std::str::from_utf8(&failed.stderr).unwrap();
+        assert!(diagnostic.contains(&pairing.node_id));
+        assert!(!diagnostic.contains(pairing.pairing_input.expose_secret()));
         assert_eq!(
             Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
                 .await

@@ -172,8 +172,24 @@ pub(crate) async fn join(
     .await?;
     store
         .save_enrollment(&target, Ok(issued.credential))
-        .map_err(|_| Failure::WorkerCredentialStore)?;
-    save_worker_origin(origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)?;
+        .map_err(|_| Failure::WorkerEnrollmentCredentialSaveFailed {
+            node_id: issued.node_id.clone(),
+            revoke_command: format!(
+                "azami worker revoke {} {}",
+                azami_cli::quote_shell_word(&origin),
+                azami_cli::quote_shell_word(&issued.node_id),
+            ),
+        })?;
+    save_worker_origin(origin_path, &origin).map_err(|error| {
+        Failure::WorkerEnrollmentOriginSaveFailed {
+            node_id: issued.node_id.clone(),
+            recover_command: format!(
+                "azami worker recover {}",
+                azami_cli::quote_shell_word(&origin)
+            ),
+            error,
+        }
+    })?;
     WorkerRegistrationStatus::Enrolled
         .write(
             io::stdout().lock(),
