@@ -120,9 +120,6 @@ impl Client {
     ) -> Result<Option<PreparedFormationEntry>, ClientError> {
         let (transport, config, bearer) = self.prepare()?;
         let client = WorkerServiceClient::new(transport.clone(), config.clone());
-        let route = u8::try_from(request.route.to_i32())
-            .ok()
-            .and_then(azami_protocol::formation_entry::Route::from_code);
         let reply = retry_unavailable(deadline, async |deadline| {
             let options = call_options(&bearer, deadline)?;
             let reply = timeout_at(
@@ -134,15 +131,11 @@ impl Client {
             match reply {
                 Err(error)
                     if transient_connect_failure(&error)
-                        || (error.code == ErrorCode::Unavailable
-                            && (error.message.as_deref()
-                                == Some(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
-                                || request.reconcile_only
-                                || route
-                                    == Some(
-                                        azami_protocol::formation_entry::Route::TaskWrite,
-                                    ))) =>
+                        || self.classify_run_rpc_error(error.clone())
+                            == ClientError::Unavailable =>
                 {
+                    // Preparation cannot dispatch the caller's command. Its
+                    // temporary infrastructure failures are safe to revisit.
                     Err(ClientError::Unavailable)
                 }
                 reply => Ok(reply),
@@ -153,8 +146,8 @@ impl Client {
             Ok(reply) => reply,
             Err(error) if error.code == ErrorCode::Unimplemented => {
                 let legacy = HandshakeServiceClient::new(transport, config);
-                let (_, peer) = self
-                    .negotiate(
+                let (_, peer) = retry_unavailable(deadline, async |deadline| {
+                    self.negotiate(
                         &legacy,
                         &bearer,
                         deadline,
@@ -162,7 +155,9 @@ impl Client {
                         None,
                         &[],
                     )
-                    .await?;
+                    .await
+                })
+                .await?;
                 if !peer
                     .peer
                     .capabilities
@@ -524,7 +519,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn preparation_waits_for_a_refused_connection_but_not_a_server_refusal() {
+    async fn preparation_recovers_unavailability_without_retrying_denied_authority() {
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let origin = format!("http://{}", socket.local_addr().unwrap());
@@ -549,11 +544,14 @@ mod tests {
             post({
                 let calls = Arc::clone(&calls);
                 move || async move {
-                    calls.fetch_add(1, Ordering::Relaxed);
+                    let (status, reply) = match calls.fetch_add(1, Ordering::Relaxed) {
+                        0 => (StatusCode::SERVICE_UNAVAILABLE, r#"{"code":"unavailable"}"#),
+                        _ => (StatusCode::FORBIDDEN, r#"{"code":"permission_denied"}"#),
+                    };
                     (
-                        StatusCode::SERVICE_UNAVAILABLE,
+                        status,
                         [(http::header::CONTENT_TYPE, "application/json")],
-                        r#"{"code":"unavailable","message":"fixture refusal"}"#,
+                        reply,
                     )
                 }
             }),
@@ -564,9 +562,9 @@ mod tests {
             worker(2_000)
                 .prepare_formation_entry(PrepareFormationEntryRequest::default())
                 .await,
-            Err(ClientError::Unavailable)
+            Err(ClientError::RunRejected(_))
         ));
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
         server.abort();
     }
 

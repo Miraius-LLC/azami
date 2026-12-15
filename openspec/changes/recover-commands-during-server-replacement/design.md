@@ -26,6 +26,9 @@ and cursor for each selected scope. Pin the whole authorized seat set for a
 multi-seat read. Explicit Operator calls keep Operator authority.
 Before any implicit selection succeeds, its normal selection rules apply.
 Recovery of an established selection never searches for a different actor.
+Formation preparation issues only a scoped proof and cannot dispatch the
+command. The client may retry a temporary infrastructure failure while
+preparing or determining capability support, subject to the same deadline.
 Replace the Report execution loop that repeats on generic `Unavailable`
 with proven pre-execution recovery or reconcile-only mode. Preserve the
 original target, intent and stdin. Reconciliation has no new generic RPC.
