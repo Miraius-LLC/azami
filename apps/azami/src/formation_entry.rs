@@ -104,7 +104,10 @@ fn deadline() -> Result<Instant, Failure> {
         .resolve()?
         .non_replayable_unary_deadline_ms()
         .get();
-    Ok(Instant::now() + std::time::Duration::from_millis(budget_ms))
+    azami_client::formation_entry::deadline_within_invocation(std::time::Duration::from_millis(
+        budget_ms,
+    ))
+    .map_err(Failure::MemberConnection)
 }
 
 async fn execute_write(
@@ -146,6 +149,7 @@ async fn execute_write(
                         proof.scope.actors == actors && proof.scope.target_ids == targets
                     })
                     .ok_or(ClientError::MemberCredentialRejected)?;
+                drop(recovery.take());
             }
             Err(ClientError::OutcomeUnknown) if !reconcile_only => break,
             result => return result,
@@ -173,9 +177,6 @@ async fn execute_write(
     };
     match proof.execute(command).await {
         Ok(response) => Ok(response),
-        Err(ClientError::DeadlineExceeded) if matches!(intent, Intent::TaskWrite { .. }) => {
-            Err(ClientError::DeadlineExceeded)
-        }
         Err(error) if error.code() == "ledger_command_conflict" => Err(error),
         Err(_) => Err(ClientError::OutcomeUnknown),
     }
@@ -213,6 +214,7 @@ async fn execute_read(
                 MemberBindingFailure::BindingChanged,
             )));
         }
+        drop(recovery.take());
     }
 }
 
@@ -328,7 +330,10 @@ pub(super) async fn dispatch_single_task(
             let (mut request, supplied) = args.prepare_request(body);
             let kind = request.kind.as_known().ok_or(Failure::InvalidArguments)?;
             let reconcile_only = supplied && request.assignment_id.is_empty();
-            let deadline = Instant::now() + std::time::Duration::from_millis(budget_ms);
+            let deadline = azami_client::formation_entry::deadline_within_invocation(
+                std::time::Duration::from_millis(budget_ms),
+            )
+            .map_err(Failure::MemberConnection)?;
             let Some(prepared) = prepare(
                 &args.actor,
                 Intent::TaskWrite {
@@ -388,12 +393,13 @@ pub(super) async fn dispatch_single_task(
                         bytes,
                         retry_command: retry,
                     },
-                    ClientError::DeadlineExceeded | ClientError::Unavailable => {
-                        Failure::ReportRetry {
-                            error,
-                            retry_command: retry,
-                        }
-                    }
+                    ClientError::DeadlineExceeded
+                    | ClientError::Unavailable
+                    | ClientError::LedgerReaderDeadlineExceeded
+                    | ClientError::LedgerReaderUnavailable => Failure::ReportRetry {
+                        error,
+                        retry_command: retry,
+                    },
                     _ => Failure::RunWrite {
                         error,
                         subcommand: "report",
@@ -695,7 +701,11 @@ pub(super) async fn wait_reader(
     )>,
     Failure,
 > {
-    let deadline = deadline()?.min(wait_deadline);
+    let deadline = if expected_placement.is_some() {
+        deadline()?.min(wait_deadline)
+    } else {
+        wait_deadline
+    };
     let intent = Intent::TaskWait { tasks: &args.tasks };
     let Some(mut prepared) = prepare(&args.actor, intent, None, false, binding, deadline).await?
     else {
@@ -735,6 +745,7 @@ pub(super) async fn wait_reader(
                 MemberBindingFailure::BindingChanged,
             )));
         }
+        drop(recovery.take());
     }
 }
 

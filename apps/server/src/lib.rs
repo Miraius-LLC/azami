@@ -206,30 +206,19 @@ async fn require_current_reader(
     State(reader): State<Arc<LedgerReaderLease>>,
     request: Request,
     next: Next,
-) -> Result<Response, Response> {
+) -> Response {
+    if !reader.is_current() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({
+                "code": "unavailable",
+                "message": azami_protocol::LEDGER_READER_UNAVAILABLE,
+            })),
+        )
+            .into_response();
+    }
     use azami_protocol::azami::v1 as wire;
     let procedure = request.uri().path();
-    if !reader.is_current() {
-        let unary = [
-            wire::HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-            wire::FORMATION_SERVICE_READ_RUN_STATUS_SPEC.procedure,
-            wire::FORMATION_SERVICE_READ_INBOX_SPEC.procedure,
-            wire::FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC.procedure,
-            wire::FORMATION_SERVICE_LIST_ACTIVE_TEAMS_SPEC.procedure,
-            wire::WORKER_SERVICE_PREPARE_FORMATION_ENTRY_SPEC.procedure,
-            wire::WORKER_SERVICE_EXECUTE_FORMATION_ENTRY_SPEC.procedure,
-        ]
-        .contains(&procedure);
-        let status = StatusCode::SERVICE_UNAVAILABLE;
-        return Err(if unary {
-            connect_unary_error(
-                status,
-                connectrpc::ConnectError::unavailable("ledger_reader_not_ready"),
-            )
-        } else {
-            status.into_response()
-        });
-    }
     let command_entry = [
         wire::HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
         wire::WORKER_SERVICE_DISCOVER_MEMBER_SEATS_SPEC.procedure,
@@ -243,7 +232,7 @@ async fn require_current_reader(
         command_entry,
         worker_heartbeat = procedure == wire::WORKER_SERVICE_WORKER_HEARTBEAT_SPEC.procedure
     );
-    Ok(next.run(request).instrument(span).await)
+    next.run(request).instrument(span).await
 }
 
 async fn renew_ledger_reader(reader: &LedgerReaderLease) -> io::Result<()> {
@@ -1071,7 +1060,8 @@ mod tests {
         assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
         assert_eq!(
             response.bytes().await.unwrap(),
-            connectrpc::ConnectError::unavailable("ledger_reader_not_ready").to_json()
+            connectrpc::ConnectError::unavailable(azami_protocol::LEDGER_READER_UNAVAILABLE)
+                .to_json()
         );
         task.abort();
     }
