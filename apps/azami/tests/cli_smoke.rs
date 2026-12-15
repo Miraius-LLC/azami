@@ -2947,25 +2947,32 @@ mod worker_connection {
             }
             let revoke_origin = fixture.origin.clone();
             tokio::task::spawn_blocking(move || {
-                let mut child = revoke
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                writeln!(child.stdin.take().unwrap(), "{OPERATOR}").unwrap();
-                let output = finish(child);
-                assert!(output.status.success());
-                let stdout = String::from_utf8(output.stdout).unwrap();
-                assert!(!stdout.contains(OPERATOR) && !stdout.contains(&input));
-                if json {
-                    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-                    assert_eq!(value, serde_json::json!({"result":{"status":"revoked","node_id":node,"server_url":revoke_origin}}));
-                } else {
-                    assert!(stdout.contains(&node) && stdout.contains(&revoke_origin));
-                    assert!(stdout.contains(if language == "ja" { "取り消しました" } else { "Revoked" }));
+                // Both the first revocation and its no-op retry report the same state.
+                for _ in 0..2 {
+                    let mut child = revoke
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .unwrap();
+                    writeln!(child.stdin.take().unwrap(), "{OPERATOR}").unwrap();
+                    let output = finish(child);
+                    assert!(output.status.success());
+                    let stdout = String::from_utf8(output.stdout).unwrap();
+                    assert!(!stdout.contains(OPERATOR) && !stdout.contains(&input));
+                    if json {
+                        let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+                        assert_eq!(value, serde_json::json!({"result":{"status":"revoked","node_id":node,"server_url":revoke_origin}}));
+                    } else {
+                        let expected = if language == "ja" {
+                            format!("{revoke_origin} に Worker Node {node} の有効な登録はありません。\n")
+                        } else {
+                            format!("No active Worker registration remains for Node {node} on {revoke_origin}.\n")
+                        };
+                        assert_eq!(stdout, expected);
+                    }
+                    assert!(output.stderr.is_empty());
                 }
-                assert!(output.stderr.is_empty());
             })
             .await
             .unwrap();
@@ -6944,13 +6951,38 @@ mod worker_connection {
                 .err(),
             Some(ClientError::WorkerPairingInvalid),
         );
-        let mut recover = fixture.directory.azami();
-        recover.args(["worker", "recover", &fixture.origin]);
-        let restored = tokio::task::spawn_blocking(move || recover.output().unwrap())
-            .await
-            .unwrap();
-        assert!(restored.status.success(), "{restored:?}");
-        assert!(restored.stdout.is_empty());
+        for (options, expected) in [
+            (
+                &["--lang", "en"][..],
+                format!(
+                    "Verified the Worker enrollment and saved server origin {}.\n",
+                    fixture.origin
+                ),
+            ),
+            (
+                &["--lang", "ja"][..],
+                format!(
+                    "Worker の登録を確認し、サーバーの origin {} を保存しました。\n",
+                    fixture.origin
+                ),
+            ),
+            (&["--json"][..], "{\"result\":null}\n".to_owned()),
+        ] {
+            let mut recover = fixture.directory.azami();
+            recover
+                .args(options)
+                .args(["worker", "recover", &fixture.origin]);
+            let restored = tokio::task::spawn_blocking(move || recover.output().unwrap())
+                .await
+                .unwrap();
+            assert!(restored.status.success(), "{restored:?}");
+            assert_eq!(String::from_utf8(restored.stdout).unwrap(), expected);
+            assert!(restored.stderr.is_empty());
+            assert_eq!(
+                std::fs::read_to_string(&origin_path).unwrap().trim_end(),
+                fixture.origin
+            );
+        }
         assert_eq!(
             fixture
                 .worker_client()
@@ -7661,6 +7693,21 @@ fn hook_uninstall_does_not_write_when_uninstalled() {
     fixture.write("codex/hooks.json", codex);
     let output = run_hook_settings(&fixture, "uninstall");
     assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Claude Code: No managed receipt hook found.\nCodex: No managed receipt hook found.\n"
+    );
+    let json = fixture
+        .azami()
+        .args(["--json", "hooks", "uninstall"])
+        .env("HOME", fixture.0.join("home"))
+        .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
+        .env("CODEX_HOME", fixture.0.join("codex"))
+        .output()
+        .unwrap();
+    assert!(json.status.success(), "{json:?}");
+    assert!(json.stderr.is_empty(), "{json:?}");
+    assert_eq!(json.stdout, b"{\"result\":null}\n");
     assert!(!fixture.0.join("claude/settings.json").exists());
     assert_eq!(
         std::fs::read(fixture.0.join("codex/hooks.json")).unwrap(),
@@ -7710,7 +7757,12 @@ fn hook_uninstall_keeps_settings_added_after_installation() {
     let edited = format!("{{ \"other\": [ 4 ] ,{}", &installed[1..]);
     std::fs::write(&path, edited).unwrap();
 
-    assert!(run_hook_settings(&fixture, "uninstall").status.success());
+    let output = run_hook_settings(&fixture, "uninstall");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Claude Code: Removed the managed receipt hook.\nCodex: Removed the managed receipt hook.\n"
+    );
     assert_eq!(
         std::fs::read_to_string(path).unwrap(),
         "{\n  \"other\": [\n    4\n  ]\n}\n"
@@ -7778,10 +7830,14 @@ fn retained_legacy_hook_warns_in_the_selected_language_or_json_result() {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<_> = stderr.lines().collect();
+        assert_eq!(lines.len(), 2, "{output:?}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains(expected),
+            lines[0].starts_with("Claude Code: ") && lines[0].contains(expected),
             "{output:?}"
         );
+        assert!(lines[1].starts_with("Codex: "), "{output:?}");
     }
     let output = paths()
         .args(["--lang", "ja", "--json", "hooks", "uninstall"])

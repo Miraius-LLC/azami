@@ -431,11 +431,12 @@ struct Change {
     replacement: Vec<u8>,
 }
 
-/// Hook installation outcomes and settings with preserved legacy hooks.
+/// Hook settings outcomes and settings with preserved legacy hooks.
 #[derive(Debug, Default)]
 pub struct HookSettingsResult {
     unverified_legacy: Vec<PathBuf>,
     installed: Vec<(PathBuf, bool)>,
+    uninstalled: Vec<(&'static str, PathBuf, bool)>,
 }
 
 impl HookSettingsResult {
@@ -462,7 +463,7 @@ impl HookSettingsResult {
         Ok(())
     }
 
-    /// Write localized guidance to the terminal or warnings in a JSON success record.
+    /// Write localized removal outcomes and guidance, or a JSON success record.
     ///
     /// # Errors
     /// Returns an error if the command result cannot be written.
@@ -491,8 +492,28 @@ impl HookSettingsResult {
                 });
             return write_json(output, &SuccessReport { result });
         }
-        for path in &self.unverified_legacy {
-            writeln!(output, "{}", legacy_hook_warning(language, path))?;
+        if self.uninstalled.is_empty() {
+            for path in &self.unverified_legacy {
+                writeln!(output, "{}", legacy_hook_warning(language, path))?;
+            }
+        } else {
+            for (provider, path, removed) in &self.uninstalled {
+                let key = if *removed {
+                    "cli-hook-settings-removed"
+                } else {
+                    "cli-hook-settings-absent"
+                };
+                let message = crate::diagnostics::render(
+                    language,
+                    key,
+                    &[("provider", MessageValue::Text(provider))],
+                );
+                if self.unverified_legacy.contains(path) {
+                    writeln!(output, "{message} {}", legacy_hook_warning(language, path))?;
+                } else {
+                    writeln!(output, "{message}")?;
+                }
+            }
         }
         Ok(())
     }
@@ -630,12 +651,20 @@ fn apply_to_files(
         publish(codex, change)
             .map_err(|error| codex_action.publish_failure(error, claude_change.is_some()))?;
     }
-    for (path, action, changed) in [
-        (claude, claude_action, claude_change.is_some()),
-        (codex, codex_action, codex_change.is_some()),
+    for (provider, path, action, changed) in [
+        (
+            "Claude Code",
+            claude,
+            claude_action,
+            claude_change.is_some(),
+        ),
+        ("Codex", codex, codex_action, codex_change.is_some()),
     ] {
-        if matches!(action, Action::Install(_)) {
-            result.installed.push((path.to_owned(), changed));
+        match action {
+            Action::Install(_) => result.installed.push((path.to_owned(), changed)),
+            Action::Uninstall(_) => result
+                .uninstalled
+                .push((provider, path.to_owned(), changed)),
         }
     }
     Ok(result)
