@@ -202,8 +202,9 @@ pinned recipient, placement, authority and Node generation.
 #### Scenario: Lose the observation just after a notice is reserved
 
 - **WHEN** the Server commits the notice reservation and then detects that the binding observation changed before dispatch
-- **THEN** it fails the delivery stream so the next Worker connection can recover the same Delivery ID when the original seat is eligible
-- **AND** a prior input admission still prevents reoffering the notice
+- **THEN** it schedules a retry for the unpublished notice on the current generation without interrupting other Deliveries
+- **AND** when retry scheduling cannot be confirmed, the stream fails so a replacement generation can recover the same Delivery ID
+- **AND** an ineligible notice is skipped, and a prior input admission still prevents reoffering it
 
 #### Scenario: Lose confirmation after possible input
 

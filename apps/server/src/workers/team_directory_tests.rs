@@ -442,16 +442,31 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
 }
 
 #[tokio::test]
-async fn message_reservation_survives_an_observation_gap_before_publication() {
+async fn an_unpublished_notice_does_not_interrupt_admitted_task_input() {
+    notice_observation_gap(false).await;
+}
+
+#[tokio::test]
+async fn an_unpublished_notice_is_recovered_if_its_retry_loses_the_generation() {
+    notice_observation_gap(true).await;
+}
+
+async fn notice_observation_gap(replace_generation: bool) {
     use azami_formation::message::MessageRoute;
+    use azami_protocol::azami::v1::CreateAssignmentRequest;
     use azami_storage::messages::MessageScope;
     use futures_util::StreamExt as _;
-    use tokio::{sync::Notify, time::timeout};
+    use tokio::{
+        sync::Notify,
+        time::{sleep, timeout},
+    };
 
     let fixture = Fixture::new().await;
     fixture.seed("a", "owner").await;
+    fixture.seed("b", "owner").await;
     let transport = &fixture.transport;
     let credential = digest("directory-worker");
+    let generation = "live";
     let connect = |generation: &str| {
         transport.connections.connect(
             "node",
@@ -476,16 +491,14 @@ async fn message_reservation_survives_an_observation_gap_before_publication() {
             )
             .unwrap()
     };
-    let observe = |generation: &str, sequence, has_pane: bool| {
-        let panes = has_pane.then(|| ObservedPane {
-            pane_id: "a".into(),
-            session: ObservedSession {
-                session_id: "a".into(),
-                ..Default::default()
-            }
-            .into(),
-            ..Default::default()
-        });
+    let mut stream = connect(generation);
+
+    let seat = |pane: &str| SeatBinding {
+        node_id: "node".into(),
+        pane_id: pane.into(),
+        session_id: pane.into(),
+    };
+    let observe = |generation: &str, sequence, panes: &[&str]| {
         transport
             .connections
             .report_observations(
@@ -495,7 +508,18 @@ async fn message_reservation_survives_an_observation_gap_before_publication() {
                     sequence,
                     report: Some(report_observations_request::Report::Snapshot(Box::new(
                         ObservationSnapshot {
-                            panes: panes.into_iter().collect(),
+                            panes: panes
+                                .iter()
+                                .map(|pane| ObservedPane {
+                                    pane_id: (*pane).into(),
+                                    session: ObservedSession {
+                                        session_id: (*pane).into(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                    ..Default::default()
+                                })
+                                .collect(),
                             ..Default::default()
                         },
                     ))),
@@ -504,19 +528,108 @@ async fn message_reservation_survives_an_observation_gap_before_publication() {
             )
             .unwrap();
     };
+    observe(generation, 1, &["a", "b"]);
 
-    let mut stream = connect("old");
-    observe("old", 1, true);
-    let team = RunId("a".into());
-    let seat = SeatBinding {
-        node_id: "node".into(),
-        pane_id: "a".into(),
-        session_id: "a".into(),
+    let member = MemberId("leader".into());
+    let task_team = RunId("b".into());
+    crate::run_commands::create_task_with_authority(
+        &transport.lifecycle,
+        &transport.connections,
+        RunPrincipal::Member {
+            run: task_team.clone(),
+            member: member.clone(),
+            role: RoleId("lead".into()),
+            binding: seat("b"),
+        },
+        CreateAssignmentRequest {
+            run_id: task_team.0.clone(),
+            command_id: "independent-work".into(),
+            member_id: member.0.clone(),
+            summary: "Complete the independent work".into(),
+            acceptance_criteria: vec!["Input once".into()],
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let task = timeout(Duration::from_secs(4), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.pane_id, "b");
+
+    let admit = async |offer: &Delivery, generation: &str| {
+        let delivery = DeliveryId(offer.delivery_id.clone());
+        let command = if offer.notice_attempt == 0 {
+            format!("worker-bind:{}", delivery.0)
+        } else {
+            format!(
+                "worker-bind:{}:{generation}:{}",
+                delivery.0, offer.notice_attempt
+            )
+        };
+        let bind = transport
+            .lifecycle
+            .bind_delivery_session_with_credential(
+                ("node", Some((&fixture.origin, &credential))),
+                &DeliveryCommand {
+                    delivery: &delivery,
+                    command_id: &command,
+                    occurred_at: 2,
+                },
+                DeliveryHookEvidence {
+                    session_id: offer.expected_session_id.clone(),
+                    token_digest: [8; 32],
+                },
+                Some("native".into()),
+                Some(generation),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        assert!(
+            transport
+                .storage
+                .append_delivery_input_with_credential(
+                    &delivery,
+                    "node",
+                    DeliveryInputBinding {
+                        generation,
+                        expected_session_id: &offer.expected_session_id,
+                        bind_event_id: &bind,
+                    },
+                    (5000, 20000),
+                    Some((&fixture.origin, &credential)),
+                    |_| Ok(()),
+                )
+                .await
+                .unwrap()
+                .is_some()
+        );
     };
+
+    // The Task admission is durable. Its acknowledgment has not reached
+    // native input in this simulation of the Worker input gate.
+    admit(&task, generation).await;
+    assert!(
+        transport
+            .lifecycle
+            .load_run(&task_team)
+            .await
+            .unwrap()
+            .unwrap()
+            .delivery_reoffer_target_for(&DeliveryId(task.delivery_id.clone()), "replacement")
+            .is_none()
+    );
+
+    let team = RunId("a".into());
+    let notice_seat = seat("a");
     let scope = MessageScope {
         team: &team,
-        member: &MemberId("leader".into()),
-        binding: &seat,
+        member: &member,
+        binding: &notice_seat,
         credential: (&fixture.origin, &credential),
         confirm_live: &|_| Ok(()),
     };
@@ -542,83 +655,94 @@ async fn message_reservation_survives_an_observation_gap_before_publication() {
     *transport.connections.recovery_commit_pause.lock().unwrap() =
         Some((Arc::clone(&committed), Arc::clone(&resume)));
     let lose_observation = async {
-        timeout(Duration::from_secs(4), committed.notified())
-            .await
-            .unwrap();
+        committed.notified().await;
         let ledger = transport.lifecycle.load_run(&team).await.unwrap().unwrap();
         assert_eq!(
             ledger.delivery_reoffer_target(&delivery),
-            Some((&seat, "old"))
+            Some((&notice_seat, generation))
         );
-        observe("old", 2, false);
-        resume.notify_one();
+        observe(generation, 2, &["b"]);
     };
-    let (reply, ()) = tokio::join!(
-        timeout(Duration::from_secs(4), stream.next()),
-        lose_observation
-    );
-    let refusal = reply
-        .expect("a committed offer with invalidated observation must fail the stream")
-        .unwrap()
-        .unwrap_err();
-    assert_eq!(refusal.code, connectrpc::ErrorCode::Unavailable);
-    drop(stream);
+    if replace_generation {
+        let replace = async {
+            lose_observation.await;
+            let replacement = connect("replacement");
+            observe("replacement", 1, &["a", "b"]);
+            resume.notify_one();
+            replacement
+        };
+        let (old, mut replacement) = timeout(Duration::from_secs(4), async {
+            tokio::join!(stream.next(), replace)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            old.unwrap().unwrap_err().code,
+            connectrpc::ErrorCode::Unavailable
+        );
+        let notice = timeout(Duration::from_secs(4), replacement.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(notice.delivery_id, delivery.0);
+        assert_eq!(notice.notice_attempt, 1);
+        admit(&notice, "replacement").await;
+        return;
+    }
 
-    let mut recovered = connect("new");
-    observe("new", 1, true);
-    let offer = timeout(Duration::from_secs(4), recovered.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!(offer.delivery_id, delivery.0);
-    let bind = transport
-        .lifecycle
-        .bind_delivery_session_with_credential(
-            ("node", Some((&fixture.origin, &credential))),
-            &DeliveryCommand {
-                delivery: &delivery,
-                command_id: &format!("worker-bind:{}:new:{}", delivery.0, offer.notice_attempt),
-                occurred_at: 2,
-            },
-            DeliveryHookEvidence {
-                session_id: "a".into(),
-                token_digest: [8; 32],
-            },
-            Some("native".into()),
-            Some("new"),
-            || Ok(()),
-        )
-        .await
-        .unwrap();
-    let admitted = transport
-        .storage
-        .append_delivery_input_with_credential(
-            &delivery,
-            "node",
-            DeliveryInputBinding {
-                generation: "new",
-                expected_session_id: "a",
-                bind_event_id: &bind,
-            },
-            (5000, 20000),
-            Some((&fixture.origin, &credential)),
-            |_| Ok(()),
-        )
-        .await
-        .unwrap();
-    assert!(admitted.is_some());
-    drop(recovered);
+    let task_input_ready = Notify::new();
+    let task_input_written = Notify::new();
+    let change_observation = async {
+        lose_observation.await;
+        resume.notify_one();
 
-    let mut next = connect("after-input");
-    observe("after-input", 1, true);
+        loop {
+            let ledger = transport.lifecycle.load_run(&team).await.unwrap().unwrap();
+            if ledger
+                .message_notice_attempt(&delivery)
+                .is_some_and(|(attempt, _)| attempt == 2)
+            {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        task_input_ready.notify_one();
+        task_input_written.notified().await;
+        observe(generation, 3, &["a", "b"]);
+    };
+    let receive = async {
+        // Like the Worker, a ready stream failure wins over an outstanding
+        // admission acknowledgment. Record inputs only when the gate stays open.
+        let mut native_inputs = Vec::new();
+        tokio::select! {
+            biased;
+            response = stream.next() => {
+                panic!("unpublished notice interrupted the admitted Task before input: {response:?}")
+            }
+            () = task_input_ready.notified() => native_inputs.push(task.delivery_id.clone()),
+        }
+        task_input_written.notify_one();
+        let notice = stream.next().await.unwrap().unwrap();
+        assert_eq!(notice.delivery_id, delivery.0);
+        assert_eq!(notice.notice_attempt, 2);
+        admit(&notice, generation).await;
+        native_inputs.push(notice.delivery_id);
+        native_inputs
+    };
+    let ((), inputs) = timeout(Duration::from_secs(5), async {
+        tokio::join!(change_observation, receive)
+    })
+    .await
+    .unwrap();
+    assert_eq!(inputs, [task.delivery_id, delivery.0]);
+
     assert!(
         transport
             .storage
-            .message_notice_candidates("node", "after-input")
+            .message_notice_candidates("node", "replacement")
             .await
             .unwrap()
             .is_empty()
     );
-    assert!(futures_util::FutureExt::now_or_never(next.next()).is_none());
 }
