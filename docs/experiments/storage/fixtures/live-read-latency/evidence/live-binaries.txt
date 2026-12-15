@@ -1,0 +1,2 @@
+ab0ffdb78b3e978ea669daa6ccb28d1767bd58294530e5d9326b0e6d7061750b installed azami
+588cbaaa4dbcb9b016cfa01db0f1f3424ecf332b1dfff55d3bb15537f44a8cd1 profiled azami

@@ -1,0 +1,8 @@
+Cohort | command | n | wall m/p95 | Herdr n/ms | cred n/ms | conn n/ms | RPC n/ms | added | server n/ms | SQL n/ms/query ms | lock wait | RPC remainder* | local remainder | RPC methods
+live | live:list:control | 4 | 390.332/516.660 | — | — | — | — | — | — | — | — | — | — | —
+live | live:list:measured | 12 | 463.716/588.159 | 2/3.949 | 1/0.076 | 1/18.319 | 2/386.803 | 0.000 | — | — | — | 372.340 | 12.780 | PrepareFormationEntry+ExecuteFormationEntry
+live | live:lookup:control | 4 | 1102.087/1308.643 | — | — | — | — | — | — | — | — | — | — | —
+live | live:lookup:measured | 12 | 919.736/1397.870 | 5/10.817 | 3/0.240 | 3/71.974 | 6/878.690 | 0.000 | — | — | — | 725.345 | 11.843 | Handshake+DiscoverMemberSeats+Handshake+PrepareMemberCredential+ExchangeMemberCredential+TeamMessage
+live | live:show:control | 4 | 471.255/541.312 | — | — | — | — | — | — | — | — | — | — | —
+live | live:show:measured | 12 | 481.141/737.024 | 2/3.927 | 1/0.092 | 1/51.575 | 2/467.800 | 0.000 | — | — | — | 400.917 | 13.224 | PrepareFormationEntry+ExecuteFormationEntry
+live | live:version:control | 16 | 8.760/13.849 | — | — | — | — | — | — | — | — | — | — | —
