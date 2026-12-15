@@ -498,7 +498,7 @@ async fn run(
 #[derive(Default)]
 struct CommandOutput {
     bytes: Vec<u8>,
-    recorded: Option<azami_cli::RecordedTaskWrite>,
+    recorded: Option<azami_cli::RecordedWrite>,
 }
 
 fn publish_selected_output(
@@ -783,7 +783,10 @@ async fn run_command(
             } else {
                 configured_operator_client()?
             };
-            action.execute(&client, &mut *output, json, language).await
+            *recorded = action
+                .execute(&client, &mut *output, json, language)
+                .await?;
+            Ok(())
         }
         Command::Task(TaskCommand::Create(args)) => {
             let client = configured_member_client(&args.actor, &mut binding).await?;

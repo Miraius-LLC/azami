@@ -187,7 +187,7 @@ pub enum Failure {
         partial: bool,
     },
     OutputFailed(#[source] std::io::Error),
-    RecordedTaskOutput {
+    RecordedOutput {
         summary_key: &'static str,
         recorded_id: String,
         command_id: String,
@@ -666,9 +666,7 @@ impl Failure {
                 ("worker_input_failed", true, "azami worker join --help", 74)
             }
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
-            Self::RecordedTaskOutput { inspect, .. } => {
-                ("output_failed", false, inspect.as_str(), 74)
-            }
+            Self::RecordedOutput { inspect, .. } => ("output_failed", false, inspect.as_str(), 74),
             Self::Client {
                 error,
                 retry_command,
@@ -945,6 +943,10 @@ impl Failure {
             Self::InvalidSeatingSelection { .. } => {
                 "cli-error-invalid-seating-selection".to_owned()
             }
+            Self::RunWrite {
+                error: ClientError::RoleAdditionUnsupported,
+                ..
+            } => "cli-error-client-role-addition-unsupported".to_owned(),
             Self::WorkerCredentialStore => "cli-error-worker-credential-store".to_owned(),
             Self::RunEnd {
                 error: ClientError::OutcomeUnknown,
@@ -1044,7 +1046,7 @@ impl Failure {
                 &[("bytes", MessageValue::Text(&bytes))],
             ).unwrap_or_else(|| format!("Report is {bytes} bytes. The limit is 64 KiB. Shorten the text before retrying with the same Command ID."));
         }
-        if let Self::RecordedTaskOutput {
+        if let Self::RecordedOutput {
             summary_key,
             recorded_id,
             command_id,
@@ -1058,12 +1060,13 @@ impl Failure {
                 summary_key,
                 &[
                     ("id", MessageValue::Text(&id)),
+                    ("run", MessageValue::Text(&id)),
                     ("command", MessageValue::Text(&command)),
                 ],
             )
             .unwrap_or_else(|| format!("Recorded {id} (command {command})."));
-            let guidance = product_message(language, "cli-error-recorded-task-output")
-                .unwrap_or_else(|| {
+            let guidance =
+                product_message(language, "cli-error-recorded-output").unwrap_or_else(|| {
                     "Result output failed. Use the command below to inspect the recorded change."
                         .into()
                 });

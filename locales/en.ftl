@@ -247,7 +247,7 @@ cli-error-worker-credential-store = Use an owner-only Worker credential file and
 cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami worker recover with the same server.
 cli-error-worker-receipt-socket-path-too-long = The Worker receipt socket path exceeds the Unix socket limit: { $path }. Use a shorter XDG_RUNTIME_DIR or unset it to use the default.
 cli-error-output-failed = The result could not be written. Check the output destination and inspect the command's effects before retrying.
-cli-error-recorded-task-output = Result output failed. Use the command below to inspect the recorded change.
+cli-error-recorded-output = Result output failed. Use the command below to inspect the recorded change.
 cli-error-invalid-team-directory-cursor = This Team page token is invalid for the current selection or filters. Repeat the same team list command without --page-token to start from the first page.
 cli-error-report-body-too-large = The Report exceeds the 64 KiB limit. Shorten the text before submitting with the same Command ID.
 cli-error-report-body-size = The Report is { $bytes } bytes. The limit is 64 KiB. Shorten the text before submitting with the same Command ID.
@@ -277,6 +277,7 @@ cli-error-client-worker-pairing-expired = The Worker pairing input expired. Ask 
 cli-error-client-worker-pairing-revoked = The Worker pairing input was revoked. Ask an Operator for a new input.
 cli-error-client-worker-pairing-scope-mismatch = The pairing input must be issued for a Worker.
 cli-error-client-protocol-incompatible = The server and client could not negotiate a compatible protocol. Compare their versions and update through the original installation channel. Upgrade the Homebrew formula, replace the release archive, or rebuild from a compatible source tag.
+cli-error-client-role-addition-unsupported = The connected Azami server does not support adding Roles (formation.role-addition). No seating request was sent. Ask the Operator to update the server to a version that supports Role addition, then run the original command again. The command below shows the local CLI version.
 cli-error-client-server-error-unknown = The server returned an unrecognized failure.
 cli-error-client-member-credential-rejected = The Member seat could not be verified. Check the Worker connection and session binding, then run azami member show again.
 

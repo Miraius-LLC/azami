@@ -247,7 +247,7 @@ cli-error-worker-credential-store = Worker の資格ファイルと保存先を�
 cli-error-worker-origin-save-failed = Worker の資格は保存されていますが、サーバーの origin を保存できませんでした。Worker の設定ディレクトリを直し、同じサーバーを指定して azami worker recover を実行してください。
 cli-error-worker-receipt-socket-path-too-long = Worker の受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。XDG_RUNTIME_DIR を短くするか、設定を解除して既定の保存先を使ってください。
 cli-error-output-failed = 結果を書き込めませんでした。再試行する前に、出力先とコマンドの実行結果を確認してください。
-cli-error-recorded-task-output = 結果を書き込めませんでした。次のコマンドで記録を確認してください。
+cli-error-recorded-output = 結果を書き込めませんでした。次のコマンドで記録を確認してください。
 cli-error-invalid-team-directory-cursor = このチーム一覧のページトークンは、現在の選択や絞り込み条件では無効です。同じ team list コマンドから --page-token を外して最初のページを取得してください。
 cli-error-report-body-too-large = Report が上限の 64 KiB を超えています。本文を短くしてから、同じ Command ID で送信してください。
 cli-error-report-body-size = Report は { $bytes } バイトです。上限は 64 KiB です。本文を短くしてから、同じ Command ID で送信してください。
@@ -277,6 +277,7 @@ cli-error-client-worker-pairing-expired = Worker のペアリング入力の期�
 cli-error-client-worker-pairing-revoked = Worker のペアリング入力は失効しています。Operator に再発行を依頼してください。
 cli-error-client-worker-pairing-scope-mismatch = Worker 用に発行されたペアリング入力を使ってください。
 cli-error-client-protocol-incompatible = サーバーとクライアントが互換性のあるプロトコルを選べませんでした。両方のバージョンを確認し、元の導入経路で更新してください。Homebrew の formula を更新するか、配布アーカイブを入れ替えるか、互換性のあるソースのタグから再ビルドしてください。
+cli-error-client-role-addition-unsupported = 接続先の Azami サーバーは Role の追加（formation.role-addition）に対応していません。着席リクエストは送信されませんでした。Operator に Role の追加に対応した版へサーバーを更新してもらい、更新後に元のコマンドを実行してください。次のコマンドで手元の CLI のバージョンを確認できます。
 cli-error-client-server-error-unknown = サーバーが未認識のエラーを返しました。
 cli-error-client-member-credential-rejected = Member の席を確認できませんでした。Worker の接続とセッションの結び付きを確認し、azami member show で再確認してください。
 

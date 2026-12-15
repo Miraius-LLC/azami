@@ -1023,7 +1023,7 @@ impl CreateTaskArgs {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<RecordedTaskWrite, Failure> {
+    ) -> Result<RecordedWrite, Failure> {
         let id = self.command_id.unwrap_or_else(|| new_command_id("assign"));
         let next = self.actor.status_command();
         let result = client
@@ -1058,8 +1058,8 @@ pub fn write_task_create_result(
     next: &str,
     json: bool,
     language: Language,
-) -> Result<RecordedTaskWrite, Failure> {
-    let recorded = RecordedTaskWrite {
+) -> Result<RecordedWrite, Failure> {
+    let recorded = RecordedWrite {
         summary_key: "cli-assigned",
         recorded_id: result.assignment_id,
         command_id,
@@ -1226,7 +1226,7 @@ impl ReportArgs {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<RecordedTaskWrite, Failure> {
+    ) -> Result<RecordedWrite, Failure> {
         self.execute_with(
             async |request| {
                 client
@@ -1250,7 +1250,7 @@ impl ReportArgs {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<RecordedTaskWrite, Failure> {
+    ) -> Result<RecordedWrite, Failure> {
         let body = read_report_input(input)?;
         let bytes = body.len();
         let id = self.command_id.unwrap_or_else(|| new_command_id("report"));
@@ -1324,8 +1324,8 @@ pub fn write_task_report_result(
     team: &str,
     task: &str,
     (json, language): (bool, Language),
-) -> Result<RecordedTaskWrite, Failure> {
-    let recorded = RecordedTaskWrite {
+) -> Result<RecordedWrite, Failure> {
+    let recorded = RecordedWrite {
         summary_key: "cli-reported",
         recorded_id: report_id,
         command_id,
@@ -1382,7 +1382,7 @@ impl CloseArgs {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<RecordedTaskWrite, Failure> {
+    ) -> Result<RecordedWrite, Failure> {
         let id = self.command_id.unwrap_or_else(|| new_command_id("close"));
         let inspect = self.actor.status_command();
         let result = client
@@ -1394,7 +1394,7 @@ impl CloseArgs {
             })
             .await
             .map_err(|error| task_completion_failure(error, "close", &id, inspect.clone()))?;
-        let recorded = RecordedTaskWrite {
+        let recorded = RecordedWrite {
             summary_key: "cli-task-closed",
             recorded_id: result.assignment_id,
             command_id: id,
@@ -1499,7 +1499,7 @@ impl CancelArgs {
         mut output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<RecordedTaskWrite, Failure> {
+    ) -> Result<RecordedWrite, Failure> {
         let inspect = self
             .member_actor()
             .map_or_else(|| status_command(&self.run), |actor| actor.status_command());
@@ -1520,7 +1520,7 @@ impl CancelArgs {
             })
             .await
             .map_err(|error| task_completion_failure(error, "cancel", &id, inspect.clone()))?;
-        let recorded = RecordedTaskWrite {
+        let recorded = RecordedWrite {
             summary_key: "cli-task-canceled",
             recorded_id: result.assignment_id,
             command_id: id,
@@ -1727,19 +1727,19 @@ fn report_kind_name(kind: Option<ReportKind>) -> &'static str {
     }
 }
 
-/// Acknowledged Task write retained until the executable publishes its result.
+/// Acknowledged Formation write retained until the executable publishes its result.
 #[derive(Debug)]
-pub struct RecordedTaskWrite {
+pub struct RecordedWrite {
     summary_key: &'static str,
     recorded_id: String,
     command_id: String,
     inspect: String,
 }
 
-impl RecordedTaskWrite {
+impl RecordedWrite {
     pub fn output_failure(&self, failure: Failure) -> Failure {
         match failure {
-            Failure::OutputFailed(error) => Failure::RecordedTaskOutput {
+            Failure::OutputFailed(error) => Failure::RecordedOutput {
                 summary_key: self.summary_key,
                 recorded_id: self.recorded_id.clone(),
                 command_id: self.command_id.clone(),
@@ -2735,7 +2735,7 @@ impl RunSubcommand {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<(), Failure> {
+    ) -> Result<Option<RecordedWrite>, Failure> {
         let (run, command_id, message_key) = match self {
             Self::List(_) => return Err(Failure::InvalidArguments),
             Self::Status {
@@ -2750,7 +2750,8 @@ impl RunSubcommand {
                     json,
                     language,
                 )
-                .await;
+                .await
+                .map(|()| None);
             }
             Self::Status {
                 as_member: Some(_), ..
@@ -2764,11 +2765,26 @@ impl RunSubcommand {
             } => {
                 let id = command_id.unwrap_or_else(|| new_command_id("start"));
                 let toml = std::fs::read_to_string(formation).map_err(Failure::FormationFile)?;
-                (
-                    start_run(client, &id, toml, seats, run).await?,
-                    id,
-                    "cli-run-started",
+                let run = start_run(client, &id, toml, seats, run).await?;
+                let recorded = RecordedWrite {
+                    summary_key: "cli-run-started",
+                    inspect: format!(
+                        "azami team show --operator --team={}",
+                        quote_shell_word(&run)
+                    ),
+                    recorded_id: run,
+                    command_id: id,
+                };
+                write_run_result(
+                    output,
+                    &recorded.recorded_id,
+                    &recorded.command_id,
+                    json,
+                    language,
+                    recorded.summary_key,
                 )
+                .map_err(|error| recorded.output_failure(error))?;
+                return Ok(Some(recorded));
             }
             Self::Seat {
                 run,
@@ -2792,7 +2808,8 @@ impl RunSubcommand {
                         command_id,
                     }
                     .execute(client, output, json, language)
-                    .await;
+                    .await
+                    .map(|()| None);
                 }
                 let replay_lookup = command_id.is_some();
                 let id = command_id.unwrap_or_else(|| new_command_id("seat"));
@@ -2842,7 +2859,8 @@ impl RunSubcommand {
                     &id,
                     json,
                     language,
-                );
+                )
+                .map(|()| None);
             }
             Self::End {
                 run, command_id, ..
@@ -2855,7 +2873,7 @@ impl RunSubcommand {
                 )
             }
         };
-        write_run_result(output, &run, &command_id, json, language, message_key)
+        write_run_result(output, &run, &command_id, json, language, message_key).map(|()| None)
     }
 }
 

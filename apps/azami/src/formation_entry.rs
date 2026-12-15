@@ -415,7 +415,7 @@ fn publish_single_task_result(
     mut stdout: impl Write,
     output: &[u8],
     selected: &MemberArgs,
-    recorded: Option<&azami_cli::RecordedTaskWrite>,
+    recorded: Option<&azami_cli::RecordedWrite>,
     json: bool,
 ) -> Result<(), Failure> {
     let output_failure = |error| {

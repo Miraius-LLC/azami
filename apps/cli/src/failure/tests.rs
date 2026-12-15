@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn missing_role_addition_guides_the_caller_to_update_the_server() {
+    let failure = |error| Failure::RunWrite {
+        error,
+        subcommand: "member-add",
+        command_id: Some("seat-fixture".into()),
+        inspect_command: None,
+    };
+    let missing = failure(ClientError::RoleAdditionUnsupported);
+    let generic = failure(ClientError::ProtocolIncompatible);
+    for (language, action, version) in [
+        (Language::English, "update the server", "local CLI version"),
+        (
+            Language::Japanese,
+            "サーバーを更新",
+            "手元の CLI のバージョン",
+        ),
+    ] {
+        let report = missing.terminal_report(language);
+        let generic = generic.terminal_report(language);
+        assert_eq!(report.code, generic.code);
+        assert_eq!(report.code, "client_protocol_incompatible");
+        assert_eq!(report.exit_code, 13);
+        assert!(!report.retry_safe);
+        assert_eq!(report.next_commands, ["azami --version"]);
+        assert!(report.message.contains("formation.role-addition"));
+        assert!(report.message.contains(action));
+        assert!(report.message.contains(version));
+        assert!(!generic.message.contains("formation.role-addition"));
+    }
+    let report = missing.report();
+    assert!(report.message.contains("No seating request was sent."));
+}
+
+#[test]
 fn renders_localized_terminal_and_canonical_json_from_the_same_failure() {
     let failure = Failure::Worker {
         error: ClientError::WorkerPairingExpired,

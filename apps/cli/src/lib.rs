@@ -36,7 +36,7 @@ pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{Failure, FailureReport, ServiceFailure};
 pub use formation::{
-    CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, RecordedTaskWrite, ReportArgs,
+    CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, RecordedWrite, ReportArgs,
     RunSubcommand, TaskReportsArgs, end_run, list_member_panes, list_panes, member_client,
     operator_client, read_report_input, write_member_status, write_prepared_member_status,
     write_run_end_result, write_run_status, write_task_create_result, write_task_report_result,
