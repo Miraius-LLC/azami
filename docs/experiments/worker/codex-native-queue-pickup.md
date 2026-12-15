@@ -18,6 +18,16 @@ status = "On hold"
 reason = "Direct submission avoids the queue poll. Shared App Server execution inherits the daemon's pane environment and can break seated commands."
 anchor = "shared-app-server-preregistration"
 revisit_when = "Verify window-specific seat context and Receipt handling on the actual Herdr setup before an opt-in trial."
+
+[[trials]]
+date = "2026-12-16"
+topic = "worker"
+trial_kind = "latency"
+title = "Measure one Codex App Server per Herdr pane"
+status = "On hold"
+reason = "Dedicated owners preserve the pane environment and direct queue pickup, with an extra process, higher RSS, and launch and cleanup responsibilities per pane."
+anchor = "per-pane-app-server-preregistration"
+revisit_when = "Compare a supervised launcher with native Codex queue polling improvements, including real Worker Receipt validation and terminal recovery."
 +++
 
 ## Preregistration
@@ -302,3 +312,112 @@ paired external and direct sends with the same idle-phase placement under
 relevant load. Require exactly one turn per enqueue, including a busy turn
 and loss of the queue acknowledgement. Apply the registered median and
 A/A spread criteria before changing defaults.
+
+## Per-pane App Server preregistration
+
+Run two actual panes in a named disposable Herdr session with Codex 0.177.4
+and Herdr 0.9.5. Run one App Server, one TUI and one private Unix socket
+per pane, with a separate `HOME` and `CODEX_HOME` for each. Use the same
+installed binaries, host and loopback model technique as above. Each model
+normally replies with a fixed answer. Compare each idle pair with a third
+pane running a warmed embedded Codex. Ordinary concurrent work was not
+controlled. The harness writes its plan before starting the windows.
+
+Send five distinct fixture Deliveries per pane through
+`codex queue --remote unix://PATH`. Record the App Server's observed
+`turn/started` notification from invocation and CLI exit. Require one turn
+for each acknowledged enqueue, no turn on the other socket, independent pane
+environment, and one matching session ID from the actual packaged Azami
+hook. The hook connects to a private fixture acknowledgement endpoint.
+This checks provider submission and receipt forwarding, without a live
+Azami Worker or ledger. Keep the session attribution check separate. No
+login information or production hook is loaded. Unsafely abandoned
+processes, missing observations and unknown enqueues stop that arm.
+
+### Per-pane App Server results
+
+| Pane | Valid / attempted | Invocation to turn, ms | Median, ms | CLI return to turn, ms |
+| --- | ---: | ---: | ---: | ---: |
+| A | 5 / 5 | 34.327–315.291 | 259.903 | −0.042–19.109 |
+| B | 5 / 5 | 30.415–236.263 | 97.448 | 1.287–11.256 |
+
+The largest value in each row is its descriptive nearest-rank p95 and p99.
+One-minute load began at 33.16. There is no paired A/A run or live Azami
+latency claim. One previous same-owner fixture achieved 13–60 ms at lower
+load and without the Azami hook. Every scored enqueue generated one turn
+in the selected pane and one Azami hook frame with its native session ID.
+Both shell tools and hook invocations inherited their own actual Herdr pane
+ID. Supplying the other thread's UUID to the wrong socket was rejected in
+the separate-home fixture. Production launches using a common store still
+need verified loaded-thread ownership before submitting.
+The preflight did not establish automatic Herdr snapshot registration with
+the fixture launcher. The correct pane environment and Azami hook frame are
+separate from the Worker's requirement to find exactly one live native
+session in that snapshot (`plugins/herdr/src/observation.rs:248`,
+`apps/worker/src/delivery.rs:705`). Full Worker and ledger acceptance remain
+unverified.
+
+| Quiescent process sample | Codex processes | Summed RSS |
+| --- | ---: | ---: |
+| Embedded pane | 1 | 138.9–139.1 MiB |
+| Dedicated App Server plus TUI | 2 | 182.4–196.4 MiB |
+| Increase against the matching embedded sample | 1 | 43.3–57.5 MiB |
+
+Three readings per live pair in each of two runs used `ps` RSS. The
+figures exclude Herdr and the shell launcher used in both arms. Summed RSS
+counts shareable memory in each process. It does not measure physical
+memory reclaimed when closing a pane.
+
+The foreground launcher stopped its own App Server after a TUI-only
+`SIGKILL`. The other window processed a new enqueue. The crashed TUI had
+left bracketed paste enabled, and immediately relaunching from that shell
+failed. A separate App Server-only kill left its TUI displaying reconnect
+while the other window still processed a new enqueue. Closing the other
+window through Herdr stopped its TUI and App Server and removed its live
+socket. Smoke retries and the unexpected wrong-socket error spelling are
+retained in the sample journal.
+
+In the dedicated pair, the visible approval accepted only the fixture's
+`printf` command. `/compact` produced a completed context-compaction
+item. `/clear` created a distinct loaded thread. `/resume` restored the
+previous UUID, confirmed in the Session tab of `/status`.
+
+The [sample journal](codex-per-pane-samples.jsonl) includes scored timings,
+control outcomes and unsuccessful setup attempts, with temporary roots and
+session UUIDs suppressed. SHA-256
+`9b11ad77c5ce825a1c0e528e6b64d6706d3842e02029318d06dac3037199a965`.
+Original SHA-256 values for the scored, first control and final control
+journals are `eb06b2eef3ab190cbfbc8dc7213290ef347b4cd7867bfa99677ab919f7e086a6`,
+`cead56275cdb4ed4ea5c954f4f0b494a83fbd2c693a8908cc71ba189859ce8e2` and
+`586ea81bd31c4ada9a0d2233df6453dc8b2e0b4032746b994ffbba7bdeeb1aa5`.
+The disposable Herdr session and all Codex windows stopped. An endpoint left
+by the App Server hard kill was removed after checking that it had no
+listener. No fixture auth file or socket remained.
+
+### Per-pane App Server decision
+
+Keep this as a possible opt-in launcher. It avoids the external polling
+delay while keeping shell context and App Server failures scoped to a pane.
+The fixture shell launcher is 37 lines including baseline mode and process
+inspection markers. A production version needs a private socket directory,
+readiness, ownership and child cleanup, and terminal restoration after a
+hard TUI crash. Budget approximately 30–45 shell lines for this launcher.
+Launch the App Server with `--listen unix://PATH` beside the TUI launched with
+`--remote unix://PATH`. In this version Codex configuration alone does not
+start and supervise an independent private socket per TUI.
+
+An upstream polling reduction preserves ordinary window launches and avoids
+the extra process and TUI–server lifecycle per pane. It does not provide
+immediate wake unless upstream also offers a wake mechanism. For a rollout,
+compare it with the measured improvement once available. The App Server
+and underlying queue RPC maturity remain as described above.
+[Polling request](https://github.com/openai/codex/issues/58759).
+
+### Per-pane App Server revisit conditions
+
+Revisit only after a two-pane rehearsal exercises the installed Herdr
+integration and real Worker/ledger Receipt path with stable pane and thread
+ownership, a genuine local login setup, a common history store, and terminal
+cleanup on crash. Require no cross-window turn or false receipt. Compare
+phase-matched delivery latency, cleanup and process footprint to the released
+upstream queue behavior before changing launch defaults.
