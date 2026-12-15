@@ -42,6 +42,14 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **AND** reaching the deadline while awaiting recovery retains the reader reason
 - **AND** an uncertain write remains uncertain if its recorded-command lookup cannot complete
 
+#### Scenario: Close command admission before ending Worker streams
+
+- **WHEN** a Server starts draining for intentional replacement
+- **THEN** new commands and Worker connections receive the existing typed pre-dispatch refusal
+- **AND** admitted unary requests retain their Worker observation until they finish or the existing drain budget expires
+- **AND** existing Worker generation maintenance may complete within that same budget before the Server ends its streams
+- **AND** a pending Task wait resumes its next unconfirmed page within its original timeout
+
 #### Scenario: Show a notice while the Server response is pending
 
 - **WHEN** a Server request, including any recovery, remains pending for one second

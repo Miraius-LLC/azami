@@ -20,6 +20,8 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | Latency | Qualify Server replacement after ordering command drain | Adopted | All four same-revision replacements completed 67 operations with zero failures, duplicate or missing effects, or manual recovery. | [Record](../server/develop-server-swap-stage-one.md#ordered-drain-qualification) |
+| 2026-12-15 | Latency | Check reconnect and readiness gates in a TLS Server swap | Adopted | Both drain regressions passed and the isolated TLS replacement completed all 67 operations without failure, duplication, missing effects, or manual recovery. | [Record](../server/develop-server-swap-stage-one.md#drain-gaps-tls) |
 | 2026-12-12 | Diagnosis | Return SQLite startup timeouts without waiting for busy handler restoration | Adopted | A gate on the SQLite worker reproduced a second wait after the timeout was known. Discard the affected connection instead of waiting for its original busy handler to be restored. | [Record](../server/sqlite-startup-deadline-under-contention.md#trial-sqlite-timeout-cleanup) |
 | 2026-12-11 | Latency | Shorten the request drain during server replacement | Adopted | The open API subscription consumed the previous nine-second grace. Two seconds cleared the paired acceptance threshold, and Delivery, Receipt, and Report recovery checks passed on both databases. The experiment records the initial PostgreSQL Report timeout. | [Record](../decisions/server-request-drain.md) |
 
@@ -46,6 +48,8 @@ Experiments for `apps/server` and its interfaces with Workers.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-15 | Latency | Qualify command recovery with 67-operation Server swaps | Stopped | Three local samples passed. The isolated TLS runner stopped before its workload because PostgreSQL Server executables were absent. | [Record](../server/develop-server-swap-stage-one.md#67-operation-qualification) |
+| 2026-12-15 | Latency | Run the isolated TLS Server replacement sample | Stopped | The isolated HTTPS workload stopped after one sample with three Member credential refusals during replacement. | [Record](../server/develop-server-swap-stage-one.md#isolated-tls-resume) |
+| 2026-12-15 | Latency | Verify seat discovery recovery in repeated TLS swaps | Stopped | The first updated TLS sample still had four failed commands during the old Server drain. | [Record](../server/develop-server-swap-stage-one.md#tls-seat-discovery-repeat) |
 
 ## Unmeasurable
 
@@ -57,6 +61,8 @@ Experiments for `apps/server` and its interfaces with Workers.
 ## Revisit conditions
 
 - **Qualify command recovery with 67-operation Server swaps** — Provide PostgreSQL 19 in disposable storage and run the registered 67-operation HTTPS sample with zero failed operations, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap-stage-one.md#67-operation-qualification))
+- **Run the isolated TLS Server replacement sample** — Instrument the preparation and dispatch boundaries to identify the refusals, then rerun the same 67-operation HTTPS workload with zero failed operations, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap-stage-one.md#isolated-tls-resume))
+- **Verify seat discovery recovery in repeated TLS swaps** — Attribute the failure by RPC on the HTTP drain fixture, then rerun the registered HTTPS repeat series once the drain failure is fixed. ([Record](../server/develop-server-swap-stage-one.md#tls-seat-discovery-repeat))
 - **Replace a development Server under active PostgreSQL work** — Repeat the same SCRAM workload with bounded pre-dispatch recovery and a tested compatible fallback. Require zero failed commands, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap.md))
 - **Diagnose reader expiry after slow SQL** — If expiry recurs, correlate renewal stage and recorded termination with same-workload write counts and host observations before comparing builds. ([Record](../server/ledger-reader-expiry-incident.md#preregistration))
 - **Six-second idle SQLite subscription cross-check** — Repeat the six-second empty-ledger comparison on Linux with one or ten live subscriptions, idle timed CPUs, and one-minute load below the logical CPU count. Investigate an increase of at least 1 CPU ms/s at ten subscriptions if it exceeds the largest A/A pair difference. Also investigate more than three extra recovery statements per subscription per second or growth beyond the subscription count. ([Record](../server/idle-delivery-recovery-cost.md#trial-sqlite-cross-check))
