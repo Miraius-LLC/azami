@@ -2264,6 +2264,8 @@ fn classify_storage_failure(
                 }
                 MigrationRemediation::RestoreCompleteBackup => "restore_complete_backup",
                 MigrationRemediation::CheckDatabaseAndRecover => "check_database_and_recover",
+                MigrationRemediation::SelectFreshLedger => "select_fresh_ledger",
+                MigrationRemediation::VerifyLedgerTarget => "verify_ledger_target",
             };
             return Failure::ServerMigrationFailed {
                 code: migration.code(),

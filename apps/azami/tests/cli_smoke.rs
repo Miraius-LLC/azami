@@ -1139,6 +1139,30 @@ fn sqlite_missing_ledger_file_reports_its_redacted_cause() {
 }
 
 #[test]
+fn sqlite_unknown_ledger_migration_reports_typed_refusal_without_writing() {
+    let fixture = ServerConfigFixture::new("unknown-ledger");
+    fixture.write("private-value.db", "unrecognized content");
+    let output = fixture
+        .azami()
+        .args(["--json", "server", "migrate"])
+        .env("AZAMI_DATABASE_URL", "sqlite://private-value.db?mode=rwc")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_failure(
+        &output.stderr,
+        "ledger_unrecognized",
+        false,
+        "azami server --help",
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("select_fresh_ledger"));
+    assert_eq!(
+        std::fs::read(fixture.0.join("private-value.db")).unwrap(),
+        b"unrecognized content"
+    );
+}
+
+#[test]
 fn ledger_connection_guidance_names_deployment_sources_in_english_and_japanese() {
     let fixture = ServerConfigFixture::new("ledger-guidance");
     fixture.write(

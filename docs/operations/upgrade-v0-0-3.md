@@ -56,11 +56,8 @@ Require `installed: false`, `loaded: false`, and `pid: null` in JSON
 before continuing. Resolve uninstall errors with that same executable.
 ### Back up the Ledger for every cutover or replacement
 
-For a source that implements the Ledger startup guard, also
-[capture its recovery record](server.md#back-up-an-admitted-ledger) before
-resuming writes. For a routine backup, follow the two phases below in the
-order given by the server guide. For this cutover, complete both phases
-before installing the candidate.
+For this cutover, create an artifact and verify a separate disposable
+restore before installing the candidate.
 
 #### Create the backup artifact
 
@@ -126,10 +123,8 @@ commands to succeed and retain the trial database until the backup is
 accepted. If either backend's backup or restore check fails, stop here and
 repair it before installing.
 
-For a source that implements the Ledger startup guard, run the
-[read-only recovery check](server.md#recover-a-ledger-with-the-original-build)
-against the disposable restore with the saved backup artifact and record.
-Require that check to pass before installing the candidate.
+Keep Workers disconnected from the disposable restore. For an actual
+recovery, follow [the restore procedure](server.md#restore-a-ledger-backup).
 
 ## 4. Install the coordinated candidate
 

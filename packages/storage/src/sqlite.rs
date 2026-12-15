@@ -1,10 +1,194 @@
-use crate::{ConnectionFailure, MigrationFailure, compatibility};
+use std::{
+    fs,
+    io::Read as _,
+    path::{Path, PathBuf},
+};
+
+use crate::{Backend, ConnectionFailure, MigrationFailure, StorageError, compatibility};
 use sqlx::migrate::Migrator;
 use sqlx::pool::PoolConnection;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Connection, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tokio::time::Instant;
 
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
+const APPLICATION_ID: i32 = 0x415A_4D31;
+const SET_APPLICATION_ID: &str = "PRAGMA application_id = 0x415A4D31";
+
+struct LedgerFile {
+    configured: PathBuf,
+    canonical: PathBuf,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+#[cfg(unix)]
+fn file_identity(file: &fs::File) -> Result<(u64, u64), MigrationFailure> {
+    use std::os::unix::fs::MetadataExt as _;
+    let metadata = file
+        .metadata()
+        .map_err(|_| MigrationFailure::LedgerTargetChanged)?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+impl LedgerFile {
+    fn inspect(configured: PathBuf) -> Result<Self, MigrationFailure> {
+        let unknown = MigrationFailure::UnrecognizedLedger;
+        let canonical = configured.canonicalize().map_err(|_| unknown)?;
+        if !canonical.is_file() {
+            return Err(unknown);
+        }
+        let mut file = fs::File::open(&canonical).map_err(|_| unknown)?;
+        let mut header = [0; 72];
+        file.read_exact(&mut header).map_err(|_| unknown)?;
+        // SQLite stores application_id at offset 68, big-endian. Read it
+        // without opening SQLite, which can otherwise recover a hot journal.
+        if &header[..16] != b"SQLite format 3\0" || header[68..] != APPLICATION_ID.to_be_bytes() {
+            return Err(unknown);
+        }
+        Ok(Self {
+            configured,
+            canonical,
+            #[cfg(unix)]
+            identity: file_identity(&file)?,
+        })
+    }
+
+    fn verify(&self) -> Result<(), MigrationFailure> {
+        let current = Self::inspect(self.configured.clone())
+            .map_err(|_| MigrationFailure::LedgerTargetChanged)?;
+        #[cfg(unix)]
+        if self.identity != current.identity {
+            return Err(MigrationFailure::LedgerTargetChanged);
+        }
+        if self.canonical != current.canonical {
+            return Err(MigrationFailure::LedgerTargetChanged);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Admission<'a> {
+    Fresh,
+    Existing(&'a LedgerFile),
+}
+
+/// Initialize on a private sibling file and publish only the closed database.
+async fn initialize_file(
+    path: &Path,
+    options: &SqliteConnectOptions,
+    migrations: &Migrator,
+    deadline: Option<Instant>,
+) -> Result<(), MigrationFailure> {
+    let configured_parent = path.parent().ok_or(MigrationFailure::LedgerTargetChanged)?;
+    let parent = configured_parent
+        .canonicalize()
+        .map_err(|_| MigrationFailure::LedgerTargetChanged)?;
+    let name = path
+        .file_name()
+        .ok_or(MigrationFailure::LedgerTargetChanged)?;
+    let target = parent.join(name);
+    for suffix in ["-wal", "-journal", "-shm"] {
+        let mut sidecar = target.as_os_str().to_owned();
+        sidecar.push(suffix);
+        if !matches!(fs::symlink_metadata(&sidecar), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(MigrationFailure::UnrecognizedLedger);
+        }
+    }
+    let failed = |_| MigrationFailure::Apply;
+    let temporary = tempfile::NamedTempFile::new_in(&parent).map_err(failed)?;
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            options
+                .clone()
+                .filename(temporary.path())
+                .journal_mode(SqliteJournalMode::Delete),
+        )
+        .await
+        .map_err(|_| MigrationFailure::Apply)?;
+    let result = migrate_admitted(&pool, migrations, deadline, Some(Admission::Fresh)).await;
+    pool.close().await;
+    result?;
+    temporary.as_file().sync_all().map_err(failed)?;
+    if configured_parent.canonicalize().ok().as_ref() != Some(&parent) {
+        return Err(MigrationFailure::LedgerTargetChanged);
+    }
+    temporary
+        .persist_noclobber(target)
+        .map_err(|_| MigrationFailure::LedgerTargetChanged)?;
+    #[cfg(unix)]
+    fs::File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(failed)?;
+    Ok(())
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The SQLite adapter owns its pool."
+)]
+pub(super) async fn open_ledger(
+    url: &str,
+    deadline: Option<Instant>,
+) -> Result<SqlitePool, StorageError> {
+    let connect_error = |cause| StorageError::Connect(Backend::Sqlite, cause);
+    let migration_error = |failure| StorageError::Migrate(Backend::Sqlite, failure);
+    let options: SqliteConnectOptions = url
+        .parse()
+        .map_err(|_| connect_error(ConnectionFailure::InvalidConfiguration))?;
+    let location = url
+        .trim_start_matches("sqlite://")
+        .trim_start_matches("sqlite:");
+    let (path, query) = location.split_once('?').unwrap_or((location, ""));
+    let has_mode = |wanted| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .any(|(key, value)| key == "mode" && value == wanted)
+    };
+    if path == ":memory:" || has_mode("memory") {
+        let pool = connect(url).await.map_err(connect_error)?;
+        migrate_admitted(&pool, &MIGRATIONS, deadline, Some(Admission::Fresh))
+            .await
+            .map_err(migration_error)?;
+        return Ok(pool);
+    }
+    let configured = std::path::absolute(options.get_filename())
+        .map_err(|_| connect_error(ConnectionFailure::FileInaccessible))?;
+    if matches!(fs::symlink_metadata(&configured), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    {
+        if !has_mode("rwc") || !configured.parent().is_some_and(Path::is_dir) {
+            return Err(connect_error(ConnectionFailure::FileInaccessible));
+        }
+        compatibility::within_startup(
+            deadline,
+            initialize_file(&configured, &options, &MIGRATIONS, deadline),
+        )
+        .await
+        .map_err(migration_error)?;
+    }
+    let file = std::sync::Arc::new(LedgerFile::inspect(configured).map_err(migration_error)?);
+    let pinned = file.clone();
+    let pool = SqlitePoolOptions::new()
+        .after_connect(move |_, _| {
+            let file = pinned.clone();
+            Box::pin(async move { file.verify().map_err(sqlx::Error::protocol) })
+        })
+        .connect_lazy_with(options.filename(&file.canonical).create_if_missing(false));
+    migrate_admitted(
+        &pool,
+        &MIGRATIONS,
+        deadline,
+        Some(Admission::Existing(&file)),
+    )
+    .await
+    .map_err(migration_error)?;
+    Ok(pool)
+}
+
+#[cfg(test)]
+mod admission_tests;
 
 #[expect(
     clippy::disallowed_methods,
@@ -54,6 +238,15 @@ async fn migrate_with(
     migrations: &Migrator,
     deadline: Option<Instant>,
 ) -> Result<(), MigrationFailure> {
+    migrate_admitted(pool, migrations, deadline, None).await
+}
+
+async fn migrate_admitted(
+    pool: &SqlitePool,
+    migrations: &Migrator,
+    deadline: Option<Instant>,
+    admission: Option<Admission<'_>>,
+) -> Result<(), MigrationFailure> {
     let failed = |error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply);
     let connection =
         compatibility::within_startup(deadline, async { pool.acquire().await.map_err(failed) })
@@ -62,7 +255,7 @@ async fn migrate_with(
         connection,
         restore_busy_timeout: None,
     };
-    let result = lease.migrate(migrations, deadline).await;
+    let result = lease.migrate(migrations, deadline, admission).await;
     lease.finish(result, deadline).await
 }
 
@@ -108,6 +301,7 @@ impl MigrationConnection {
         &mut self,
         migrations: &Migrator,
         deadline: Option<Instant>,
+        admission: Option<Admission<'_>>,
     ) -> Result<(), MigrationFailure> {
         let failed =
             |error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply);
@@ -133,6 +327,35 @@ impl MigrationConnection {
         })
         .await?;
         let result = compatibility::within_startup(deadline, async {
+            if let Some(admission) = admission {
+                match admission {
+                    Admission::Existing(file) => {
+                        file.verify()?;
+                        let marker: i32 = sqlx::query_scalar("PRAGMA application_id")
+                            .fetch_one(&mut *transaction)
+                            .await
+                            .map_err(failed)?;
+                        if marker != APPLICATION_ID {
+                            return Err(MigrationFailure::LedgerTargetChanged);
+                        }
+                    }
+                    Admission::Fresh => {
+                        let empty: bool = sqlx::query_scalar(
+                            "SELECT NOT EXISTS (SELECT 1 FROM main.sqlite_schema)",
+                        )
+                        .fetch_one(&mut *transaction)
+                        .await
+                        .map_err(failed)?;
+                        if !empty {
+                            return Err(MigrationFailure::UnrecognizedLedger);
+                        }
+                        sqlx::query(SET_APPLICATION_ID)
+                            .execute(&mut *transaction)
+                            .await
+                            .map_err(failed)?;
+                    }
+                }
+            }
             validate_and_apply(&mut transaction, migrations, deadline).await?;
             set_busy_timeout(&mut transaction, deadline).await
         })

@@ -1,31 +1,21 @@
 ## Why
 
-The v0.0.3 cutover requires a fresh Ledger, but v0.0.2 and current
-development Ledgers can have identical migration metadata. Startup needs a
-positive admission check before it can change an existing database.
+An incorrect database setting must never cause startup to initialize or
+change an unrecognized existing Ledger. The v0.0.3 cutover starts fresh.
 
 ## What Changes
 
-- **BREAKING**: Refuse an unrecognized existing Ledger before migration or
-  serving. Allow an empty destination, the same Ledger instance already
-  admitted for this build, an approved same-build recovery, or an approved
-  development-to-development reuse.
-- Produce a structured approval draft from verified development provenance,
-  backup, and replay evidence so the Operator can approve the target and
-  candidate without copying identifiers by hand.
-- Persist the protected admission record across process and container
-  replacement, including one-off migration containers.
-- Explain refusals with a typed reason and a safe next action.
+- Mark new Ledgers and reject unrecognized destinations before writes.
+- Use the existing migration checks and locks for startup and explicit migration.
+- Preserve unattended startup, crash recovery, and supported migration.
 
 ## Capabilities
 
 ### Modified Capabilities
 
-- `run-ledger`: Define the admission and preservation requirements for
-  startup and explicit migration.
+- `run-ledger`: Identify the Ledger before any application writes.
 
 ## Impact
 
-The server configuration, SQLite and PostgreSQL storage adapters, and CLI
-diagnostics participate in the change. The rollout policy is in
-[ADR 0013](../../../docs/adr/0013-fresh-ledger-release-cutover.md).
+The Server, storage adapters, diagnostics, and operating guide change.
+Routine admission uses schema metadata and existing migration history.
