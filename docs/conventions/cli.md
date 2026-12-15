@@ -112,13 +112,20 @@ no local credential, ask the Operator to perform it from their configured termin
 agent conversation. A definitive remote rejection has a separate reason from
 local absence. Both retain `client_authentication_failed`, exit 12 and no retry.
 An unusable local credential is not labeled as a remote rejection.
+For `azami worker pairing`, remote rejection identifies the Operator token
+supplied on standard input and points to pairing help. An unresolved 1Password
+reference fails local token format validation before the request. Resolve it
+before supplying the token value on standard input.
 
 Unknown Teams, mismatched Members, and unrecognized remote verification reasons
 share the opaque binding rejection, Worker recovery help and exit 15. Verified
 stages include missing pane context, unavailable observation, a changed binding,
 and an elapsed deadline or expired preparation. They retain the connection
 failure code and exit, omit binding and credential values, and point to
-`azami member show` or `azami worker status`. Check a manually started Worker's
+`azami member show` or `azami worker status`. For reads that support
+`--operator`, a missing pane context or verified empty seat list instead
+offers the explicit Operator form to a terminal configured for that authority.
+Check a manually started Worker's
 output directly. A response deadline indicates that the client could not
 confirm a reply. When a Report can be retried with its original Command ID,
 the diagnostic keeps the verification reason and tells the caller to supply the

@@ -1967,6 +1967,50 @@ fn config_explain_shortens_home_in_repository_inspection_failures() {
 }
 
 #[test]
+#[cfg(unix)]
+fn unseated_reads_offer_only_supported_operator_forms() {
+    let fixture = ServerConfigFixture::new("unseated-reads");
+    for (args, next) in [
+        (["team", "list"], "azami team list --operator"),
+        (["pane", "list"], "azami pane list --operator"),
+        (["team", "show"], "azami team show --help"),
+        (["member", "show"], "azami member show --help"),
+        (["member", "list"], "azami member list --help"),
+        (["task", "list"], "azami member show"),
+    ] {
+        let output = fixture.azami().arg("--json").args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(15), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(diagnostic["code"], "client_member_credential_rejected");
+        assert_eq!(diagnostic["retry_safe"], false);
+        assert_eq!(
+            diagnostic["diagnostic"]["reason"],
+            "member_pane_context_missing"
+        );
+        assert_eq!(diagnostic["next_commands"][0], next);
+        assert_eq!(
+            diagnostic["message"]
+                .as_str()
+                .unwrap()
+                .contains("--operator"),
+            args[0] != "task"
+        );
+    }
+    let output = fixture
+        .azami()
+        .args(["--lang", "ja", "team", "list"])
+        .output()
+        .unwrap();
+    let guidance = String::from_utf8(output.stderr).unwrap();
+    assert!(guidance.contains("Member の席がありません"), "{guidance}");
+    assert!(
+        guidance.contains("azami team list --operator"),
+        "{guidance}"
+    );
+}
+
+#[test]
 fn client_entries_preserve_local_config_failure_diagnostics() {
     let fixture = ServerConfigFixture::new("client-config-diagnostics");
     fixture.write("home/.config/azami/config.toml", "version = 1\n");
@@ -2782,6 +2826,67 @@ mod worker_connection {
             }
             self.listeners.start(&self.config).await
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pairing_rejection_explains_stdin_token_without_echoing_it() {
+        use super::pairing_terminal::{Terminal, finish};
+        use std::{io::Write as _, process::Stdio};
+
+        let fixture = ServerFixture::new("pairing-rejection-guidance");
+        let server = fixture.start().await;
+        let origin = fixture.origin.clone();
+        tokio::task::spawn_blocking(move || {
+            for (language, token, source, reference) in [
+                (
+                    "en",
+                    "synthetic-operator-denied",
+                    "The server rejected the Operator token supplied on standard input",
+                    false,
+                ),
+                (
+                    "en",
+                    "op://placeholder/never-echo",
+                    "The Operator token supplied on standard input was not sent",
+                    true,
+                ),
+                (
+                    "ja",
+                    "op://placeholder/never-echo",
+                    "標準入力で渡された Operator トークンはサーバーに送信されませんでした",
+                    true,
+                ),
+            ] {
+                let mut terminal = Terminal::new();
+                let mut child = fixture
+                    .directory
+                    .azami()
+                    .args(["--lang", language, "worker", "pairing", &origin])
+                    .stdin(Stdio::piped())
+                    .stdout(terminal.slave.try_clone().unwrap())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                writeln!(child.stdin.take().unwrap(), "{token}").unwrap();
+                let output = finish(child);
+                assert_eq!(output.status.code(), Some(12), "{output:?}");
+                assert!(terminal.output().is_empty());
+                let guidance = String::from_utf8(output.stderr).unwrap();
+                assert!(guidance.contains(source), "{guidance}");
+                assert_eq!(guidance.contains("1Password"), reference, "{guidance}");
+                assert!(!guidance.contains(token), "{guidance}");
+                assert!(!guidance.contains("never-echo"), "{guidance}");
+                assert!(
+                    guidance.contains("azami worker pairing --help"),
+                    "{guidance}"
+                );
+                assert!(!guidance.contains("azami worker join"), "{guidance}");
+            }
+        })
+        .await
+        .unwrap();
+        server.abort();
     }
 
     #[cfg(unix)]

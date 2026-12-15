@@ -246,7 +246,8 @@ cli-error-resource-exhausted = リソース不足のため、作業が中断さ�
 cli-error-invalid-configuration = クライアント設定が無効です。
 cli-error-missing-formation-server-origin = server_url に Formation サーバーの接続先を設定してください。
 cli-error-member-preparation-timeout = 結び付きが確認できる前に、Member の席の確認が期限を超えました。ローカルの Herdr セッションと Worker の接続を確認し、azami member show を実行してください。
-cli-member-no-pane = Herdr の窓の情報が得られず、観察に進む前に Member の席の確認が止まりました。着席しているエージェントの窓で azami member show を実行してください。
+cli-member-no-pane = この端末には Herdr の窓情報がなく、観察に進む前に Member の席の確認が止まりました。着席しているエージェントの窓で実行してください。
+cli-read-unseated-operator = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator を指定してください。
 cli-member-observation-unavailable = 窓とエージェントの会話を確認できる観察がなく、Member の席の確認が止まりました。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その窓でエージェントと一度やり取りしてから、azami member show を実行してください。
 cli-member-binding-changed = 確認中に観察された結び付きが変わったため、Member の席の確認が止まりました。その窓でエージェントと一度やり取りしてから、azami member show で席を確認してください。
 cli-member-preparation-expired = 確認済みの準備が期限切れになり、Member 資格情報の交換が止まりました。もう一度コマンドを実行する前に、azami member show で席を確認してください。
@@ -370,6 +371,9 @@ cli-repair-equals = 値がハイフンで始まる場合は、{ $option }='--exa
 cli-repair-candidate = 候補: { $candidate }。
 cli-repair-local-credential = 手元にOperatorの資格情報が設定されていません。Memberの席からOperatorの資格情報は得られません。Operatorに、資格情報を設定した端末からこの操作を行うよう依頼してください。手元の設定は設定ヘルプで確認できます。資格情報をagentの会話に貼らないでください。
 cli-repair-remote-credential = サーバーが指定された資格情報を拒否しました。Operatorに、設定済みの端末で登録と権限を確認するよう依頼してください。
+cli-worker-pairing-operator-rejected = サーバーが標準入力で渡された Operator トークンを拒否しました。このサーバー用の Operator トークンか確認し、標準入力で渡してください。
+cli-worker-pairing-operator-reference = 標準入力で渡された Operator トークンはサーバーに送信されませんでした。1Password の参照が解決されないまま渡されています。参照を解決し、トークンの値を標準入力で渡してください。
+cli-worker-pairing-operator-invalid = 標準入力で渡された Operator トークンの形式が不正なため、送信されませんでした。トークンを確認し、標準入力で渡してください。
 cli-repair-missing-command = 必須のコマンドまたは引数がありません。コマンドのヘルプを確認してください。
 
 cli-repair-allowed-values = 指定できる値: { $values }。

@@ -81,6 +81,26 @@ The diagnostic SHALL distinguish credentials absent locally from credentials rej
 - **THEN** guidance identifies remote rejection without displaying the credential or claiming it was absent locally
 - **AND** the existing failure code and exit status are retained
 
+#### Scenario: Reject an Operator token read by Worker pairing
+
+- **WHEN** the server rejects the Operator token supplied on standard input to `azami worker pairing`
+- **THEN** the diagnostic identifies the rejected input as the Operator token from standard input and offers `azami worker pairing --help`
+- **AND** no part of the supplied value is displayed
+
+#### Scenario: Receive an unresolved reference at pairing
+
+- **WHEN** standard input to `azami worker pairing` starts with the 1Password reference prefix and local token format validation rejects it
+- **THEN** the diagnostic explains that the reference was not resolved or sent and asks for the resolved token value on standard input
+- **AND** it offers `azami worker pairing --help` and displays no part of the supplied value
+
+#### Scenario: Read from a terminal without a seat
+
+- **WHEN** a Member read has no local pane context or discovery verifies no current seats for that pane
+- **THEN** it explains that the terminal has no verified Member seat
+- **AND** if the command supports an Operator form, it offers that form to an authorized Operator
+- **AND** for a Member-only read it directs the caller to a seated pane
+- **AND** observation failures and failures to match an explicit Team after discovery retain their own diagnostic scope
+
 ### Requirement: Add equivalent structured repair details
 
 Scoped JSON diagnostics SHALL add only an optional diagnostic object: required string-enum reason, optional nonempty canonical-name string array arguments, or optional positive-integer input_position. The latter two SHALL be mutually exclusive and omitted when inapplicable. Unsupported failures SHALL omit diagnostic. Existing fields, types, codes, exits and retry safety SHALL remain unchanged. Terminal guidance SHALL be localized; JSON text SHALL remain English.

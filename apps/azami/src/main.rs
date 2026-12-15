@@ -659,11 +659,14 @@ async fn run_command(
                 .await
                 .map_err(Failure::for_operator)
             } else {
-                let mut seats = configured_member_seats_with_binding(&mut binding).await?;
+                const OPERATOR_COMMAND: &str = "azami team list --operator";
+                let mut seats = configured_member_seats_with_binding(&mut binding)
+                    .await
+                    .map_err(|error| error.for_operator_read(OPERATOR_COMMAND))?;
                 seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
-                let anchor = seats.first().ok_or(Failure::MemberSelection(
-                    azami_cli::member_selection::SelectionError::NoMatch,
-                ))?;
+                let anchor = seats
+                    .first()
+                    .ok_or_else(|| no_read_seat(OPERATOR_COMMAND))?;
                 let actor = MemberArgs {
                     run: anchor.run_id.clone(),
                     as_member: anchor.member_id.clone(),
@@ -807,7 +810,19 @@ async fn run_scoped_read(
         .filter(|id| !id.is_empty())
         .or(team.as_deref());
     let mut binding = None;
-    let mut seats = configured_member_seats_with_binding(&mut binding).await?;
+    const OPERATOR_HELP: &str = "azami team show --help";
+    let mut seats = configured_member_seats_with_binding(&mut binding)
+        .await
+        .map_err(|error| {
+            if inbox.is_none() {
+                error.for_operator_read(OPERATOR_HELP)
+            } else {
+                error
+            }
+        })?;
+    if seats.is_empty() && inbox.is_none() {
+        return Err(no_read_seat(OPERATOR_HELP));
+    }
     seats.retain(|seat| team.is_none_or(|id| seat.run_id == id));
     seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
     if seats.is_empty() {
@@ -883,7 +898,17 @@ async fn write_member_contexts(
             as_member: String::new(),
         }]
     } else {
-        let mut seats = configured_member_seats_with_binding(&mut binding).await?;
+        let operator_help = if target.is_some() {
+            "azami member show --help"
+        } else {
+            "azami member list --help"
+        };
+        let mut seats = configured_member_seats_with_binding(&mut binding)
+            .await
+            .map_err(|error| error.for_operator_read(operator_help))?;
+        if seats.is_empty() && !(team.is_none() && target == Some("self")) {
+            return Err(no_read_seat(operator_help));
+        }
         seats.retain(|seat| team.is_none_or(|id| seat.run_id == id));
         seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
         if seats.is_empty() {
@@ -1007,20 +1032,19 @@ async fn write_pane_contexts(
         writeln!(terminal, "Operator").map_err(Failure::OutputFailed)?;
         terminal.extend(bytes);
     } else {
+        const OPERATOR_COMMAND: &str = "azami pane list --operator";
         let mut binding = None;
         let mut seats = configured_member_seats_with_binding(&mut binding)
             .await
             .map_err(|error| Failure::SelectedActor {
                 mode: "member",
-                error: Box::new(error),
+                error: Box::new(error.for_operator_read(OPERATOR_COMMAND)),
             })?;
         seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
         if seats.is_empty() {
             return Err(Failure::SelectedActor {
                 mode: "member",
-                error: Box::new(Failure::MemberSelection(
-                    azami_cli::member_selection::SelectionError::NoMatch,
-                )),
+                error: Box::new(no_read_seat(OPERATOR_COMMAND)),
             });
         }
         for seat in seats {
@@ -1060,6 +1084,11 @@ async fn write_pane_contexts(
         }
     }
     output.write_all(&terminal).map_err(Failure::OutputFailed)
+}
+
+fn no_read_seat(operator_command: &'static str) -> Failure {
+    Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch)
+        .for_operator_read(operator_command)
 }
 
 fn write_hook_settings_result(
@@ -1509,6 +1538,7 @@ async fn run_worker(
                 return Err(Failure::WorkerPairingTerminalRequired);
             }
             let token = input_credential("azami worker pairing --help")?;
+            let reference = token.expose_secret().starts_with("op://");
             let client = Client::new(
                 explicit_origin()?.as_str(),
                 unary_deadline_ms,
@@ -1518,7 +1548,15 @@ async fn run_worker(
             let pairing = client
                 .grant_worker_pairing()
                 .await
-                .map_err(worker_failure)?;
+                .map_err(|error| match error {
+                    ClientError::RemoteAuthenticationRejected => {
+                        Failure::PairingOperatorTokenRejected
+                    }
+                    ClientError::AuthenticationFailed => {
+                        Failure::PairingOperatorTokenInvalid { reference }
+                    }
+                    other => worker_failure(other),
+                })?;
             azami_cli::write_worker_pairing(
                 io::stdout().lock(),
                 io::stderr().lock(),
