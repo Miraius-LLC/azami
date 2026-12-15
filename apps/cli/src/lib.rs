@@ -88,6 +88,11 @@ struct Cli {
     command: Command,
 }
 
+/// The clap definition for Azami's command and argument structure.
+pub fn command_definition() -> clap::Command {
+    <Cli as clap::CommandFactory>::command()
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Show detailed object help or human setup guidance.
