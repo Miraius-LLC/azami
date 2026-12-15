@@ -1,7 +1,7 @@
 //! Read-only Task report observation and invocation-local resume cursors.
 use std::{collections::BTreeMap, io::Write};
 
-use azami_client::{ListAssignmentReportsRequest, ListAssignmentReportsResponse, ReportKind};
+use azami_client::{ListAssignmentReportsResponse, ReportKind};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 
@@ -111,22 +111,23 @@ impl TaskWaitState {
         Ok(state)
     }
 
-    pub fn request(&self) -> ListAssignmentReportsRequest {
-        self.page_request(self.next)
-    }
-
     pub fn batch_request(
         &self,
         limit: usize,
     ) -> azami_client::formation_entry::ReadWaitReportBatch {
         use azami_client::formation_entry::{ReadWaitReportBatch, WaitReportVisit};
         let count = (self.pages.len() - self.next).min(limit);
-        let visits = (0..count)
-            .map(|offset| {
-                let request = self.page_request(self.next + offset);
+        let visits = (self.next..self.next + count)
+            .map(|index| {
+                let position = &self.pages[index];
+                let page_token = match position.next_page.as_deref() {
+                    Some(token) if !token.is_empty() => token.to_owned(),
+                    _ if position.last_sequence != 0 => position.last_sequence.to_string(),
+                    _ => String::new(),
+                };
                 WaitReportVisit {
-                    task_id: request.assignment_id,
-                    page_token: request.page_token,
+                    task_id: self.args.tasks[index].clone(),
+                    page_token,
                     ..Default::default()
                 }
             })
@@ -145,22 +146,6 @@ impl TaskWaitState {
 
     pub fn current_task(&self) -> &str {
         &self.args.tasks[self.next]
-    }
-
-    fn page_request(&self, index: usize) -> ListAssignmentReportsRequest {
-        let position = &self.pages[index];
-        let page_token = match position.next_page.as_deref() {
-            Some(token) if !token.is_empty() => token.to_owned(),
-            _ if position.last_sequence != 0 => position.last_sequence.to_string(),
-            _ => String::new(),
-        };
-        ListAssignmentReportsRequest {
-            run_id: self.args.actor.run.clone(),
-            assignment_id: self.args.tasks[index].clone(),
-            page_token,
-            page_size: 100,
-            ..Default::default()
-        }
     }
 
     /// Unvisited targets and unfinished pages must be drained before backing off.
@@ -599,7 +584,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(waiting.request().assignment_id, "task:b");
+        assert_eq!(waiting.batch_request(1).visits[0].task_id, "task:b");
         let matched = waiting
             .consume(
                 page(vec![report("task:b", 2, ReportKind::Result)], "unread"),
@@ -643,7 +628,7 @@ mod tests {
         waiting
             .consume(page(vec![], ""), &mut notices, false, Language::English)
             .unwrap();
-        assert_eq!(waiting.request().page_token, "opaque-next");
+        assert_eq!(waiting.batch_request(1).visits[0].page_token, "opaque-next");
         let size = notices.len();
         waiting
             .consume(
@@ -657,7 +642,7 @@ mod tests {
         waiting
             .consume(page(vec![], ""), &mut notices, false, Language::English)
             .unwrap();
-        assert_eq!(waiting.request().page_token, "5");
+        assert_eq!(waiting.batch_request(1).visits[0].page_token, "5");
     }
     #[test]
     fn later_page_result_and_malformed_cursors() {
@@ -668,7 +653,7 @@ mod tests {
         waiting
             .consume(page(vec![], ""), Vec::new(), true, Language::English)
             .unwrap();
-        assert_eq!(waiting.request().page_token, "opaque");
+        assert_eq!(waiting.batch_request(1).visits[0].page_token, "opaque");
         let matched = waiting
             .consume(
                 page(vec![report("task:a", 9, ReportKind::Result)], ""),

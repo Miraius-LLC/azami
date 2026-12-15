@@ -33,7 +33,7 @@
 
 ## 2. Compare latency and resource cost
 
-- [ ] 2.1 Extend the existing Formation hot-path experiment
+- [x] 2.1 Extend the existing Formation hot-path experiment
   (`docs/experiments/cli/formation-hot-path-latency.md` in the research
   record, commit `b76a0eda`). Preregister pinned baseline/candidate and
   fixture hashes, one warm-up plus at least 10 alternating A/A pairs
@@ -66,13 +66,24 @@
 
 ## Candidate decision
 
-The [held wait trial](../../../docs/experiments/cli/held-task-wait.md)
-stopped at the idle cost gate. The candidate is available for inspection.
-Keep this change out of develop pending a candidate that satisfies the
-idle count and completes the registered qualification. The remaining
-unchecked scenarios are open.
+The [first held wait trial](../../../docs/experiments/cli/held-task-wait.md)
+stopped at the idle cost gate. The
+[second trial](../../../docs/experiments/cli/held-task-wait-qualification.md)
+passed the registered loopback gates and the fixed-hold candidate
+`f58d6f5d` was approved. With 1, 8, 9 and 12 Tasks, the 15-second idle
+checks used three batch RPCs and 23 PostgreSQL exchanges. The
+commit-to-body p95 was 5.9–7.7 ms across those four counts. The
+pre-subscription test read the last Task's Report in all ten pairs.
+The same-Team workload of 40 unrelated Progress writes met the CPU
+gate. The 32-waiter test used one Team and verified concurrent writes,
+shutdown within the existing drain budget, and resumption after restart.
 
-## Verification evidence
+Measurements across multiple Teams, saturation at the 64-request
+limit, and direct TLS remain open. A lost notification during the last
+hold can still cause the invocation to reach its original deadline.
+The committed Report stays readable on the next wait.
+
+## First trial verification evidence
 
 - Nextest for the six touched crates passed 663 tests with 27 skipped.
   The first Cargo test run failed on the new closed-Team test's error
@@ -88,7 +99,7 @@ unchecked scenarios are open.
   comparison and the full capacity and pool-occupancy matrix were
   not run.
 
-## Fixed-hold follow-up
+## Fixed-hold diagnostic verification
 
 Candidate `f58d6f5d` passes the repeated 15-second idle count checks in
 all four target counts. The fixed-hold diagnostic and remaining tail
