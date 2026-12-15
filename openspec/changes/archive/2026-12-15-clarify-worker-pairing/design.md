@@ -99,7 +99,7 @@ option, confirmation, or language-resolution path is introduced.
 
 ### Coordinate through a boundary, not shared implementation scope
 
-[Private-network pairing](../trust-private-network-certificates/proposal.md)
+[Private-network pairing](../../trust-private-network-certificates/proposal.md)
 first preserves the current enrollment flow while adding CA trust.
 Its tasks 0.1-0.4 own CA requirements, transfer, exact-origin verification,
 and direct-network acceptance. This change neither implements those tasks
