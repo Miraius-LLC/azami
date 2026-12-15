@@ -4,8 +4,8 @@ topic = "storage"
 trial_kind = "diagnosis"
 title = "Count private Team Message storage exchanges"
 status = "On hold"
-reason = "The storage contract passed with 10 exchanges to prepare and 21 to submit across Teams. The integrated command path and writer occupancy are pending."
-revisit_when = "Run the integrated command on two Teams and compare storage and end-to-end counts separately with the immutable-ID fixture."
+reason = "Cross-Node CLI write used 77 SQL exchanges, exact read used 41, and lookup used 42. Writer occupancy remains unmeasured."
+revisit_when = "Measure writer occupancy in a separate controlled trial if the count or operational evidence warrants it."
 +++
 
 # Private Team Message storage exchanges
@@ -67,3 +67,26 @@ real CLI and scope discovery. Compare storage and full invocation counts
 separately, and explain any storage count change that adds dependency stages.
 Register a separate timing trial before making a latency or lock-occupancy
 claim. The test fixture's application counts have no hardware timing input.
+
+## Cross-Node CLI follow-up
+
+Run `postgres_coordinators_discover_send_and_read_a_private_team_message` in
+`apps/azami/tests/cli_smoke.rs` against a fresh disposable PostgreSQL 19 database.
+The fixture uses two Teams under one Operator and separate Worker credentials
+and observations. It counts SQLx statements within the CLI's server requests
+plus two transaction boundaries for each observed commit. Background Worker
+heartbeats, native input handling, setup, and the Server restart are outside
+the counted invocations. The fixture performs a native socket handoff after
+restart and deliberately receives no native acknowledgement before lookup.
+
+| Invocation | Entry exchanges | Other RPC exchanges | Total |
+| --- | ---: | ---: | ---: |
+| `azami team list` | 32 | 5 | 37 |
+| `azami message write TEAM_ID --team=SOURCE_TEAM_ID` | 32 | 45 | 77 |
+| `azami message read MESSAGE_ID --team=RECIPIENT_TEAM_ID` | 29 | 12 | 41 |
+| `azami message write --team=SOURCE_TEAM_ID --command-id=COMMAND_ID </dev/null` | 29 | 13 | 42 |
+
+Both PostgreSQL runs completed and reported the same counts. The SQLite
+fixture exercised the same behavior without counting database exchanges.
+These figures include RPC authorization and CLI discovery and are separate
+from the storage-only baseline. No timing or writer occupancy was measured.
