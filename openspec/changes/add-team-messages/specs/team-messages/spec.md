@@ -1,0 +1,140 @@
+# Team messages
+
+## Purpose
+
+Give seated Members a private way to exchange durable correspondence and
+receive native notices within one Azami Server and Operator.
+
+## ADDED Requirements
+
+### Requirement: Address one recipient from a verified seat
+
+`message write` SHALL require one explicit destination and a current verified
+Member. The sender's Team SHALL be selected from their verified seats and
+default to their sole eligible Team. The Server SHALL resolve the destination
+in the sender's authorized scope and verify both endpoints at commit.
+
+#### Scenario: Ask the coordinator or reply to a Member
+
+- **WHEN** a Member writes to `coordinator`, or their coordinator writes to `member --member MEMBER`
+- **THEN** the Server addresses the Message to the selected Member in the sender's own Team
+- **AND** the Message grants no permission and creates no Task or obligation to reply
+
+#### Scenario: Reach a coordinator on another machine
+
+- **WHEN** a current coordinator explicitly addresses another active Team in the same Server and Operator by name or immutable Team ID
+- **THEN** the Server addresses that Team's current coordinator regardless of Node
+
+#### Scenario: Refuse an unavailable or unauthorized address
+
+- **WHEN** an address is missing, foreign, inactive, or outside the sender's authorized scope
+- **THEN** the Server refuses without a Message or a notice and uses the same outward failure for hidden and absent targets
+- **AND** an ambiguous source seat stops before dispatch and the CLI never substitutes Operator credentials
+
+#### Scenario: Destination changes before commit
+
+- **WHEN** a name is released or reassigned, or a selected Member's placement or coordinator authority changes after resolution
+- **THEN** the stale write is rejected without choosing a replacement, including when the placement away and back looks identical
+
+### Requirement: Store and reconcile a single write outcome
+
+A successful write SHALL atomically record one Message, private body, durable
+recipient visibility, and the notice disposition. The Command ID SHALL bind
+both immutable endpoints and the original intent. A confirmed outcome SHALL
+identify the Message and endpoints without returning its body.
+
+#### Scenario: Recover after a lost response
+
+- **WHEN** the original authorized actor reconciles the command under the same Command ID
+- **THEN** the CLI returns the recorded metadata independently of the recipient's current address or notice outcome
+- **AND** reconciliation cannot append a Message or enqueue another notice
+
+#### Scenario: Reuse a command with a different intent
+
+- **WHEN** a submission reuses the Command ID with a different body or pinned recipient
+- **THEN** the Server refuses without writing
+- **AND** a caller outside the original actor scope cannot distinguish a foreign receipt from a missing one
+
+#### Scenario: Find no conclusive receipt
+
+- **WHEN** reconciliation has no visible committed outcome and the original write could still have committed
+- **THEN** the CLI reports an unknown outcome, gives the original Command ID and the scoped reconciliation command, and does not advise sending with a new ID
+
+### Requirement: Read private correspondence and retain bodies for a bounded time
+
+`message read` SHALL list the selected Member's inbox in bounded, stable
+pages or fetch one Message by ID for its authorized original recipient or
+sender. Body access SHALL require current verified authority for the
+recorded endpoint. A body SHALL expire 30 days after its recorded time.
+
+#### Scenario: Read without native notification
+
+- **WHEN** an authorized recipient reads after a native route is unavailable, expired, or uncertain
+- **THEN** the committed Message is available in the inbox
+- **AND** native notice and read activity do not produce sender-visible read receipts
+
+#### Scenario: Transfer a Role or close a Team
+
+- **WHEN** a successor, an invalidated seat, an Operator credential, or a Worker credential requests a body
+- **THEN** the Server discloses neither the body nor the existence of a Message outside the verified original endpoint
+
+#### Scenario: Read expired content
+
+- **WHEN** a verified endpoint reads a Message at or after the retention boundary
+- **THEN** the read returns its authorized metadata with the body marked unavailable
+- **AND** the body is eligible for bounded cleanup without losing the write receipt
+
+#### Scenario: Reuse a cursor outside its inbox
+
+- **WHEN** a page token is used with a different reader or a seat that is no longer authorized
+- **THEN** the Server rejects the token or the read without returning another Member's messages or counts
+
+### Requirement: Keep message text private across input and notification
+
+The CLI SHALL read body text from bounded standard input. The Server SHALL
+reject recognized credentials at the ledger boundary and use private content
+storage. Body text SHALL appear only in authorized read output, with terminal
+control sequences rendered safely. Write output, notice frames, logs,
+diagnostics, and commands SHALL omit the body.
+
+#### Scenario: Reject a secret or oversized body
+
+- **WHEN** a submission exceeds the size bound or contains a recognized credential
+- **THEN** it records neither a Message nor a notice and the diagnostic omits the supplied text
+
+### Requirement: Send an optional native pointer with verified admission
+
+The Server and Worker SHALL reuse verified native Delivery and Receipt
+handling with a distinct Message notice purpose. The notice SHALL include a
+Message ID and a scoped `message read` command. Admission SHALL recheck the
+pinned recipient, current placement and authority, and the Node generation.
+
+#### Scenario: Lose the native route or change the destination
+
+- **WHEN** the recorded recipient loses the verified native route or their captured placement changes before admission
+- **THEN** no notice is submitted to another endpoint and the Message remains recorded
+
+#### Scenario: Lose confirmation after possible input
+
+- **WHEN** native input could have been submitted and confirmation is missing
+- **THEN** the outcome stays uncertain until evidence resolves it
+- **AND** the system neither repeats the native input nor types through the terminal as a fallback
+
+### Requirement: Bound correspondence and notice load
+
+The Server SHALL independently bound body bytes, accepted sends by sender
+and recipient, read-page size, and pending native notices. The durable quota
+SHALL count a write once and be enforced atomically. Native notice capacity
+SHALL preserve Message readability and ordinary Task Delivery capacity.
+
+#### Scenario: Race the recipient's quota
+
+- **WHEN** concurrent sends compete for the last allowance of one eligible recipient
+- **THEN** at most one write consumes that allowance
+- **AND** a throttled caller receives a safe explanation and when to try its unsent write again
+
+#### Scenario: Fill the native notice backlog
+
+- **WHEN** an eligible write passes the Message limits but the notice backlog is full
+- **THEN** the Message is recorded and readable with its notice skipped
+- **AND** ordinary Task Delivery retains its capacity
