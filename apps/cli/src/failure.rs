@@ -1466,6 +1466,18 @@ fn client_classification<'a>(
     if let Some(command) = command {
         return (error.code(), error.retry_safe(), command, error.exit_code());
     }
+    if matches!(
+        error,
+        ClientError::LedgerReaderUnavailable | ClientError::LedgerReaderDeadlineExceeded
+    ) && retry_command.is_none()
+    {
+        return (
+            error.code(),
+            error.retry_safe(),
+            "azami server check-ready",
+            error.exit_code(),
+        );
+    }
     let action = error.next_action();
     if action == RecoveryAction::RetrySameOperation
         && let Some(command) = retry_command.filter(|command| !command.trim().is_empty())

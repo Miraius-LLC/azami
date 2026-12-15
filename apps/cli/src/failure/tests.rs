@@ -928,3 +928,12 @@ fn confirmed_enrollment_save_failures_report_node_and_recovery_in_both_languages
         }
     }
 }
+
+#[test]
+fn exhausted_reader_wait_keeps_readiness_guidance_when_seat_preparation_has_no_retry_command() {
+    let failure = Failure::MemberConnection(ClientError::LedgerReaderDeadlineExceeded);
+    let report = failure.report();
+    assert_eq!(report.code, "client_ledger_reader_deadline_exceeded");
+    assert!(report.retry_safe);
+    assert_eq!(report.next_commands, ["azami server check-ready"]);
+}
