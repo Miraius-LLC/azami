@@ -583,14 +583,14 @@ impl Popup {
             return false;
         }
         match self.tab {
-            Tab::Picker if self.outcome.is_some() => match (&self.outcome, &self.enrolled, key) {
-                (Some(Outcome::Unknown(pending)), Some(enrolled), KeyCode::Enter) => {
-                    if let Some(result) = enrolled.lookup(pending).await {
-                        self.outcome = Some(enrolled.created(result, self.language).await);
-                    }
+            Tab::Picker if self.outcome.is_some() => {
+                if let (Some(Outcome::Unknown(pending)), Some(enrolled), KeyCode::Enter) =
+                    (&self.outcome, &self.enrolled, key)
+                    && let Some(result) = enrolled.lookup(pending).await
+                {
+                    self.outcome = Some(enrolled.created(result, self.language).await);
                 }
-                _ => {}
-            },
+            }
             Tab::Picker if self.review.is_some() => {
                 if matches!(key, KeyCode::Char('c' | 'C')) {
                     self.confirm_create().await;
