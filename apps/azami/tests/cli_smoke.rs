@@ -9596,7 +9596,9 @@ mod worker_connection {
         let inspect = format!("azami team show --operator --team '{run}'");
         assert!(message.contains(&inspect), "{message}");
         assert_eq!(failure["next_commands"][0], inspect);
-        let omitted = invoke_seated(
+        // Without the source Team, the enrolled pane has a different creation
+        // authority. It must not replay or overwrite the earlier Member command.
+        let retry_as_enrolled = invoke_seated(
             "lead-pane",
             &[
                 "team",
@@ -9612,14 +9614,16 @@ mod worker_connection {
         )
         .await
         .unwrap();
-        assert_eq!(omitted.status.code(), Some(2), "{omitted:?}");
-        assert!(omitted.stdout.is_empty());
-        let no_seat: serde_json::Value = serde_json::from_slice(&omitted.stderr).unwrap();
-        assert_eq!(no_seat["code"], "member_selection_no_match");
-        assert_eq!(no_seat["next_commands"][0], "azami member show");
-        let message = no_seat["message"].as_str().unwrap();
-        assert!(message.contains("original Team ID"), "{message}");
-        assert!(!message.contains("--operator"), "{message}");
+        assert_eq!(
+            retry_as_enrolled.status.code(),
+            Some(5),
+            "{retry_as_enrolled:?}"
+        );
+        assert!(retry_as_enrolled.stdout.is_empty(), "{retry_as_enrolled:?}");
+        let conflict: serde_json::Value =
+            serde_json::from_slice(&retry_as_enrolled.stderr).unwrap();
+        assert_eq!(conflict["code"], "ledger_command_conflict");
+        assert_eq!(conflict["retry_safe"], false);
         assert_only_existing_notice_progress(&before_replay, &source_history().await);
         assert_eq!(
             source_ledger
@@ -9807,7 +9811,8 @@ mod worker_connection {
         let (received, accepted) = tokio::sync::oneshot::channel();
         let (stop, shutdown) = tokio::sync::oneshot::channel();
         let mut received = Some(received);
-        let foreground = azami_worker::run_connection_with_input_gate_and_receipts(
+        // Keep the Worker reconnect state out of the long-lived test future.
+        let foreground = Box::pin(azami_worker::run_connection_with_input_gate_and_receipts(
             &worker_client,
             azami_config::WorkerDeployment::default().resolve().unwrap(),
             None,
@@ -9821,7 +9826,7 @@ mod worker_connection {
                 }
                 None => std::future::pending().await,
             },
-        );
+        ));
         let mut resumed_server = None;
         let recover = async {
             timeout(Duration::from_secs(5), accepted)
