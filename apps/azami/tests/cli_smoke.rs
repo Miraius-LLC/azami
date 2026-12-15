@@ -5992,6 +5992,37 @@ mod worker_connection {
             .unwrap();
             assert!(!foreign.status.success(), "{foreign:?}");
             assert!(foreign.stdout.is_empty(), "{foreign:?}");
+            let missing = [
+                "message",
+                "write",
+                "member",
+                "--team",
+                run,
+                "--member",
+                "missing-peer",
+            ];
+            let next = format!("azami member list --team='{run}'");
+            let rejection = invoke("review-pane", &missing, Some("Fixture message"))
+                .await
+                .unwrap();
+            assert_eq!(rejection.status.code(), Some(5), "{rejection:?}");
+            assert!(rejection.stdout.is_empty(), "{rejection:?}");
+            let rejection: serde_json::Value = serde_json::from_slice(&rejection.stderr).unwrap();
+            assert_eq!(rejection["code"], "message_destination_unavailable");
+            assert_eq!(rejection["next_commands"], serde_json::json!([next]));
+            let rejection = invoke_with_format(
+                "review-pane",
+                &["--lang", "ja"],
+                &missing,
+                Some("Fixture message"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(rejection.status.code(), Some(5), "{rejection:?}");
+            let text = String::from_utf8(rejection.stderr).unwrap();
+            let next_line = format!("next: {next}");
+            assert_eq!(text.lines().filter(|line| *line == next_line).count(), 1);
+            assert!(!text.contains("missing-peer"), "{text}");
             let (language, language_flag, recorded_label, notice_label) =
                 if fixture.database_url.starts_with("postgres") {
                     (
