@@ -228,12 +228,20 @@ pub(super) async fn exercise(
     tokio::task::block_in_place(|| popup.frame(review));
     popup.press(b"c");
     let success = tokio::task::block_in_place(|| popup.frame(created));
-    let notice = if ja {
-        "この窓で azami skills show coordinator を読むよう頼んでください。"
+    if ja {
+        assert!(success.contains("案内の送信を確認できません。"));
+        assert!(success.contains("この窓で azami skills show coordinator"));
+        assert!(success.contains("を読むよう頼んでください。"), "{success}");
+        resize(&popup.terminal, 40, 15);
+        popup.press(b"?");
+        let narrow = tokio::task::block_in_place(|| popup.frame("を読むよう頼んでください。"));
+        assert!(
+            narrow.contains(created) && narrow.contains("azami skills show coordinator"),
+            "{narrow}"
+        );
     } else {
-        "Coordinator guide sent to this pane (accepted by Herdr)."
-    };
-    assert!(success.contains(notice), "{success}");
+        assert!(success.contains("Coordinator guide sent to this pane (accepted by Herdr)."));
+    }
     let listed = teams().await;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].team_name.as_deref(), Some("demo"));
@@ -246,12 +254,10 @@ pub(super) async fn exercise(
         .await
         .unwrap();
     assert_eq!(status.seated_roles, 2);
-    popup.press(b"\rcc\x1b");
-    assert!(
-        tokio::task::block_in_place(|| popup.child.wait())
-            .unwrap()
-            .success()
-    );
+    for key in [b"\r", b"c"] {
+        popup.press(key);
+        tokio::task::block_in_place(|| popup.frame(created));
+    }
     let prompts = prompts.lock().unwrap();
     assert_eq!(prompts.len(), 1);
     assert_eq!(prompts[0]["params"]["target"], "lead-pane");

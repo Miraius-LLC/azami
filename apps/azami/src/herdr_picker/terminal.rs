@@ -193,8 +193,15 @@ pub(super) fn draw(
         let text = clip(&line, available);
         queue!(output, MoveTo(margin, 4 + index as u16), Print(text))?;
     }
-    let pane_message = if popup.tab == Tab::Picker && popup.outcome.is_none() {
-        popup.pane_message
+    let pane_message = if popup.tab == Tab::Picker {
+        match &popup.outcome {
+            Some(Outcome::Created { prompted: true, .. }) => Some("herdr-picker-prompt-accepted"),
+            Some(Outcome::Created {
+                prompted: false, ..
+            }) => Some("herdr-picker-prompt-unconfirmed"),
+            Some(Outcome::Unknown(_)) => None,
+            None => popup.pane_message,
+        }
     } else {
         None
     };
@@ -272,17 +279,12 @@ fn pane_identity(index: Option<usize>, node: &str, pane: &str) -> String {
 fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<String>, String) {
     if let Some(outcome) = &popup.outcome {
         return match outcome {
-            Outcome::Created { result, prompted } => (
+            Outcome::Created { result, .. } => (
                 vec![
                     t("herdr-picker-created"),
                     format!("{}  {}", t("herdr-picker-name"), result.team_name),
                     t("herdr-picker-team-id"),
                     result.run_id.clone(),
-                    t(if *prompted {
-                        "herdr-picker-prompt-accepted"
-                    } else {
-                        "herdr-picker-prompt-unconfirmed"
-                    }),
                 ],
                 t("herdr-picker-tabs-help"),
             ),
