@@ -439,7 +439,7 @@ async fn contract(storage: Storage) {
     assert_eq!(replay.unwrap(), first_write);
     let first = first_write.receipt.clone();
     assert_eq!(consumed.load(std::sync::atomic::Ordering::Relaxed), 2);
-    let occurrences = |events: Vec<super::LedgerEvent>, keep: fn(&RunTransition) -> bool| {
+    let occurrences = |events: Vec<crate::LedgerEvent>, keep: fn(&RunTransition) -> bool| {
         events
             .iter()
             .filter(|row| {

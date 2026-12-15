@@ -22,6 +22,7 @@ for the source format.
 | 2026-12-16 | storage | Remove the writer fence from Message reads | Adopted | All 48 contended reads finished before writer completion, up from zero. Access and body retention checks still pass. | [Record](../storage/message-read-snapshot.md#results) |
 | 2026-12-16 | storage | Restore each Team once per Message notice scan | Adopted | Three notices across two Teams need two history reads instead of three. Notice order and attempts matched. | [Record](../storage/message-read-snapshot.md#results) |
 | 2026-12-16 | storage | Measure shared Formation entry for Message commands | Adopted | All three reads used one connection and two RPCs instead of three and six. Only the lookup timing improvement cleared the baseline A/A spread. | [Record](../storage/message-shared-entry.md#results) |
+| 2026-12-16 | storage | Measure shared Formation entry for new Message sends | Adopted | Healthy sends used one connection and two RPCs instead of four and seven. Local timing was within the baseline A/A spread. | [Record](../storage/message-shared-entry.md#send-comparison-results) |
 | 2026-12-16 | storage | Use read snapshots for Team status, seat discovery and Message lookup | Adopted | Team status 2 to 0, lookup 4 to 2 and send 5 to 4 locks. Mixed send and Progress waits cleared the variance gate. | [Record](../storage/read-snapshots-without-writer.md#results) |
 | 2026-12-16 | storage | Reuse one Team restoration per delivery candidate page | Adopted | Fixture database ingress fell from 141–251 to 9–11 MiB/s. Deployed Server ingress fell from 95.8 to 7.5 MiB/s in one before-and-after observation. | [Record](../storage/restore-team-once.md) |
 | 2026-12-15 | check | Reuse the nextest CLI for rendered help | Adopted | The workspace check uses its existing nextest run for rendered help and drops the separate Cargo build. The warm standalone comparison did not show a speedup. | [Record](../check/rendered-help-nextest.md) |
@@ -123,7 +124,6 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-16 | storage | Measure shared Formation entry for new Message sends | In progress | The send comparison is preregistered against the same local transport and PostgreSQL fixture. | [Record](../storage/message-shared-entry.md#send-comparison-preregistration) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped

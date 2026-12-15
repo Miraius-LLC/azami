@@ -23,9 +23,9 @@ date = "2026-12-16"
 topic = "storage"
 trial_kind = "latency"
 title = "Measure shared Formation entry for new Message sends"
-status = "In progress"
-reason = "The send comparison is preregistered against the same local transport and PostgreSQL fixture."
-anchor = "send-comparison-preregistration"
+status = "Adopted"
+reason = "Healthy sends used one connection and two RPCs instead of four and seven. Local timing was within the baseline A/A spread."
+anchor = "send-comparison-results"
 +++
 
 # Message command latency through shared Formation entry
@@ -167,3 +167,43 @@ using separate A/A and A/B pairs. Use one warm-up pair, two A/A and three
 A/B pairs, alternating order. This bounds the baseline to eight notices
 for one recipient. Keep failures and stop on a contract discrepancy.
 Only connection and RPC counts are adoption criteria for this stage.
+
+## Send comparison results
+
+On 2026-12-16, the completed send trial compared `1ed0d8f9` with
+`8f406543` using the same optimized Rust 1.100.1, macOS 27.3 arm64 and
+PostgreSQL 19.0 loopback setup as the read comparison. The shared queue
+admitted the trial without waiting. One-minute load was 14.04 before
+and 17.96 after. No quiet window was used. The baseline and candidate
+binary SHA-256 values were, respectively,
+`601c440cd67203371188824d6d299cbc15b2a4ad53c3fbaad012c5130f0343cb`
+and `4d358caa6322c77e7c3af3bdca39a583db45bca26ec4325fc61d978ebfdfe2a1`.
+
+All 12 invocations exited successfully and each recorded exactly one
+Message with a pending notice. The proxy counted four connections and
+seven RPCs for every baseline invocation and one connection and two
+RPCs for every candidate invocation. In the three A/B pairs, median
+wall time was 13.991 ms on the baseline and 10.489 ms on the candidate.
+The paired median saving was 1.403 ms. The maximum absolute A/A
+difference was 2.077 ms. The timing change is inconclusive on this
+fixture. These samples do not measure native notice delivery or
+network latency between machines.
+
+Adopt shared entry for new Message sends based on the connection and
+RPC counts. See the [raw send samples](fixtures/message-shared-entry/send-samples.csv)
+and their [checksums](fixtures/message-shared-entry/SHA256SUMS).
+
+### Reproduce the send comparison
+
+Follow the read comparison procedure using baseline archive `1ed0d8f9`.
+For the archived build, use a trusted checkout configuration or invoke
+the pinned Cargo and Rust compiler directly. The first baseline build
+attempt stopped at the untrusted archive configuration. It produced no
+timed sample and was repeated with the pinned compiler.
+
+```sh
+AZAMI_TEST_MESSAGE_SEND_BASELINE="$PWD/target/message-send-baseline-bin/azami" \
+    run-heavy-check -- sh docs/experiments/storage/fixtures/message-shared-entry/postgres.sh \
+        cargo test --locked --release -p azami --test shared_entry_compat \
+        postgres_message_write_recovers_pre_dispatch_gate_and_uncertain_submit -- --ignored --nocapture
+```
