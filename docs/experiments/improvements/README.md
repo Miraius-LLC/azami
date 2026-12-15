@@ -114,6 +114,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | storage | Use read snapshots for Team status, seat discovery and Message lookup | In progress | Compare writer acquisitions and contention before selecting the candidate. | [Record](../storage/read-snapshots-without-writer.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
