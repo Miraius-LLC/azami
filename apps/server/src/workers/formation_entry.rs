@@ -515,9 +515,14 @@ fn operation_authorized(
             }
         }
         Route::TaskWait => scope.targets.iter().all(|target| {
-            permits(RunIntent::ReadReports {
-                task: &TaskId(target.clone()),
-            })
+            principal
+                .authorize(
+                    run,
+                    RunIntent::ReadReports {
+                        task: &TaskId(target.clone()),
+                    },
+                )
+                .is_ok()
         }),
         Route::TaskList => permits(RunIntent::Inbox {
             recipient: &seat.member,
