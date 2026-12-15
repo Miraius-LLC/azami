@@ -21,6 +21,7 @@ pub struct RunStatus {
     pub cancellation_notices: Vec<azami_formation::CancellationNoticeSummary>,
     pub delivery_recovery: Vec<azami_formation::DeliveryRecoverySummary>,
     pub run: RunId,
+    pub team_name: Option<String>,
     pub formation_id: String,
     pub ended: bool,
     pub seated_roles: usize,
@@ -192,6 +193,8 @@ pub enum ReadRunError {
     Load(#[from] LoadRunError),
     #[error("The Run was not found")]
     NotFound,
+    #[error("No authorized active Team has that name")]
+    TeamNameNotFound,
     #[error("The cursor is invalid for this read")]
     InvalidCursor,
 }
@@ -222,6 +225,46 @@ impl RunLifecycle {
         let (run, events) = self
             .read_projection(principal, id, RunIntent::Status, entry)
             .await?;
+        self.project_status(principal, run, events)
+    }
+
+    /// Read a named Team in the authenticated Operator namespace.
+    ///
+    /// # Errors
+    /// Rejects missing or unauthorized names and invalid ledger data.
+    pub async fn read_operator_team_status_by_name(
+        &self,
+        principal: &RunPrincipal,
+        name: &azami_formation::TeamName,
+    ) -> Result<RunStatus, ReadRunError> {
+        let RunPrincipal::Operator { operator_id } = principal else {
+            return Err(ReadRunError::TeamNameNotFound);
+        };
+        let events = self
+            .storage
+            .read_operator_team_by_name(operator_id, name)
+            .await
+            .map_err(LoadRunError::from)?;
+        if events.is_empty() {
+            return Err(ReadRunError::TeamNameNotFound);
+        }
+        let history: Vec<_> = events.iter().map(|row| row.entry.event.clone()).collect();
+        let run = Run::replay(&history).map_err(LoadRunError::from)?;
+        if run.is_ended()
+            || run.operator_id() != Some(operator_id.as_str())
+            || run.name() != Some(name)
+        {
+            return Err(ReadRunError::TeamNameNotFound);
+        }
+        self.project_status(principal, run, events)
+    }
+
+    fn project_status(
+        &self,
+        principal: &RunPrincipal,
+        run: Run,
+        events: Vec<LedgerEvent>,
+    ) -> Result<RunStatus, ReadRunError> {
         let ledger_sequence = events.last().map_or(0, |event| event.sequence);
         let definition = &run.start_facts().definition;
         let can_see_deliveries = matches!(principal, RunPrincipal::Operator { .. })
@@ -304,7 +347,8 @@ impl RunLifecycle {
             } else {
                 Vec::new()
             },
-            run: id.clone(),
+            run: run.id().clone(),
+            team_name: run.name().map(|name| name.as_str().to_owned()),
             formation_id: definition.id.0.clone(),
             ended: run.is_ended(),
             seated_roles: run.effective_roles()

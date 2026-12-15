@@ -159,6 +159,69 @@ impl RunLifecycle {
         .await
     }
 
+    /// Rename using the original authenticated Team and placement.
+    ///
+    /// # Errors
+    /// Rejects authority changes, invalid intent, and occupied names.
+    pub async fn rename_team(
+        &self,
+        principal: &RunPrincipal,
+        run: &RunId,
+        command_id: &str,
+        occurred_at: i64,
+        name: &azami_formation::TeamName,
+        confirm_live: impl Fn() -> Result<(), LedgerError> + Send,
+    ) -> Result<azami_formation::TeamName, LedgerError> {
+        principal
+            .check_run_scope(run)
+            .map_err(|_| LedgerError::RunActorRequired)?;
+        let (actor, binding) = match principal {
+            RunPrincipal::Operator { operator_id } => (
+                SeatingActor::Operator {
+                    operator_id: operator_id.clone(),
+                },
+                None,
+            ),
+            RunPrincipal::Member {
+                member,
+                role,
+                binding,
+                ..
+            } => (
+                SeatingActor::Member {
+                    member: member.clone(),
+                    role: role.clone(),
+                    session_id: binding.session_id.clone(),
+                },
+                Some(binding),
+            ),
+            RunPrincipal::Worker => return Err(LedgerError::RunActorRequired),
+        };
+        let event_id = if let Some(binding) = binding {
+            confirm_live()?;
+            Some(
+                self.storage
+                    .team_rename_placement(run, &actor, binding)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        self.storage
+            .rename_team(
+                azami_storage::TeamRename {
+                    run,
+                    command_id,
+                    occurred_at,
+                    name,
+                    actor: &actor,
+                    member: binding.zip(event_id.as_deref()),
+                },
+                confirm_live,
+            )
+            .await
+    }
+
     /// Applies a confirmed seating plan against its Run revision.
     ///
     /// # Errors

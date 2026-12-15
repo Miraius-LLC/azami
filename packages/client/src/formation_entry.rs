@@ -46,6 +46,19 @@ impl Client {
         self,
         request: PrepareFormationEntryRequest,
     ) -> Result<Option<PreparedFormationEntry>, ClientError> {
+        self.prepare_formation_entry_with_candidates(request, |_| {})
+            .await
+    }
+
+    /// As prepare, and pass authorized candidate IDs to the caller on ambiguity.
+    ///
+    /// # Errors
+    /// Returns transport, authorization or a classified selection failure.
+    pub async fn prepare_formation_entry_with_candidates(
+        self,
+        request: PrepareFormationEntryRequest,
+        mut candidates: impl FnMut(Vec<String>) + Send,
+    ) -> Result<Option<PreparedFormationEntry>, ClientError> {
         let deadline = deadline_after(self.unary_budget)?;
         let (transport, config, bearer) = self.prepare()?;
         let client = WorkerServiceClient::new(transport.clone(), config.clone());
@@ -83,7 +96,31 @@ impl Client {
             Err(error) if error.message.as_deref() == Some("formation_outcome_unknown") => {
                 return Err(ClientError::OutcomeUnknown);
             }
-            Err(error) => return Err(self.classify_run_rpc_error(error)),
+            Err(error) => {
+                if error.message.as_deref() == Some("team_name_ambiguous") {
+                    use azami_protocol::azami::v1::TeamNameCandidates;
+                    use buffa::Message as _;
+                    if let Some(found) = error.details.iter().find_map(|detail| {
+                        if !matches!(
+                            detail.type_url.as_str(),
+                            "azami.v1.TeamNameCandidates"
+                                | "type.googleapis.com/azami.v1.TeamNameCandidates"
+                        ) {
+                            return None;
+                        }
+                        use base64::Engine as _;
+                        let value = detail.value.as_ref()?;
+                        let raw = base64::engine::general_purpose::STANDARD_NO_PAD
+                            .decode(value)
+                            .or_else(|_| base64::engine::general_purpose::STANDARD.decode(value))
+                            .ok()?;
+                        TeamNameCandidates::decode_from_slice(&raw).ok()
+                    }) {
+                        candidates(found.team_ids);
+                    }
+                }
+                return Err(self.classify_run_rpc_error(error));
+            }
         };
         let (headers, scope, _) = reply.into_owned_parts();
         let proof = protected_header(&headers, FORMATION_PREPARATION_HEADER)?;

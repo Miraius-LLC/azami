@@ -44,11 +44,14 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
         if !valid_target_count
             || request.target_ids.iter().any(|id| !valid_id(id))
             || (!request.team_id.is_empty() && !valid_id(&request.team_id))
+            || (request.team_name.is_some() && !request.team_id.is_empty())
             || (writes && !valid_id(&request.command_id))
             || (!writes && !request.command_id.is_empty())
             || (request.reconcile_only
                 && !(matches!(route, Route::TaskWrite) && request.target_ids.is_empty()
-                    || matches!(route, Route::TaskCreate) && request.team_id.is_empty()))
+                    || matches!(route, Route::TaskCreate)
+                        && request.team_id.is_empty()
+                        && request.team_name.is_none()))
         {
             return Err(EntryError::InvalidScope);
         }
@@ -93,7 +96,13 @@ impl PreparedEntry {
                 .placements
                 .iter()
                 .zip(&current.placements)
-                .all(|(a, b)| a.seat == b.seat && a.event_id == b.event_id && a.ended == b.ended)
+                .all(|(a, b)| {
+                    a.seat.run == b.seat.run
+                        && a.seat.member == b.seat.member
+                        && a.seat.role == b.seat.role
+                        && a.event_id == b.event_id
+                        && a.ended == b.ended
+                })
     }
 }
 
@@ -241,6 +250,12 @@ impl WorkerTransport {
         request: PrepareFormationEntryRequest,
     ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
         let scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
+        let team_name = request
+            .team_name
+            .as_deref()
+            .map(azami_formation::TeamName::parse)
+            .transpose()
+            .map_err(|_| EntryError::InvalidScope.rpc_error())?;
         let (origin, digest) = request_credential(ctx)?;
         let binding = SeatBinding {
             node_id: self.authenticate_credential(origin, &digest).await?,
@@ -270,9 +285,38 @@ impl WorkerTransport {
             .reconcile_only
             .then(|| scope.command_id.clone())
             .flatten();
-        let issue = |mut scope: RequestedEntry, placements| {
+        let issue = |mut scope: RequestedEntry, mut placements: Vec<MemberPlacement>| {
             if discovery_revision(&self.connections, &binding).as_ref() != Some(&observation) {
                 return Err(LedgerError::SeatBindingChanged);
+            }
+            if let Some(name) = &team_name {
+                placements.retain(|placement| {
+                    !placement.ended && placement.seat.team_name.as_ref() == Some(name)
+                });
+                let mut candidates: Vec<_> = placements
+                    .iter()
+                    .map(|placement| placement.seat.run.0.clone())
+                    .collect();
+                candidates.sort();
+                candidates.dedup();
+                let [team] = candidates.as_slice() else {
+                    if candidates.is_empty() {
+                        return Ok(Err(ConnectError::failed_precondition(
+                            "team_name_not_found",
+                        )));
+                    }
+                    let detail = azami_protocol::azami::v1::TeamNameCandidates {
+                        team_ids: candidates,
+                        ..Default::default()
+                    };
+                    let error = ConnectError::failed_precondition("team_name_ambiguous")
+                        .with_detail(connectrpc::ErrorDetail::from_message(
+                            "azami.v1.TeamNameCandidates",
+                            &detail,
+                        ));
+                    return Ok(Err(error));
+                };
+                scope.team = Some(team.clone());
             }
             Ok(self.prepare_observed_scope(
                 &mut scope,
@@ -362,6 +406,11 @@ impl WorkerTransport {
             .iter()
             .map(|placement| FormationEntryActor {
                 team_id: placement.seat.run.0.clone(),
+                team_name: placement
+                    .seat
+                    .team_name
+                    .as_ref()
+                    .map(|name| name.as_str().to_owned()),
                 member_id: placement.seat.member.0.clone(),
                 placement_event_id: placement.event_id.clone(),
                 ..Default::default()

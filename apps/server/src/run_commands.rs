@@ -20,12 +20,13 @@ use azami_protocol::azami::v1::{
     FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC,
     FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC, FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC,
     FORMATION_SERVICE_END_RUN_SPEC, FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC,
-    FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_START_RUN_SPEC,
-    FORMATION_SERVICE_SUBMIT_REPORT_SPEC, ListMemberPanesRequest, ListMemberPanesResponse,
-    MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating, ReadPickerViewRequest,
-    ReadPickerViewResponse, ReportKind as WireReportKind, SeatTarget,
-    SeatingChange as WireSeatingChange, StartRunRequest, StartRunResponse, SubmitReportRequest,
-    SubmitReportResponse, TaskCreateDeliveryStatus, seating_change::Action,
+    FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_RENAME_TEAM_SPEC,
+    FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC, ListMemberPanesRequest,
+    ListMemberPanesResponse, MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating,
+    ReadPickerViewRequest, ReadPickerViewResponse, RenameTeamRequest, RenameTeamResponse,
+    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, StartRunRequest,
+    StartRunResponse, SubmitReportRequest, SubmitReportResponse, TaskCreateDeliveryStatus,
+    seating_change::Action,
 };
 use azami_protocol::start_run_id;
 use azami_storage::LedgerError;
@@ -47,6 +48,7 @@ pub(crate) fn router(
     hashes: TokenHashes,
 ) -> Router {
     let start = FORMATION_SERVICE_START_RUN_SPEC;
+    let rename = FORMATION_SERVICE_RENAME_TEAM_SPEC;
     let view = FORMATION_SERVICE_READ_PICKER_VIEW_SPEC;
     let panes = FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC;
     let end = FORMATION_SERVICE_END_RUN_SPEC;
@@ -68,6 +70,17 @@ pub(crate) fn router(
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
                         async move { start_run(&lifecycle, &workers, hashes, context, request).await }
+                    }
+                }),
+            )
+            .route(
+                rename.service(),
+                rename.method(),
+                FnHandler::new({
+                    let lifecycle = Arc::clone(&lifecycle);
+                    move |context, request| {
+                        let lifecycle = Arc::clone(&lifecycle);
+                        async move { rename_team(&lifecycle, hashes, context, request).await }
                     }
                 }),
             )
@@ -181,6 +194,7 @@ pub(crate) fn router(
             .into_axum_service();
     Router::new()
         .route_service(start.procedure, service.clone())
+        .route_service(rename.procedure, service.clone())
         .route_service(view.procedure, service.clone())
         .route_service(panes.procedure, service.clone())
         .route_service(end.procedure, service.clone())
@@ -200,6 +214,8 @@ async fn start_run(
     request: StartRunRequest,
 ) -> ServiceResult<StartRunResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
+    let name = azami_formation::TeamName::parse(&request.team_name)
+        .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
     let definition = FormationDefinition::from_toml(&request.formation_toml)
         .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
     let source_id = request.source_run_id.map(RunId);
@@ -244,7 +260,7 @@ async fn start_run(
     };
     let mut confirmed = None;
     let outcome = lifecycle
-        .start_with_seating(
+        .start_named_with_seating(
             &SeatingCommand {
                 run: &run,
                 command_id: &request.command_id,
@@ -258,6 +274,7 @@ async fn start_run(
                 source_run: source_id,
                 seats: plan.changes,
             },
+            name,
             |_| {
                 confirmed
                     .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
@@ -269,11 +286,51 @@ async fn start_run(
     let recorded = outcome.projection.start_facts();
     Ok(Response::new(StartRunResponse {
         run_id: run.0,
+        team_name: outcome
+            .projection
+            .name()
+            .ok_or_else(|| ledger_error(LedgerError::InvalidEvent))?
+            .as_str()
+            .to_owned(),
         formation_definition_digest: recorded.definition_digest.clone(),
         azami_version: recorded.azami_version.clone(),
         policy_version: recorded.policy_version.clone(),
         ..Default::default()
     }))
+}
+
+async fn rename_team(
+    lifecycle: &RunLifecycle,
+    hashes: TokenHashes,
+    context: RequestContext,
+    request: RenameTeamRequest,
+) -> ServiceResult<RenameTeamResponse> {
+    let principal = authenticate_run_principal(hashes, &context).await?;
+    let run = explicit_team_id(request.team_id)?;
+    let name = azami_formation::TeamName::parse(&request.name)
+        .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
+    let recorded = lifecycle
+        .rename_team(&principal, &run, &request.command_id, now()?, &name, || {
+            confirm_role_add_actor(&principal, &context)
+        })
+        .await
+        .map_err(ledger_error)?;
+    Ok(Response::new(RenameTeamResponse {
+        team_id: run.0,
+        team_name: recorded.into(),
+        ..Default::default()
+    }))
+}
+
+fn explicit_team_id(value: String) -> Result<RunId, ConnectError> {
+    if value
+        .strip_prefix("run:")
+        .is_none_or(|suffix| suffix.is_empty())
+        || value.chars().any(char::is_control)
+    {
+        return Err(ConnectError::invalid_argument("team_target_id_required"));
+    }
+    Ok(RunId(value))
 }
 
 async fn list_member_panes(
@@ -1112,6 +1169,7 @@ fn seating_ledger_error(
 fn ledger_error(error: LedgerError) -> ConnectError {
     match error {
         LedgerError::InvalidCommand
+        | LedgerError::TeamNameUnchanged
         | LedgerError::ReservedMemberId
         | LedgerError::ReportBodyTooLarge
         | LedgerError::ContainsSecret => ConnectError::invalid_argument(error.code()),
@@ -1155,6 +1213,7 @@ fn ledger_error(error: LedgerError) -> ConnectError {
             ))
         }
         LedgerError::CommandConflict
+        | LedgerError::TeamNameConflict
         | LedgerError::TaskClosure(_)
         | LedgerError::DeliveryTransition(_)
         | LedgerError::RunEnded
@@ -1491,6 +1550,7 @@ pub(crate) mod tests {
             .header("connect-protocol-version", "1")
             .body(
                 connectrpc::codec::encode_proto(&StartRunRequest {
+                    team_name: "rejected-start".into(),
                     command_id: rejected_start_id.into(),
                     formation_toml: FORMATION.into(),
                     initial_seats: vec![SeatAdd {
