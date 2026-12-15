@@ -61,7 +61,7 @@ jobs:
           path: ${{ runner.temp }}/azami-sccache
           key: sccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.sccache.outputs.version }}-${{ hashFiles('rust-toolchain.toml') }}-${{ steps.checkout.outputs.commit }}
           restore-keys: sccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.sccache.outputs.version }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Prepare isolated PostgreSQL databases for report tests
+      - name: Prepare isolated PostgreSQL databases for CLI and report tests
         shell: bash
         env:
           POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
@@ -72,7 +72,7 @@ jobs:
               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_tables WHERE schemaname = 'public')
             FROM pg_catalog.pg_database
             WHERE datname = current_database()"
-          for database in azami_test_report_ledger azami_test_report_e2e; do
+          for database in azami_test_report_ledger azami_test_report_e2e azami_test_stage_b; do
             docker exec "$POSTGRES_SERVICE_ID" sh -ec '
               export PGPASSWORD="$POSTGRES_PASSWORD"
               createdb --host=127.0.0.1 --username="$POSTGRES_USER" --template=template0 -- "$1"
@@ -95,6 +95,7 @@ jobs:
           AZAMI_TEST_POSTGRES_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test
           AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_report_ledger
           AZAMI_TEST_POSTGRES_REPORT_E2E_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_report_e2e
+          AZAMI_TEST_POSTGRES_STAGE_B_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_stage_b
           COMPILER_CACHE_KEY: ${{ steps.compiler-cache.outputs.cache-primary-key }}
           COMPILER_CACHE_MATCH: ${{ steps.compiler-cache.outputs.cache-matched-key }}
         run: |
