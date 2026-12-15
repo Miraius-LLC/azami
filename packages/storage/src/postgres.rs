@@ -529,9 +529,7 @@ mod tests {
         };
         migrate(&fresh, startup()).await.unwrap();
         migrate_with(&upgrade, &formation, startup()).await.unwrap();
-        for mode in [startup(), None] {
-            migrate(&upgrade, mode).await.unwrap();
-        }
+        migrate(&upgrade, startup()).await.unwrap();
         let allocated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM azami_active_team_names")
             .fetch_one(&upgrade)
             .await
@@ -541,18 +539,17 @@ mod tests {
             .fetch_one(&upgrade)
             .await
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 6);
         for pool in [&fresh, &upgrade] {
             let history: Vec<(i64, Vec<u8>)> = sqlx::query_as(
                 "SELECT version, checksum FROM _sqlx_migrations
-                 WHERE version <= 3 AND success ORDER BY version",
+                 WHERE success ORDER BY version",
             )
             .fetch_all(pool)
             .await
             .unwrap();
             let expected: Vec<_> = MIGRATIONS
                 .iter()
-                .filter(|migration| migration.version <= 3)
                 .map(|migration| (migration.version, migration.checksum.to_vec()))
                 .collect();
             assert_eq!(history, expected);
@@ -577,6 +574,7 @@ mod tests {
             assert_eq!(tables.len(), 5);
         }
 
+        migrate(&upgrade, None).await.unwrap();
         let registration: (String, Vec<u8>, bool) = sqlx::query_as(
             "SELECT origin, worker_digest, revoked FROM azami_worker_registrations
              WHERE node_id = 'node-before-upgrade'",
