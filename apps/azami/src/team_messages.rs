@@ -192,7 +192,14 @@ pub(super) async fn run(
                         READ_HELP,
                     ));
                 };
-                write_page(&page, &read_command, json, language)
+                write_page(
+                    io::stdout().lock(),
+                    &page,
+                    &read_command,
+                    args.page_size,
+                    json,
+                    language,
+                )
             }
         }
     }
@@ -363,12 +370,13 @@ fn write_receipt(
 }
 
 fn write_page(
+    mut output: impl Write,
     page: &TeamMessagePage,
     command: &str,
+    page_size: Option<u32>,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    let mut output = io::stdout().lock();
     if json {
         let messages = page
             .messages
@@ -414,9 +422,10 @@ fn write_page(
         writeln!(output, "{body}").map_err(Failure::OutputFailed)?;
     }
     if !page.next_page_token.is_empty() {
+        let page_size = page_size.map_or_else(String::new, |size| format!(" --page-size={size}"));
         writeln!(
             output,
-            "{} {command} --page-token={}",
+            "{} {command}{page_size} --page-token={}",
             render(language, "cli-message-continue", &[]),
             quote_shell_word(&page.next_page_token)
         )
@@ -440,6 +449,31 @@ mod tests {
         assert!(!diagnostic.message.contains("private fixture"));
         assert!(read_body(&vec![b'x'; MESSAGE_BODY_LIMIT + 1][..]).is_err());
         assert_eq!(read_body(" 日本語\n".as_bytes()).unwrap(), " 日本語\n");
+    }
+
+    #[test]
+    fn message_page_continuation_keeps_explicit_size() {
+        let page = TeamMessagePage {
+            next_page_token: "fixture-token".into(),
+            ..Default::default()
+        };
+        let mut output = Vec::new();
+        write_page(
+            &mut output,
+            &page,
+            "azami message read --team='run:fixture'",
+            Some(1),
+            false,
+            Language::English,
+        )
+        .unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert!(
+            output.contains(
+                "azami message read --team='run:fixture' --page-size=1 --page-token='fixture-token'"
+            ),
+            "{output}"
+        );
     }
 
     #[test]
