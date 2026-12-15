@@ -32,6 +32,34 @@ command table. Each goes through research, need reviews, design and reviews.
   cancellation, recovery, reader shutdown, seats, discovery, skills). Close
   when each task list matches the code and real-agent checks are recorded.
 
+### Compatibility cleanup
+
+v0.0.3 starts with a fresh Ledger and matching builds; backward
+compatibility waits until azami matures. Do these in order
+([need reviews](docs/reviews/), `compat-cleanup-need-member-2.md` and `-member-6.md`).
+
+- [ ] Stage 1: align the rules and cutover documents, and guard startup
+  against an unknown existing Ledger (`guard-ledger-startup`). Close when the
+  guard ships and no existing database is ever emptied on startup.
+- [ ] Stage 2: remove release-only v0.0.2 fixtures and tests and old-peer
+  branches; refuse unsupported peers with a typed reason. Close when no check
+  depends on a v0.0.2 binary or Ledger.
+- [ ] Stage 3: prune old stored write formats and migration compatibility
+  policy beyond the retained development Ledgers. Close when SQLite and
+  PostgreSQL pass from fresh and from each retained development Ledger.
+
+### Error explanations
+
+- [ ] Finish Do 5–11 and 14–16 in the
+  [consolidated decisions](docs/research/error-explanations-2026-12-15.md#do-in-order).
+  Close when each refusal says what happened, why, and what to do next.
+- [ ] `worker pairing` names the rejected input: the Operator token read from
+  stdin, flagging `op://` references, instead of a generic Client or Worker
+  credential and a `worker join --help` hint.
+- [ ] `team list` and other seat-scoped reads from an unseated terminal say
+  the terminal is not a seated window and offer `--operator`, instead of
+  pointing at Worker and session binding.
+
 ### Database round trips
 
 - [ ] Shorten command round trips in order: the shared command entry (frequent
