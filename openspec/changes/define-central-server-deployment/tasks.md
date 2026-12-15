@@ -82,9 +82,10 @@
   - [x] Verify native loopback probe responses and separation from the API,
     including an unavailable database.
 - [ ] 3.9 Once the PostgreSQL Formation Ledger is available, run the same
-  Formation and supported migration acceptance cases on SQLite and PostgreSQL,
-  including PostgreSQL over a direct Supabase connection. Verify the resulting
-  Ledger state, replay, and preserved history across the supported upgrades.
+  Formation and supported migration acceptance cases on SQLite and PostgreSQL 19.
+  Once Supabase offers PostgreSQL 19, include its direct connection in acceptance.
+  Verify the resulting Ledger state, replay, and preserved history across the
+  supported upgrades.
 - [x] Test readiness across simulated ledger connection loss, recovery, and
   timeout. Check the Compose port expressions and exercise the image's
   PostgreSQL-only configuration through the server and migration commands.
