@@ -6,7 +6,7 @@
 
 - **Respect Codex skill settings**: Read linked Codex settings and skip disabled roles on default installs, including legacy copies, with warnings that identify the setting and line.
 - **Avoid empty skill backups**: Fresh and repeated skill installs leave no empty backup entries, and status omits older empty directories.
-
+- **Explain invalid Team and Task targets**: Follow-on Team creation points to the source Team's Formation, and Task commands show the required `task:` ID prefix.
 - **Bound seat discovery exchanges**: For first-attempt PostgreSQL commands with `N` recorded Teams (including ended Teams), one matching seat, fenced delivery on create, and an explicit Task on read/write, application exchanges change from `50 + N` to 50 for `task create`, `45 + N` to 45 for `task write`, `38 + N` to 38 for `task read` with reports, and `35 + N` to 35 each for `task list`, `member show` (self), and seated `team show`. The same discovery budget applies with or without `--team`.
 - **Confirm setup changes**: Worker join and revoke report the Node and server, hooks install shows each settings file and always includes `warnings` and `settings` in its JSON result, and empty Worker credential input gets an actionable diagnostic.
 - **Keep Task list continuation scoped to its seat**: Use the returned cursor with the same Team and Member seat. Invalid or old cursors prompt a fresh read. Breaking for JSON readers: `task list --json` returns `next_after` as a string cursor instead of a number.

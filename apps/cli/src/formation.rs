@@ -2633,14 +2633,19 @@ async fn start_run(
         .start_run(StartRunRequest {
             command_id: command_id.into(),
             formation_toml,
-            source_run_id,
+            source_run_id: source_run_id.clone(),
             initial_seats,
             ..Default::default()
         })
         .await
         .map(|reply| reply.run_id)
         .map_err(|error| {
-            run_write_failure(error, subcommand, command_id, &start_run_id(command_id))
+            let new_run = start_run_id(command_id);
+            let inspect_run = match (error.code(), source_run_id.as_deref()) {
+                ("source_formation_mismatch", Some(source)) => source,
+                _ => &new_run,
+            };
+            run_write_failure(error, subcommand, command_id, inspect_run)
         })
 }
 

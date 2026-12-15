@@ -208,6 +208,7 @@ impl RunRejection {
 
     const PRECONDITION_CODES: &[&'static str] = &[
         "ledger_command_conflict",
+        "source_formation_mismatch",
         "ledger_event_kind_unavailable",
         "run_ended",
         "run_has_open_assignments",

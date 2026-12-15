@@ -1613,7 +1613,16 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             .send()
             .await
             .unwrap();
-        assert_eq!(denied.status(), StatusCode::FORBIDDEN, "{command}");
+        if command == "other-formation" {
+            assert_eq!(denied.status(), StatusCode::BAD_REQUEST);
+            let diagnostic = denied.text().await.unwrap();
+            assert!(
+                diagnostic.contains("source_formation_mismatch"),
+                "{diagnostic}"
+            );
+        } else {
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN, "{command}");
+        }
         assert!(
             transport
                 .storage
