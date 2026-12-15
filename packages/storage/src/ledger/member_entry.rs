@@ -376,7 +376,8 @@ impl Storage {
     /// Recover a committed command for its current seated author without inferring a target.
     ///
     /// # Errors
-    /// Returns a durable authority or ledger failure.
+    /// Returns a durable authority or ledger failure. A failed lookup before
+    /// the author can be verified returns `LedgerError::CommitUnknown`.
     pub async fn with_member_command_reconciliation<T: Send>(
         &self,
         query: MemberEntryQuery<'_>,
@@ -394,7 +395,10 @@ impl Storage {
                 digest,
             )
             .await?;
-            let recorded = committed_member_command(&mut transaction, query, command).await?;
+            // The lookup can encounter unreadable history before checking the seat.
+            let recorded = committed_member_command(&mut transaction, query, command)
+                .await
+                .map_err(|_| LedgerError::CommitUnknown)?;
             confirm(recorded)
         }
         .await;

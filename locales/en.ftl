@@ -337,7 +337,7 @@ cli-error-service-activation-busy = The Worker could not reach a safe point. Ret
 cli-error-service-activation-target-changed = The installed Worker executable changed during activation. Check worker status before retrying.
 cli-error-service-activation-uncertain = The Worker replacement could not be confirmed. Inspect worker status before taking another action.
 cli-error-service-activation-replacement-waiting = The old delivery child has retired. Delivery stays paused while the replacement waits to confirm server readiness.
-cli-error-service-activation-replacement-unsupported = The old delivery child has retired. The server explicitly declined safe retirement support for the replacement. Inspect Worker status before continuing.
+cli-error-service-activation-replacement-unsupported = The server does not support safe Worker replacement. Run azami worker status.
 
 cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
 
@@ -522,7 +522,7 @@ cli-error-ledger-read = The server could not read the Team ledger. Ask the Opera
 cli-error-ledger-history-unreadable = The server could not reconstruct the Team from its recorded history. Ask the Operator to check readiness and the server logs before trying again.
 cli-error-target-member-not-seated = The target has no usable seat. Check the Team before selecting a target again.
 cli-error-target-seat-unavailable = The selected window has no usable seat. Refresh the available windows before choosing a target.
-cli-error-target-observation-stale = The target's window observation is stale. Wait for the Worker to refresh it before confirming a new selection.
+cli-error-target-observation-stale = The window status has not refreshed yet. Wait for the Worker to refresh it before confirming a new selection.
 cli-error-target-selection-changed = The selected window or session changed after it was observed. Refresh the Team and select the target again.
 cli-error-worker-retirement-unsupported = The server or Worker generation cannot confirm safe retirement. Inspect Worker status before attempting replacement.
 cli-error-worker-retirement-stale = The retirement request no longer matches the current Worker generation or pause. Inspect Worker status before attempting replacement.
@@ -743,7 +743,7 @@ cli-service-admission-preparing-observations = Delivery is closed. The child is 
 cli-service-admission-observation-failed = Delivery is closed. Initial pane observation setup failed. Check Herdr availability and the Worker logs below.
 cli-service-admission-child-ready = Delivery is closed. The child reported readiness and the host is checking it.
 cli-service-admission-origin-mismatch = Delivery is closed. The host rejected child readiness because the server origins differed. Check the saved Worker configuration and the Worker logs below.
-cli-service-admission-retirement-unsupported = Delivery is paused. The replacement's server reported that it does not support safe retirement.
+cli-service-admission-retirement-unsupported = The server does not support safe Worker replacement. Run azami worker status.
 cli-service-admission-retirement-check-waiting = The old delivery child has retired. The replacement is waiting to confirm server readiness.
 cli-service-admission-receipt-failed = Delivery is closed. The host could not attach the child to the Receipt store. Check the Worker logs below.
 cli-service-admission-open-not-sent = Delivery is closed. The host could not send Open to the child. Check the Worker logs below.

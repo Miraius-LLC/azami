@@ -37,6 +37,11 @@ Team reads SHALL distinguish ledger I/O, unreadable history and an unavailable r
 - **WHEN** a read encounters an unavailable reader or unreadable history
 - **THEN** the CLI reports the specific cause and guides the caller to inspect server readiness
 
+#### Scenario: Task write reconciliation cannot verify the author
+
+- **WHEN** Task creation or Report reconciliation cannot establish the caller as the seated author of the recorded command from the ledger
+- **THEN** the CLI reports the same unknown outcome whether the record is missing, belongs to another Team, or its history cannot be read
+
 ### Requirement: Explain target seating refusals
 
 After coordinator or Operator authority is verified, target seating failures SHALL distinguish a missing usable seat, stale observation and changed selection. Identity pending SHALL retain its existing recovery advice.

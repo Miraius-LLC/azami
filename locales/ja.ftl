@@ -337,7 +337,7 @@ cli-error-service-activation-busy = Worker が安全に切り替えられる状�
 cli-error-service-activation-target-changed = 切り替え中に Worker の実行ファイルが変わりました。再実行する前に worker status を確認してください。
 cli-error-service-activation-uncertain = Worker の切り替えを確認できませんでした。次の操作を行う前に worker status を確認してください。
 cli-error-service-activation-replacement-waiting = 以前の配送プロセスは終了しました。新しいプロセスがサーバーの準備を確認するまで配送受付を一時停止しています。
-cli-error-service-activation-replacement-unsupported = 以前の配送プロセスは終了しました。サーバーは新しいプロセスの安全な終了に必要な機能に対応していません。次の操作の前に Worker の状態を確認してください。
+cli-error-service-activation-replacement-unsupported = サーバーが Worker の安全な入れ替えに対応していません。azami worker status で状態を確認してください。
 
 cli-error-service-foreground-worker = 手動で起動した Worker が動いています。その端末で Ctrl+C を押して停止してから、登録または再起動してください。
 
@@ -522,7 +522,7 @@ cli-error-ledger-read = サーバーが Team の台帳を読み取れません�
 cli-error-ledger-history-unreadable = サーバーが記録済みの履歴から Team を復元できませんでした。再実行の前に、Operator に準備状態とサーバーログを確認してもらってください。
 cli-error-target-member-not-seated = 対象に利用できる席がありません。Team の状態を確かめてから対象を選び直してください。
 cli-error-target-seat-unavailable = 選んだ窓に利用できる席がありません。利用できる窓を確認してから対象を選び直してください。
-cli-error-target-observation-stale = 対象の窓の観測が古くなっています。Worker が観測を更新してから、選び直して確定してください。
+cli-error-target-observation-stale = 窓の状態がまだ更新されていません。Worker が観測を更新してから、選び直して確定してください。
 cli-error-target-selection-changed = 観測した後に対象の窓かセッションが変わりました。Team の状態を確かめて対象を選び直してください。
 cli-error-worker-retirement-unsupported = サーバーまたは現在の Worker は、安全に配送を終了できるか確認する機能に対応していません。入れ替えの前に Worker の状態を確認してください。
 cli-error-worker-retirement-stale = 終了の要求が、現在の Worker の接続または受付の一時停止と一致しません。入れ替えの前に Worker の状態を確認してください。
@@ -743,7 +743,7 @@ cli-service-admission-preparing-observations = 配送受付は閉じています
 cli-service-admission-observation-failed = 配送受付は閉じています。ペインの初回観測の準備に失敗しました。Herdr の稼働状況と下の Worker ログを確認してください。
 cli-service-admission-child-ready = 配送受付は閉じています。配送プロセスが準備完了を通知し、ホストが確認しています。
 cli-service-admission-origin-mismatch = 配送受付は閉じています。サーバーのオリジンが異なるため、ホストが配送プロセスの準備完了を拒みました。保存済みの Worker 設定と下の Worker ログを確認してください。
-cli-service-admission-retirement-unsupported = 配送受付は一時停止しています。新しいプロセスのサーバーは安全な終了に必要な機能に対応していないと応答しました。
+cli-service-admission-retirement-unsupported = サーバーが Worker の安全な入れ替えに対応していません。azami worker status で状態を確認してください。
 cli-service-admission-retirement-check-waiting = 以前の配送プロセスは終了しました。新しいプロセスがサーバーの準備を確認しています。
 cli-service-admission-receipt-failed = 配送受付は閉じています。ホストが配送プロセスを Receipt ストアに接続できませんでした。下の Worker ログを確認してください。
 cli-service-admission-open-not-sent = 配送受付は閉じています。ホストが配送プロセスに Open を送信できませんでした。下の Worker ログを確認してください。
