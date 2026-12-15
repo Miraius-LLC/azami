@@ -154,6 +154,10 @@ Ask these three questions in every review of a failure or refusal path:
 | `ledger_generation_incompatible`, `ledger_migration_policy_missing` | 1 | No | Use a release compatible with the Ledger or a release that declares a policy for every migration. |
 | `ledger_metadata_invalid`, `ledger_history_invalid`, `ledger_schema_incomplete`, `ledger_migration_failed` | 1 | No | Follow the recovery guidance in the diagnostic and the [server deployment guide](../operations/server.md#startup-migrations). |
 | `ledger_unavailable` | 1 | Depends on `cause` | Check the Ledger settings or retry the supplied server command according to the cause. JSON diagnostics and server logs include the cause without exposing the URL or driver message. |
+| `team_target_id_required` | 2 | No | Inspect the Team by immutable ID. Recover an earlier command using only that attempt's original Team ID and Command ID. |
+| `team_name_conflict` | 5 | No | Choose a name available among this Operator's active Teams. See create or rename help. |
+| `team_name_not_found` | 5 | No | Inspect verified own seats with `azami member show` or the Operator directory with `azami team list --operator`. |
+| `team_name_ambiguous` | 5 | No | Replace the existing Team selector with one of the authorized candidate IDs. Make simultaneous target forms agree. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Team help is available through `azami pane list --help`, `azami team create --help`, `azami member add --help`, and `azami team close --help`. Status uses `azami team show --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
 | `task_id_prefix_required` | 2 | No | Use the complete Task ID, such as `task:example`. IDs issued by older releases keep their original prefix. See the supplied Task command help. |
 | `source_formation_mismatch` | 5 | No | Inspect the source Team with the supplied `azami team show` command. Supply a Formation file with the source Team's Formation ID. |
@@ -550,8 +554,8 @@ commands have no compatibility redirect or special migration hint.
 ### Selectors and authority
 
 The shared selectors are `--team`, `--member`, `--task`, `--machine` and
-`--operator`. Stage 1 uses immutable IDs; readable Team/machine names, rename,
-Task titles and independent messages are Stage 2, absent from executable help.
+`--operator`. Team names are available on the v0.0.3 Team surface. Machine names,
+Task titles and independent messages have separate changes.
 Existing `run:` Team IDs remain unchanged, including newly created Team IDs.
 
 Member authority is the default. The Worker verifies the acting pane;

@@ -1,9 +1,27 @@
 # Upgrade to the Stage 1 Team CLI
 
-This is the coordinated cutover from v0.0.2 or a pre-cutover 0.0.3-dev
-build to the Stage 1 Team CLI. Package version alone does not distinguish
-these development builds; verify the approved full commit and command help. Update server, Workers,
-and CLI together. A client build does not replace a remote server.
+## v0.0.3 rollout with Team names
+
+1. Resolve old operations with their original version. Stop writes and back
+   up the old ledger and configuration using steps 2 and 3 below.
+2. Install matching v0.0.3 Server, Worker, and CLI builds. Configure the
+   Server with a new SQLite file or an empty PostgreSQL database and
+   initialize it using the [server deployment guide](server.md).
+3. Follow step 5 for Server readiness and Worker startup. Pair Workers with
+   the fresh Server according to the [setup guide](../getting-started.md),
+   then create and verify named Teams with `team create NAME` and `team show`.
+4. Keep the original ledger with its matching release for archived Tasks
+   and reports. To roll back, stop the new deployment and restart the old
+   Server with its original ledger and matching Worker and CLI builds.
+   Preserve both ledgers independently.
+
+## Earlier Stage 1 CLI cutover
+
+The remaining procedure covers the pre-naming Stage 1 candidate. It is a
+coordinated cutover from v0.0.2 or a pre-cutover 0.0.3-dev build to the Stage 1
+Team CLI. Package version alone does not distinguish these development
+builds. Verify the approved full commit and command help. Update Server,
+Workers, and CLI together, including the Server on a remote host.
 The client machine below hosts the CLI, Worker and agent panes; repeat
 client steps on every such machine. On a single host, keep the same order.
 

@@ -425,7 +425,7 @@ id = "lead"
 [[roles]]
 id = "worker"
 TOML
-azami --json team create --operator --formation azami-preview/formation.toml \
+azami --json team create preview-review --operator --formation azami-preview/formation.toml \
   --seat 'lead=member-lead@review-pane' \
   --seat 'worker=assignee@work-pane' --command-id create-example-team-1
 ```
@@ -517,7 +517,7 @@ For script, JSON and Formation changes, follow the
 [coordinated upgrade](operations/upgrade-v0-0-3.md#4-install-the-coordinated-candidate).
 
 When all Tasks are closed or canceled, return to the Operator terminal
-and use the Team ID returned by team create to end the Team with
+and use the immutable Team ID returned by team create to end the Team with
 `azami team close --operator --team TEAM_ID --command-id close-example-1`. Stop the Worker and then the server with
 Ctrl+C in their terminals if using foreground mode. For a managed Worker,
 use `azami worker uninstall` to stop it and disable automatic startup. Unset `AZAMI_TOKEN` in the Operator shell when
@@ -587,3 +587,11 @@ old seat. After restart, observations are unavailable until received again.
 This overview requires server capability `formation.run-member-status`.
 Against an older 0.0.3-dev server, baseline status still succeeds and the
 overview is explicitly unavailable; an empty supported Run is different.
+
+### Team names
+
+A Team name has 1–63 lowercase ASCII letters or digits, with single hyphens
+between segments. It is unique among active Teams of the same Operator on the
+Server. Use a name or ID with `azami team show` or `--team` on seated commands.
+Use the immutable Team ID for `team rename`, `team close`, and
+`team abandon-input`. For a rename, supply `--name` and `--command-id`.
