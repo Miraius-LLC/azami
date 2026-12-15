@@ -239,3 +239,26 @@ a time under their shared heavy-check queues, with no additional warm-up.
 This is an acceptance repeat against the fixed A/B pair, with the
 earlier A/A and screening traces retained as context. Four samples can
 demonstrate the checked boundaries for this pair and workload.
+
+### Superseded candidate repeat
+
+The first repeat against `bb5141b3` completed all 67 operations with
+zero failures, duplicate effects or missing effects. The largest
+successful CLI response gap was 527.6 ms and the Worker subscribed
+189.6 ms after SIGTERM. The runtime tool shim stopped the runner during
+post-sample validation. The first sample's
+[raw trace](develop-server-swap-retired-repeat.jsonl) has SHA-256
+`7a5a5b6b13dd053003a9e3996b0b0f7eea1ef1e91a4117489228c0192c12e98a`.
+The run shut down its disposable database. Two further local samples,
+TLS and rollback were unmeasured on this candidate.
+
+### Revised candidate preregistration
+
+The review changed wait preparation deadlines, reader-gate diagnostics
+and the interactive waiting notice. Start the full qualification again
+with `8470aff5`. Keep the workload, PostgreSQL, baseline, fail-fast
+criterion and transport plan above. Build from the pinned archive with
+separate, empty Cargo target and intermediate directories, and use the
+selected Cargo, Nextest, Bun and jq binaries directly. Capture new binary
+digests before sampling. The superseded result is retained as evidence
+of that run only.
