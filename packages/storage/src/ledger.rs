@@ -22,6 +22,7 @@ mod recovery;
 mod report_content;
 pub use recovery::DeliveryRecoveryCandidate;
 mod seating;
+pub(super) mod team_names;
 mod v1;
 pub(crate) mod write_secrets;
 
@@ -42,6 +43,7 @@ const DETAILED_DEFERRAL_VERSION: i64 = 3;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveMemberSeat {
     pub run: RunId,
+    pub team_name: Option<azami_formation::TeamName>,
     pub member: MemberId,
     pub role: RoleId,
 }
@@ -269,6 +271,8 @@ pub enum LedgerError {
     InvalidCommand,
     ReservedMemberId,
     CommandConflict,
+    TeamNameConflict,
+    TeamNameUnchanged,
     CommitUnknown,
     SeatingPlanStale { current_revision: Vec<usize> },
     InvalidSeatingPlan(SeatingPlanError),
@@ -301,6 +305,8 @@ impl LedgerError {
             Self::InvalidCommand => "ledger_invalid_command",
             Self::ReservedMemberId => "reserved_member_id",
             Self::CommandConflict => "ledger_command_conflict",
+            Self::TeamNameConflict => "team_name_conflict",
+            Self::TeamNameUnchanged => "invalid_arguments",
             Self::CommitUnknown => "formation_outcome_unknown",
             Self::SeatingPlanStale { .. } => "seating_plan_stale",
             Self::InvalidSeatingPlan(error) => error.reason.code(),
@@ -361,6 +367,10 @@ impl std::fmt::Display for LedgerError {
             Self::ReaderLeaseExpired => f.write_str("The server's ledger reader lease expired."),
             Self::InvalidEvent => f.write_str("Invalid lifecycle event in the ledger."),
             Self::InvalidCommand => f.write_str("Invalid lifecycle command."),
+            Self::TeamNameConflict => f.write_str("Choose a name available on your active Teams."),
+            Self::TeamNameUnchanged => {
+                f.write_str("Choose a name different from the Team's current name.")
+            }
             Self::CommitUnknown => f.write_str("The ledger could not confirm COMMIT."),
             Self::ReservedMemberId => {
                 f.write_str("Choose a Member ID other than self or coordinator.")
@@ -1666,9 +1676,13 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskI
         }
         RunTransition::Start(_) => ("run_started", None),
         RunTransition::End => (GatedEventKind::RunEnded.name(), None),
-        RunTransition::StartWithSeating { .. } => {
+        RunTransition::StartWithSeating { name: Some(_), .. } => {
+            (GatedEventKind::RunStartedWithName.name(), None)
+        }
+        RunTransition::StartWithSeating { name: None, .. } => {
             (GatedEventKind::RunStartedWithCommunication.name(), None)
         }
+        RunTransition::TeamRenamed { .. } => (GatedEventKind::TeamRenamed.name(), None),
         RunTransition::RolesAdded { .. } => (GatedEventKind::RunRolesAdded.name(), None),
         RunTransition::SeatingPlanApplied { .. } => {
             (GatedEventKind::SeatingPlanApplied.name(), None)
@@ -1745,6 +1759,7 @@ fn requires_lifecycle_actor(transition: &RunTransition) -> bool {
         || matches!(
             transition,
             RunTransition::End
+                | RunTransition::TeamRenamed { .. }
                 | RunTransition::AbandonDeliveryInput { .. }
                 | RunTransition::CancelTask { .. }
                 | RunTransition::RegisterCancellationNotice { .. }
@@ -2069,7 +2084,16 @@ async fn append(
                 .bind(operator_id)
                 .fetch_one($connection)
                 .await
-                .map_err(|_| LedgerError::Write)
+                .map_err(|error| {
+                    if error.as_database_error().is_some_and(|error| {
+                        error.constraint() == Some("azami_team_name_conflict")
+                            || error.message() == "azami_team_name_conflict"
+                    }) {
+                        LedgerError::TeamNameConflict
+                    } else {
+                        LedgerError::Write
+                    }
+                })
         }};
     }
 
@@ -3666,6 +3690,7 @@ const READ_DISCOVERY_HISTORIES: &str =
         command_id, causation_id, transition, actor_kind, actor_operator_id
      FROM azami_ledger_events
      WHERE ($1 IS NULL OR run_id = $1)
+       AND ($2 IS NULL OR run_id IN (SELECT run_id FROM azami_active_team_names WHERE name = $2))
      ORDER BY run_id, sequence";
 
 async fn read_discovery_seats(
@@ -3673,7 +3698,7 @@ async fn read_discovery_seats(
     binding: &SeatBinding,
 ) -> Result<Vec<ActiveMemberSeat>, LedgerError> {
     let mut seats = Vec::new();
-    visit_discovery_histories(connection, None, |history| {
+    visit_discovery_histories(connection, None, None, |history| {
         collect_discovery_seats(history, binding, &mut seats)
     })
     .await?;
@@ -3683,6 +3708,7 @@ async fn read_discovery_seats(
 async fn visit_discovery_histories(
     connection: LedgerConnection<'_>,
     team: Option<&RunId>,
+    team_name: Option<&azami_formation::TeamName>,
     mut visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
 ) -> Result<(), LedgerError> {
     #[cfg(test)]
@@ -3691,9 +3717,11 @@ async fn visit_discovery_histories(
     let mut rows = match connection {
         LedgerConnection::Sqlite(conn) => sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES)
             .bind(team)
+            .bind(team_name.map(azami_formation::TeamName::as_str))
             .fetch(conn),
         LedgerConnection::Postgres(conn) => sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES)
             .bind(team)
+            .bind(team_name.map(azami_formation::TeamName::as_str))
             .fetch(conn),
     };
     let mut history: Vec<LedgerEvent> = Vec::new();
@@ -3731,6 +3759,7 @@ fn collect_discovery_seats(
             {
                 seats.push(ActiveMemberSeat {
                     run: run.id().clone(),
+                    team_name: run.name().cloned(),
                     member: member.clone(),
                     role: role.id.clone(),
                 });
@@ -3960,6 +3989,7 @@ mod core_contract {
                 "start",
                 "start",
                 RunTransition::StartWithSeating {
+                    name: None,
                     start,
                     operator_id: "operator".into(),
                     communication_tag: None,
@@ -4136,6 +4166,8 @@ mod core_contract {
             .collect();
         assert_eq!(sequences, [started.sequences, written.sequences].concat());
         role_add_roundtrip(storage, &run, &actor).await;
+        team_names::team_name_storage_contract(storage, started.projection.start_facts()).await;
+        team_names::team_name_conflicts_and_replay(storage, started.projection.start_facts()).await;
     }
 
     async fn role_add_roundtrip(storage: &Storage, run: &RunId, owner: &SeatingActor) {
@@ -4804,6 +4836,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
             "worker-fence-start",
             LedgerActor::default(),
             RunTransition::StartWithSeating {
+                name: None,
                 start,
                 operator_id: "operator".into(),
                 communication_tag: None,
@@ -5272,6 +5305,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
                         "start",
                         LedgerActor::default(),
                         RunTransition::StartWithSeating {
+                            name: None,
                             start,
                             operator_id: "operator".into(),
                             communication_tag: None,

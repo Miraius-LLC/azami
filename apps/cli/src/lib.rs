@@ -29,24 +29,26 @@ use std::{
     path::PathBuf,
 };
 
+pub use azami_formation::TeamName;
 pub use azami_i18n::Language;
 pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
-pub use failure::{Failure, FailureReport, ServiceFailure};
+pub use failure::{Failure, FailureReport, OperatorRead, ServiceFailure};
 pub use formation::{
-    CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand,
-    TaskReportsArgs, end_run, list_member_panes, list_panes, member_client, operator_client,
-    read_report_input, write_member_status, write_prepared_member_status,
-    write_recorded_command_result, write_run_end_result, write_run_status,
-    write_task_create_result, write_task_reports,
+    CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, RecordedWrite, ReportArgs,
+    RunSubcommand, TaskReportsArgs, end_run, list_member_panes, list_panes, member_client,
+    operator_client, read_report_input, team_inspection_command, write_member_status,
+    write_prepared_member_status, write_run_end_result, write_run_status, write_task_create_result,
+    write_task_report_result, write_task_reports,
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};
 pub use worker_pairing::{
     EnrollmentImpact, WorkerRegistrationStatus, replacement_completed, replacement_prompt,
-    worker_join_prompt, write_worker_pairing, write_worker_recovery,
+    worker_join_prompt, worker_pairing_operator_prompt, write_worker_pairing,
+    write_worker_recovery,
 };
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
@@ -511,6 +513,17 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
         if supplied.windows(2).any(|pair| pair[0] != pair[1]) && !symbolic_show {
             return Err(Failure::ConflictingTarget { flag, help: help() });
         }
+        if flag == "--team"
+            && supplied.iter().flatten().any(|value| {
+                value.to_str().is_none_or(|value| {
+                    TeamName::parse(value).is_err()
+                        && !(value.strip_prefix("run:").is_some_and(|id| !id.is_empty())
+                            && !value.chars().any(char::is_control))
+                })
+            })
+        {
+            return Err(Failure::InvalidTeamSelector { help: help() });
+        }
         if flag == "--task"
             && supplied.iter().flatten().any(|value| {
                 value.to_str().is_some_and(|id| {
@@ -895,6 +908,7 @@ mod tests {
                 "azami",
                 "team",
                 "create",
+                "test-team",
                 "--formation",
                 "team.toml",
                 "--seat",
@@ -915,6 +929,7 @@ mod tests {
                 "azami",
                 "team",
                 "create",
+                "test-team",
                 "--operator",
                 "--team",
                 "run:x",
@@ -1245,11 +1260,11 @@ pub fn install_agent_hooks(
     hook_settings::apply_agent_hooks(codex_socket, true)
 }
 
-/// Atomically replace the installed Codex hook's latest failure diagnostic.
+/// Atomically replace the installed hook's latest failure diagnostic.
 ///
 /// # Errors
-/// Returns an I/O error if the record cannot be written in the Codex home.
-pub fn record_codex_hook_failure(home: &std::path::Path, diagnostic: &str) -> std::io::Result<()> {
+/// Returns an I/O error if the record cannot be written in the provider directory.
+pub fn record_hook_failure(home: &std::path::Path, diagnostic: &str) -> std::io::Result<()> {
     use std::io::Write as _;
 
     let mut pending = tempfile::NamedTempFile::new_in(home)?;

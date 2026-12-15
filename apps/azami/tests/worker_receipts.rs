@@ -8,11 +8,13 @@ use std::{
 };
 
 use azami_application::{InitialSeating, RunCommand, RunLifecycle, RunPrincipal, SeatingCommand};
-use azami_client::{Client, ClientError, ConnectedWorker, Credential, WorkerHandshake};
+use azami_client::{
+    Client, ClientError, ConnectedWorker, Credential, MemberBindingFailure, WorkerHandshake,
+};
 use azami_config::{CredentialScope, CredentialStore, CredentialTarget, OsKeyring};
 use azami_formation::{
-    DeliveryId, FormationDefinition, MemberId, RoleId, RunEvent, RunId, RunStart, RunTransition,
-    SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
+    DeliveryId, FormationDefinition, MemberId, ReportId, ReportKind, RoleId, RunEvent, RunId,
+    RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
 };
 use azami_message::{
     HandoffAdapter, HandoffEvidence, HandoffKey, HandoffOutcome, HandoffRequest, MessageFuture,
@@ -54,6 +56,143 @@ async fn receipt_replay_survives_worker_restart() {
 #[tokio::test]
 async fn receipt_replay_survives_compatible_replacement() {
     verify_receipt_recovery(Recovery::CompatibleReplacement).await;
+}
+
+#[tokio::test]
+async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
+    use azami_client::WorkerRetirementAction;
+
+    let root = tempfile::tempdir().unwrap();
+    let listeners = ServerListeners::reserve();
+    let origin = format!("http://{}", listeners.api_address());
+    let database_url = format!(
+        "sqlite://{}?mode=rwc",
+        root.path().join("ledger.db").display()
+    );
+    let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
+    let server = listeners.start(&config).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
+    let node = enrollment.node_id;
+    let run = RunId("closed-reservation-cutover".into());
+    seed_delivery(&database_url, &run, &node).await;
+    let client = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Worker(enrollment.credential),
+    )
+    .unwrap()
+    .with_delivery_offers();
+    let worker = client
+        .connect_input_worker(handshake(), false)
+        .await
+        .unwrap();
+    let subscription = worker.subscribe_deliveries().await.unwrap();
+    let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
+    let delivery = DeliveryId(DELIVERY.into());
+    let task = TaskId(format!("assignment:{DELIVERY}"));
+    let reservation = storage
+        .append_run_command(&[NewLedgerEvent {
+            event_id: "cutover-reserve".into(),
+            occurred_at: 4,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: Some(node.clone()),
+            command_id: Some("cutover-reserve".into()),
+            causation_id: None,
+            event: RunEvent {
+                run: run.clone(),
+                transition: RunTransition::ReserveDeliveryOffer {
+                    delivery: delivery.clone(),
+                    generation: worker.generation().into(),
+                },
+            },
+        }])
+        .await
+        .unwrap();
+    assert!(reservation.projection.delivery_is_pending(&delivery));
+    assert!(
+        reservation
+            .projection
+            .delivery_reoffer_target(&delivery)
+            .is_none()
+    );
+
+    worker
+        .retire_delivery_generation("activation", WorkerRetirementAction::Pause)
+        .await
+        .unwrap();
+    assert_eq!(
+        worker
+            .retire_delivery_generation("activation", WorkerRetirementAction::Seal)
+            .await,
+        Err(ClientError::Unavailable),
+        "the open Task's pending reservation must still block retirement"
+    );
+
+    let principal = RunPrincipal::Member {
+        run: run.clone(),
+        member: MemberId("member".into()),
+        role: RoleId("coordinator".into()),
+        binding: SeatBinding {
+            node_id: node.clone(),
+            pane_id: "pane".into(),
+            session_id: SESSION.into(),
+        },
+    };
+    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    lifecycle
+        .report(
+            &RunCommand {
+                run: &run,
+                command_id: "cutover-result",
+                occurred_at: 5,
+            },
+            &principal,
+            &task,
+            ReportId("cutover-result".into()),
+            ReportKind::Result,
+        )
+        .await
+        .unwrap();
+    let closed = lifecycle
+        .close_task(
+            &RunCommand {
+                run: &run,
+                command_id: "cutover-close",
+                occurred_at: 6,
+            },
+            &principal,
+            &task,
+        )
+        .await
+        .unwrap();
+    assert!(closed.projection.task(&task).unwrap().is_closed());
+    assert!(closed.projection.delivery_is_pending(&delivery));
+    let before_cutover = storage.read_run_events(&run).await.unwrap();
+
+    worker
+        .retire_delivery_generation("activation", WorkerRetirementAction::Seal)
+        .await
+        .unwrap();
+    drop(subscription);
+    wait_for_disconnect(&worker).await;
+    let replacement = client.connect_worker(handshake()).await.unwrap();
+    assert_eq!(replacement.node_id(), node);
+    assert_ne!(replacement.generation(), worker.generation());
+    let replacement_subscription = replacement.subscribe_deliveries().await.unwrap();
+    assert_eq!(storage.read_run_events(&run).await.unwrap(), before_cutover);
+
+    drop(replacement_subscription);
+    stop_server(server).await;
 }
 
 #[cfg(unix)]
@@ -395,7 +534,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
     let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
         .await
         .unwrap();
-    let run = RunId(format!("oversized-payload:{}", enrollment.node_id));
+    let run = RunId(format!("run:oversized-payload:{}", enrollment.node_id));
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     seed_receipt_run(&lifecycle, &run, &enrollment.node_id, DELIVERY).await;
@@ -645,7 +784,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         .unwrap();
     let node = enrollment.node_id;
     // PostgreSQL integration tests can share one Ledger.
-    let run = RunId(format!("running-worker-replacement:{node}"));
+    let run = RunId(format!("run:running-worker-replacement:{node}"));
     let command_id = |action| format!("{}:{action}", run.0);
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let _reader = storage.register_ledger_reader().await.unwrap();
@@ -840,7 +979,10 @@ async fn replacement_fixture_member(
     let preparation = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match exchange.prepare_member_credential(binding.clone()).await {
-                Err(ClientError::Unavailable) => {
+                Err(
+                    ClientError::Unavailable
+                    | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+                ) => {
                     // Subscription opens before the initial observation is recorded.
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }

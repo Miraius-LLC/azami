@@ -112,13 +112,23 @@ no local credential, ask the Operator to perform it from their configured termin
 agent conversation. A definitive remote rejection has a separate reason from
 local absence. Both retain `client_authentication_failed`, exit 12 and no retry.
 An unusable local credential is not labeled as a remote rejection.
+For `azami worker pairing`, remote rejection identifies the Operator token
+supplied on standard input and points to pairing help. An unresolved 1Password
+reference fails local token format validation before the request. Resolve it
+before supplying the token value on standard input.
 
 Unknown Teams, mismatched Members, and unrecognized remote verification reasons
 share the opaque binding rejection, Worker recovery help and exit 15. Verified
 stages include missing pane context, unavailable observation, a changed binding,
 and an elapsed deadline or expired preparation. They retain the connection
 failure code and exit, omit binding and credential values, and point to
-`azami member show` or `azami worker status`. Check a manually started Worker's
+`azami member show` or `azami worker status`. For reads that support
+`--operator`, a missing pane context or verified empty seat list instead
+offers the explicit Operator form to a terminal configured for that authority.
+For `team show` and `member list`, include an explicit `--team`.
+For `member show` as Operator, also name a Member other than `self`.
+Use a seated pane to inspect your own seat.
+Check a manually started Worker's
 output directly. A response deadline indicates that the client could not
 confirm a reply. When a Report can be retried with its original Command ID,
 the diagnostic keeps the verification reason and tells the caller to supply the
@@ -151,26 +161,34 @@ Ask these three questions in every review of a failure or refusal path:
 | `server_failed` | 1 | No | Check the server log and see `azami server --help`. |
 | `ledger_migration_required` | 1 | No | Back up the Ledger and run the suggested explicit migration with the original server settings. |
 | `ledger_migration_timeout` | 1 | When the original command is supplied | Check availability and wait for competing Ledger operations to finish before repeating the original command. |
+| `ledger_fresh_required` | 1 | No | Select a new SQLite file or empty PostgreSQL database for v0.0.3. Keep the prior Ledger with its original release. |
 | `ledger_generation_incompatible`, `ledger_migration_policy_missing` | 1 | No | Use a release compatible with the Ledger or a release that declares a policy for every migration. |
 | `ledger_metadata_invalid`, `ledger_history_invalid`, `ledger_schema_incomplete`, `ledger_migration_failed` | 1 | No | Follow the recovery guidance in the diagnostic and the [server deployment guide](../operations/server.md#startup-migrations). |
 | `ledger_unavailable` | 1 | Depends on `cause` | Check the Ledger settings or retry the supplied server command according to the cause. JSON diagnostics and server logs include the cause without exposing the URL or driver message. |
+| `team_target_id_required` | 2 | No | Inspect the Team by immutable ID. Recover an earlier command using only that attempt's original Team ID and Command ID. |
+| `team_name_conflict` | 5 | No | Choose a name available among this Operator's active Teams. See create or rename help. |
+| `team_name_not_found` | 5 | No | Inspect verified own seats with `azami member show` or the Operator directory with `azami team list --operator`. |
+| `team_name_ambiguous` | 5 | No | Replace the existing Team selector with one of the authorized candidate IDs. Make simultaneous target forms agree. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Team help is available through `azami pane list --help`, `azami team create --help`, `azami member add --help`, and `azami team close --help`. Status uses `azami team show --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
-| `task_id_prefix_required` | 2 | No | Use the complete Task ID, such as `task:example`. IDs issued by older releases keep their original prefix. See the supplied Task command help. |
+| `task_id_prefix_required` | 2 | No | Use the complete Task ID returned by the current deployment, such as `task:example`. See the supplied Task command help. |
 | `source_formation_mismatch` | 5 | No | Inspect the source Team with the supplied `azami team show` command. Supply a Formation file with the source Team's Formation ID. |
 | `ledger_contains_secret` | 2 | No | Remove recognized credential text from the original input. The diagnostic omits the submitted text. |
 | `reserved_member_id` | 2 | No | Choose a different ID for a new Member. See `azami team create --help` or the membership command's help. Existing seats and Role names keep their IDs. |
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
 | `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server check-ready` with the same server settings. |
 | `hook_install_failed`, `hook_uninstall_failed` | 1 | No | Check the indicated provider settings and follow `azami hooks install --help` or `azami hooks uninstall --help`. |
-| `hook_settings_conflict` | 1 | No | Let the competing update finish before repeating the indicated hook command. A diagnostic may report that the other provider was already updated. |
+| `hook_settings_conflict` | 1 | No | Wait for a held settings lock or review settings changed during the edit. Use the supplied hook command help. A diagnostic may report that the other provider was already updated. |
 | `worker_input_empty` | 2 | Yes | Supply the expected input on stdin. The diagnostic links to the corresponding Worker command help. |
-| `worker_input_cancelled` | 130 | Yes | Join was cancelled before enrollment. See `azami worker join --help`. |
-| `worker_input_failed` | 74 | Yes | Check the terminal before retrying; enrollment was not attempted. See `azami worker join --help`. |
-| `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Verify any prior saved credential with `azami worker recover SERVER`; unresolved enrollment needs Operator revocation of the pairing Node before a fresh pairing. |
+| `worker_input_cancelled` | 130 | Yes | Hidden input was cancelled before sending a request. Follow the help for that command. |
+| `worker_input_failed` | 74 | Yes | Check the terminal before retrying. No request was sent. Follow the help for that command. |
+| `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Do not reuse the pairing input. Verify any prior saved credential with `azami worker recover SERVER`. Before joining again, have the Operator revoke the Node from the pairing output and issue fresh input. |
+| `worker_pairing_interrupted` | 130 | No | The server may have issued a pairing input. If none was displayed, run `azami worker pairing` again for fresh input. Unseen input expires on the server. |
+| `worker_revocation_interrupted` | 130 | No | Revocation may have completed remotely. Verify the original server and Node ID before repeating revocation for that same Node. See `azami worker revoke --help`. |
 | `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami worker recover --help` to keep the existing identity or `azami worker join --help` to explicitly replace it. |
 | `worker_enrollment_busy` | 75 | Yes | Wait for the concurrent local join or recovery to finish, then repeat the original operation. |
-| `output_failed` | 74 | No | Check the output destination and inspect the command's effects before retrying. See `azami --help`. |
+| `output_failed` | 74 | No | When a Task write or Team creation was recorded, use the supplied read-only command to inspect the record. For other output failures, check the output destination and the command's effects. |
 | `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
+| `worker_credential_save_failed` | 78 | No | The server enrolled the reported Node and consumed the pairing input. Repair local credential storage, then have the Operator revoke that Node before issuing fresh input. |
 | `worker_origin_save_failed` | 78 | No | Fix the Worker configuration directory and run `azami worker recover SERVER` with the original server origin. |
 | `ledger_reader_registration_timeout` | 124 | Only when a retry command is supplied | Use the supplied command to retry server startup. Otherwise use `azami server --help` and check the settings. |
 | `worker_receipt_socket_path_too_long` | 78 | No | Shorten `XDG_RUNTIME_DIR` or unset it to use the default. The message identifies the socket path. |
@@ -205,10 +223,10 @@ and Member reports.
 | Client or Team code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
 | `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the supplied retry command when `retry_safe` is true. For a start or seating write with no confirmed result, `retry_safe` is false and the CLI supplies `azami team show --team` with the affected Team ID. For a connection or picker read failure, follow the command-specific help or configuration guidance supplied with the diagnostic. |
-| `client_outcome_unknown` | 9 | No | Inspect the affected Team with the supplied `azami team show --team` command before submitting another write. For reports, see [Report recovery](#report-recovery). |
+| `client_outcome_unknown` | 9 | No | Follow the supplied command-specific guidance before submitting another write. See [Report recovery](#report-recovery) or [Worker pairing, enrollment and revocation](#setup-and-remote-access) when applicable. |
 | `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config explain` to inspect the resolved origin and settings. |
 | `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami worker join --help`. |
-| `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. |
+| `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. If Role addition is unavailable, ask the Operator to update the server before sending the request again. |
 | `client_member_credential_rejected` | 15 | No | Restore the intended Member's Worker binding without changing actors. Member connection diagnostics point to `azami worker --help`. Team command diagnostics point to `azami config explain`. |
 | `team_actor_required` | 6 | No | Check the configured server with `azami config explain` and use an actor authorized for the Team. |
 | `team_not_found` | 5 | No | Verify the Team ID and check the resolved origin with `azami config explain`. |
@@ -336,10 +354,11 @@ with the original actor while that actor still has authority. `azami team show`
 labels added Roles separately. The original Formation snapshot stays intact, and
 a follow-on Team only receives Roles in its submitted definition.
 
-An older server may lack Role addition support. Even a capable server rejects
-new Role writes while an incompatible Ledger reader holds a lease. Starting a
+Use a server and CLI from the same build. A server can reject new Role
+writes while an incompatible Ledger reader holds a lease. Starting a
 capable reader can activate the new Event version before any Role is added.
-After activation, use a compatible binary to reopen that Ledger.
+Before replacing a development build, verify that the candidate can open
+the retained Ledger. [Cutover policy](../adr/0013-fresh-ledger-release-cutover.md)
 
 A status read shows current Team state. After an uncertain start, a missing
 Team can mean the start is still in progress. After an uncertain seating
@@ -426,11 +445,14 @@ that value to `azami worker join SERVER`. Secret-free instructions and
 the join command for the canonical server origin appear on standard error. The `pairing` and `revoke` commands read
 the Operator's Client credential from standard input.
 
-On terminal stdin, join prompts on standard error and hides the input.
-Paste the pairing input and press Enter. Pipes and redirected files still
-supply only the first line without a prompt. With `--json`, terminal input
-remains hidden and the prose prompt is suppressed. Pairing and revoke keep
-their existing Operator-token input behavior.
+On terminal stdin, pairing, join and revoke hide the input and prompt on
+standard error. Wait for the prompt, then enter the Operator token for
+pairing or revoke, or the one-time pairing input for join. Pipes and redirected files supply
+only the first line without a prompt. If pairing cannot hide terminal
+input, use a private token file as redirected stdin and keep standard
+output attached to the terminal. With `--json`, join and revoke still hide
+terminal input and suppress the prompt. Pairing requires terminal output in the
+default output mode.
 
 On an enrolled machine, join shows the previous server and, when it can
 verify them, the previous Node and its active Team seats. Settle any Tasks
@@ -438,33 +460,43 @@ and arrange for an authorized user to vacate the affected seats first.
 Use `azami worker recover SERVER` to keep the existing identity. To
 intentionally replace it, confirm at the terminal or pass `--replace`.
 JSON and redirected input or diagnostics require the flag. Join stops
-before consuming the pairing input without approval, including when an
-older or unreachable server leaves the impact unknown.
+before consuming the pairing input without approval, including when
+inspection leaves the impact unknown.
 
 After a replacement, stop using the previous Worker and have the Operator
 revoke its registration with `azami worker revoke SERVER NODE` against the
 old server. The Operator supplies their token on standard input. Join does
 not revoke the old Node or move its seats.
 
-During hidden input, Ctrl+C, SIGTERM, SIGHUP and SIGQUIT cancel without an
-enrollment request. Terminal settings and file flags are restored while the
+During hidden input, Ctrl+C, SIGTERM, SIGHUP and SIGQUIT cancel before the
+request is sent. Terminal settings and file flags are restored while the
 terminal still exists. After Enter, these signals also interrupt the network
-wait, but the server may already have enrolled the Node. The
-`worker_enrollment_interrupted` failure never promises that enrollment was
-not attempted and is not safe to repeat blindly. No new credential is saved
-on this path. `azami worker recover SERVER` can verify an already saved
-credential, but does not prove the interrupted attempt succeeded. If the
-outcome remains unresolved, ask the Operator to revoke the Node identified
-in the original pairing output with `azami worker revoke SERVER NODE`, then
-issue fresh pairing input. Do not expose credentials in arguments.
+wait. If pairing is interrupted or its reply is lost, the server may
+have issued an input. If none was displayed, request a new one. Any unseen
+input expires on the server. If revocation is interrupted or its reply is
+lost, verify the original server and Node ID. Repeating revocation for
+that same server and Node is safe.
+
+If join reports `worker_enrollment_interrupted` or `client_outcome_unknown`,
+the server may already have enrolled the Node. No new credential was saved.
+Do not reuse the pairing input. `azami worker recover SERVER` verifies a
+previously saved credential only. Before joining again, ask the Operator to
+revoke the Node identified in the original pairing output with
+`azami worker revoke SERVER NODE`, then issue fresh pairing input. Do not
+expose credentials in arguments.
 
 When the terminal disappears, restoration cannot be guaranteed or verified;
 the input error or SIGHUP is handled where possible. SIGKILL cannot be caught
 and cannot run restoration. Restore a surviving terminal's settings from its
 shell if needed. These limits do not justify falling back to visible input.
 
-If `azami worker join SERVER` reports `worker_origin_save_failed`, fix the
-configuration directory and run `azami worker recover SERVER` with the
+If `azami worker join SERVER` reports `worker_credential_save_failed`, the
+reported Node was enrolled and the pairing input was consumed. Fix the
+local credential store. Have the Operator run the displayed revoke command
+with their token on standard input before issuing fresh pairing input.
+
+If join reports `worker_origin_save_failed`, the reported Node’s credential
+was saved. Fix the configuration directory and run `azami worker recover SERVER` with the
 original origin. Recovery verifies the saved Worker credential before
 writing the origin. The current Worker connection generation stays valid.
 If a pairing input expired or there is no saved credential, have the
@@ -485,10 +517,12 @@ succeeds and leaves the provider settings unchanged.
 For planned plugin, skill, and MCP installation, configuration, and updates,
 see the [plugin lifecycle ADR](../adr/0006-plugins.md#installation-and-updates).
 
-On a protocol incompatibility, run `azami --version`, check the server
-version, and update the incompatible component through its original
-installation channel. See [Install Azami](../getting-started.md#install-azami)
-for Homebrew, release archives, and source builds.
+For v0.0.3 use matching server, Worker, and CLI builds. On a protocol
+incompatibility, check `azami --version` and the running server and
+Worker build identities. Replace the mismatched component through its
+original installation channel. See
+[Install Azami](../getting-started.md#install-azami) and
+[identify a running build](../operations/server.md#identify-a-running-server-or-worker).
 
 The planned `azami update` command detects the installation channel.
 It directs Homebrew and mise users to their package managers. For a
@@ -550,8 +584,8 @@ commands have no compatibility redirect or special migration hint.
 ### Selectors and authority
 
 The shared selectors are `--team`, `--member`, `--task`, `--machine` and
-`--operator`. Stage 1 uses immutable IDs; readable Team/machine names, rename,
-Task titles and independent messages are Stage 2, absent from executable help.
+`--operator`. Team names are available on the v0.0.3 Team surface. Machine names,
+Task titles and independent messages have separate changes.
 Existing `run:` Team IDs remain unchanged, including newly created Team IDs.
 
 Member authority is the default. The Worker verifies the acting pane;
@@ -572,7 +606,13 @@ positional/flag inputs agree, conflicting ones fail before mutation.
 `team list` and `pane list` reject `--team`. Their authorized scope spans Nodes;
 `--machine` filters by immutable Node ID. Team list is limited to active Teams
 of the same Operator owner and is denied to ordinary Members. Member list is
-same-Team only. `member show coordinator` is a read, not communication.
+same-Team only. `member show coordinator` reads the current seat.
+
+A coordinator can use `azami team list` from their verified seat to record
+another Team's immutable ID. The listed coordinator Node ID identifies a
+machine. For future communication, a Team ID is an unambiguous destination,
+including for Teams named `coordinator` or `member`. The messaging feature will
+resolve the destination Team's current coordinator.
 
 Membership batches are add (`ROLE@LABEL`), delete (Member IDs), or move
 (`ROLE=MEMBER`). They are atomic within one verb; mixing operations or a plan

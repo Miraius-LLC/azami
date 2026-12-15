@@ -18,6 +18,8 @@ const LEASE: Duration = Duration::from_secs(30);
 pub(super) enum GatedEventKind {
     DeliveryFencedOfferReserved,
     RunStartedWithCommunication,
+    RunStartedWithName,
+    TeamRenamed,
     RunEnded,
     SeatingPlanApplied,
     RunRolesAdded,
@@ -47,8 +49,10 @@ pub(super) enum GatedEventKind {
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 26] = [
         Self::RunStartedWithCommunication,
+        Self::RunStartedWithName,
+        Self::TeamRenamed,
         Self::RunEnded,
         Self::SeatingPlanApplied,
         Self::RunRolesAdded,
@@ -76,6 +80,8 @@ impl GatedEventKind {
 
     pub(super) const fn name(self) -> &'static str {
         match self {
+            Self::RunStartedWithName => "run_started_with_name",
+            Self::TeamRenamed => "team_renamed",
             Self::RunStartedWithCommunication => "run_started_with_communication",
             Self::RunEnded => "run_ended",
             Self::RunRolesAdded => "run_roles_added",

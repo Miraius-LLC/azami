@@ -21,6 +21,7 @@ pub struct RunStatus {
     pub cancellation_notices: Vec<azami_formation::CancellationNoticeSummary>,
     pub delivery_recovery: Vec<azami_formation::DeliveryRecoverySummary>,
     pub run: RunId,
+    pub team_name: Option<String>,
     pub formation_id: String,
     pub ended: bool,
     pub seated_roles: usize,
@@ -171,6 +172,15 @@ fn inbox_cursor_sequence(cursor: Option<&str>, scope: &str) -> Result<i64, ReadR
         .ok_or(ReadRunError::InvalidCursor)
 }
 
+/// A definitive rejection within a prepared wait batch.
+#[derive(Debug, Error)]
+pub enum WaitReportItemError {
+    #[error("Task report read is not authorized")]
+    Denied,
+    #[error("Invalid report page position")]
+    InvalidPosition,
+}
+
 /// A visible report and its available content.
 #[derive(PartialEq, Eq)]
 pub struct TaskReportEntry {
@@ -192,6 +202,8 @@ pub enum ReadRunError {
     Load(#[from] LoadRunError),
     #[error("The Run was not found")]
     NotFound,
+    #[error("No authorized active Team has that name")]
+    TeamNameNotFound,
     #[error("The cursor is invalid for this read")]
     InvalidCursor,
 }
@@ -222,6 +234,31 @@ impl RunLifecycle {
         let (run, events) = self
             .read_projection(principal, id, RunIntent::Status, entry)
             .await?;
+        self.project_status(principal, run, events)
+    }
+
+    /// Read a named Team in the authenticated Operator namespace.
+    ///
+    /// # Errors
+    /// Rejects missing or unauthorized names and invalid ledger data.
+    pub async fn read_operator_team_status_by_name(
+        &self,
+        principal: &RunPrincipal,
+        name: &azami_formation::TeamName,
+    ) -> Result<RunStatus, ReadRunError> {
+        let (run, events) = self
+            .load_operator_named_team(principal, name)
+            .await?
+            .ok_or(ReadRunError::TeamNameNotFound)?;
+        self.project_status(principal, run, events)
+    }
+
+    fn project_status(
+        &self,
+        principal: &RunPrincipal,
+        run: Run,
+        events: Vec<LedgerEvent>,
+    ) -> Result<RunStatus, ReadRunError> {
         let ledger_sequence = events.last().map_or(0, |event| event.sequence);
         let definition = &run.start_facts().definition;
         let can_see_deliveries = matches!(principal, RunPrincipal::Operator { .. })
@@ -304,7 +341,8 @@ impl RunLifecycle {
             } else {
                 Vec::new()
             },
-            run: id.clone(),
+            run: run.id().clone(),
+            team_name: run.name().map(|name| name.as_str().to_owned()),
             formation_id: definition.id.0.clone(),
             ended: run.is_ended(),
             seated_roles: run.effective_roles()
@@ -504,6 +542,66 @@ impl RunLifecycle {
             entries,
             next_after,
         })
+    }
+
+    /// Read an authorized prefix of metadata pages in one ledger snapshot.
+    ///
+    /// # Errors
+    /// Returns a request-wide authorization or ledger read failure.
+    pub async fn read_wait_report_batch(
+        &self,
+        principal: &RunPrincipal,
+        id: &RunId,
+        visits: &[(TaskId, Option<i64>)],
+        entry: MemberReadScope<'_>,
+    ) -> Result<Vec<Result<TaskReportPage, WaitReportItemError>>, ReadRunError> {
+        principal.check_run_scope(id).map_err(LoadRunError::from)?;
+        let (run, events) = self
+            .storage
+            .read_member_entry_history(id, entry)
+            .await
+            .map_err(LoadRunError::from)?;
+        let mut pages = Vec::with_capacity(visits.len());
+        let mut positions = HashMap::new();
+        for (task, after) in visits {
+            if principal
+                .authorize(&run, RunIntent::ReadReports { task })
+                .is_err()
+            {
+                pages.push(Err(WaitReportItemError::Denied));
+                break;
+            }
+            let Some(after) = after.filter(|sequence| *sequence >= 0) else {
+                pages.push(Err(WaitReportItemError::InvalidPosition));
+                break;
+            };
+            positions.insert(task, (after, pages.len()));
+            pages.push(Ok(TaskReportPage {
+                entries: Vec::new(),
+                next_after: None,
+            }));
+        }
+        for row in events {
+            let RunTransition::RecordReport { task, report } = row.entry.event.transition else {
+                continue;
+            };
+            if let Some(&(after, index)) = positions.get(&task)
+                && row.sequence > after
+                && let Ok(page) = &mut pages[index]
+            {
+                if page.entries.len() < INBOX_PAGE_SIZE {
+                    page.entries.push(TaskReportEntry {
+                        sequence: row.sequence,
+                        occurred_at: row.entry.occurred_at,
+                        report,
+                        body: None,
+                    });
+                } else {
+                    page.next_after = page.entries.last().map(|entry| entry.sequence);
+                }
+            }
+        }
+        Ok(pages)
     }
 
     async fn read_projection(

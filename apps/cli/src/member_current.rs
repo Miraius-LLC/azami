@@ -27,9 +27,10 @@ pub enum MemberCommand {
 
 #[derive(Args)]
 pub struct ListArgs {
-    #[arg(long)]
+    /// Select the Team by name or immutable ID.
+    #[arg(long, value_name = "NAME-OR-ID")]
     pub team: Option<String>,
-    #[arg(value_name = "TEAM")]
+    #[arg(value_name = "NAME-OR-ID")]
     pub positional: Option<String>,
     #[arg(long)]
     pub operator: bool,
@@ -52,7 +53,8 @@ impl ListArgs {
 /// A displayed Member target never selects the verified caller.
 #[derive(Args)]
 pub struct ShowArgs {
-    #[arg(long = "team")]
+    /// Select the Team by name or immutable ID.
+    #[arg(long = "team", value_name = "NAME-OR-ID")]
     pub team: Option<String>,
     #[arg(value_name = "MEMBER")]
     pub positional: Option<String>,

@@ -4,12 +4,17 @@
 
 ## Unreleased
 
-- **Share Formation command entry**: In the first-attempt PostgreSQL fixture, exchanges change from 50 to 23 for `task create`, 45 to 18 for `task write`, 38 to 20 for `task read` and the first Result page of `task wait`, and 35 to 15 for `task list`, `member show` and seated `team show`. Operator `team show` uses 3 exchanges.
+- **Name Teams**: Require `team create NAME`, support active names in Team selectors, and add `team rename`. Rename, close, and abandon-input require an immutable Team ID. Task wait pins the verified Team ID for continuation, and the Herdr popup shows Team names alongside their IDs.
+
+- **Reduce Formation command SQL exchanges**: In the first-attempt PostgreSQL fixture, application SQL and transaction boundaries fall from 50 to 23 for `task create`, 45 to 18 for `task write`, 38 to 20 for `task read` and the first Result page of `task wait`, and 35 to 15 for `task list`, `member show`, and seated `team show`. Elapsed time was not measured.
+- **Keep pane activity current**: The Worker compares the full Herdr snapshot every five seconds, so working and idle changes appear without another pane event, including after Herdr restarts.
 - **Explain Member seat verification failures**: Identify missing pane context, unavailable observation, changed bindings, and an expired preparation or unconfirmed response. Keep safe Report retries tied to the same Command ID and stdin, distinguish managed and manual Worker checks, and keep unknown or foreign seats opaque.
 - **Explain why delivery is waiting**: Worker status shows the admission stage during confirmation and reports closed admission during shutdown. Task and Team status distinguish common deferrals, retain base recovery reasons for older clients, and suggest the next step. See the [Ledger rollback conditions](docs/operations/server.md#roll-back-detailed-delivery-deferrals).
 - **Separate Task creation from Delivery**: `task create` keeps the recorded Task ID even when Delivery dispatch or retry reservation cannot be confirmed, with Team inspection guidance.
 - **Explain local input failures**: Distinguish empty, unreadable, and invalid UTF-8 Report bodies, and give specific guidance for Worker credential input, pairing output, and malformed Node IDs while preserving error codes, exit statuses, and retry safety.
 - **Confirm Worker recovery and hook removal**: Show the verified Worker enrollment and saved server origin, confirm the final state of a revoked registration, and report receipt hook removal, absence, or preservation per provider. JSON output remains compatible.
+- **Breaking deployment change**: Start v0.0.3 with a fresh Ledger and matching server, Worker, and CLI builds. Archive the v0.0.2 Ledger with its matching deployment.
+
 - **Open managed Worker delivery with any server URL form**: A managed Worker enrolled with a trailing slash in the server URL now opens delivery. Before, the host and child compared differently normalized origins, so delivery never opened and seat checks failed intermittently.
 - **Respect Codex skill settings**: Read linked Codex settings and skip disabled roles on default installs, including legacy copies, with warnings that identify the setting and line.
 - **Avoid empty skill backups**: Fresh and repeated skill installs leave no empty backup entries, and status omits older empty directories.
@@ -26,19 +31,24 @@
 - **Infer and discover Member seats**: `member show` lists verified active seats; omitted selectors resolve only to one verified seat, pinned through execution and recovery.
 - **Reserve Member selector names on the server**: Reject new Member IDs `self` and `coordinator` regardless of case. Historical seats and authorized retries of committed commands remain usable.
 - **Notify Members of cancelled Tasks**: Cancelling a Task delivers a durable notice to the assigned Member through the native route.
-- **Diagnose missing Receipts**: Give hook intake failures cause priority in Worker diagnostics so they survive routine log pressure, and document closing a Task with a Result after the Operator records unknown input.
+- **Diagnose missing Receipts**: Distinguish hook Receipt socket read failures from timeouts, oversized or invalid input, and reply failures in Worker diagnostics. The recovery guide explains how to close a Task with a Result after the Operator records unknown input.
 - **Recover deferred Deliveries**: When evidence proves a deferred Delivery was never submitted, azami schedules a successor for the same Task and shows the recovery state in status.
 - **Clarify Delivery recovery**: Guidance points to `azami task list`, Team status JSON uses `recovery_details_in_task_list`, and `task close` reports the unresolved Delivery ID and how to proceed.
-- **Explain native route deferrals**: Record route selection deadlines and continue safe recovery after temporary foreground changes. Existing `binding_changed` records remain blocked because they do not identify the failed observation.
+- **Explain native route deferrals**: Record route selection deadlines, including macOS foreground rechecks and socket deadlines before any input. Continue safe recovery after temporary foreground changes and reconcile possible partial input without sending again. Existing `binding_changed` records remain blocked because they do not identify the failed observation.
 - **Explain ledger reader shutdown**: The server log says why the server stopped when its ledger reader lease expired, and whether it recovered. Readiness reasons in `server check-ready` remain planned.
 - **Converge local installations**: Repeating `worker install` and `hooks install` brings them to the current build without losing saved settings; unverified hooks and missing Worker executables are rejected.
 - **Unblock managed Worker replacement**: An unused Delivery reservation for a closed Task no longer blocks switching the Worker build.
 - **Worker login services**: Manage a macOS LaunchAgent or Linux user service with verified Herdr selection, retained private logs, preserved installer PATH and Codex route repair guidance.
 - **Wait for Task reports**: Add bounded `task wait` with optional progress wake-up and resumable per-Task observation. Continue from the latest fully read page and retain idle backoff when no new reports arrive.
 - **Preserve old agent skills**: Updates and uninstall keep whole directories in timestamped backups and protect edited or foreign skills.
-- **Clarify Worker pairing**: Label the Node and pairing input, show a secret-free join command, and hide terminal join input.
+- **Clarify Worker enrollment**: Label the pairing input, show a secret-free join command, hide terminal input for pairing, join, and revoke, and explain how to recover when the server response is lost.
+- **Read waiting Tasks in batches**: `task wait` reads up to eight Tasks per request and rechecks every Task within five seconds while idle. After a Task is rejected, the suggested command resumes the rest without repeating consumed Progress.
+- **Explain Delivery outcomes and oversized input**: Distinguish recorded outcomes from input refusals, show where to inspect oversized Codex input, and point to Team records before any resend.
+- **Identify recorded Team creation**: When printing the result fails, `team create` keeps the Team ID and shows how to read it instead of suggesting another create. Adding a Role explains when the server must be updated first.
+- **Preview Teams in a Herdr popup**: The read-only popup lists observed panes, active Teams, and effective settings. Team creation is unavailable in the popup.
 - **Protect Worker enrollment**: Show the previous Node and affected seats when available, and require confirmation or `--replace` before replacing an existing registration.
 - **Identify development builds**: Use `0.0.3-dev` and show the build commit and source state in `azami --version` and at server and Worker startup.
+- **Update major dependencies**: Build with ConnectRPC 0.10, Axum Server 0.9, Base64 0.23, and Nix 0.32, and regenerate the protocol bindings. Development checks use Syn 3.
 - **Release safeguards**: Reject development tags and mismatched versions before publishing, allow opt-in numbered release candidates outside latest and Homebrew channels, resume only missing assets, and update the Homebrew tap with a GitHub App token.
 
 ## 2026-12
