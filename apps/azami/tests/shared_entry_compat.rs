@@ -4,6 +4,7 @@ use std::{
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -32,42 +33,86 @@ struct Fixture {
     directory: TempDir,
     origin: String,
     socket: PathBuf,
-    _server: Child,
+    server: Child,
+    health: SocketAddr,
+    database_url: String,
+    trace: Option<RpcTrace>,
 }
 
 impl Fixture {
     async fn start(binary: &Path, release: bool) -> Self {
-        let directory = tempfile::tempdir().unwrap();
+        Self::start_with_database(binary, release, None, false).await
+    }
+
+    async fn start_with_database(
+        binary: &Path,
+        release: bool,
+        database_url: Option<&str>,
+        traced: bool,
+    ) -> Self {
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
         let api = TcpListener::bind("127.0.0.1:0").unwrap();
         let health = TcpListener::bind("127.0.0.1:0").unwrap();
         let (address, health_address) = (api.local_addr().unwrap(), health.local_addr().unwrap());
         let path = directory.path();
         std::fs::create_dir_all(path.join("config/azami")).unwrap();
         std::fs::create_dir_all(path.join("home")).unwrap();
+        std::fs::create_dir_all(path.join("runtime")).unwrap();
         let configuration = path.join("server.toml");
         let database = path.join("fixture.sqlite");
+        let database_url = database_url.map_or_else(
+            || format!("sqlite://{}?mode=rwc", database.display()),
+            str::to_owned,
+        );
         std::fs::write(
             &configuration,
             format!(
-                "listen = '{address}'\nhealth_port = {}\ndatabase_url = 'sqlite://{}?mode=rwc'\nclient_token_sha256 = '{OPERATOR_DIGEST}'\n",
+                "listen = '{address}'\nhealth_port = {}\ndatabase_url = {database_url:?}\nclient_token_sha256 = '{OPERATOR_DIGEST}'\n",
                 health_address.port(),
-                database.display(),
             ),
         )
         .unwrap();
-        let origin = format!("http://{address}");
+        let trace = if traced {
+            Some(RpcTrace::start(address).await)
+        } else {
+            None
+        };
+        let origin = format!(
+            "http://{}",
+            trace.as_ref().map_or(address, |proxy| proxy.address)
+        );
         std::fs::write(
             path.join("config/azami/config.toml"),
             format!("version = 1\nserver_url = '{origin}'\n"),
         )
         .unwrap();
         let socket = path.join("herdr.sock");
+        drop((api, health));
+        let server = Self::spawn(path, binary, release, health_address).await;
+        Self {
+            directory,
+            origin,
+            socket,
+            server,
+            health: health_address,
+            database_url,
+            trace,
+        }
+    }
+
+    async fn restart(&mut self, binary: &Path) {
+        stop(&mut self.server).await;
+        self.server = Self::spawn(self.directory.path(), binary, false, self.health).await;
+    }
+
+    async fn spawn(path: &Path, binary: &Path, release: bool, health_address: SocketAddr) -> Child {
         let mut command = fixture_command(path, binary);
-        command.args(["server", "--config"]).arg(configuration);
+        command
+            .args(["server", "--config"])
+            .arg(path.join("server.toml"));
         if !release {
             command.arg("start");
         }
-        drop((api, health));
         let mut server = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -86,22 +131,52 @@ impl Fixture {
         })
         .await
         .expect("fixture Server ready");
-        Self {
-            directory,
-            origin,
-            socket,
-            _server: server,
-        }
+        server
     }
 
     async fn invoke(&self, binary: &Path, args: &[&str]) -> (bool, serde_json::Value) {
-        let output = fixture_command(self.directory.path(), binary)
-            .env("HERDR_PANE_ID", PANE)
+        self.invoke_from(binary, PANE, args, None, true).await
+    }
+
+    async fn invoke_from(
+        &self,
+        binary: &Path,
+        pane: &str,
+        args: &[&str],
+        body: Option<&str>,
+        operator: bool,
+    ) -> (bool, serde_json::Value) {
+        let mut command = fixture_command(self.directory.path(), binary);
+        if !operator {
+            command.env_remove(azami_config::CLIENT_TOKEN_ENV);
+        }
+        let mut child = command
+            .env("HERDR_PANE_ID", pane)
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &self.socket)
             .args(["--lang", "en", "--json"])
             .args(args)
-            .output()
+            .stdin(if body.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        if let Some(body) = body {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(body.as_bytes())
+                .await
+                .unwrap();
+        }
+        let output = timeout(Duration::from_secs(10), child.wait_with_output())
             .await
+            .expect("fixture CLI deadline")
             .unwrap();
         let success = output.status.success();
         let data = if success {
@@ -124,6 +199,7 @@ fn fixture_command(path: &Path, binary: &Path) -> Command {
         .env("HOME", path.join("home"))
         .env("XDG_CONFIG_HOME", path.join("config"))
         .env("XDG_DATA_HOME", path.join("data"))
+        .env("XDG_RUNTIME_DIR", path.join("runtime"))
         .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR);
     command
 }
@@ -373,4 +449,438 @@ async fn shared_entry_interoperates_with_preceding_binaries() {
     compare_real_processes(&release, &develop, true, false).await;
     compare_real_processes(&develop, &develop, false, false).await;
     compare_real_processes(Path::new(CURRENT), &develop, false, true).await;
+}
+
+async fn stop(child: &mut Child) {
+    use rustix::process::{Pid, Signal, kill_process};
+    let pid = Pid::from_raw(child.id().unwrap().try_into().unwrap()).unwrap();
+    kill_process(pid, Signal::TERM).unwrap();
+    let status = timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("fixture shutdown deadline")
+        .unwrap();
+    assert!(status.success(), "fixture process exited with {status}");
+}
+
+const PATHS: &[&str] = &[
+    "WorkerService/PrepareFormationEntry",
+    "WorkerService/ExecuteFormationEntry",
+    "WorkerService/DiscoverMemberSeats",
+    "WorkerService/ExchangeMemberCredential",
+    "FormationService/ReadRunStatus",
+    "FormationService/CreateAssignment",
+    "FormationService/SubmitReport",
+    "FormationService/ListAssignmentReports",
+];
+
+struct RpcTrace {
+    address: SocketAddr,
+    paths: Arc<Mutex<Vec<&'static str>>>,
+    listener: tokio::task::JoinHandle<()>,
+}
+
+impl RpcTrace {
+    async fn start(backend: SocketAddr) -> Self {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let observations = Arc::clone(&paths);
+        let listener = tokio::spawn(async move {
+            while let Ok((front, _)) = socket.accept().await {
+                let observations = Arc::clone(&observations);
+                tokio::spawn(async move {
+                    let Ok(upstream) = TcpStream::connect(backend).await else {
+                        return;
+                    };
+                    let (mut front_read, mut front_write) = front.into_split();
+                    let (mut server_read, mut server_write) = upstream.into_split();
+                    let send =
+                        async {
+                            let patterns: Vec<_> = PATHS
+                                .iter()
+                                .map(|path| (*path, format!("POST /azami.v1.{path} HTTP/1.1\r\n")))
+                                .collect();
+                            let mut tail = Vec::new();
+                            let mut buffer = [0; 8192];
+                            loop {
+                                let size = front_read.read(&mut buffer).await?;
+                                if size == 0 {
+                                    return server_write.shutdown().await;
+                                }
+                                let previous_end = tail.len();
+                                tail.extend_from_slice(&buffer[..size]);
+                                // Keep only recognized request paths in the observation record.
+                                for (path, pattern) in &patterns {
+                                    if tail.windows(pattern.len()).enumerate().any(
+                                        |(offset, bytes)| {
+                                            offset + pattern.len() > previous_end
+                                                && bytes == pattern.as_bytes()
+                                        },
+                                    ) {
+                                        observations.lock().unwrap().push(*path);
+                                    }
+                                }
+                                tail.drain(..tail.len().saturating_sub(128));
+                                server_write.write_all(&buffer[..size]).await?;
+                            }
+                        };
+                    let receive = async {
+                        tokio::io::copy(&mut server_read, &mut front_write).await?;
+                        front_write.shutdown().await
+                    };
+                    let _ = tokio::try_join!(send, receive);
+                });
+            }
+        });
+        Self {
+            address,
+            paths,
+            listener,
+        }
+    }
+
+    fn take(&self) -> Vec<&'static str> {
+        std::mem::take(&mut *self.paths.lock().unwrap())
+    }
+}
+
+impl Drop for RpcTrace {
+    fn drop(&mut self) {
+        self.listener.abort();
+    }
+}
+
+const REVIEW_PANE: &str = "review-pane";
+const REPORT: &str = "Result retained through Server rollback.";
+const CREATE: &[&str] = &[
+    "task",
+    "create",
+    "--team",
+    TEAM,
+    "--member",
+    "reviewer",
+    "--summary",
+    "Read the fixture",
+    "--acceptance",
+    "Give the fixture result",
+    "--command-id",
+    "matrix-task",
+];
+const WRITE: &[&str] = &[
+    "task",
+    "write",
+    "--team",
+    TEAM,
+    "--task",
+    "task:matrix-task",
+    "--kind",
+    "result",
+    "--command-id",
+    "matrix-report",
+];
+const READ: &[&str] = &["task", "read", "--team", TEAM, "--task", "task:matrix-task"];
+
+fn start_fake_herdr(socket: &Path) -> tokio::task::JoinHandle<()> {
+    let listener = UnixListener::bind(socket).unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                if stream.read_line(&mut line).await.is_err() || line.is_empty() {
+                    return;
+                }
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let response = match request["method"].as_str() {
+                    Some("events.subscribe") => serde_json::json!({"type":"subscription_started"}),
+                    Some("session.snapshot") => {
+                        serde_json::json!({"type":"session_snapshot","snapshot":{"panes":[
+                            {"pane_id":PANE,"agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"fixture-session"}},
+                            {"pane_id":REVIEW_PANE,"agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}}
+                        ]}})
+                    }
+                    _ => return, // No native session is attached to the fake panes.
+                };
+                let reply = format!(
+                    "{}\n",
+                    serde_json::json!({"id":request["id"],"result":response})
+                );
+                if stream.get_mut().write_all(reply.as_bytes()).await.is_ok() {
+                    let _ = stream.read_line(&mut line).await;
+                }
+            });
+        }
+    })
+}
+
+async fn register_worker(fixture: &Fixture, operator: &Client) {
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
+        .await
+        .unwrap();
+    let target =
+        azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
+            .unwrap();
+    let path = fixture.directory.path();
+    azami_config::CredentialStore::new(
+        Some(path.join("data/azami/credentials")),
+        azami_config::OsKeyring,
+    )
+    .save_enrollment(&target, Ok(enrollment.credential))
+    .unwrap();
+    azami_config::save_worker_origin(&path.join("config/azami/worker-origin"), &fixture.origin)
+        .unwrap();
+}
+
+async fn start_worker(
+    fixture: &Fixture,
+    binary: &Path,
+    operator: &Client,
+) -> (Child, Vec<SeatAdd>) {
+    let mut worker = fixture_command(fixture.directory.path(), binary)
+        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+        .args(["--json", "worker", "start"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let seats = timeout(Duration::from_secs(10), async {
+        loop {
+            assert!(
+                worker.try_wait().unwrap().is_none(),
+                "fixture Worker exited"
+            );
+            let view = operator
+                .read_picker_view(azami_client::ReadPickerViewRequest::default())
+                .await
+                .unwrap();
+            let mut seats = Vec::new();
+            for (pane, role, member) in [
+                (PANE, "lead", "leader"),
+                (REVIEW_PANE, "review", "reviewer"),
+            ] {
+                if let Some(view) = view.panes.iter().find(|view| view.pane.pane_id == pane)
+                    && let Some(revision) = &view.binding_revision
+                {
+                    seats.push(SeatAdd {
+                        role_id: role.into(),
+                        member_id: member.into(),
+                        target: SeatTarget {
+                            node_id: view.node_id.clone(),
+                            pane_id: pane.into(),
+                            session_id: view.pane.session.session_id.clone(),
+                            binding_revision: revision.clone(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    });
+                }
+            }
+            if seats.len() == 2 {
+                return seats;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("real Worker published both fake panes");
+    (worker, seats)
+}
+
+fn assert_route(trace: &RpcTrace, cli_new: bool, server_new: bool, legacy_body: &str) {
+    let paths = trace.take();
+    for (path, expected) in [
+        ("WorkerService/PrepareFormationEntry", cli_new),
+        ("WorkerService/ExecuteFormationEntry", cli_new && server_new),
+        (
+            "WorkerService/DiscoverMemberSeats",
+            !(cli_new && server_new),
+        ),
+        (
+            "WorkerService/ExchangeMemberCredential",
+            !(cli_new && server_new),
+        ),
+        (legacy_body, !(cli_new && server_new)),
+    ] {
+        assert_eq!(paths.contains(&path), expected, "{path}: {paths:?}");
+    }
+}
+
+async fn successful_member(
+    fixture: &Fixture,
+    cli: &Path,
+    pane: &str,
+    command: &[&str],
+    body: Option<&str>,
+) -> serde_json::Value {
+    let (ok, json) = fixture.invoke_from(cli, pane, command, body, false).await;
+    assert!(ok, "{command:?}: {json}");
+    json
+}
+
+async fn history(storage: &azami_storage::Storage) -> Vec<azami_storage::LedgerEvent> {
+    storage
+        .read_run_events(&azami_formation::RunId(TEAM.into()))
+        .await
+        .unwrap()
+}
+
+async fn exercise_matrix_case(
+    bins: [&Path; 2],
+    [cli, server, worker]: [usize; 3],
+    postgres_url: Option<&str>,
+) -> serde_json::Value {
+    let backend = if postgres_url.is_some() {
+        "postgres"
+    } else {
+        "sqlite"
+    };
+    let mut fixture = Fixture::start_with_database(bins[server], false, postgres_url, true).await;
+    let herdr = start_fake_herdr(&fixture.socket);
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
+    register_worker(&fixture, &operator).await;
+    let (mut worker_process, seats) = start_worker(&fixture, bins[worker], &operator).await;
+    let team = operator.start_run(StartRunRequest {
+        command_id: "entry-compat".into(),
+        formation_toml: "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
+        initial_seats: seats,
+        ..Default::default()
+    }).await.unwrap();
+    assert_eq!(team.run_id, TEAM);
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    let created = successful_member(&fixture, bins[cli], PANE, CREATE, None).await;
+    assert_eq!(created["result"]["task_id"], "task:matrix-task");
+    assert_route(
+        trace,
+        cli == 1,
+        server == 1,
+        "FormationService/CreateAssignment",
+    );
+
+    let denied = fixture
+        .invoke_from(bins[cli], PANE, WRITE, Some(REPORT), false)
+        .await;
+    assert!(!denied.0);
+    let denial_code = denied.1["code"].clone();
+    trace.take();
+    let written = successful_member(&fixture, bins[cli], REVIEW_PANE, WRITE, Some(REPORT)).await;
+    assert_eq!(written["result"]["report_id"], "report:matrix-report");
+    assert_route(
+        trace,
+        cli == 1,
+        server == 1,
+        "FormationService/SubmitReport",
+    );
+
+    let reports = successful_member(&fixture, bins[cli], PANE, READ, None).await;
+    let rows = reports["result"]["reports"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["report_id"], "report:matrix-report");
+    assert_eq!(rows[0]["task_id"], "task:matrix-task");
+    assert_eq!(rows[0]["member_id"], "reviewer");
+    assert_eq!(rows[0]["kind"], "result");
+    assert_eq!(rows[0]["body"], REPORT);
+    assert_route(
+        trace,
+        cli == 1,
+        server == 1,
+        "FormationService/ListAssignmentReports",
+    );
+
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let original = history(&storage).await;
+    for id in ["matrix-task", "matrix-report"] {
+        assert!(
+            original
+                .iter()
+                .any(|row| row.entry.command_id.as_deref() == Some(id))
+        );
+    }
+    assert_eq!(
+        original
+            .iter()
+            .filter(|row| matches!(
+                row.entry.event.transition,
+                azami_formation::RunTransition::RecordReport { .. }
+            ))
+            .count(),
+        1,
+    );
+    eprintln!(
+        "{backend} CLI={cli} Server={server} Worker={worker}: commands passed; route={}; denied={denial_code}",
+        if cli == 1 && server == 1 {
+            "shared"
+        } else {
+            "legacy"
+        }
+    );
+    stop(&mut worker_process).await;
+    if [cli, server, worker] == [1, 1, 1] {
+        fixture.restart(bins[0]).await;
+        let (mut old_worker, _) = start_worker(&fixture, bins[0], &operator).await;
+        let old_reports = successful_member(&fixture, bins[0], PANE, READ, None).await;
+        assert_eq!(reports, old_reports);
+        let replayed = successful_member(&fixture, bins[0], REVIEW_PANE, WRITE, Some(REPORT)).await;
+        assert_eq!(written, replayed);
+        assert_eq!(original, history(&storage).await);
+        stop(&mut old_worker).await;
+        eprintln!(
+            "{backend} rollback: preceding Server read candidate events; Report body and Command ID replay match"
+        );
+    }
+    stop(&mut fixture.server).await;
+    herdr.abort();
+    denial_code
+}
+
+#[tokio::test]
+#[ignore = "requires pinned preceding and candidate binaries"]
+async fn shared_entry_sqlite_process_matrix_and_rollback() {
+    exercise_process_matrix(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires pinned binaries and eight independent disposable PostgreSQL databases"]
+async fn shared_entry_postgres_process_matrix_and_rollback() {
+    let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_SHARED_ENTRY_MATRIX_URL")
+        .expect("disposable PostgreSQL URL with an unused database-name prefix");
+    assert!(
+        base.ends_with("/shared_entry_matrix_"),
+        "use the dedicated matrix database prefix"
+    );
+    exercise_process_matrix(Some(&base)).await;
+}
+
+async fn exercise_process_matrix(postgres_base: Option<&str>) {
+    let old = PathBuf::from(std::env::var_os("AZAMI_TEST_COMPAT_DEVELOP").unwrap());
+    let new = PathBuf::from(std::env::var_os("AZAMI_TEST_COMPAT_CANDIDATE").unwrap());
+    let mut mismatches = Vec::new();
+    for (index, (cli, server, worker)) in (0..2)
+        .flat_map(|cli| {
+            (0..2).flat_map(move |server| (0..2).map(move |worker| (cli, server, worker)))
+        })
+        .enumerate()
+    {
+        let url = postgres_base.map(|base| format!("{base}{index}"));
+        let code = exercise_matrix_case([&old, &new], [cli, server, worker], url.as_deref()).await;
+        if code != "team_actor_required" {
+            mismatches.push(([cli, server, worker], code));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "wrong-seat diagnostics differ from the preceding CLI and Server: {mismatches:?}"
+    );
 }
