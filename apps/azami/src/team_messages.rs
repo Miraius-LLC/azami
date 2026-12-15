@@ -24,19 +24,19 @@ pub(super) async fn run(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    let team = match &command {
-        MessageCommand::Write(args) => args.team.as_deref(),
-        MessageCommand::Read(args) => args.team.as_deref(),
-    };
-    let body = match &command {
-        MessageCommand::Write(args) if args.command_id.is_some() => {
-            if !stdin_is_lookup_safe() {
-                return Err(Failure::MessageLookupWithWriteInput);
-            }
-            None
+    let (team, body) = match &command {
+        MessageCommand::Write(args) => {
+            let body = if args.command_id.is_some() {
+                if !stdin_is_lookup_safe() {
+                    return Err(Failure::MessageLookupWithWriteInput);
+                }
+                None
+            } else {
+                Some(read_body(io::stdin().lock())?)
+            };
+            (args.team.as_deref(), body)
         }
-        MessageCommand::Write(_) => Some(read_body(io::stdin().lock())?),
-        MessageCommand::Read(_) => None,
+        MessageCommand::Read(args) => (args.team.as_deref(), None),
     };
     #[cfg(not(unix))]
     {
@@ -112,22 +112,23 @@ pub(super) async fn run(
             }
             MessageCommand::Write(args) => {
                 let body = body.expect("fresh write has validated input");
-                let inspect = match args.destination.as_deref() {
-                    Some("coordinator") => "azami member show".to_owned(),
-                    Some("member") => {
-                        format!("azami member list --team={}", quote_shell_word(&actor.run))
+                let (destination, inspect) = match args.destination.as_deref() {
+                    Some("coordinator") => (
+                        Destination::OwnCoordinator(true),
+                        "azami member show".to_owned(),
+                    ),
+                    Some("member") => (
+                        Destination::OwnMemberId(args.member.expect("checked recipient")),
+                        format!("azami member list --team={}", quote_shell_word(&actor.run)),
+                    ),
+                    Some(target) => {
+                        let destination = if team_selector_is_name(target) {
+                            Destination::CoordinatorTeamName(target.into())
+                        } else {
+                            Destination::CoordinatorTeamId(target.into())
+                        };
+                        (destination, "azami team list".to_owned())
                     }
-                    _ => "azami team list".to_owned(),
-                };
-                let destination = match args.destination.as_deref() {
-                    Some("coordinator") => Destination::OwnCoordinator(true),
-                    Some("member") => {
-                        Destination::OwnMemberId(args.member.expect("checked recipient"))
-                    }
-                    Some(target) if team_selector_is_name(target) => {
-                        Destination::CoordinatorTeamName(target.into())
-                    }
-                    Some(target) => Destination::CoordinatorTeamId(target.into()),
                     None => {
                         return Err(message_failure(MessageCallError::InvalidInput, WRITE_HELP));
                     }
@@ -301,7 +302,7 @@ fn read_body(input: impl io::Read) -> Result<String, Failure> {
     Ok(body)
 }
 
-fn receipt_json(receipt: &TeamMessageReceipt) -> Value {
+fn message_metadata_json(receipt: &TeamMessageReceipt) -> Value {
     json!({
         "message_id": receipt.message_id,
         "source_team_id": receipt.source_team_id,
@@ -309,7 +310,6 @@ fn receipt_json(receipt: &TeamMessageReceipt) -> Value {
         "recipient_team_id": receipt.recipient_team_id,
         "recipient_member_id": receipt.recipient_member_id,
         "accepted_unix_ms": receipt.accepted_unix_ms,
-        "notice_state": receipt.notice_state,
     })
 }
 
@@ -322,7 +322,8 @@ fn write_receipt(
 ) -> Result<(), Failure> {
     let mut output = io::stdout().lock();
     let result = if json {
-        let mut result = receipt_json(receipt);
+        let mut result = message_metadata_json(receipt);
+        result["notice_state"] = json!(receipt.notice_state);
         result["command_id"] = json!(command_id);
         write_json(&mut output, &json!({"result": result}))
     } else {
@@ -376,11 +377,8 @@ fn write_page(
                 let mut result = item
                     .receipt
                     .as_option()
-                    .map(receipt_json)
+                    .map(message_metadata_json)
                     .unwrap_or_else(|| json!({}));
-                if let Some(fields) = result.as_object_mut() {
-                    fields.remove("notice_state");
-                }
                 result["body"] = json!(item.body);
                 result
             })
