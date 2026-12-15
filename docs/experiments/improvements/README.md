@@ -117,6 +117,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | storage | Attribute seated command latency across CLI, RPC and PostgreSQL | In progress | Separate live client-side costs from the isolated Server and database profiles. | [Record](../storage/live-read-latency.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
