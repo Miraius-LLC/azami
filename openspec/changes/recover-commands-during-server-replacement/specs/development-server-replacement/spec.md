@@ -15,6 +15,21 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **AND** it preserves accepted pages and completed targets, including during a multi-seat read or a pending Result wait
 - **AND** an explicit Operator read retains Operator authority
 
+#### Scenario: Retry transient Member credential acquisition before dispatch
+
+- **WHEN** Member credential preparation or exchange returns transient unavailability before command dispatch
+- **THEN** the client starts again from preparation within the original deadline for the same Team, Member, pane and session
+- **AND** it uses a new proof and preserves any definitive seat or authority refusal
+- **AND** a deadline reached while waiting for a Ledger reader or Worker observation retains that reason
+- **AND** a write keeps its existing dispatch and reconciliation behavior
+
+#### Scenario: Resume a pending Task wait after observation loss
+
+- **WHEN** a pending Task wait uses a prepared reader and the Ledger still confirms its seat but the Worker observation is temporarily missing
+- **THEN** the Server returns transient observation unavailability
+- **AND** the client prepares a new reader for the same placement and resumes at its first unconfirmed position within the original wait timeout
+- **AND** a confirmed seat or binding change remains an immediate refusal
+
 #### Scenario: Reprepare an authorized seat after restart
 
 - **WHEN** the Server verifies the Worker, current placement and operation authority in the same Ledger view, sees no known binding mismatch, and identifies missing observation as the only barrier

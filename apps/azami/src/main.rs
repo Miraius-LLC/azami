@@ -2450,7 +2450,7 @@ fn hook_accept_errors_distinguish_retryable_and_fatal_failures() {
 /// # Errors
 ///
 /// Returns a configuration, Worker enrollment, or Member exchange failure.
-pub async fn formation_member_client(
+async fn formation_member_client(
     settings: &ResolvedSettings<'_>,
     host: &dyn WorkerHost,
     run_id: &str,
@@ -2467,29 +2467,35 @@ pub async fn formation_member_client(
         settings.non_replayable_unary_deadline_ms().get(),
     )?;
     let deadline = member_phase_deadline(settings)?;
-    let exchange = tokio::time::timeout_at(
-        deadline,
-        azami_worker::exchange_member_credential(
-            host,
-            &worker,
-            run_id,
-            member_id,
-            pane,
-            session,
-            deadline.saturating_duration_since(tokio::time::Instant::now()),
-        ),
-    )
+    // Neither preparation nor exchange dispatches the caller's command.
+    let credential = azami_client::retry_unavailable(deadline, async |deadline| {
+        tokio::time::timeout_at(
+            deadline,
+            azami_worker::exchange_member_credential(
+                host,
+                &worker,
+                run_id,
+                member_id,
+                pane,
+                session,
+                deadline.saturating_duration_since(tokio::time::Instant::now()),
+            ),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map_err(|error| match error {
+            azami_worker::MemberCredentialExchangeError::ObservationTimedOut => {
+                ClientError::DeadlineExceeded
+            }
+            azami_worker::MemberCredentialExchangeError::Client(error) => error,
+        })
+    })
     .await
-    .map_err(|_| Failure::MemberPreparationTimedOut)?
     .map_err(|error| match error {
-        azami_worker::MemberCredentialExchangeError::ObservationTimedOut => {
-            Failure::MemberPreparationTimedOut
-        }
-        azami_worker::MemberCredentialExchangeError::Client(error) => {
-            Failure::MemberConnection(error)
-        }
+        ClientError::DeadlineExceeded => Failure::MemberPreparationTimedOut,
+        error => Failure::MemberConnection(error),
     })?;
-    member_client(settings, Ok(exchange))
+    member_client(settings, Ok(credential))
 }
 
 #[cfg(unix)]
