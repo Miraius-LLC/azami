@@ -11,14 +11,14 @@ use std::{
 use azami_client::{
     AbandonDeliveryInputRequest, ApplySeatingPlanRequest, AssignmentCancellation,
     CancelAssignmentRequest, Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest,
-    Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryDeferralNotice,
-    DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmissionReason,
-    DeliveryPendingNotice, DeliveryReceipt, EndRunRequest, InboxEntryKind,
-    ListAssignmentReportsRequest, ListAssignmentReportsResponse, ObservationFreshness, PickerSeat,
-    ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
-    ReceiptSource, ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate,
-    SeatingChange, StartRunRequest, SubmitReportRequest, SubmitReportResponse, TaskCompletionError,
-    start_run_id,
+    CreateAssignmentResponse, Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason,
+    DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryNativeRoute,
+    DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt, EndRunRequest,
+    InboxEntryKind, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
+    ObservationFreshness, PickerSeat, ReadInboxRequest, ReadPickerViewRequest,
+    ReadPickerViewResponse, ReadRunStatusRequest, ReceiptSource, ReceiptStage, ReportKind, SeatAdd,
+    SeatReseat, SeatTarget, SeatVacate, SeatingChange, StartRunRequest, SubmitReportRequest,
+    SubmitReportResponse, TaskCompletionError, TaskCreateDeliveryStatus, start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
@@ -350,21 +350,25 @@ impl<'a> From<&'a DeliveryPendingNotice> for DeliveryNoticeOutput<'a> {
     }
 }
 
+fn delivery_deferral_reason_code(reason: Option<DeliveryDeferralReason>) -> &'static str {
+    match reason {
+        Some(DeliveryDeferralReason::WorkerUnavailable) => "worker_unavailable",
+        Some(DeliveryDeferralReason::BindingChanged) => "binding_changed",
+        Some(DeliveryDeferralReason::NoEligibleNativeRoute) => "no_eligible_native_route",
+        Some(DeliveryDeferralReason::ObservationUnavailable) => "observation_unavailable",
+        Some(DeliveryDeferralReason::WorkerAtCapacity) => "worker_at_capacity",
+        Some(DeliveryDeferralReason::PayloadTooLarge) => "payload_too_large",
+        Some(DeliveryDeferralReason::WorkerCancellationUnsupported) => {
+            "worker_cancellation_unsupported"
+        }
+        Some(DeliveryDeferralReason::Unspecified) => "unspecified",
+        None => "unknown",
+    }
+}
+
 impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
     fn from(notice: &'a DeliveryDeferralNotice) -> Self {
-        let reason_code = match notice.reason.as_known() {
-            Some(DeliveryDeferralReason::WorkerUnavailable) => "worker_unavailable",
-            Some(DeliveryDeferralReason::BindingChanged) => "binding_changed",
-            Some(DeliveryDeferralReason::NoEligibleNativeRoute) => "no_eligible_native_route",
-            Some(DeliveryDeferralReason::ObservationUnavailable) => "observation_unavailable",
-            Some(DeliveryDeferralReason::WorkerAtCapacity) => "worker_at_capacity",
-            Some(DeliveryDeferralReason::PayloadTooLarge) => "payload_too_large",
-            Some(DeliveryDeferralReason::WorkerCancellationUnsupported) => {
-                "worker_cancellation_unsupported"
-            }
-            Some(DeliveryDeferralReason::Unspecified) => "unspecified",
-            None => "unknown",
-        };
+        let reason_code = delivery_deferral_reason_code(notice.reason.as_known());
         let non_submission = notice
             .non_submission
             .as_option()
@@ -901,17 +905,71 @@ impl CreateTaskArgs {
                 error,
                 subcommand: "assign",
                 command_id: Some(id.clone()),
-                inspect_command: Some(next),
+                inspect_command: Some(next.clone()),
             })?;
-        write_recorded_command_result(
-            output,
-            ("task_id", "cli-assigned"),
-            result.assignment_id,
-            id,
-            json,
-            language,
-        )
+        write_task_create_result(output, result, id, &next, json, language)
     }
+}
+
+fn write_task_create_result(
+    mut output: impl Write,
+    result: CreateAssignmentResponse,
+    command_id: String,
+    next: &str,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let deferral_reason = delivery_deferral_reason_code(result.delivery_deferral_reason.as_known());
+    let (status, reason, key) = match result.delivery_status.as_known() {
+        Some(TaskCreateDeliveryStatus::Queued) => ("queued", None, "cli-task-create-queued"),
+        Some(TaskCreateDeliveryStatus::Deferred) => (
+            "deferred",
+            Some(deferral_reason),
+            "cli-task-create-deferred",
+        ),
+        Some(TaskCreateDeliveryStatus::WorkerConnectionEnded) => (
+            "not_confirmed",
+            Some("worker_connection_ended"),
+            "cli-task-create-worker-ended",
+        ),
+        Some(TaskCreateDeliveryStatus::DeferralUnconfirmed) => (
+            "not_confirmed",
+            Some(deferral_reason),
+            "cli-task-create-deferral-unconfirmed",
+        ),
+        Some(TaskCreateDeliveryStatus::Unspecified) | None => {
+            ("not_confirmed", None, "cli-task-create-not-confirmed")
+        }
+    };
+    let values = [("reason", MessageValue::Text(deferral_reason))];
+    let language = if json { Language::English } else { language };
+    let message = render_run_message(language, key, &values).unwrap_or_else(|| status.into());
+    let guidance =
+        render_run_message(language, "cli-task-create-retry-guidance", &[]).unwrap_or_default();
+    if json {
+        return write_json(
+            output,
+            &SuccessReport {
+                result: serde_json::json!({
+                    "task_id": result.assignment_id,
+                    "command_id": command_id,
+                    "delivery": { "status": status, "reason_code": reason, "message": message },
+                    "next_commands": [next],
+                    "guidance": guidance,
+                }),
+            },
+        )
+        .map_err(Failure::OutputFailed);
+    }
+    write_recorded_command_result(
+        &mut output,
+        ("task_id", "cli-assigned"),
+        result.assignment_id,
+        command_id,
+        false,
+        language,
+    )?;
+    writeln!(output, "{message}\n{guidance}\nnext: {next}").map_err(Failure::OutputFailed)
 }
 
 #[derive(Clone, ValueEnum)]
@@ -2789,6 +2847,94 @@ fn run_write_failure(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn task_create_separates_recorded_work_from_delivery_evidence() {
+        use super::*;
+
+        let next = "azami team show --team='run:fixture'";
+        for (delivery_status, deferral_reason, expected, english, japanese) in [
+            (
+                TaskCreateDeliveryStatus::Queued,
+                DeliveryDeferralReason::Unspecified,
+                "queued",
+                "queued for the Worker",
+                "キュー",
+            ),
+            (
+                TaskCreateDeliveryStatus::Deferred,
+                DeliveryDeferralReason::BindingChanged,
+                "deferred",
+                "seat binding changed",
+                "配席の紐付け",
+            ),
+            (
+                TaskCreateDeliveryStatus::WorkerConnectionEnded,
+                DeliveryDeferralReason::Unspecified,
+                "not_confirmed",
+                "connection ended",
+                "接続が終了",
+            ),
+            (
+                TaskCreateDeliveryStatus::DeferralUnconfirmed,
+                DeliveryDeferralReason::BindingChanged,
+                "not_confirmed",
+                "could not confirm recording",
+                "延期の記録を確認できません",
+            ),
+            (
+                TaskCreateDeliveryStatus::Unspecified,
+                DeliveryDeferralReason::Unspecified,
+                "not_confirmed",
+                "does not confirm Delivery",
+                "この応答では配送を確認できません",
+            ),
+        ] {
+            let response = CreateAssignmentResponse {
+                assignment_id: "task:fixture".into(),
+                delivery_status: delivery_status.into(),
+                delivery_deferral_reason: deferral_reason.into(),
+                ..Default::default()
+            };
+            let mut json = Vec::new();
+            write_task_create_result(
+                &mut json,
+                response.clone(),
+                "fixture".into(),
+                next,
+                true,
+                Language::Japanese,
+            )
+            .unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            assert_eq!(value["result"]["task_id"], "task:fixture");
+            assert_eq!(value["result"]["command_id"], "fixture");
+            assert_eq!(value["result"]["delivery"]["status"], expected);
+            assert_eq!(value["result"]["next_commands"][0], next);
+            assert!(
+                value["result"]["delivery"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(english),
+                "{value}"
+            );
+            let mut terminal = Vec::new();
+            write_task_create_result(
+                &mut terminal,
+                response,
+                "fixture".into(),
+                next,
+                false,
+                Language::Japanese,
+            )
+            .unwrap();
+            let terminal = String::from_utf8(terminal).unwrap();
+            assert!(terminal.contains("Task task:fixture を記録"), "{terminal}");
+            assert!(
+                terminal.contains(japanese) && terminal.contains(next),
+                "{terminal}"
+            );
+        }
+    }
 
     #[test]
     fn recovery_output_retains_identity_and_localizes_state_without_claiming_a_turn() {
