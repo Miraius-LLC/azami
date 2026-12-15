@@ -2,6 +2,35 @@
 
 use crate::{LedgerError, Storage, ledger::LedgerConnection};
 
+/// Toggle a fault after SQLite inserts a replacement Delivery reservation.
+///
+/// # Errors
+/// Returns a storage error if the SQLite fixture cannot change the trigger.
+pub async fn reject_delivery_reoffer(storage: &Storage, reject: bool) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    let outcome = async {
+        let LedgerConnection::Sqlite(connection) = tx.connection() else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        let statement = if reject {
+            // FAIL leaves the row in the uncommitted transaction. Storage
+            // must explicitly roll back before returning the recorded Task.
+            "CREATE TRIGGER reject_fixture_reoffer AFTER INSERT ON azami_ledger_events
+             WHEN NEW.event_id LIKE 'delivery-reoffer:%'
+             BEGIN SELECT RAISE(FAIL, 'fixture rejects replacement reservation'); END"
+        } else {
+            "DROP TRIGGER reject_fixture_reoffer"
+        };
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(connection)
+            .await
+            .map_err(|_| LedgerError::Write)?;
+        Ok(())
+    }
+    .await;
+    tx.finish(outcome).await
+}
+
 /// Expire the fixture's reader and make its subsequent explicit retirement fail.
 ///
 /// # Errors

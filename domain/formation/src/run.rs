@@ -897,6 +897,15 @@ impl Run {
             .map(|state| (&state.task, &state.destination))
     }
 
+    /// The deferral recorded for this Delivery in the projected history.
+    #[must_use]
+    pub fn delivery_deferral_reason(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Option<DeliveryDeferralReason> {
+        self.deliveries.get(delivery)?.deferred
+    }
+
     /// Whether a reserved Delivery still has no outcome.
     #[must_use]
     pub fn delivery_is_pending(&self, delivery: &DeliveryId) -> bool {

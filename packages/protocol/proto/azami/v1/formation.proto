@@ -716,10 +716,24 @@ message CreateAssignmentRequest {
   repeated string acceptance_criteria = 6;
 }
 
+// Evidence available when the server replies to a recorded Assignment.
+enum TaskCreateDeliveryStatus {
+  TASK_CREATE_DELIVERY_STATUS_UNSPECIFIED = 0;
+  TASK_CREATE_DELIVERY_STATUS_QUEUED = 1;
+  TASK_CREATE_DELIVERY_STATUS_DEFERRED = 2;
+  TASK_CREATE_DELIVERY_STATUS_WORKER_CONNECTION_ENDED = 3;
+  TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED = 4;
+  TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED = 5;
+}
+
 // Identifies an Assignment recorded by the server.
 message CreateAssignmentResponse {
   // Stable Assignment identifier, including when the command is retried.
   string assignment_id = 1;
+  // Queueing does not establish a Receipt. Missing evidence is unspecified.
+  TaskCreateDeliveryStatus delivery_status = 2;
+  // Set when deferral was recorded or attempted.
+  DeliveryDeferralReason delivery_deferral_reason = 3;
 }
 
 // The purpose of a report on an open Assignment.

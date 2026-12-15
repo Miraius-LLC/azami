@@ -89,6 +89,14 @@ pub(crate) struct TaskOfferReservation {
     permit: mpsc::OwnedPermit<Delivery>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TaskOfferDispatch {
+    Queued,
+    Deferred(DeliveryDeferralReason),
+    WorkerConnectionEnded,
+    DeferralUnconfirmed(DeliveryDeferralReason),
+}
+
 struct Node {
     projection: ObservationProjection,
     connection: Option<Connection>,
@@ -497,7 +505,7 @@ impl WorkerConnections {
         lifecycle: &RunLifecycle,
         reservation: TaskOfferReservation,
         offer: Delivery,
-    ) -> Result<(), ConnectError> {
+    ) -> TaskOfferDispatch {
         let TaskOfferReservation {
             destination,
             generation,
@@ -516,7 +524,7 @@ impl WorkerConnections {
                         .is_some_and(|connection| connection.generation == generation)
             }) else {
                 // The reserved generation disappeared. Leave the committed offer pending.
-                return Ok(());
+                return TaskOfferDispatch::WorkerConnectionEnded;
             };
             if !node.projection.is_current() {
                 DeliveryDeferralReason::ObservationUnavailable
@@ -526,21 +534,31 @@ impl WorkerConnections {
                 &destination.session_id,
             ) == Some(&revision)
             {
-                permit.send(offer);
-                return Ok(());
+                return if permit.send(offer).is_closed() {
+                    TaskOfferDispatch::WorkerConnectionEnded
+                } else {
+                    TaskOfferDispatch::Queued
+                };
             } else {
                 DeliveryDeferralReason::BindingChanged
             }
         };
         drop(permit);
-        lifecycle
+        let occurred_at = match now_ms() {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(code = ?error.code, "Unable to time Task Delivery deferral");
+                return TaskOfferDispatch::DeferralUnconfirmed(reason);
+            }
+        };
+        match lifecycle
             .defer_delivery_checked(
                 &destination.node_id,
                 &DeliveryCommand {
                     delivery: &delivery,
                     // The deferred Event is keyed by Delivery, independently of this request ID.
                     command_id: "server-binding-check",
-                    occurred_at: now_ms()?,
+                    occurred_at,
                 },
                 &generation,
                 reason,
@@ -548,13 +566,17 @@ impl WorkerConnections {
                 || self.confirm_delivery_generation(&destination.node_id, &generation),
             )
             .await
-            .map(|_| ())
-            .or_else(|error| match error {
-                DeliveryReceiptError::Ledger(LedgerError::WorkerDeliveryConnectionExpired) => {
-                    Ok(())
-                }
-                error => Err(delivery_receipt_error(error)),
-            })
+        {
+            Ok(_) => TaskOfferDispatch::Deferred(reason),
+            Err(DeliveryReceiptError::Ledger(LedgerError::WorkerDeliveryConnectionExpired)) => {
+                TaskOfferDispatch::WorkerConnectionEnded
+            }
+            Err(error) => {
+                let error = delivery_receipt_error(error);
+                tracing::warn!(code = ?error.code, "Unable to confirm Task Delivery deferral");
+                TaskOfferDispatch::DeferralUnconfirmed(reason)
+            }
+        }
     }
 
     /// Return the resource report for a current Worker generation.

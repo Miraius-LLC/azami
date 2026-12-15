@@ -2,8 +2,8 @@
 
 mod registry;
 
-pub(crate) use registry::SeatingBindingRejection;
 pub use registry::WorkerConnections;
+pub(crate) use registry::{SeatingBindingRejection, TaskOfferDispatch};
 
 use std::{
     sync::{Arc, Mutex},
