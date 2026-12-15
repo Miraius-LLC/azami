@@ -167,6 +167,7 @@ pub enum NativeRouteRejection {
     AgentSessionMissing,
     AgentSessionMismatch,
     AgentUnsupported,
+    ExecutableMissing,
     PaneMissing,
     /// Pane observation returned inconsistent or ambiguous data.
     PaneMismatch,
@@ -206,6 +207,7 @@ impl NativeRouteRejection {
             Self::AgentSessionMissing => "agent_session_missing",
             Self::AgentSessionMismatch => "agent_session_mismatch",
             Self::AgentUnsupported => "agent_unsupported",
+            Self::ExecutableMissing => "executable_missing",
             Self::PaneMissing => "pane_missing",
             Self::PaneMismatch => "pane_mismatch",
             Self::DestinationPaneChanged => "destination_pane_changed",

@@ -112,11 +112,17 @@ cli-delivery-reason = { $reason ->
     [recovery_unavailable] 必要な Worker または Ledger reader の対応がありません
     [handoff_outcome_unknown] 引き渡し結果が不明です
     [worker_unavailable] Worker を利用できません
+    [worker_offline] 届け先の Worker が接続していません
+    [worker_maintenance] Worker はメンテナンスのため配送受付を一時停止しています
+    [worker_incompatible] 接続中の Worker が配送に対応していません
+    [native_executable_missing] Worker の PATH で Codex 実行ファイルを見つけられません
+    [native_agent_unsupported] 届け先のエージェントに対応するネイティブ経路がありません
+    [native_socket_missing] 届け先のセッションにネイティブソケットがありません
     [binding_changed] 配席の紐付けが変わりました
     [no_eligible_native_route] 利用できるネイティブ経路がありません
     [observation_unavailable] ペインの観測を取得できません
     [payload_too_large] 組み立てたメッセージが Codex キューの上限を超えています
-    [worker_at_capacity] Worker が処理上限に達しています
+    [worker_at_capacity] Worker の配送キューが満杯です
     [operator_reported_unknown_outcome] Operator が入力結果を不明として記録しました
    *[other] 理由は不明です
     }
@@ -659,3 +665,30 @@ cli-worker-enrolled = Worker Node { $node } を { $origin } に登録しまし�
 cli-worker-revoked = { $origin } の Worker Node { $node } の登録を取り消しました。
 cli-hook-settings-updated = { $path } に受領フックを設定しました。
 cli-hook-settings-current = { $path } の受領フックは設定済みです。
+
+cli-service-admission-awaiting-child = 配送受付は閉じています。ホストが配送プロセスを待っています。
+cli-service-admission-connecting = 配送受付は閉じています。配送プロセスがサーバーに接続しています。
+cli-service-admission-server-unavailable = 配送受付は閉じています。配送プロセスがサーバー接続を確立または維持できませんでした。下の Worker ログを確認してください。
+cli-service-admission-server-incompatible = 配送受付は閉じています。配送プロセスとサーバーで配送または観測の対応が一致しません。双方のバージョンと下の Worker ログを確認してください。
+cli-service-admission-preparing-observations = 配送受付は閉じています。配送プロセスがペインの初回観測を準備しています。
+cli-service-admission-observation-failed = 配送受付は閉じています。ペインの初回観測の準備に失敗しました。Herdr の稼働状況と下の Worker ログを確認してください。
+cli-service-admission-child-ready = 配送受付は閉じています。配送プロセスが準備完了を通知し、ホストが確認しています。
+cli-service-admission-origin-mismatch = 配送受付は閉じています。サーバーのオリジンが異なるため、ホストが配送プロセスの準備完了を拒みました。保存済みの Worker 設定と下の Worker ログを確認してください。
+cli-service-admission-retirement-unsupported = 配送受付は閉じています。新しい配送プロセスは安全な引き継ぎにサーバーが対応していることを確認できませんでした。下の Worker ログと、Worker・サーバー双方のバージョンを確認してください。
+cli-service-admission-receipt-failed = 配送受付は閉じています。ホストが配送プロセスを Receipt ストアに接続できませんでした。下の Worker ログを確認してください。
+cli-service-admission-open-not-sent = 配送受付は閉じています。ホストが配送プロセスに Open を送信できませんでした。下の Worker ログを確認してください。
+cli-service-admission-awaiting-confirmation = 配送受付は閉じています。ホストは Open を送信し、配送プロセスの確認を待っています。
+cli-service-admission-confirmation-timeout = 配送受付は閉じています。ホストは Open を送信しましたが、期限内に配送プロセスから確認がありませんでした。下の Worker ログを確認してください。
+cli-service-admission-confirmation-failed = 配送受付は閉じています。ホストは Open を送信しましたが、有効な確認を受け取れませんでした。下の Worker ログを確認してください。
+cli-service-admission-open = 配送受付は開いています。
+cli-service-admission-child-disconnected = 配送受付は閉じています。配送プロセスとホストの接続が切れました。下の Worker ログを確認してください。
+cli-service-admission-activation-pending = 配送受付は閉じています。ホストが確定済みの引き継ぎを確認しています。
+cli-service-admission-stopping = 管理 Worker は停止中です。配送受付は閉じています。
+
+cli-delivery-check-worker = 次の操作の前に、届け先の機械で { $command } とログを確認してください。
+cli-delivery-check-compatibility = 届け先の機械で { $command } を確認し、Worker とサーバーのバージョンが配送に対応しているか確かめてください。
+cli-delivery-wait-maintenance = Worker のメンテナンスが終わったら Task を確認してください。自動復旧を利用できる場合は azami が再提示します。
+cli-delivery-wait-capacity = 元の配送を保留したままお待ちください。空きができ、自動復旧を利用できる場合は azami が再提示します。
+cli-delivery-check-executable = 届け先の機械で { $command } を使い、Worker が保存済みの PATH で Codex を見つけられるか確認してください。
+cli-delivery-check-agent = 届け先のペインで動いているエージェントを直接確認してください。その機械で { $command } を使って Worker ログを確認できます。
+cli-delivery-check-socket = 届け先の機械で { $command } から Worker ログを確認し、届け先のセッションがネイティブソケットを開いているか確かめてください。
