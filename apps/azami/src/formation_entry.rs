@@ -527,6 +527,14 @@ pub(super) async fn wait_reader(
             ClientError::MemberCredentialRejected,
         ));
     }
+    if !prepared
+        .scope
+        .capabilities
+        .iter()
+        .any(|capability| capability == azami_client::formation_entry::WAIT_BATCH_CAPABILITY)
+    {
+        return Err(incompatible());
+    }
     let reader = prepared
         .open_report_reader(expected_placement)
         .await
