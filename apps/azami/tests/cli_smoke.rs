@@ -2647,6 +2647,59 @@ async fn member_status_bounds_a_stalled_herdr_observation() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn task_wait_initial_preparation_obeys_the_unary_deadline() {
+    use std::time::Duration;
+
+    use tokio::{net::UnixListener, time::timeout};
+
+    let fixture = ServerConfigFixture::new("task-wait-preparation-deadline");
+    fixture.write(
+        "xdg/azami/config.toml",
+        "version = 1\nserver_url = 'http://127.0.0.1:1'\n[client]\nunary_deadline_ms = 500\n",
+    );
+    let socket_directory = tempfile::tempdir().unwrap();
+    let socket = socket_directory.path().join("herdr.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut command = fixture.azami();
+    command
+        .args([
+            "--json",
+            "task",
+            "wait",
+            "--team",
+            "fixture-run",
+            "--timeout",
+            "30",
+            "task:fixture",
+        ])
+        .env("HERDR_PANE_ID", "fixture-pane")
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket);
+    let mut child = tokio::task::spawn_blocking(move || command.output().unwrap());
+    let (connection, _) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("the Member CLI should contact Herdr")
+        .unwrap();
+    let result = timeout(Duration::from_secs(3), &mut child).await;
+    // Close the fixture connection even if the deadline was not enforced.
+    drop(connection);
+    let output = match result {
+        Ok(output) => output.unwrap(),
+        Err(_) => {
+            child.await.unwrap();
+            panic!("initial wait preparation outlasted its unary deadline");
+        }
+    };
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+    assert!(
+        diagnostic.contains(r#""code":"client_deadline_exceeded""#),
+        "{diagnostic}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn report_retry_diagnostic_requires_the_original_stdin() {
     use std::{io::Write as _, process::Stdio, time::Duration};
 
@@ -2768,7 +2821,7 @@ async fn formation_reader_gate_notice_respects_the_terminal_and_json() {
     let root = tempfile::tempdir().unwrap();
     let config = root.path().join("config/azami");
     std::fs::create_dir_all(&config).unwrap();
-    let notice = "Waiting to reconnect to the Azami server";
+    let notice = "Waiting for the Azami server to respond.";
     for (json, budget, expected_notices) in [(false, 250, 0), (false, 1_600, 1), (true, 1_600, 0)] {
         std::fs::write(
             config.join("config.toml"),

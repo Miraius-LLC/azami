@@ -21,13 +21,7 @@ pub use azami_protocol::azami::v1::{
     execute_formation_entry_request, execute_formation_entry_response, wait_report_visit_result,
 };
 
-struct RecoveryNotice {
-    sent: AtomicBool,
-    emit: Box<dyn Fn() + Send + Sync>,
-}
-
 tokio::task_local! {
-    static RECOVERY_NOTICE: Arc<RecoveryNotice>;
     static INVOCATION_DEADLINE: Instant;
 }
 
@@ -51,48 +45,6 @@ pub fn invocation_deadline() -> Option<Instant> {
 /// Returns a configuration error if the budget cannot be represented.
 pub fn deadline_within_invocation(budget: Duration) -> Result<Instant, ClientError> {
     deadline_after(budget)
-}
-
-/// Observe prolonged Formation recovery for the duration of one asynchronous invocation.
-pub async fn with_recovery_notice<T>(
-    emit: impl Fn() + Send + Sync + 'static,
-    invocation: impl std::future::Future<Output = T>,
-) -> T {
-    RECOVERY_NOTICE
-        .scope(
-            Arc::new(RecoveryNotice {
-                sent: AtomicBool::new(false),
-                emit: Box::new(emit),
-            }),
-            invocation,
-        )
-        .await
-}
-
-/// Cancels the notice when this recovery interval ends or its future is dropped.
-pub struct RecoveryInterval(Option<tokio::task::JoinHandle<()>>);
-
-impl Drop for RecoveryInterval {
-    fn drop(&mut self) {
-        if let Some(timer) = &self.0 {
-            timer.abort();
-        }
-    }
-}
-
-/// Start timing a reconnect or lookup interval after a failure is detected.
-#[must_use]
-pub fn begin_recovery() -> RecoveryInterval {
-    let timer = RECOVERY_NOTICE.try_with(Arc::clone).ok().map(|notice| {
-        let threshold = Instant::now() + Duration::from_secs(1);
-        tokio::spawn(async move {
-            tokio::time::sleep_until(threshold).await;
-            if !notice.sent.swap(true, Ordering::Relaxed) {
-                (notice.emit)();
-            }
-        })
-    });
-    RecoveryInterval(timer)
 }
 
 /// A pending command on the issuing server's connection.
@@ -545,30 +497,6 @@ mod tests {
                 Err(ClientError::DeadlineExceeded)
             ));
         })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn recovery_notice_is_silent_when_short_and_emits_once_across_recoveries() {
-        let lines = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        with_recovery_notice(
-            {
-                let lines = Arc::clone(&lines);
-                move || {
-                    lines.fetch_add(1, Ordering::Relaxed);
-                }
-            },
-            async {
-                drop(begin_recovery());
-                tokio::time::sleep(Duration::from_secs(3)).await; // Ordinary Result wait.
-                assert_eq!(lines.load(Ordering::Relaxed), 0);
-                for _ in 0..2 {
-                    let _recovering = begin_recovery();
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    assert_eq!(lines.load(Ordering::Relaxed), 1);
-                }
-            },
-        )
         .await;
     }
 

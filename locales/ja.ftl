@@ -827,4 +827,4 @@ herdr-picker-operator-missing = Operator の準備が必要
 herdr-picker-keyless = キーなしで開く: herdr plugin action invoke azami.open
 herdr-picker-binding = キーを割り当てる場合は Herdr で未使用のキーに azami.open を指定してください。
 
-formation-recovery-waiting = Azami サーバーへの再接続、または前の操作結果の確認を待っています。
+formation-recovery-waiting = Azami サーバーの応答を待っています。

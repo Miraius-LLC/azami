@@ -122,11 +122,9 @@ async fn execute_write(
     let selector = actor(&prepared).map_err(|_| ClientError::ProtocolIncompatible)?;
     let actors = prepared.scope.actors.clone();
     let targets = prepared.scope.target_ids.clone();
-    let mut recovery = None;
     loop {
         match prepared.execute(command.clone()).await {
             Err(ClientError::FormationIssuerChanged) if !reconcile_only => {
-                recovery.get_or_insert_with(azami_client::formation_entry::begin_recovery);
                 let fresh = tokio::time::timeout_at(
                     deadline,
                     prepare(
@@ -149,7 +147,6 @@ async fn execute_write(
                         proof.scope.actors == actors && proof.scope.target_ids == targets
                     })
                     .ok_or(ClientError::MemberCredentialRejected)?;
-                drop(recovery.take());
             }
             Err(ClientError::OutcomeUnknown) if !reconcile_only => break,
             Err(error) if reconcile_only && error.retry_safe() => {
@@ -161,7 +158,6 @@ async fn execute_write(
 
     // This endpoint can only look up an already recorded command. A miss
     // leaves the outcome unknown even if the original write later commits.
-    recovery.get_or_insert_with(azami_client::formation_entry::begin_recovery);
     let lookup = tokio::time::timeout_at(
         deadline,
         prepare(&selector, intent, Some(command_id), true, binding, deadline),
@@ -196,13 +192,11 @@ async fn execute_read(
     let actors = prepared.scope.actors.clone();
     let targets = prepared.scope.target_ids.clone();
     let mut delay = std::time::Duration::from_millis(100);
-    let mut recovery = None;
     loop {
         match prepared.execute(command.clone()).await {
             Err(ClientError::Unavailable | ClientError::FormationIssuerChanged) => {}
             result => return result.map_err(Failure::MemberConnection),
         }
-        recovery.get_or_insert_with(azami_client::formation_entry::begin_recovery);
         tokio::time::sleep_until((Instant::now() + delay).min(deadline)).await;
         delay = (delay * 2).min(std::time::Duration::from_secs(1));
         let next = tokio::time::timeout_at(
@@ -217,7 +211,6 @@ async fn execute_read(
                 MemberBindingFailure::BindingChanged,
             )));
         }
-        drop(recovery.take());
     }
 }
 
@@ -740,11 +733,7 @@ pub(super) async fn wait_reader(
     )>,
     Failure,
 > {
-    let deadline = if expected_placement.is_some() {
-        deadline()?.min(wait_deadline)
-    } else {
-        wait_deadline
-    };
+    let deadline = super::wait_preparation_deadline(wait_deadline)?;
     let intent = Intent::TaskWait { tasks: &args.tasks };
     let Some(mut prepared) = prepare(&args.actor, intent, None, false, binding, deadline).await?
     else {
@@ -768,13 +757,10 @@ pub(super) async fn wait_reader(
     }
     let pinned = prepared.scope.actors.clone();
     let targets = prepared.scope.target_ids.clone();
-    let mut recovery = None;
     loop {
         match prepared.open_report_reader(expected_placement).await {
             Ok(reader) => return Ok(Some((selected, reader))),
-            Err(ClientError::FormationIssuerChanged | ClientError::Unavailable) => {
-                recovery.get_or_insert_with(azami_client::formation_entry::begin_recovery);
-            }
+            Err(ClientError::FormationIssuerChanged | ClientError::Unavailable) => {}
             Err(error) => return Err(Failure::MemberConnection(error)),
         }
         let next = prepare(&selected, intent, None, false, binding, deadline).await?;
@@ -784,7 +770,6 @@ pub(super) async fn wait_reader(
                 MemberBindingFailure::BindingChanged,
             )));
         }
-        drop(recovery.take());
     }
 }
 

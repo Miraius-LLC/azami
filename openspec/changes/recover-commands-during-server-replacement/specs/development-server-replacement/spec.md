@@ -42,11 +42,11 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **AND** reaching the deadline while awaiting recovery retains the reader reason
 - **AND** an uncertain write remains uncertain if its recorded-command lookup cannot complete
 
-#### Scenario: Show a notice only during prolonged recovery
+#### Scenario: Show a notice while the Server response is pending
 
-- **WHEN** reconnect, seat recovery or outcome lookup has continued for one second and is still ongoing
+- **WHEN** a Server request, including any recovery, remains pending for one second
 - **THEN** the interactive text CLI emits one localized stderr notice per invocation
-- **AND** short recoveries, normal Result waits, JSON, pipes and noninteractive output emit no waiting notice
+- **AND** short requests, idle Result polling, JSON, pipes and noninteractive output emit no waiting notice
 - **AND** the existing final diagnostic and original deadline still apply
 
 ### Requirement: Preserve acknowledged hooks across reconnection
