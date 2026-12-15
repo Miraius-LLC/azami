@@ -2875,7 +2875,7 @@ impl RunSubcommand {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<bool, Failure> {
+    ) -> Result<Option<RecordedWrite>, Failure> {
         let Self::Start {
             run: None,
             operator: false,
@@ -2886,10 +2886,10 @@ impl RunSubcommand {
             ..
         } = self
         else {
-            return Ok(false);
+            return Ok(None);
         };
         if reconcile_only && command_id.is_none() {
-            return Ok(false);
+            return Ok(None);
         }
         use sha2::{Digest, Sha256};
         self.validate_proposed_name()?;
@@ -2923,7 +2923,7 @@ impl RunSubcommand {
             .map_err(failure)?;
         let result = if reconcile_only {
             let Some(result) = view.committed_worker_create.into_option() else {
-                return Ok(false);
+                return Ok(None);
             };
             if result.run_id != run {
                 return Err(failure(ClientError::ProtocolIncompatible));
@@ -2941,7 +2941,6 @@ impl RunSubcommand {
                     team_name: name.clone(),
                     formation_toml,
                     initial_seats,
-
                     worker_create: Some(source).into(),
                     ..Default::default()
                 })
@@ -2963,7 +2962,7 @@ impl RunSubcommand {
             language,
         )
         .map_err(|error| recorded.output_failure(error))?;
-        Ok(true)
+        Ok(Some(recorded))
     }
 
     /// Identify a Team write whose target first needs read-only inspection.

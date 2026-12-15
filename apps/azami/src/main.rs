@@ -1522,10 +1522,12 @@ async fn create_from_enrolled_pane(
     )?;
     let source = (binding.pane.0.as_str(), binding.session.0.as_str());
     let mut output = Vec::new();
-    if !action
+    let recorded = if let Some(recorded) = action
         .execute_enrolled_create(&client, source, true, &mut output, json, language)
         .await?
     {
+        recorded
+    } else {
         if !configured_member_seats_with_binding(verified_binding)
             .await?
             .is_empty()
@@ -1534,12 +1536,13 @@ async fn create_from_enrolled_pane(
         }
         action
             .execute_enrolled_create(&client, source, false, &mut output, json, language)
-            .await?;
-    }
+            .await?
+            .ok_or(Failure::InvalidArguments)?
+    };
     io::stdout()
         .lock()
         .write_all(&output)
-        .map_err(Failure::OutputFailed)?;
+        .map_err(|error| recorded.output_failure(Failure::OutputFailed(error)))?;
     Ok(true)
 }
 
