@@ -22,6 +22,37 @@ fn isolated_cli_lifecycle_and_offline_display() {
     assert!(shown.status.success(), "{:?}", shown);
     let body = String::from_utf8(shown.stdout).unwrap();
     assert!(body.contains("azami-member"));
+    let both = run(root, &["--lang", "ja", "skills", "show"]);
+    assert!(both.status.success(), "{both:?}");
+    let both = String::from_utf8(both.stdout).unwrap();
+    let (introduction, bodies) = both.split_once('\n').unwrap();
+    assert_eq!(
+        introduction,
+        "司令塔は coordinator、受け手は member を選んでください。"
+    );
+    assert_eq!(
+        bodies,
+        concat!(
+            include_str!("../../cli/assets/skills/azami-coordinator/SKILL.md"),
+            include_str!("../../cli/assets/skills/azami-member/SKILL.md")
+        )
+    );
+    for (language, heading) in [("en", "For agents"), ("ja", "エージェントの方へ")] {
+        for flag in ["-h", "--help"] {
+            let help = run(root, &["--lang", language, flag]);
+            assert!(help.status.success(), "{help:?}");
+            let help = String::from_utf8(help.stdout).unwrap();
+            let (_, footer) = help.rsplit_once(heading).unwrap();
+            assert_eq!(footer.trim().lines().count(), 4, "{footer}");
+            for command in [
+                "azami skills show coordinator",
+                "azami skills show member",
+                "azami member show",
+            ] {
+                assert!(footer.contains(command), "{footer}");
+            }
+        }
+    }
     assert!(fs::read_dir(root).unwrap().next().is_none());
     let none = run(root, &["--json", "skills", "install"]);
     assert_eq!(none.status.code(), Some(2));

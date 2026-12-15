@@ -242,6 +242,20 @@ observing panes and applying Seating plans. See the
 
 - Which uninstall invocation removes the shell startup block?
 
+## Start from a delivered Task
+
+Run the delivered `task list` command before working. Read the allowed paths
+and acceptance criteria, then send your actual result on stdin using the
+delivered `task write` command. For blockers, use `--kind progress` and say
+what help you need. If reporting is unavailable, tell the coordinator in
+the current conversation. A Report records work evidence. Delivery
+Receipts are recorded by the existing Worker and agent hook path.
+
+Top-level `azami --help` explains Task reporting and links to the optional
+role guides. The delivery includes the commands needed to begin work from
+a verified seat. See the [guarded stdin example](../getting-started.md#create-write-read-and-close-a-task)
+when you need a complete report invocation.
+
 ## Bundled role skills
 
 `azami skills show member` or `azami skills show coordinator` prints the bundled
