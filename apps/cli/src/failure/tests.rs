@@ -914,3 +914,43 @@ fn confirmed_enrollment_save_failures_report_node_and_recovery_in_both_languages
         }
     }
 }
+
+#[test]
+fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
+    for (language, wait, retry) in [
+        (
+            Language::English,
+            "a few minutes",
+            "run the same command again",
+        ),
+        (Language::Japanese, "数分", "同じコマンドをもう一度"),
+    ] {
+        let failure = Failure::TaskInputUnresolved {
+            delivery_id: "delivery:fixture".into(),
+            inspect_command: "azami team show --team=run:fixture".into(),
+            closing: true,
+        };
+        let baseline = Failure::TaskInputUnresolved {
+            delivery_id: "delivery:fixture".into(),
+            inspect_command: "azami team show --team=run:fixture".into(),
+            closing: false,
+        };
+        let report = failure.terminal_report(language);
+        println!("Before: {}", baseline.terminal_report(language).message);
+        println!("After: {}", report.message);
+        assert_eq!(report.code, "delivery_input_unresolved");
+        assert_eq!(report.exit_code, 5);
+        assert!(!report.retry_safe);
+        assert_eq!(report.unresolved_delivery_id, Some("delivery:fixture"));
+        assert_eq!(report.next_commands, ["azami team show --team=run:fixture"]);
+        assert!(report.message.contains(wait), "{}", report.message);
+        assert!(report.message.contains(retry), "{}", report.message);
+        assert!(
+            report
+                .message
+                .contains("azami team abandon-input --operator"),
+            "{}",
+            report.message
+        );
+    }
+}
