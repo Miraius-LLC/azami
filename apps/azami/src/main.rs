@@ -405,7 +405,7 @@ async fn run(
     } else {
         None
     };
-    let mut output = Vec::new();
+    let mut output = CommandOutput::default();
     let result = run_command(
         command,
         &mut output,
@@ -417,81 +417,106 @@ async fn run(
     )
     .await;
     if let Some(mode) = mode {
-        result.map_err(|error| {
+        let classify = |error: Failure| {
             if let Some(actor) = &selected {
                 error.for_member(actor)
             } else {
                 error.for_operator()
             }
-        })?;
-        if json {
-            let _: serde_json::Value = serde_json::from_slice(&output)
-                .map_err(|_| Failure::OutputFailed(io::Error::other("invalid command output")))?;
-            let end = output
-                .iter()
-                .rposition(|byte| *byte == b'}')
-                .ok_or_else(|| Failure::OutputFailed(io::Error::other("invalid command output")))?;
-            let mut stdout = io::stdout().lock();
+        };
+        result.map_err(&classify)?;
+        return publish_selected_output(
+            io::stdout().lock(),
+            &output,
+            selected.as_ref(),
+            mode,
+            source_run.as_deref(),
+            json,
+        )
+        .map_err(|error| match &output.recorded {
+            Some(recorded) => classify(recorded.output_failure(error)),
+            None => error,
+        });
+    }
+    result?;
+    io::stdout()
+        .lock()
+        .write_all(&output.bytes)
+        .map_err(Failure::OutputFailed)
+}
+
+#[derive(Default)]
+struct CommandOutput {
+    bytes: Vec<u8>,
+    recorded: Option<azami_cli::RecordedTaskWrite>,
+}
+
+fn publish_selected_output(
+    mut stdout: impl Write,
+    output: &CommandOutput,
+    selected: Option<&MemberArgs>,
+    mode: &str,
+    source_run: Option<&str>,
+    json: bool,
+) -> Result<(), Failure> {
+    let output = &output.bytes;
+    if json {
+        let _: serde_json::Value = serde_json::from_slice(output)
+            .map_err(|_| Failure::OutputFailed(io::Error::other("invalid command output")))?;
+        let end = output
+            .iter()
+            .rposition(|byte| *byte == b'}')
+            .ok_or_else(|| Failure::OutputFailed(io::Error::other("invalid command output")))?;
+        stdout
+            .write_all(&output[..end])
+            .map_err(Failure::OutputFailed)?;
+        stdout
+            .write_all(b",\"actor\":")
+            .map_err(Failure::OutputFailed)?;
+        let actor = selected.map_or_else(|| serde_json::json!({"mode":mode}), |actor| serde_json::json!({"mode":mode, "team_id":actor.run, "member_id":actor.as_member}));
+        serde_json::to_writer(&mut stdout, &actor)
+            .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
+        if let Some(source) = source_run {
             stdout
-                .write_all(&output[..end])
+                .write_all(b",\"source_team_id\":")
                 .map_err(Failure::OutputFailed)?;
-            stdout
-                .write_all(b",\"actor\":")
-                .map_err(Failure::OutputFailed)?;
-            let actor = selected.as_ref().map_or_else(|| serde_json::json!({"mode":mode}), |actor| serde_json::json!({"mode":mode, "team_id":actor.run, "member_id":actor.as_member}));
-            serde_json::to_writer(&mut stdout, &actor)
+            serde_json::to_writer(&mut stdout, &source)
                 .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
-            if let Some(source) = source_run {
-                stdout
-                    .write_all(b",\"source_team_id\":")
-                    .map_err(Failure::OutputFailed)?;
-                serde_json::to_writer(&mut stdout, &source)
-                    .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
-            }
-            writeln!(stdout, "}}").map_err(Failure::OutputFailed)
-        } else {
-            if let Some(actor) = selected {
-                writeln!(
-                    io::stdout().lock(),
-                    "Member: {} | Team: {}",
-                    actor.as_member.escape_debug(),
-                    actor.run.escape_debug()
-                )
-                .map_err(Failure::OutputFailed)?;
-            } else {
-                writeln!(io::stdout().lock(), "Operator").map_err(Failure::OutputFailed)?;
-            }
-            if let Some(source) = source_run {
-                writeln!(
-                    io::stdout().lock(),
-                    "source_team_id: {}",
-                    source.escape_debug()
-                )
-                .map_err(Failure::OutputFailed)?;
-            }
-            io::stdout()
-                .lock()
-                .write_all(&output)
-                .map_err(Failure::OutputFailed)
         }
+        writeln!(stdout, "}}").map_err(Failure::OutputFailed)
     } else {
-        result?;
-        io::stdout()
-            .lock()
-            .write_all(&output)
-            .map_err(Failure::OutputFailed)
+        if let Some(actor) = selected {
+            writeln!(
+                stdout,
+                "Member: {} | Team: {}",
+                actor.as_member.escape_debug(),
+                actor.run.escape_debug()
+            )
+            .map_err(Failure::OutputFailed)?;
+        } else {
+            writeln!(stdout, "Operator").map_err(Failure::OutputFailed)?;
+        }
+        if let Some(source) = source_run {
+            writeln!(stdout, "source_team_id: {}", source.escape_debug())
+                .map_err(Failure::OutputFailed)?;
+        }
+        stdout.write_all(output).map_err(Failure::OutputFailed)
     }
 }
 
 async fn run_command(
     command: Command,
-    output: &mut Vec<u8>,
+    output: &mut CommandOutput,
     json: bool,
     language: Language,
     language_option: Option<OsString>,
     mut binding: Option<MemberConnectionBinding>,
     worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
+    let CommandOutput {
+        bytes: output,
+        recorded,
+    } = output;
     match command {
         Command::Member(azami_cli::member_current::MemberCommand::Current(args)) => {
             write_member_contexts(
@@ -693,45 +718,51 @@ async fn run_command(
         }
         Command::Task(TaskCommand::Create(args)) => {
             let client = configured_member_client(&args.actor, &mut binding).await?;
-            args.execute(&client, &mut *output, json, language).await
+            *recorded = Some(args.execute(&client, &mut *output, json, language).await?);
+            Ok(())
         }
         #[cfg(unix)]
         Command::Task(TaskCommand::Write(args)) => {
             let actor = args.actor.clone();
             let configuration = MemberConfiguration::capture()?;
             let settings = configuration.resolve()?;
-            args.execute_with(
-                async |request| {
-                    use std::time::Duration;
+            *recorded = Some(
+                args.execute_with(
+                    async |request| {
+                        use std::time::Duration;
 
-                    Client::submit_report_with_member(
-                        request,
-                        Duration::from_millis(settings.non_replayable_unary_deadline_ms().get()),
-                        Duration::from_millis(settings.unary_deadline_ms.value.get()),
-                        async || {
-                            configured_member_connection(
-                                &actor,
-                                &configuration.pane,
-                                &settings,
-                                &mut binding,
-                            )
-                            .await
-                        },
-                        |failure| match failure {
-                            Failure::MemberConnection(error) => *error,
-                            Failure::MemberPreparationTimedOut => ClientError::DeadlineExceeded,
-                            _ => ClientError::MemberCredentialRejected,
-                        },
-                        Failure::MemberConnection,
-                    )
-                    .await
-                },
-                io::stdin().lock(),
-                &mut *output,
-                json,
-                language,
-            )
-            .await
+                        Client::submit_report_with_member(
+                            request,
+                            Duration::from_millis(
+                                settings.non_replayable_unary_deadline_ms().get(),
+                            ),
+                            Duration::from_millis(settings.unary_deadline_ms.value.get()),
+                            async || {
+                                configured_member_connection(
+                                    &actor,
+                                    &configuration.pane,
+                                    &settings,
+                                    &mut binding,
+                                )
+                                .await
+                            },
+                            |failure| match failure {
+                                Failure::MemberConnection(error) => *error,
+                                Failure::MemberPreparationTimedOut => ClientError::DeadlineExceeded,
+                                _ => ClientError::MemberCredentialRejected,
+                            },
+                            Failure::MemberConnection,
+                        )
+                        .await
+                    },
+                    io::stdin().lock(),
+                    &mut *output,
+                    json,
+                    language,
+                )
+                .await?,
+            );
+            Ok(())
         }
         #[cfg(not(unix))]
         Command::Task(TaskCommand::Write(_)) => Err(Failure::MemberConnection(
@@ -739,7 +770,8 @@ async fn run_command(
         )),
         Command::Task(TaskCommand::Close(args)) => {
             let client = configured_member_client(&args.actor, &mut binding).await?;
-            args.execute(&client, &mut *output, json, language).await
+            *recorded = Some(args.execute(&client, &mut *output, json, language).await?);
+            Ok(())
         }
         Command::Task(TaskCommand::Cancel(args)) => {
             let client = if let Some(actor) = args.member_actor() {
@@ -747,7 +779,8 @@ async fn run_command(
             } else {
                 configured_operator_client()?
             };
-            args.execute(&client, &mut *output, json, language).await
+            *recorded = Some(args.execute(&client, &mut *output, json, language).await?);
+            Ok(())
         }
         Command::Task(TaskCommand::Reports(args)) => {
             let client = configured_member_client(&args.actor, &mut binding).await?;

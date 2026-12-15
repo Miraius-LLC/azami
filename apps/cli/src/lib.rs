@@ -36,9 +36,9 @@ pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{Failure, FailureReport, ServiceFailure};
 pub use formation::{
-    CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand,
-    TaskReportsArgs, end_run, list_member_panes, list_panes, member_client, operator_client,
-    write_member_status, write_run_end_result, write_run_status,
+    CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, RecordedTaskWrite, ReportArgs,
+    RunSubcommand, TaskReportsArgs, end_run, list_member_panes, list_panes, member_client,
+    operator_client, write_member_status, write_run_end_result, write_run_status,
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};

@@ -180,7 +180,21 @@ pub enum Failure {
     CodexHookInstallConflictAfterClaude,
     HookUninstallConflict,
     CodexHookUninstallConflictAfterClaude,
+    HookSettings {
+        failure: Box<Self>,
+        provider: &'static str,
+        cause: crate::hook_settings::SettingsFailure,
+        partial: bool,
+    },
     OutputFailed(#[source] std::io::Error),
+    RecordedTaskOutput {
+        summary_key: &'static str,
+        recorded_id: String,
+        command_id: String,
+        inspect: String,
+        #[source]
+        error: std::io::Error,
+    },
     Client {
         error: ClientError,
         /// A caller-owned command that preserves the original intent and command ID.
@@ -275,6 +289,9 @@ impl Failure {
                 ..
             }
             | Self::RunStatus { command, .. }
+            | Self::RecordedTaskOutput {
+                inspect: command, ..
+            }
             | Self::TaskInputUnresolved {
                 inspect_command: command,
                 ..
@@ -339,6 +356,42 @@ impl Failure {
 
     /// Localize terminal prose without changing the machine-readable classification.
     pub fn terminal_report(&self, language: Language) -> FailureReport<'_> {
+        if let Self::HookSettings {
+            failure,
+            provider,
+            cause,
+            partial,
+        } = self
+        {
+            let mut report = failure.terminal_report(language);
+            let (line, column) = match cause {
+                crate::hook_settings::SettingsFailure::Json { line, column } => {
+                    (line.to_string(), column.to_string())
+                }
+                _ => (String::new(), String::new()),
+            };
+            let values = [
+                ("provider", MessageValue::Text(provider)),
+                ("line", MessageValue::Text(&line)),
+                ("column", MessageValue::Text(&column)),
+            ];
+            let message =
+                crate::formation::render_run_message(language, cause.message_key(), &values)
+                    .unwrap_or_else(|| format!("{provider}: {cause}."));
+            report.message = if *partial {
+                format!("{} {message}", report.message)
+            } else {
+                message
+            };
+            report.next_commands = vec![match failure.as_ref() {
+                Self::HookUninstallFailed
+                | Self::CodexHookUninstallFailedAfterClaude
+                | Self::HookUninstallConflict
+                | Self::CodexHookUninstallConflictAfterClaude => "azami hooks uninstall",
+                _ => "azami hooks install",
+            }];
+            return report;
+        }
         if let Self::SelectedMember { run, member, error } = self {
             let mut report = error.terminal_report(language);
             report.actor = Some(
@@ -363,6 +416,7 @@ impl Failure {
             return report;
         }
         let (code, retry_safe, next_command, exit_code) = match self {
+            Self::HookSettings { .. } => unreachable!("handled above"),
             Self::MissingTarget { help, .. } => ("missing_target", false, help.as_str(), 2),
             Self::ConflictingTarget { help, .. } => ("conflicting_target", false, help.as_str(), 2),
             Self::TaskIdPrefixRequired { help } => {
@@ -607,6 +661,9 @@ impl Failure {
                 ("worker_input_failed", true, "azami worker join --help", 74)
             }
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
+            Self::RecordedTaskOutput { inspect, .. } => {
+                ("output_failed", false, inspect.as_str(), 74)
+            }
             Self::Client {
                 error,
                 retry_command,
@@ -958,6 +1015,30 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if let Self::RecordedTaskOutput {
+            summary_key,
+            recorded_id,
+            command_id,
+            ..
+        } = self
+        {
+            let id = crate::formation::escape_terminal_text(recorded_id, false);
+            let command = crate::formation::escape_terminal_text(command_id, false);
+            let summary = crate::formation::render_run_message(
+                language,
+                summary_key,
+                &[
+                    ("id", MessageValue::Text(&id)),
+                    ("command", MessageValue::Text(&command)),
+                ],
+            )
+            .unwrap_or_else(|| format!("Recorded {id} (command {command})."));
+            let guidance = product_message(language, "cli-error-recorded-task-output")
+                .unwrap_or_else(|| {
+                    "Result output failed. Inspect the recorded change before retrying.".into()
+                });
+            return format!("{summary} {guidance}");
+        }
         if let Self::WorkerReplacementRequired { previous } = self {
             return crate::worker_pairing::replacement_guidance(language, previous);
         }
