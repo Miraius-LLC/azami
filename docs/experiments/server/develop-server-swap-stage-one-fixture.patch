@@ -19,16 +19,31 @@
 @@ -138 +139 @@
 -                    output.status.success(),
 +                    output.status.success() && !hook_error,
-@@ -269 +270,4 @@
+@@ -269 +270,7 @@
 -    let origin = format!("http://{}", listeners.api_address());
 +
 +    let tls_origin = std::env::var("AZAMI_SWAP_TLS_ORIGIN").ok();
 +    let tls = tls_origin.is_some();
-+    let origin = tls_origin.unwrap_or_else(|| format!("http://{}", listeners.api_address()));
-@@ -282,0 +287,12 @@
++    let origin = tls_origin.map_or_else(
++        || format!("http://{}", listeners.api_address()),
++        |origin| origin.replace("{port}", &listeners.api_address().port().to_string()),
++    );
+@@ -282,0 +290,24 @@
 +    if tls {
 +        use std::io::Write as _;
 +        for path in [&baseline, &candidate, &rollback] {
++            if let Some(bind) = std::env::var_os("AZAMI_SWAP_API_BIND") {
++                let ip: std::net::IpAddr = bind.to_str().unwrap().parse().unwrap();
++                let bind = std::net::SocketAddr::new(ip, listeners.api_address().port());
++                let original = std::fs::read_to_string(path).unwrap();
++                let config = original.replacen(
++                    &format!("listen = '{}'", listeners.api_address()),
++                    &format!("listen = '{bind}'"),
++                    1,
++                );
++                assert_ne!(config, original);
++                std::fs::write(path, config).unwrap();
++            }
 +            writeln!(
 +                std::fs::OpenOptions::new().append(true).open(path).unwrap(),
 +                "\ntls_cert = '{}'\ntls_key = '{}'",
@@ -38,7 +53,10 @@
 +            .unwrap();
 +        }
 +    }
-@@ -410,0 +427,20 @@
+@@ -407,0 +439,20 @@
++        )
++        .await
++    );
 +    assert!(
 +        f.command(
 +            "setup",
@@ -56,10 +74,7 @@
 +            ],
 +            None,
 +            true,
-+        )
-+        .await
-+    );
-@@ -443 +479,9 @@
+@@ -443 +494,9 @@
 -    for family in ["create", "write", "read", "wait"] {
 +    for family in [
 +        "create",
@@ -70,7 +85,7 @@
 +        "show",
 +        "operator-show",
 +    ] {
-@@ -473,0 +518,17 @@
+@@ -473,0 +533,17 @@
 +                    "list" => {
 +                        f.command(family, &id, &["task", "list"], None, false).await;
 +                    }
@@ -88,9 +103,9 @@
 +                        )
 +                        .await;
 +                    }
-@@ -506,0 +568 @@
+@@ -506,0 +583 @@
 +        let mut subscription = false;
-@@ -511,0 +574,13 @@
+@@ -511,0 +589,13 @@
 +                subscription = true;
 +            }
 +            if subscription && matches!(state, WorkerLifecycle::SnapshotAccepted) {

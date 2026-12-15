@@ -73,10 +73,13 @@ acceptance and receipt acknowledgement and adds separate seat and
 scope probes. Attribute the held hook's interval by matching its
 Delivery ID with the local intake and the final Ledger record.
 
-For verified HTTPS, set `AZAMI_SWAP_TLS_ORIGIN` only when an isolated
-test route leads to the fixture API and the fixture directory holds
-the matching `api.pem` chain and `api-key.pem`. The current binaries
-trust their bundled WebPKI roots. A private fixture CA or verification
-override does not qualify. Keep the readiness listener local, capture
-the actual placement of both client and Server, and confirm the route
-does not reach a regular deployment.
+For verified HTTPS, use two disposable network namespaces connected by
+a private veth pair. Set `AZAMI_SWAP_API_BIND` to the Server-side address
+and `AZAMI_SWAP_TLS_ORIGIN` to the HTTPS origin with `{port}` for the
+fixture's selected port. Keep `api.pem` and `api-key.pem` in the fixture's
+private directory. Add the temporary CA to the bundled WebPKI roots
+only in the disposable build, leaving certificate and name verification
+enabled. Report this as isolated TLS recovery with a test trust root.
+The deployed route using the default client roots is a separate check.
+Keep the readiness listener local and verify the fixtures cannot reach
+a regular deployment.
