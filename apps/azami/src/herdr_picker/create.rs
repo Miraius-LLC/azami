@@ -11,9 +11,11 @@ use super::Intent;
 use crate::{MemberConfiguration, configured_member_binding, enrolled_worker_client};
 use azami_i18n::MessageValue;
 use azami_plugin::TargetId;
+use azami_plugin_herdr::HerdrWorkerHost;
 
 pub(super) struct Enrolled {
     client: Client,
+    host: HerdrWorkerHost,
     pane: String,
     session: String,
 }
@@ -35,7 +37,7 @@ impl Enrolled {
     pub(super) async fn connect(pane: String) -> Result<Self, Failure> {
         let configuration = MemberConfiguration::for_pane(TargetId(pane))?;
         let settings = configuration.resolve()?;
-        let (_, binding) =
+        let (host, binding) =
             configured_member_binding(&configuration.pane, &settings, &mut None).await?;
         let client = enrolled_worker_client(
             &binding.origin,
@@ -43,6 +45,7 @@ impl Enrolled {
         )?;
         Ok(Self {
             client,
+            host,
             pane: binding.pane.0,
             session: binding.session.0,
         })
@@ -116,10 +119,9 @@ impl Enrolled {
     }
 
     pub(super) async fn created(&self, result: StartRunResponse, language: Language) -> Outcome {
-        let prompt = std::env::var_os("HERDR_SOCKET_PATH").zip(prompt(&result, language));
-        let prompted = if let Some((socket, text)) = prompt {
-            let socket = std::path::Path::new(&socket);
-            azami_plugin_herdr::prompt_opening_pane(socket, &self.pane, &self.session, &text)
+        let prompted = if let Some(text) = prompt(&result, language) {
+            self.host
+                .prompt_opening_pane(&self.pane, &self.session, &text)
                 .await
                 .is_ok()
         } else {

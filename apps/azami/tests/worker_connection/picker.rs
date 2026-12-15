@@ -59,7 +59,7 @@ impl Popup {
             .env_remove("AZAMI_SERVER_URL")
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "not-the-launching-window")
-            .env("HERDR_SOCKET_PATH", socket)
+            .env("HERDR_SOCKET_PATH", socket.with_extension("unused"))
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
             .env(
                 "HERDR_PLUGIN_CONTEXT_JSON",
@@ -229,8 +229,8 @@ pub(super) async fn exercise(
     popup.press(b"c");
     let success = tokio::task::block_in_place(|| popup.frame(created));
     if ja {
-        assert!(success.contains("案内の送信を確認できません。"));
-        assert!(success.contains("この窓で azami skills show coordinator"));
+        assert!(success.contains("案内未確認。窓に案内がなければ、"));
+        assert!(success.contains("azami skills show coordinator"));
         assert!(success.contains("を読むよう頼んでください。"), "{success}");
         resize(&popup.terminal, 40, 15);
         popup.press(b"?");

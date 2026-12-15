@@ -852,7 +852,7 @@ herdr-picker-create-connection = サーバーに接続できず作成できま�
 herdr-picker-create-refused = 作成が拒否されました。Formation と選んだ窓を見直し、もう一度確認してください。
 herdr-picker-created = チームを作成しました
 herdr-picker-prompt-accepted = この窓に手順を送りました（Herdr 受付）。
-herdr-picker-prompt-unconfirmed = 案内の送信を確認できません。この窓で azami skills show coordinator を読むよう頼んでください。
+herdr-picker-prompt-unconfirmed = 案内未確認。窓に案内がなければ、 azami skills show coordinator を読むよう頼んでください。
 herdr-picker-coordinator-prompt =
     { $team }（{ $run }）の司令塔に着席しました。
     まず `azami skills show coordinator` を実行し、手順を読んでください。

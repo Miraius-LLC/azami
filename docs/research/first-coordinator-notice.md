@@ -5,7 +5,7 @@ prompt to its captured opening pane. The prompt names the Team and ID,
 points to `azami skills show coordinator`, and asks the coordinator to wait
 for the user's work before checking the roster and creating the first Task.
 
-Reuse the provider connection layer with the popup's Herdr socket. Check
+Keep the provider host used to verify the opening pane and session. Check
 the captured session on one connection, then submit on a fresh connection
 to the same socket.
 [Herdr's socket API](https://herdr.dev/tui/docs/socket-api/) provides
