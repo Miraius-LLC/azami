@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     net::SocketAddr,
-    num::{NonZeroU16, NonZeroU64},
+    num::{NonZeroU16, NonZeroU64, NonZeroUsize},
     path::PathBuf,
     time::Duration,
 };
@@ -288,6 +288,7 @@ pub struct ServerFileConfig {
     pub client_token_sha256: Option<String>,
     pub worker_token_sha256: Option<String>,
     pub member_credential_ttl_ms: Option<u64>,
+    pub formation_entry_capacity: Option<NonZeroUsize>,
     pub worker_pairing_link_ttl_ms: Option<u64>,
     pub worker_lease_timeout_ms: Option<NonZeroU64>,
     pub delivery_input_lease_ms: Option<i64>,
@@ -305,6 +306,7 @@ impl std::fmt::Debug for ServerFileConfig {
 impl ServerFileConfig {
     pub(crate) fn has_deployment_settings(&self) -> bool {
         self.member_credential_ttl_ms.is_some()
+            || self.formation_entry_capacity.is_some()
             || self.worker_pairing_link_ttl_ms.is_some()
             || self.worker_lease_timeout_ms.is_some()
             || self.delivery_input_lease_ms.is_some()

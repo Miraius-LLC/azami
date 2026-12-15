@@ -22,15 +22,17 @@ configuration.
 
 ### Replace the server
 
-For the breaking v0.0.2 to v0.0.3 command/Task cutover, follow the
-[coordinated upgrade](upgrade-v0-0-3.md), including stopping and upgrading
-Workers. The procedure below covers a compatible server replacement.
+For the public v0.0.3 [cutover](upgrade-v0-0-3.md), use a fresh Ledger and
+matching server, Worker, and CLI builds. Archive the old deployment first.
+Only reuse a development Ledger when the candidate explicitly supports it.
+Verify a backup before switching and use a separate empty database if
+reuse is uncertain. Current startup checks cannot distinguish v0.0.2 from
+an eligible development Ledger with the same migration metadata.
 
-Stop the previous server and confirm it has exited. Back up the Ledger
-before starting the replacement with the same deployment configuration,
-origin, and Ledger. The v0.0.2 startup applies eligible additive changes
-within the [migration budget](#startup-migrations). Keep Workers running
-during the replacement. When a reconnected Worker subscribes to
+For a development replacement with approved Ledger reuse, pause commands,
+stop the Workers and previous server, and confirm exit. Back up the Ledger,
+then start the matching replacement with the approved database and origin.
+Verify server readiness before starting Workers. When a Worker subscribes to
 Deliveries, the server scans for eligible Deliveries that still lack
 input permission. It can offer them again once the intended binding
 has a current observation. The Worker retains saved hook Receipts
@@ -43,23 +45,17 @@ and the limits of automatic retry, see
 
 ### Upgrade from v0.0.1 to v0.0.2
 
-Stop the v0.0.1 server and confirm it has exited. Back up the Ledger
-before starting v0.0.2. Keep the backup available until you no longer need
-to be able to return to v0.0.1.
-
-After v0.0.2 writes events that v0.0.1 cannot read, returning to v0.0.1
-requires restoring the pre-upgrade backup. Stop the v0.0.2 server before
-restoring it, then start v0.0.1 against the restored Ledger. The restored
-Ledger contains only changes recorded through the backup.
+For the historical in-place upgrade and restore policy, use the
+[v0.0.2 operations guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/operations/server.md#upgrade-from-v001-to-v002).
 
 ### Startup migrations
 
-Startup can automatically apply declared, bounded additive migrations,
-such as new tables or nullable columns. Put additive DDL in the
-expansion release and schedule contract changes for a later release
-after retiring older servers. The preceding compatible binary can reopen
-the Ledger after a successful expansion. See
-[migration compatibility](../adr/0005-storage-and-speed.md#migrations-and-version-compatibility).
+Startup can apply declared, bounded additive migrations, such as new tables
+or nullable columns. Preserve existing Ledger records. Stop incompatible
+writers before applying a contract change. Use an explicit migration when
+required by the candidate, and verify the backup before that operation.
+See [storage policy](../adr/0013-fresh-ledger-release-cutover.md) and
+[migration mechanics](../adr/0005-storage-and-speed.md#migrations-and-version-compatibility).
 
 The Server allows up to 10 seconds for the database connection and
 startup migrations together, including lock waits. PostgreSQL applies
@@ -67,8 +63,9 @@ the remaining time to lock and statement timeouts. SQLite applies it
 to busy waits. An unsuccessful migration rolls back its changes. When
 the migration window expires, startup logs `ledger_migration_timeout`
 and stays unready. Check database availability and contention before
-retrying startup or restarting the previous compatible binary with the
-same configuration. When startup or explicit migration reports
+retrying startup. For rollback, use the approved Ledger for that build and
+follow the [cutover recovery procedure](upgrade-v0-0-3.md#roll-back-deliberately).
+When startup or explicit migration reports
 `ledger_unavailable`, use its `cause` and retry guidance to check the Ledger
 connection. See [failure codes and recovery](../conventions/cli.md#failure-codes-and-recovery).
 
@@ -220,6 +217,13 @@ Deployments using the v0.0.1 working-directory lookup should move
 pass its path to both startup and migration. Verify readiness with the
 same file. See [repository policy](../configuration.md#repository-policy)
 for workflow and verification settings.
+
+The optional server setting `formation_entry_capacity` sets the maximum
+number of outstanding shared-entry proofs and the maximum number of
+open report readers, each counted separately per Server. It defaults
+to 1024 for each. Tune it for concurrent CLI work and available memory.
+A full group returns a temporary failure. Expired entries free space
+on subsequent issuance, and this setting does not extend their lifetime.
 
 ## Metrics
 
@@ -475,6 +479,109 @@ After `Server listening` appears, check readiness.
 compose_server exec -T server azami server check-ready
 ```
 
+### Persist Ledger admission state
+
+For builds that implement the [Ledger startup guard](../../openspec/changes/guard-ledger-startup/design.md),
+keep admission state in a dedicated directory that survives service
+restarts and container replacement. Use the same deployment state directory
+for `server migrate` and `server start`. On direct installs, set
+`AZAMI_STATE_DIR` to its absolute path in both environments. Keep the
+directory outside the Ledger backup, owned by the service account with
+mode `0700`. Admission records use mode `0600`.
+
+For the reference container, provision the directory on the Docker host
+for the account that maps to container UID and GID `10001:10001`. Set
+`AZAMI_LEDGER_STATE_DIR` in `deployment.env` to its absolute host path.
+Use the [Ledger state overlay](../../deploy/compose.ledger-state.yaml)
+with the base file. It mounts that directory at `/var/lib/azami`. Use
+the same pinned image and the same Compose files for the one-off
+migration and the service. If the release requires explicit migration,
+run it after stopping the previous server and before starting the service.
+
+```sh
+compose_server() {
+  docker compose --env-file deployment.env -f deploy/compose.yaml \
+    -f deploy/compose.ledger-state.yaml "$@"
+}
+compose_server config --quiet
+# Run this migration only when the release requires it.
+compose_server run --rm --no-deps --pull never server migrate
+compose_server up -d --no-build --pull never server
+```
+
+For a direct `docker run` deployment, also bind the protected host
+directory read-write at `/var/lib/azami`, and pass
+`--env AZAMI_STATE_DIR=/var/lib/azami` to both invocations. Preserve the
+directory when replacing a container with the same image. If the state
+is lost, keep the Ledger intact and follow the recovery procedure below.
+
+### Back up an admitted Ledger
+
+For builds implementing the Ledger startup guard, collect recovery evidence
+with every backup:
+
+1. Stop all Ledger writers and confirm exit. Use
+   [Create the backup artifact](upgrade-v0-0-3.md#create-the-backup-artifact)
+   to copy the admitted SQLite Ledger or dump PostgreSQL.
+2. Capture and save the recovery record as shown below while writes remain
+   paused. Keep the artifact and record in the protected backup archive.
+3. For a routine backup, resume the source once the artifact and record are
+   saved.
+4. [Restore to a disposable target](upgrade-v0-0-3.md#verify-the-backup-in-a-disposable-target)
+   and run the [read-only recovery check](#recover-a-ledger-with-the-original-build)
+   against that target. Verification ends at a successful check. For a
+   cutover, complete verification before installing the candidate.
+
+Run the original executable with its original deployment state directory
+and configuration. Set `source_config` to that configuration file,
+`backup` to the completed SQLite backup or PostgreSQL dump, and
+`backup_record` to a new JSON file path in the same private backup
+directory. For a container, pass paths readable by the service account
+inside the container.
+
+```sh
+(
+  umask 077
+  azami --json server migrate --check --config "$source_config" \
+    --record-backup "$backup" > "$backup_record.tmp" &&
+    mv "$backup_record.tmp" "$backup_record"
+)
+```
+
+Keep the artifact and record in the protected backup archive separately
+from the serving state directory. Retain the exact executable or pinned
+image needed to run the check again. The record binds the artifact checksum
+to the logical snapshot digest, Ledger admission ID, and executable digest
+at the backup cutoff. If capture or disposable verification fails, resolve
+the error before treating the backup as recoverable.
+
+### Recover a Ledger with the original build
+
+For an actual recovery, stop the affected deployment's writers and restore
+a verified backup to a separate destination. For same-target recovery,
+retire the old admission record before restoring. For routine verification,
+use the disposable restore from the backup procedure while the source runs.
+
+Set `restore_config` to the configuration for the restored target. Use the
+original executable and set `backup` and `backup_record` to the archived
+pair from the backup procedure. The check can run without the source state
+directory.
+
+```sh
+azami --json server migrate --check --config "$restore_config" \
+  --backup-artifact "$backup" --backup-record "$backup_record"
+```
+
+The read-only check verifies the backup, restored snapshot, original build,
+and replay. It prepares a recovery approval for that target. For actual
+recovery, the deployment owner approves the target and backup cutoff.
+Save the approved file with mode `0600` and set
+`ledger_reuse_approval` in the server configuration to its path. For a
+container, put the file in the protected state mount and use its path
+inside the container. Start the original build, verify readiness and the
+expected records, then retire the approval reference and resume Workers.
+Missing backup evidence prevents re-admission.
+
 ### Build and run from source
 
 Before a release image is published, build from a clean checkout on a
@@ -577,26 +684,27 @@ docker exec "$container_name" azami server check-ready
 ### Replace a container or switch to a published image
 
 1. Stage the replacement while the current server is running. Verify the
-   local archive or pull the release tag and digest. Check [migration compatibility](#startup-migrations) for the
-   replacement and the rollback target. For v0.0.1 to v0.0.2, follow the
-   [version-specific upgrade and rollback instructions](#upgrade-from-v001-to-v002).
+   local archive or pull the release tag and digest. Verify the database
+   destination and rollback artifacts against the
+   [v0.0.3 cutover guide](upgrade-v0-0-3.md). For a development replacement,
+   check the candidate's Ledger reuse decision.
    Keep the previous image and protected configuration available.
 2. Stop the old container with `compose_server stop server` or
    `docker stop "$old_container_name"`. Confirm it is stopped, then take
-   a Ledger backup. Start the new image with the same database, direct TLS
-   origin, and Operator token digest. Follow the
-   [startup migration policy](#startup-migrations) for this release.
+   a Ledger backup. Start the new image with the fresh database selected
+   for the public cutover, or the approved database for a development
+   replacement. Set the intended direct TLS origin and Operator token
+   digest. Follow the [startup migration policy](#startup-migrations).
    When switching from a local archive to a published image, use the
    Compose startup steps above for the replacement.
-3. Check container readiness and authenticated Operator access, then
-   [check Worker recovery](#replace-the-server) with existing Worker
-   state. See the [live replacement evidence](../experiments/formation/live-formation-with-server-replacement.md#server-replacement)
-   for an example of checking Team recovery.
-4. If the replacement fails, capture its logs and stop it. Before
-   restarting the previous binary, verify that it can read the current
-   Ledger's schema and stored events. For a return to v0.0.1, follow the
-   [version-specific restore instructions](#upgrade-from-v001-to-v002).
-   Complete any required database restore before starting the old server.
+3. Check container readiness and authenticated Operator access. For a fresh
+   deployment, enroll Workers against it. For an approved development Ledger
+   replacement, [check Worker recovery](#replace-the-server) with existing
+   Worker state.
+4. If the replacement fails, capture its logs and stop it. For v0.0.2, use
+   the preserved database and matching deployment. For development builds,
+   use the rollback database approved for the previous binary. Complete
+   any required restore before starting that server.
    For Compose, restore the previous pinned tag and digest. For a local
    image, restore the previous deployment configuration and start the
    retained container.

@@ -482,6 +482,16 @@ async fn create_task(
     request: CreateAssignmentRequest,
 ) -> ServiceResult<CreateAssignmentResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
+    create_task_with_authority(lifecycle, workers, principal, request, None).await
+}
+
+pub(super) async fn create_task_with_authority(
+    lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
+    principal: RunPrincipal,
+    request: CreateAssignmentRequest,
+    admission: Option<azami_storage::MemberWriteAdmission<'_>>,
+) -> ServiceResult<CreateAssignmentResponse> {
     if !CreateAssignmentRequest::accepts_command_id(&request.command_id) {
         return Err(ConnectError::invalid_argument("invalid_arguments"));
     }
@@ -500,24 +510,30 @@ async fn create_task(
     let summary = task.summary.clone();
     let member = task.member.0.clone();
     let mut reservation = None;
-    let result = lifecycle
-        .create_task_with_fenced_delivery(
-            &RunCommand {
-                run: &run,
-                command_id: &request.command_id,
-                occurred_at,
-            },
-            &principal,
-            task,
-            |destination, previous_generation| {
-                let reserved = workers.reserve_task_offer(destination, previous_generation)?;
-                let capability = (reserved.generation.clone(), reserved.fenced);
-                reservation = Some((reserved, destination.clone()));
-                Ok(capability)
-            },
-        )
-        .await
-        .map_err(command_error)?;
+    let command = RunCommand {
+        run: &run,
+        command_id: &request.command_id,
+        occurred_at,
+    };
+    let reserve = |destination: &SeatBinding, previous_generation: Option<&str>| {
+        let reserved = workers.reserve_task_offer(destination, previous_generation)?;
+        let capability = (reserved.generation.clone(), reserved.fenced);
+        reservation = Some((reserved, destination.clone()));
+        Ok(capability)
+    };
+    let result = match admission {
+        Some(admission) => {
+            lifecycle
+                .create_task_with_entry(&command, &principal, task, reserve, admission)
+                .await
+        }
+        None => {
+            lifecycle
+                .create_task_with_fenced_delivery(&command, &principal, task, reserve)
+                .await
+        }
+    }
+    .map_err(command_error)?;
     let delivery = DeliveryId(format!("delivery:{}", request.command_id));
     let id = result
         .projection
@@ -696,7 +712,16 @@ async fn submit_report(
     request: SubmitReportRequest,
 ) -> ServiceResult<SubmitReportResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
-    let RunPrincipal::Member { run, .. } = &principal else {
+    submit_report_with_authority(lifecycle, principal, request, None).await
+}
+
+pub(super) async fn submit_report_with_authority(
+    lifecycle: &RunLifecycle,
+    principal: RunPrincipal,
+    request: SubmitReportRequest,
+    admission: Option<azami_storage::MemberWriteAdmission<'_>>,
+) -> ServiceResult<SubmitReportResponse> {
+    let RunPrincipal::Member { run, member, .. } = &principal else {
         return Err(authorization_error(RunAuthorizationError::Denied));
     };
     let kind = match request.kind.as_known() {
@@ -705,21 +730,36 @@ async fn submit_report(
         _ => return Err(ConnectError::invalid_argument("Invalid report kind")),
     };
     let id = ReportId(format!("report:{}", request.command_id));
-    lifecycle
-        .report_with_body(
-            &RunCommand {
-                run,
-                command_id: &request.command_id,
-                occurred_at: now()?,
-            },
-            &principal,
-            &TaskId(request.assignment_id),
-            id.clone(),
-            kind,
-            &request.body,
-        )
-        .await
-        .map_err(command_error)?;
+    let command = RunCommand {
+        run,
+        command_id: &request.command_id,
+        occurred_at: now()?,
+    };
+    let task = TaskId(request.assignment_id);
+    match admission {
+        Some(admission) => {
+            lifecycle
+                .report_with_entry(
+                    &command,
+                    &principal,
+                    &task,
+                    azami_formation::Report {
+                        id: id.clone(),
+                        kind,
+                        by: member.clone(),
+                    },
+                    &request.body,
+                    admission,
+                )
+                .await
+        }
+        None => {
+            lifecycle
+                .report_with_body(&command, &principal, &task, id.clone(), kind, &request.body)
+                .await
+        }
+    }
+    .map_err(command_error)?;
     Ok(Response::new(SubmitReportResponse {
         report_id: id.0,
         ..Default::default()
@@ -1080,6 +1120,7 @@ fn ledger_error(error: LedgerError) -> ConnectError {
         }
         LedgerError::InvalidSeatingPlan(_) => ConnectError::failed_precondition(error.code()),
         LedgerError::RunActorRequired => ConnectError::permission_denied(error.code()),
+        LedgerError::CommitUnknown => ConnectError::failed_precondition(error.code()),
         LedgerError::SeatingPlanStale {
             ref current_revision,
         } => {

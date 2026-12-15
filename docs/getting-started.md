@@ -20,9 +20,9 @@ coordinator and another Member in a Formation Team.
 This guide uses the v0.0.3 command forms after the Stage 1 Team CLI
 cutover. The published v0.0.2 binary uses different commands: use the
 [v0.0.2 getting-started guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/getting-started.md)
-with that binary. For an existing deployment, follow the
-[coordinated v0.0.3 upgrade](operations/upgrade-v0-0-3.md) before changing
-binaries or Formation files.
+with that binary. Move an existing deployment to v0.0.3 with matching builds
+and a fresh Ledger. Follow the [coordinated cutover](operations/upgrade-v0-0-3.md)
+before changing binaries or Formation files.
 
 To try these instructions before v0.0.3 is published, use a `develop`
 source build containing the Stage 1 cutover as described below.
@@ -299,18 +299,19 @@ running `azami worker restart`.
 Keep the service running to continue this first setup. The update and removal
 blocks below are for later maintenance, not steps to run now.
 
-For a compatible update at the same executable entry:
+To restart the service on the same build, check that the selected Worker
+executable matches the running server and CLI builds:
 
 ```sh
 azami worker status
-# Install the compatible replacement at the same executable entry.
 azami worker restart
 azami worker status
 ```
 
-For an incompatible version change, use the
-[coordinated upgrade](operations/upgrade-v0-0-3.md) instead. To stop the
-managed Worker and disable its automatic startup on either platform:
+To switch builds, follow the
+[coordinated development replacement](operations/upgrade-v0-0-3.md#replace-a-development-build)
+and check the candidate's Ledger reuse decision. To stop the managed
+Worker and disable its automatic startup on either platform:
 
 ```sh
 azami worker uninstall

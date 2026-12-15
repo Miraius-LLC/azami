@@ -4,11 +4,14 @@
 
 ## Unreleased
 
+- **Reduce Formation command SQL exchanges**: In the first-attempt PostgreSQL fixture, application SQL and transaction boundaries fall from 50 to 23 for `task create`, 45 to 18 for `task write`, 38 to 20 for `task read` and the first Result page of `task wait`, and 35 to 15 for `task list`, `member show`, and seated `team show`. Elapsed time was not measured.
 - **Explain Member seat verification failures**: Identify missing pane context, unavailable observation, changed bindings, and an expired preparation or unconfirmed response. Keep safe Report retries tied to the same Command ID and stdin, distinguish managed and manual Worker checks, and keep unknown or foreign seats opaque.
 - **Explain why delivery is waiting**: Worker status shows the admission stage during confirmation and reports closed admission during shutdown. Task and Team status distinguish common deferrals, retain base recovery reasons for older clients, and suggest the next step. See the [Ledger rollback conditions](docs/operations/server.md#roll-back-detailed-delivery-deferrals).
 - **Separate Task creation from Delivery**: `task create` keeps the recorded Task ID even when Delivery dispatch or retry reservation cannot be confirmed, with Team inspection guidance.
 - **Explain local input failures**: Distinguish empty, unreadable, and invalid UTF-8 Report bodies, and give specific guidance for Worker credential input, pairing output, and malformed Node IDs while preserving error codes, exit statuses, and retry safety.
 - **Confirm Worker recovery and hook removal**: Show the verified Worker enrollment and saved server origin, confirm the final state of a revoked registration, and report receipt hook removal, absence, or preservation per provider. JSON output remains compatible.
+- **Breaking deployment change**: Start v0.0.3 with a fresh Ledger and matching server, Worker, and CLI builds. Archive the v0.0.2 Ledger with its matching deployment.
+
 - **Open managed Worker delivery with any server URL form**: A managed Worker enrolled with a trailing slash in the server URL now opens delivery. Before, the host and child compared differently normalized origins, so delivery never opened and seat checks failed intermittently.
 - **Respect Codex skill settings**: Read linked Codex settings and skip disabled roles on default installs, including legacy copies, with warnings that identify the setting and line.
 - **Avoid empty skill backups**: Fresh and repeated skill installs leave no empty backup entries, and status omits older empty directories.
@@ -25,10 +28,10 @@
 - **Infer and discover Member seats**: `member show` lists verified active seats; omitted selectors resolve only to one verified seat, pinned through execution and recovery.
 - **Reserve Member selector names on the server**: Reject new Member IDs `self` and `coordinator` regardless of case. Historical seats and authorized retries of committed commands remain usable.
 - **Notify Members of cancelled Tasks**: Cancelling a Task delivers a durable notice to the assigned Member through the native route.
-- **Diagnose missing Receipts**: Give hook intake failures cause priority in Worker diagnostics so they survive routine log pressure, and document closing a Task with a Result after the Operator records unknown input.
+- **Diagnose missing Receipts**: Distinguish hook Receipt socket read failures from timeouts, oversized or invalid input, and reply failures in Worker diagnostics. The recovery guide explains how to close a Task with a Result after the Operator records unknown input.
 - **Recover deferred Deliveries**: When evidence proves a deferred Delivery was never submitted, azami schedules a successor for the same Task and shows the recovery state in status.
 - **Clarify Delivery recovery**: Guidance points to `azami task list`, Team status JSON uses `recovery_details_in_task_list`, and `task close` reports the unresolved Delivery ID and how to proceed.
-- **Explain native route deferrals**: Record route selection deadlines and continue safe recovery after temporary foreground changes. Existing `binding_changed` records remain blocked because they do not identify the failed observation.
+- **Explain native route deferrals**: Record route selection deadlines, including macOS foreground rechecks and socket deadlines before any input. Continue safe recovery after temporary foreground changes and reconcile possible partial input without sending again. Existing `binding_changed` records remain blocked because they do not identify the failed observation.
 - **Explain ledger reader shutdown**: The server log says why the server stopped when its ledger reader lease expired, and whether it recovered. Readiness reasons in `server check-ready` remain planned.
 - **Converge local installations**: Repeating `worker install` and `hooks install` brings them to the current build without losing saved settings; unverified hooks and missing Worker executables are rejected.
 - **Unblock managed Worker replacement**: An unused Delivery reservation for a closed Task no longer blocks switching the Worker build.
@@ -38,6 +41,7 @@
 - **Clarify Worker pairing**: Label the Node and pairing input, show a secret-free join command, and hide terminal join input.
 - **Protect Worker enrollment**: Show the previous Node and affected seats when available, and require confirmation or `--replace` before replacing an existing registration.
 - **Identify development builds**: Use `0.0.3-dev` and show the build commit and source state in `azami --version` and at server and Worker startup.
+- **Update major dependencies**: Build with ConnectRPC 0.10, Axum Server 0.9, Base64 0.23, and Nix 0.32, and regenerate the protocol bindings. Development checks use Syn 3.
 - **Release safeguards**: Reject development tags and mismatched versions before publishing, allow opt-in numbered release candidates outside latest and Homebrew channels, resume only missing assets, and update the Homebrew tap with a GitHub App token.
 
 ## 2026-12

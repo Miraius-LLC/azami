@@ -30,9 +30,8 @@
 
 ## Stage 2 follow-up (not Stage 1 implementation tasks)
 
-- Prepare separate reviewed naming/machine rename/title migrations and compatibility gates using the retained design constraints.
+- Review [Team naming](../name-teams/proposal.md) separately. Prepare individual Machine rename and Task title changes using the retained design constraints.
 - Move all questions/replies/cross-Team communication to message write/read; coordinator remains lookup-only.
-- Require explicit team rename targets and use positional team create input only for the new Team name.
 - Add Stage 2 help only alongside its working implementation and tests.
 
 ## Server directory implementation note
