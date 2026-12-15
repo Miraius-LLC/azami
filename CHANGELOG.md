@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Deliver to Claude Code alongside MCP and language servers**: On macOS the Worker selects one verified Claude socket even when other processes share its foreground group. Native deferral logs identify the Delivery, and Message write receipts show how to check notice status.
+
 - **Create a Team from an enrolled pane**: Use the machine's saved Worker enrollment to seat the first Members without an Operator token or a separate server address.
 - **Clarify explicit Operator setup**: When the server address is missing, Team creation with `--operator` shows a command using the address saved for the Worker. Operator credentials are still required.
 - **Shorten the first Task walkthrough**: Follow the [getting-started guide](docs/getting-started.md) to register a machine, seat two panes, and read the first Result.

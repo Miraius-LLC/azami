@@ -6035,6 +6035,13 @@ mod worker_connection {
             let sent = String::from_utf8(sent.stdout).unwrap();
             assert!(sent.contains(recorded_label), "{sent}");
             assert!(!sent.contains(PRIVATE_TEXT), "{sent}");
+            let lookup_line = sent.lines().last().unwrap();
+            let sent_command = lookup_line
+                .strip_prefix(&format!(
+                    "azami message write --team='{run}' --command-id='"
+                ))
+                .and_then(|command| command.strip_suffix("' </dev/null"))
+                .expect("successful send prints the sender's exact lookup command");
             println!("send ({language_flag}): {}", sent.trim());
             // The commit must be recoverable without a first reservation.
             heartbeat.finish().await;
@@ -6170,6 +6177,7 @@ mod worker_connection {
                 );
                 println!("read ({language_flag}): {}", text.trim());
                 let command = message.message_id.strip_prefix("message:").unwrap();
+                assert_eq!(sent_command, command);
                 let mut lookup = fixture.directory.azami();
                 lookup
                     .env("HERDR_PANE_ID", "lead-pane")
@@ -6193,6 +6201,7 @@ mod worker_connection {
                 let result: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
                 assert_eq!(result["result"]["message_id"], message.message_id);
                 assert_eq!(result["result"]["notice_state"], "input_unknown");
+                assert_eq!(result["result"]["command_id"], command);
                 let storage = azami_storage::Storage::connect(&fixture.database_url)
                     .await
                     .unwrap();
