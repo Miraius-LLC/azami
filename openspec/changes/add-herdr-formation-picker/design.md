@@ -87,8 +87,8 @@ The server validates and commits the whole draft. A rejected placement
 writes nothing when the server definitively refuses it before commit.
 After that refusal, refresh a stale or replaced binding, retain unaffected
 selections and require a new review. Show the coordinator as the initial
-notice recipient in the confirmation. For a definitive name conflict,
-preserve the Formation input, typed name and seating draft and focus the
+notice recipient and normalized purpose in the confirmation. For a definitive name conflict,
+preserve the Formation input, typed name, purpose and seating draft and focus the
 name field. A corrected draft requires fresh confirmation and a new
 Command ID. Unrelated updates leave valid selections alone.
 
@@ -223,7 +223,9 @@ local state. Store the normalized server origin, create authority, original
 enrolled Node and source pane, Command ID and derived immutable Team ID.
 Include the nonsecret binding preconditions required for replay. Require the complete
 credential-free create intent needed for exact replay, including the
-confirmed Formation snapshot, name, seats and binding preconditions.
+confirmed Formation snapshot, name, normalized purpose, seats and binding
+preconditions. Apply the secret check to the purpose before persisting any
+part of the request. On resumption reuse the same saved value.
 The record must reproduce the confirmed request even if the source TOML
 changes. Never save credentials, authorization headers or process
 environment. Keep the file private and publish it atomically without
@@ -306,8 +308,10 @@ scan, generation fences and Receipt correlation. Keep ordinary Task offers
 ahead of notices and keep existing private Message reads and sender rules.
 A system notice needs neither a Task nor a Member-sent mailbox entry.
 Render a bounded, versioned template with the creator's effective display
-language captured at commit. Use only the generated immutable Team ID and
-fixed reading instructions. Keep the purpose, roster, Role IDs, names, labels,
+language captured at commit. Use only the generated immutable Team ID, the fixed coordinator role statement,
+and fixed reading instructions. The earlier draft put the Team name and roster
+in the notice; the coordinator now reads both through authorized `team show`.
+Keep the purpose, roster, Role IDs, names, labels,
 paths and session identifiers out of the text. Use the existing safe
 formatting for generated commands and keep the notice stable across retry.
 
@@ -352,7 +356,7 @@ the Team commits.
 English:
 
 ```text
-Team <TEAM_ID> was created.
+Team <TEAM_ID> was created. You are this Team's coordinator.
 Read `azami skills show coordinator`, `azami member show --team '<TEAM_ID>'`,
 and `azami team show --team '<TEAM_ID>'`.
 ```
@@ -360,7 +364,7 @@ and `azami team show --team '<TEAM_ID>'`.
 Japanese:
 
 ```text
-Team <TEAM_ID> が作成されました。
+Team <TEAM_ID> が作成されました。あなたはこの Team の司令塔です。
 `azami skills show coordinator`、`azami member show --team '<TEAM_ID>'`、
 `azami team show --team '<TEAM_ID>'` を確認してください。
 ```

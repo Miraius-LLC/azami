@@ -25,7 +25,8 @@ first step without asking the person who created it.
   the create seats a coordinator, including `azami team create`. Deliver
   through the same native Delivery machinery used for private Message
   notices after the temporary native route recovery is integrated. Send the
-  Team ID and reading commands; authorized Team detail shows the purpose.
+  Team ID, fixed coordinator role statement and reading commands. Authorized
+  Team detail shows the Team name, roster and purpose.
   Show Team creation and notice evidence separately.
 - Publish one first-install path through keyless launch and the first
   Team. Users can choose a launch key. Document Auto Title coexistence

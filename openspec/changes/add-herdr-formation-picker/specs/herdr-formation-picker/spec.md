@@ -57,7 +57,7 @@ creation SHALL commit as one command.
 #### Scenario: Name conflict preserves the draft
 
 - **WHEN** the server definitively refuses creation before commit because the name is occupied
-- **THEN** Picker preserves the Formation input, name and seat choices and focuses the name field
+- **THEN** Picker preserves the Formation input, name, purpose and seat choices and focuses the name field
 - **AND** a corrected name requires another explicit confirmation and a new Command ID
 
 #### Scenario: Record the user's purpose on the Team
@@ -94,6 +94,12 @@ the immutable Team ID and Command ID. The record SHALL durably contain the
 complete confirmed intent for exact replay and SHALL omit credentials and
 other secrets.
 Picker SHALL resolve pending recovery before a new create.
+
+#### Scenario: Confirm and resume with a normalized purpose
+
+- **WHEN** Picker normalizes an optional purpose before confirmation
+- **THEN** it shows that value in the review and checks it for secrets before saving the complete draft
+- **AND** a resumed submission uses the same saved purpose
 
 #### Scenario: Stop when recovery cannot be saved
 
@@ -251,7 +257,8 @@ Delivery after affirmative evidence of non-submission permits it.
 
 ### Requirement: Give the coordinator a first action and show notice evidence separately
 
-The notice SHALL contain the immutable Team ID and the next read commands
+The notice SHALL contain the immutable Team ID, the fixed statement that the
+recipient is this Team's coordinator, and the next read commands
 in English or Japanese. CLI create and authorized Team detail SHALL distinguish
 notice state from Team existence and show a usable next step if notice
 delivery was unconfirmed or unsuccessful.
