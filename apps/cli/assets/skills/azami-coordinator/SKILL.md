@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Coordinate an Azami Team
 
-When the user asks you to start a Team, create it yourself. For an Operator-authorized start, use `azami team create NAME --operator` with the chosen Formation file and initial seats. See `azami team create --help`. Let Azami resolve configured credentials. Never look for, request, display, or transfer them. If Azami cannot use them, give the Operator the complete command once to run in their configured terminal.
+Create the Team yourself when asked. With Operator authorization, use `azami team create '[TEAM NAME]' --operator --formation '[FORMATION FILE]' --seat '[ROLE]=[MEMBER]@[PANE LABEL]'`. Replace placeholders and repeat --seat for each initial seat. See `azami team create --help`. Let Azami resolve configured credentials. Never look for, request, display, or transfer them. If unavailable, give the Operator the complete command once for their configured terminal.
 
 For existing Team work, use `azami member show`. If unseated, ask to be seated. Select the intended Team with `--team` or use its pane if still ambiguous. Verify coordinator authority from the Team definition. Keep Member authority for seated work, including same-Formation follow-ons. Recipients use azami-member.
 
