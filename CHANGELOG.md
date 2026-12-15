@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Recover hook receipts without a runtime directory**: Receipt hooks can use the per-user socket when `XDG_RUNTIME_DIR` is unset, including for Claude Code sessions on macOS.
+
 - **Deliver to Claude Code alongside MCP and language servers**: On macOS the Worker selects one verified Claude socket even when other processes share its foreground group. Native deferral logs identify the Delivery, and Message write receipts show how to check notice status.
 
 - **Create a Team from an enrolled pane**: Use the machine's saved Worker enrollment to seat the first Members without an Operator token or a separate server address.
