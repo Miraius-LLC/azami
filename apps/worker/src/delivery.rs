@@ -2571,6 +2571,53 @@ exit 1
         }
 
         #[tokio::test]
+        async fn codex_gets_one_private_message_pointer_without_the_body() {
+            let directory = tempfile::tempdir().unwrap();
+            let program = queue_fixture(directory.path());
+            let (worker, server) = connect_fixture_worker(vec![bind_ack(), admit()]).await;
+            let mut offer = offer();
+            offer.assignment_id.clear();
+            offer.purpose = azami_client::DeliveryPurpose::TeamMessage.into();
+            let message = offer.message.get_or_insert_default();
+            message.message_id = "message:fixture-message".into();
+            message.body.clear();
+            let gate = DeliveryInputGate::for_offer(&offer, "generation");
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let catalog = runtime_catalog(Language::Japanese).unwrap();
+            for _ in 0..2 {
+                handle_offer_with(
+                    &host,
+                    &catalog,
+                    &worker,
+                    &gate,
+                    offer.clone(),
+                    Duration::from_secs(3),
+                    async |_, _| Ok(program.clone()),
+                )
+                .await
+                .unwrap();
+            }
+            let transcript = std::fs::read_to_string(directory.path().join("transcript")).unwrap();
+            assert_eq!(transcript.matches("--thread").count(), 1);
+            assert_eq!(
+                transcript
+                    .matches("azami message read 'message:fixture-message' --team='run:fixture'")
+                    .count(),
+                1
+            );
+            assert!(!transcript.contains("assignment body"));
+            assert!(!transcript.contains("azami task write"));
+            server.await.unwrap();
+        }
+
+        #[tokio::test]
         async fn conflicts_refusals_and_changed_targets_leave_codex_input_untouched() {
             let already_bound = (
                 "/azami.v1.WorkerService/BindDeliverySession",
