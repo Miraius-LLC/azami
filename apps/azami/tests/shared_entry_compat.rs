@@ -708,6 +708,7 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
     seats.retain(|seat| seat.role_id == "lead");
     operator
         .start_run(StartRunRequest {
+            team_name: "entry-compat".into(),
             command_id: "entry-compat".into(),
             formation_toml:
                 "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
