@@ -153,8 +153,8 @@ impl Storage {
             if current.is_ended() {
                 return Err(LedgerError::RunEnded);
             }
-            let previous = current.name().ok_or(LedgerError::InvalidEvent)?;
-            if previous == request.name {
+            let previous = current.name();
+            if previous == Some(request.name) {
                 return Err(LedgerError::TeamNameUnchanged);
             }
             let entry = NewLedgerEvent {
@@ -169,7 +169,7 @@ impl Storage {
                     run: request.run.clone(),
                     transition: RunTransition::TeamRenamed {
                         operator_id: owner.to_owned(),
-                        previous: previous.clone(),
+                        previous: previous.cloned(),
                         name: request.name.clone(),
                         placement_event_id: placement_event_id.map(str::to_owned),
                     },

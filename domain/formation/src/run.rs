@@ -251,7 +251,7 @@ pub enum RunTransition {
     },
     TeamRenamed {
         operator_id: String,
-        previous: crate::TeamName,
+        previous: Option<crate::TeamName>,
         name: crate::TeamName,
         placement_event_id: Option<String>,
     },
@@ -775,8 +775,8 @@ impl Run {
                 ..
             } => {
                 if self.operator_id() != Some(operator_id)
-                    || self.name() != Some(previous)
-                    || previous == name
+                    || self.name() != previous.as_ref()
+                    || previous.as_ref() == Some(name)
                 {
                     return Err(TransitionError::InvalidTeamRename);
                 }

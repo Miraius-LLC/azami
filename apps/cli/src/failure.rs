@@ -740,15 +740,6 @@ impl Failure {
                 retry_command.as_deref().unwrap_or("azami server --help"),
                 1,
             ),
-            Self::ServerMigrationFailed {
-                code: "ledger_fresh_required",
-                ..
-            } => (
-                "ledger_fresh_required",
-                false,
-                "azami server start --help",
-                1,
-            ),
             Self::ServerMigrationFailed { code, .. } => (*code, false, "azami server --help", 1),
             Self::LedgerReaderRegistrationTimedOut { retry_command, .. } => (
                 "ledger_reader_registration_timeout",
