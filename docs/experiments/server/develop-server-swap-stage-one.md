@@ -1,10 +1,21 @@
 +++
+[[trials]]
+
 date = "2026-12-15"
 topic = "server"
 trial_kind = "latency"
 title = "Screen client recovery during a development Server handoff"
 status = "In progress"
 reason = "Check the first client-only change against the previous 66-operation replacement screen."
+
+[[trials]]
+date = "2026-12-15"
+topic = "server"
+trial_kind = "latency"
+title = "Qualify command recovery with 67-operation Server swaps"
+status = "In progress"
+reason = "The repeated HTTP, isolated TLS and rollback samples are preregistered."
+anchor = "67-operation-qualification"
 +++
 
 # Stage 1 Server replacement recovery
@@ -185,3 +196,46 @@ seat re-verification. The Worker reconnect policy remained the same.
 The namespace TLS preflight checked the disposable route and its test
 certificate with OpenSSL. It did not exercise the Azami TLS workload
 or the deployed route under the default product trust.
+
+<a id="67-operation-qualification"></a>
+
+## 67-operation qualification
+
+Preregister three sequential local HTTP replacements and, if all three
+pass, one HTTPS replacement between isolated Linux network and mount
+namespaces. Each run starts a fresh PostgreSQL 19 ledger with SCRAM,
+starts Server `549c63a0`, and replaces it with `bb5141b3` after a clean
+drain. Keep the `bb5141b3` CLI and Worker running. The local executable
+SHA-256 values are
+`d0e78366634e214ab9d1842f861bbe93d66f0b509a9dfbf4a34aa2af8fe43649`
+and `b141bc8af70f1195002f1f750d20585bbdcbd7b090b8681d0c0f976b73876acf`
+respectively. These are development builds. Record the Linux executable
+digests when built. Only the Linux disposable client build adds the
+fixture CA to the bundled roots. Certificate and IP name verification
+remain enabled. This qualification uses a test trust root. The default
+trust path and the deployed network route remain separate checks.
+
+Apply the [repeat fixture patch](develop-server-swap-repeat-fixture.patch)
+to [the original fixture](develop-server-swap-fixture.rs). The resulting
+SHA-256 is `54f7a6b262cb20de2a55728784564e8711b7984921793e5bed463b5844089c2a`.
+Use the same `worker_receipts` test target and synthetic provider, and run
+`develop_server_swap::measure_develop_server_swap` exactly once per
+sample. Fix each of the four CLI probe families at 13 attempts, matching
+the successful screening sample. Keep the 250 ms cadence, one-second
+pre-swap trigger, three-second wait budget and 45-second fixture cap.
+Expect 15 Hooks when all creates succeed. Treat an unexpected Hook
+diagnostic as a failure even if its process exits zero. On the third
+local sample, also try opening the post-swap ledger with the original
+Server after the candidate has exited. Rollback refusal is a distinct
+compatibility outcome.
+
+Require 67 completed operations, zero failed exits or Hook diagnostics,
+one durable effect per accepted create, write and Hook, and zero manual
+recovery. Preserve a failed or incomplete trace and stop the series at
+the first failed sample. Record response gaps and Worker recovery in
+milliseconds on the fixture's monotonic clock. Use the local Apple
+Silicon host (18 logical CPUs) and the disposable Linux test host one at
+a time under their shared heavy-check queues, with no additional warm-up.
+This is an acceptance repeat against the fixed A/B pair, with the
+earlier A/A and screening traces retained as context. Four samples can
+demonstrate the checked boundaries for this pair and workload.
