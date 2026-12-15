@@ -1171,18 +1171,12 @@ impl ReportArgs {
     pub async fn execute_with(
         self,
         submit: impl AsyncFnOnce(SubmitReportRequest) -> Result<SubmitReportResponse, Failure>,
-        mut input: impl Read,
+        input: impl Read,
         output: impl Write,
         json: bool,
         language: Language,
     ) -> Result<(), Failure> {
-        let mut body = String::new();
-        input
-            .read_to_string(&mut body)
-            .map_err(|_| Failure::ReportInput)?;
-        if body.trim().is_empty() {
-            return Err(Failure::ReportInput);
-        }
+        let body = read_report_input(input)?;
         let id = self.command_id.unwrap_or_else(|| new_command_id("report"));
         let (kind, kind_arg) = match self.kind {
             ReportType::Progress => (ReportKind::Progress, "progress"),
@@ -2949,6 +2943,18 @@ fn run_write_failure(
     }
 }
 
+fn read_report_input(mut input: impl Read) -> Result<String, Failure> {
+    let mut bytes = Vec::new();
+    input
+        .read_to_end(&mut bytes)
+        .map_err(|_| Failure::ReportInputUnreadable)?;
+    let body = String::from_utf8(bytes).map_err(|_| Failure::ReportInputEncoding)?;
+    if body.trim().is_empty() {
+        return Err(Failure::ReportInput);
+    }
+    Ok(body)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -3045,6 +3051,35 @@ mod tests {
                 "{terminal}"
             );
         }
+    }
+
+    #[test]
+    fn report_input_distinguishes_empty_unreadable_and_invalid_utf8() {
+        struct Unreadable;
+
+        impl Read for Unreadable {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("private reader detail"))
+            }
+        }
+
+        for (input, expected) in [
+            (Box::new(&b""[..]) as Box<dyn Read>, Failure::ReportInput),
+            (Box::new(&b" \n\t"[..]), Failure::ReportInput),
+            (
+                Box::new(&b"private report body\xff"[..]),
+                Failure::ReportInputEncoding,
+            ),
+            (Box::new(Unreadable), Failure::ReportInputUnreadable),
+        ] {
+            let failure = read_report_input(input).unwrap_err();
+            assert_eq!(failure.report().message, expected.report().message);
+            assert!(!failure.report().message.contains("private"));
+        }
+        assert_eq!(
+            read_report_input(&b" hello\r\n\n"[..]).unwrap(),
+            " hello\r\n\n"
+        );
     }
 
     #[test]

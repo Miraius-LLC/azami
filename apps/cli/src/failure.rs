@@ -76,6 +76,8 @@ pub enum Failure {
     FormationFile(#[source] std::io::Error),
     InvalidFormation(#[source] azami_formation::FormationParseError),
     ReportInput,
+    ReportInputUnreadable,
+    ReportInputEncoding,
     InvalidTaskListCursor {
         restart: String,
     },
@@ -144,6 +146,17 @@ pub enum Failure {
     EmptyWorkerInput {
         next_command: &'static str,
     },
+    WorkerStdinUnreadable {
+        next_command: &'static str,
+    },
+    WorkerInputEncoding {
+        next_command: &'static str,
+    },
+    WorkerInputTooLong {
+        next_command: &'static str,
+    },
+    WorkerPairingTerminalRequired,
+    InvalidWorkerNodeId,
     WorkerInputCancelled,
     WorkerInputFailed,
     WorkerEnrollmentInterrupted,
@@ -398,7 +411,9 @@ impl Failure {
             Self::FormationFile(_) | Self::InvalidFormation(_) => {
                 ("invalid_arguments", false, "azami team create --help", 2)
             }
-            Self::ReportInput => ("invalid_arguments", false, "azami task write --help", 2),
+            Self::ReportInput | Self::ReportInputUnreadable | Self::ReportInputEncoding => {
+                ("invalid_arguments", false, "azami task write --help", 2)
+            }
             Self::InvalidTaskCommandId => {
                 ("invalid_arguments", false, "azami task create --help", 2)
             }
@@ -567,6 +582,21 @@ impl Failure {
             Self::EmptyWorkerInput { next_command } => {
                 ("worker_input_empty", true, *next_command, 2)
             }
+            Self::WorkerStdinUnreadable { next_command }
+            | Self::WorkerInputEncoding { next_command } => {
+                client_classification(ClientError::InvalidConfiguration, None, |_| *next_command)
+            }
+            Self::WorkerInputTooLong { next_command } => {
+                client_classification(ClientError::AuthenticationFailed, None, |_| *next_command)
+            }
+            Self::WorkerPairingTerminalRequired => {
+                ("invalid_arguments", false, "azami worker pairing --help", 2)
+            }
+            Self::InvalidWorkerNodeId => client_classification(
+                ClientError::InvalidConfiguration,
+                None,
+                |_| "azami worker revoke --help",
+            ),
             Self::WorkerInputCancelled => (
                 "worker_input_cancelled",
                 true,
@@ -823,6 +853,13 @@ impl Failure {
             }
             Self::LedgerReaderRegistrationTimedOut { .. } => "cli-error-timeout".to_owned(),
             Self::ReportInput => "cli-error-report-input".to_owned(),
+            Self::ReportInputUnreadable => "cli-error-report-input-unreadable".to_owned(),
+            Self::ReportInputEncoding => "cli-error-report-input-encoding".to_owned(),
+            Self::WorkerStdinUnreadable { .. } => "cli-error-worker-stdin-unreadable".to_owned(),
+            Self::WorkerInputEncoding { .. } => "cli-error-worker-input-encoding".to_owned(),
+            Self::WorkerInputTooLong { .. } => "cli-error-worker-input-too-long".to_owned(),
+            Self::WorkerPairingTerminalRequired => "cli-error-worker-pairing-terminal".to_owned(),
+            Self::InvalidWorkerNodeId => "cli-error-worker-node-id".to_owned(),
             Self::MemberAddMixedModes => "cli-error-member-add-mixed-modes".to_owned(),
             Self::MemberAddMissingTarget => "cli-error-member-add-missing-target".to_owned(),
             Self::MissingFormationServerOrigin => {

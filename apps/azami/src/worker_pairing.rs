@@ -285,7 +285,7 @@ async fn terminal_line(
         writeln!(stderr, "{prompt}").map_err(|_| Failure::WorkerInputFailed)?;
         stderr.flush().map_err(|_| Failure::WorkerInputFailed)?;
     }
-    let mut bytes = Zeroizing::new([0u8; 4_097]);
+    let mut bytes = Zeroizing::new([0u8; super::MAX_WORKER_INPUT_BYTES + 1]);
     let read = async {
         loop {
             match rustix::io::read(&stdin, &mut bytes[..]) {
@@ -315,6 +315,52 @@ async fn terminal_line(
 #[cfg(test)]
 mod tests {
     use secrecy::ExposeSecret as _;
+
+    #[test]
+    fn redirected_input_keeps_legacy_failure_precedence_at_the_read_limit() {
+        for (input, code, exit, retry_safe) in [
+            (" ".repeat(4097), "worker_input_empty", 2, true),
+            (
+                format!("{}é", "x".repeat(4096)),
+                "invalid_configuration",
+                78,
+                false,
+            ),
+            ("x".repeat(4097), "client_authentication_failed", 12, false),
+        ] {
+            let failure =
+                crate::read_credential(std::io::Cursor::new(input), super::JOIN_HELP).unwrap_err();
+            let report = failure.report();
+            assert_eq!(report.code, code);
+            assert_eq!(report.exit_code, exit);
+            assert_eq!(report.retry_safe, retry_safe);
+            assert_eq!(report.next_commands, [super::JOIN_HELP]);
+        }
+    }
+
+    #[test]
+    fn unreadable_redirected_input_keeps_legacy_classification() {
+        struct Unreadable;
+
+        impl std::io::Read for Unreadable {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("private reader detail"))
+            }
+        }
+
+        let failure = crate::read_credential(std::io::BufReader::new(Unreadable), super::JOIN_HELP)
+            .unwrap_err();
+        assert!(matches!(
+            failure,
+            azami_cli::Failure::WorkerStdinUnreadable { .. }
+        ));
+        let report = failure.report();
+        assert_eq!(report.code, "invalid_configuration");
+        assert_eq!(report.exit_code, 78);
+        assert!(!report.retry_safe);
+        assert_eq!(report.next_commands, [super::JOIN_HELP]);
+        assert!(!report.message.contains("private reader detail"));
+    }
 
     #[test]
     fn redirected_input_preserves_first_line_and_size_contract() {

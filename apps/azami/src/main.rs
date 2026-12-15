@@ -1501,7 +1501,7 @@ async fn run_worker(
             // Machine-readable diagnostics, logs and piped output must not carry it.
             use std::io::IsTerminal as _;
             if json || !io::stdout().is_terminal() {
-                return Err(Failure::InvalidArguments);
+                return Err(Failure::WorkerPairingTerminalRequired);
             }
             let token = input_credential("azami worker pairing --help")?;
             let client = Client::new(
@@ -1531,6 +1531,9 @@ async fn run_worker(
                 Credential::Client(input_credential("azami worker revoke --help")?),
             )
             .map_err(worker_failure)?;
+            if !Client::is_worker_node_id(&node) {
+                return Err(Failure::InvalidWorkerNodeId);
+            }
             client.revoke_worker(&node).await.map_err(worker_failure)?;
             let origin = explicit_origin()?.origin().ascii_serialization();
             azami_cli::WorkerRegistrationStatus::Revoked
@@ -1874,21 +1877,27 @@ fn read_credential(
     input: impl io::BufRead,
     next_command: &'static str,
 ) -> Result<SecretString, Failure> {
-    let mut secret = zeroize::Zeroizing::new(String::new());
+    // Keep the existing first-line read limit and UTF-8 validation order.
+    const READ_LIMIT: usize = MAX_WORKER_INPUT_BYTES + 1;
+    let mut secret = zeroize::Zeroizing::new(Vec::with_capacity(READ_LIMIT));
     input
-        .take(4_097)
-        .read_line(&mut secret)
-        .map_err(worker_config_failure)?;
-    validate_credential(&secret, next_command)
+        .take(READ_LIMIT as u64)
+        .read_until(b'\n', &mut secret)
+        .map_err(|_| Failure::WorkerStdinUnreadable { next_command })?;
+    let input =
+        std::str::from_utf8(&secret).map_err(|_| Failure::WorkerInputEncoding { next_command })?;
+    validate_credential(input, next_command)
 }
+
+const MAX_WORKER_INPUT_BYTES: usize = 4_096;
 
 fn validate_credential(input: &str, next_command: &'static str) -> Result<SecretString, Failure> {
     let input = input.trim_end_matches(['\r', '\n']);
     if input.trim().is_empty() {
         return Err(Failure::EmptyWorkerInput { next_command });
     }
-    if input.len() > 4_096 {
-        return Err(worker_failure(ClientError::AuthenticationFailed));
+    if input.len() > MAX_WORKER_INPUT_BYTES {
+        return Err(Failure::WorkerInputTooLong { next_command });
     }
     Ok(SecretString::from(input))
 }
