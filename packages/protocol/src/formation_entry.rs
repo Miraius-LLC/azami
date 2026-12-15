@@ -96,6 +96,7 @@ pub enum Intent<'a> {
     },
     TaskList {
         cursor: Option<&'a str>,
+        open_only: bool,
     },
     MemberShow,
     TeamShow,
@@ -159,7 +160,10 @@ impl<'a> Intent<'a> {
                 digest.update(after.to_be_bytes());
                 digest.update(page_size.to_be_bytes());
             }
-            Self::TaskList { cursor } => {
+            Self::TaskList { cursor, open_only } => {
+                if open_only {
+                    digest.update([1]);
+                }
                 if let Some(cursor) = cursor {
                     hash_field(&mut digest, cursor.as_bytes());
                 } else {

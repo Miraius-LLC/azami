@@ -739,6 +739,17 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
             if command == "team show" {
                 assert!(text.contains("azami team show --team team-id"), "{text}");
             }
+            if command == "task list" {
+                let status = if lang == "ja" {
+                    "「結果提出済み」は、Result が届いていて Task がまだ閉じていない"
+                } else {
+                    "Result submitted means a Result has arrived and the Task is still open."
+                };
+                assert!(
+                    text.contains(status) && text.contains("--all") && text.contains("--json"),
+                    "{text}"
+                );
+            }
             for raw in ["--pane", "--session", "--binding-revision"] {
                 assert!(!text.contains(raw), "{text}");
             }
@@ -7244,7 +7255,7 @@ mod worker_connection {
         let delivered =
             azami_worker::native_input::render_delivery_text(&offer, &token, &catalog).unwrap();
         let expected_header = format!(
-            "Team: {run} | Member: reviewer | Azami Task: task:assign-fixture\nReport (stdin): azami task write --team='{run}' --task='task:assign-fixture' --kind result\nScope and acceptance: azami task list --team='{run}'"
+            "Team: {run} | Member: reviewer | Azami Task: task:assign-fixture\nReport (stdin): azami task write --team='{run}' --task='task:assign-fixture' --kind result\nScope and acceptance: azami task list --team='{run}' --json"
         );
         let expected_delivery = format!(
             "{expected_header}\nCheck the scope before working. No manual receipt operation is needed.\nSend your actual result on stdin. For progress or blockers, use --kind progress and say what help you need.\nFollow the next command shown in the error. Check recorded state before retrying an uncertain report. If reporting is unavailable, tell the coordinator here.\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"
@@ -7556,7 +7567,7 @@ mod worker_connection {
         }
 
         let pending = operator_status().await;
-        let coordinator_inbox = ["task", "list", "--team", run];
+        let coordinator_inbox = ["task", "list", "--team", run, "--all"];
         let pending_ja =
             invoke_with_format("lead-pane", &["--lang", "ja"], &coordinator_inbox, None)
                 .await
@@ -7638,7 +7649,11 @@ mod worker_connection {
             .unwrap();
         assert!(inbox.status.success(), "{inbox:?}");
         let terminal = String::from_utf8(inbox.stdout).unwrap();
-        assert!(terminal.contains("Review the change"), "{terminal}");
+        assert!(
+            terminal.contains("[Open] reviewer Review the change"),
+            "{terminal}"
+        );
+        assert!(!terminal.contains("  Allowed paths:"), "{terminal}");
         let json = invoke_with_format("review-pane", &["--json"], &inbox_args, None)
             .await
             .unwrap();
@@ -7652,17 +7667,7 @@ mod worker_connection {
             json.contains(r#""acceptance":["Review recorded","Preserve the evidence"]"#),
             "{json}"
         );
-        assert_eq!(
-            (
-                delivered == expected_delivery,
-                terminal.contains("  Allowed paths:\n    - docs/review.md\n    - README.md"),
-                terminal.contains(
-                    "  Acceptance criteria:\n    - Review recorded\n    - Preserve the evidence"
-                ),
-            ),
-            (true, true, true),
-            "assignment conditions should be discoverable through native input and terminal inbox: {terminal}"
-        );
+        assert_eq!(delivered, expected_delivery);
 
         let japanese = invoke_with_format("review-pane", &["--lang", "ja"], &inbox_args, None)
             .await
@@ -7670,11 +7675,7 @@ mod worker_connection {
         assert!(japanese.status.success(), "{japanese:?}");
         let japanese = String::from_utf8(japanese.stdout).unwrap();
         assert!(
-            japanese.contains("  作業可能なパス:\n    - docs/review.md"),
-            "{japanese}"
-        );
-        assert!(
-            japanese.contains("  受け入れ条件:\n    - Review recorded"),
+            japanese.contains("[未完了] reviewer Review the change"),
             "{japanese}"
         );
 
@@ -8359,6 +8360,39 @@ mod worker_connection {
         let unauthorized = close("review-pane", "reviewer").await.unwrap();
         assert!(!unauthorized.status.success(), "{unauthorized:?}");
         assert!(unauthorized.stdout.is_empty(), "{unauthorized:?}");
+        if addition == Addition::Vacant {
+            Box::pin(async {
+                for (language, label) in [("en", "Result submitted"), ("ja", "結果提出済み")]
+                {
+                    let output =
+                        invoke_with_format("lead-pane", &["--lang", language], &inbox_args, None)
+                            .await
+                            .unwrap();
+                    assert!(output.status.success(), "{output:?}");
+                    let output = String::from_utf8(output.stdout).unwrap();
+                    assert!(
+                        output.contains(&format!("[{label}] reviewer Review the change")),
+                        "{output}"
+                    );
+                    assert!(!output.contains("turn_started"), "{output}");
+                }
+                let output = invoke("lead-pane", &inbox_args, None).await.unwrap();
+                assert!(output.status.success(), "{output:?}");
+                let body: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                let entries = body["result"]["contexts"][0]["result"]["entries"]
+                    .as_array()
+                    .unwrap();
+                let [entry] = entries
+                    .iter()
+                    .filter(|entry| entry["task_id"] == "task:assign-fixture")
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .unwrap();
+                assert_eq!(entry["status"], "result_submitted");
+                assert_eq!(entry["assignee_member_id"], "reviewer");
+            })
+            .await;
+        }
         let closed = close("lead-pane", "leader").await.unwrap();
         assert!(closed.status.success(), "{closed:?}");
         let result = String::from_utf8_lossy(&closed.stdout);
@@ -8373,6 +8407,32 @@ mod worker_connection {
         let replayed = close("lead-pane", "leader").await.unwrap();
         assert!(replayed.status.success(), "{replayed:?}");
         assert_eq!(replayed.stdout, closed.stdout);
+        if addition == Addition::Vacant {
+            Box::pin(async {
+                let history = invoke_with_format(
+                    "lead-pane",
+                    &["--lang", "en"],
+                    &["task", "list", "--team", run, "--all"],
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(history.status.success(), "{history:?}");
+                let history = String::from_utf8(history.stdout).unwrap();
+                assert!(
+                    history.contains("[Closed] reviewer Review the change"),
+                    "{history}"
+                );
+                let open = invoke_with_format("review-pane", &["--lang", "ja"], &inbox_args, None)
+                    .await
+                    .unwrap();
+                assert!(open.status.success(), "{open:?}");
+                assert!(
+                    String::from_utf8_lossy(&open.stdout).contains("未完了の Task はありません。")
+                );
+            })
+            .await;
+        }
 
         let status = invoke("lead-pane", &["team", "show", "--team", run], None)
             .await
@@ -8881,9 +8941,13 @@ mod worker_connection {
             "{denied:?}"
         );
 
-        let before_cancel = invoke("review-pane", &["task", "list", "--team", run], None)
-            .await
-            .unwrap();
+        let before_cancel = invoke(
+            "review-pane",
+            &["task", "list", "--team", run, "--all"],
+            None,
+        )
+        .await
+        .unwrap();
         assert!(before_cancel.status.success());
         let before: serde_json::Value = serde_json::from_slice(&before_cancel.stdout).unwrap();
         let previous = before["result"]["contexts"][0]["result"]["entries"]
@@ -8893,11 +8957,30 @@ mod worker_connection {
             .unwrap();
         let cursor = previous["cursor"].as_str().unwrap();
         let sequence_before_cancel = previous["sequence"].as_i64().unwrap();
+        if addition == Addition::Vacant {
+            Box::pin(async {
+                assert_eq!(previous["status"], "open");
+                for (lang, message) in [
+                    ("en", "No open Tasks after this cursor. Remove --after to start from the beginning."),
+                    ("ja", "この続きに、未完了の Task はありません。最初から見るには --after を外してください。"),
+                ] {
+                    let output = invoke_with_format(
+                        "review-pane",
+                        &["--lang", lang],
+                        &["task", "list", "--team", run, "--after", cursor],
+                        None,
+                    ).await.unwrap();
+                    assert!(output.status.success(), "{output:?}");
+                    let text = String::from_utf8(output.stdout).unwrap();
+                    assert!(text.contains(message), "{text}");
+                }
+            }).await;
+        }
         for (pane, args, restart) in [
             (
                 "lead-pane",
-                vec!["task", "list", "--team", run, "--after", cursor],
-                format!("azami task list --team='{run}'"),
+                vec!["task", "list", "--team", run, "--all", "--after", cursor],
+                format!("azami task list --team='{run}' --all"),
             ),
             (
                 "review-pane",
@@ -9001,7 +9084,7 @@ mod worker_connection {
             ),
             "{terminal_status}"
         );
-        let inbox_args = ["task", "list", "--team", run, "--after", cursor];
+        let inbox_args = ["task", "list", "--team", run, "--all", "--after", cursor];
         let inbox = invoke("review-pane", &inbox_args, None).await.unwrap();
         assert!(inbox.status.success(), "{inbox:?}");
         let inbox = String::from_utf8(inbox.stdout).unwrap();
@@ -9010,6 +9093,13 @@ mod worker_connection {
         assert_eq!(contexts.len(), 1, "{inbox}");
         assert_eq!(contexts[0]["actor"]["team_id"], run);
         assert_eq!(contexts[0]["actor"]["member_id"], "reviewer");
+        let open = invoke("review-pane", &["task", "list", "--team", run], None)
+            .await
+            .unwrap();
+        assert!(open.status.success(), "{open:?}");
+        let open = String::from_utf8(open.stdout).unwrap();
+        assert!(!open.contains("task:assign-fixture"), "{open}");
+        assert!(!open.contains("task:assign-cancel-fixture"), "{open}");
         let result = &contexts[0]["result"];
         let entries = result["entries"].as_array().unwrap();
         assert!(result["next_after"].is_null(), "fixture must fit one page");
@@ -9028,6 +9118,7 @@ mod worker_connection {
                 assert_eq!(task.0, "task:assign-cancel-fixture");
                 assert_eq!(reason, "No further work is needed");
                 assert_eq!(entry["kind"], 21);
+                assert_eq!(entry["status"], "canceled");
                 assert_eq!(
                     entry["task_cancellation"],
                     serde_json::from_str::<serde_json::Value>(cancellation).unwrap()
@@ -9119,7 +9210,7 @@ mod worker_connection {
         );
         let failure = String::from_utf8_lossy(&late_report.stderr);
         assert!(
-            failure.contains("task list") && failure.contains(run),
+            failure.contains("task list") && failure.contains(run) && failure.contains("--all"),
             "{failure}"
         );
         let status = operator_status().await;

@@ -11,7 +11,7 @@ Use this skill explicitly; do not reread it if loaded. Azami Tasks differ from r
 
 ## Confirm before working
 
-Read `azami task list` with the delivered Team context. It shows your work and cancellation notices. Read the original request, allowed paths and acceptance before working. Follow paging with the same explicit --team. Preserve exact Team, Member and Task IDs, including historical IDs; never guess them.
+Read `azami task list --json` with the delivered Team context for the original request, allowed paths and acceptance. Use `azami task list --all` to check cancellation notices. Follow paging with the same explicit --team and view. Preserve exact Team, Member and Task IDs, including historical IDs; never guess them.
 
 If identity is unclear, use `azami member show`. Match the delivered Team and Member to a verified seat. For several Teams, use --team with a verified name or unambiguous ID; if multiple seats remain within it, use the intended pane or ask the coordinator. --member selects a target, never the actor. Displayed state grants no authority.
 
@@ -33,7 +33,7 @@ Use --kind progress for questions, updates or blockers; --kind has no default. R
 
 Task write/read may omit --task only when exactly one currently held open Task resolves in one verified context. Prefer the delivered explicit IDs; never select the latest Task. Read recorded bodies with `azami task read '[TASK ID]' --team '[TEAM ID]'`.
 
-When canceled, stop planning the Task and reports; refresh task list. A notice cannot stop running tools or roll back effects. Preserve authorized replacement work. On task_already_closed, inspect task list rather than retrying.
+When canceled, stop planning the Task and reports; refresh task list. A notice cannot stop running tools or roll back effects. Preserve authorized replacement work. On task_already_closed, stop reporting this Task and inspect its history with `azami task list --all`.
 
 On failure, follow the error and next_commands. Inspect recorded state before retrying uncertain writes; preserve command ID, body and context when recovery permits. Do not create replacement work or switch authority. Use `azami task write --help` for installed syntax.
 

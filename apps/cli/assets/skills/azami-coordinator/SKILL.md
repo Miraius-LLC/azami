@@ -47,6 +47,6 @@ Always identify Tasks for wait/close/cancel explicitly. Task read/write omission
 
 Use member add/delete/move only with authorization and installed help. This skill grants no extra permission for communications, parallel agents or environment changes. Preserve the requested language and exact IDs. Pin continuing work with --team; another Team ending can change inferred context.
 
-Missing work: check task list, member show, then team show for unread requests, seats and cancellation. Ask the coordinator if blocked; unresolved delivery goes to a human for worker status or help setup. Never change services without authorization.
+Missing work: check task list, member show, then team show for unread requests and seats. Use task list --all for cancellation notices. Ask the coordinator if blocked; unresolved delivery goes to a human for worker status or help setup. Never change services without authorization.
 
 Recheck each Task's scope. After compaction or lost guidance, request explicit reinvocation or read `azami skills show coordinator`; never assume lost skill context persists.

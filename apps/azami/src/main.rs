@@ -1264,6 +1264,7 @@ async fn run_scoped_read(
             .map_or(azami_client::formation_entry::Intent::TeamShow, |args| {
                 azami_client::formation_entry::Intent::TaskList {
                     cursor: args.cursor(),
+                    open_only: !args.all,
                 }
             }),
         &mut binding,
@@ -1287,7 +1288,12 @@ async fn run_scoped_read(
         (None, error) => error.for_operator_read(OperatorRead::TeamShow),
         (_, error) => error,
     })? {
-        return formation_entry::write_prepared_scoped_read(prepared, json, language);
+        return formation_entry::write_prepared_scoped_read(
+            prepared,
+            inbox.as_ref(),
+            json,
+            language,
+        );
     }
     let mut seats = configured_member_seats_with_binding(&mut binding)
         .await

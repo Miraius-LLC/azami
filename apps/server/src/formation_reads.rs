@@ -396,6 +396,7 @@ pub(super) async fn read_inbox_with_entry(
             &id,
             &MemberId(request.member_id),
             request.cursor.as_deref(),
+            request.open_only,
             entry,
         )
         .await
@@ -424,6 +425,10 @@ pub(super) async fn read_inbox_with_entry(
                     InboxEntryKind::DeliveryAbandoned
                 }
             };
+            let (status, assignee) = entry
+                .task_details
+                .map(|(status, member)| (status, member.0))
+                .unwrap_or_default();
             Ok(InboxEntry {
                 cancellation_notices: entry
                     .cancellation_notices
@@ -438,6 +443,8 @@ pub(super) async fn read_inbox_with_entry(
                 sequence: sequence(entry.sequence)?,
                 cursor: Some(page.cursor_after(entry.sequence)),
                 assignment_id: entry.task.0,
+                task_status: status.into(),
+                assignee_member_id: assignee,
                 kind: kind.into(),
                 command_id: entry.command_id,
                 summary: entry.summary,

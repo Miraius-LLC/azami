@@ -112,13 +112,18 @@ async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
             .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), None)
             .await
             .unwrap();
-        assert_eq!(inbox.entries.len(), 1);
+        assert_eq!(inbox.entries.len(), 2);
         assert_eq!(
             inbox.entries[0].kind,
+            azami_application::InboxKind::TaskIssued
+        );
+        let pending_entry = &inbox.entries[1];
+        assert_eq!(
+            pending_entry.kind,
             azami_application::InboxKind::DeliveryPending
         );
         assert_eq!(
-            inbox.entries[0].pending_delivery.as_ref().unwrap().delivery,
+            pending_entry.pending_delivery.as_ref().unwrap().delivery,
             pending.delivery
         );
     }

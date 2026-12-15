@@ -272,9 +272,9 @@ Cancellation also atomically registers one Message and Delivery for the current
 assignee. The command returns their identities without waiting for attention.
 The Worker sends a cancellation-specific notice through the verified native
 route; it does not request a Report on closed work. `cancellation_notices` in
-`azami team show` and `azami task list` associates each notice with its own
+`azami team show` and `azami task list --all` associates each notice with its own
 Delivery evidence. A late Report keeps `task_already_closed` and directs the
-Member to `azami task list`.
+Member to `azami task list --all`.
 
 Cancellation, notice handoff, and `turn_started` do not prove that earlier tools
 stopped or that effects were rolled back. Actual native consumption while an
@@ -288,14 +288,14 @@ The `worker_cancellation_unsupported` reason means the Worker must be updated fo
 future notices; `no_eligible_native_route` remains a distinct route failure.
 Deferred cancellation notices are not automatically resent after a Worker update
 or route repair. They are excluded from ordinary deferred-work recovery. Read
-the cancellation through `azami task list`.
+the cancellation through `azami task list --all`.
 Historical generic deferrals retain their original reason and are not inferred
 to mean unsupported Workers.
 
 The recipient and current coordinator can read the cancellation and its reason
-with `azami task list`. A standalone cancellation notice starts with its ledger
+with `azami task list --all`. A standalone cancellation notice starts with its ledger
 sequence. To continue, pass the returned cursor to `--after` with an explicit
-`--team`. JSON provides `next_after` for the next page and `cursor` on each
+`--team` and the same view. JSON provides `next_after` for the next page and `cursor` on each
 entry. A cursor is valid only for its original Member and seat generation.
 Read from the beginning after changing seats or when you only have a ledger
 sequence.
@@ -309,7 +309,11 @@ With an observed Herdr session, a Worker can use the Codex session queue
 or, on Linux and macOS, the Claude Code session socket. The Worker defers
 an offer when it has no eligible native route.
 
-Team show and Task list display the Receipts available to the authenticated
+Task list shows open work in sequence order in text and JSON. A Result leaves
+the Task open until the coordinator closes it. Use `--all` to include closed
+and canceled work, and `--json` to read scope and acceptance criteria.
+
+Team show and Task list with `--all` display the Receipts available to the authenticated
 actor. Native submission can leave the input outcome unknown. For a
 native Delivery, the Worker can report `turn_started` from `agent_hook`
 after the agent hook evidence matches the bound native session and
