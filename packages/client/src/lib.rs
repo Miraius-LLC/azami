@@ -852,6 +852,7 @@ fn member_verification_rpc_error(error: ConnectError) -> ClientError {
         MEMBER_OBSERVATION_CHANGED, MEMBER_OBSERVATION_UNAVAILABLE, MEMBER_PREPARATION_EXPIRED,
     };
     match (error.code, error.message.as_deref()) {
+        (ErrorCode::Internal, _) if response_interrupted(&error) => ClientError::Unavailable,
         (ErrorCode::PermissionDenied, Some(MEMBER_OBSERVATION_UNAVAILABLE)) => {
             ClientError::MemberBinding(Stage::ObservationMissing)
         }
@@ -2748,6 +2749,13 @@ fn connect_failed_before_dispatch(error: &ConnectError) -> bool {
         cause = error.source();
     }
     false
+}
+
+fn response_interrupted(error: &ConnectError) -> bool {
+    error.code == ErrorCode::Internal
+        && error
+            .source()
+            .is_some_and(|source| source.is::<hyper::Error>())
 }
 
 fn transient_connect_failure(error: &ConnectError) -> bool {

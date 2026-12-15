@@ -50,6 +50,14 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **THEN** the client resolves the matching recorded result with the original Command ID, intent and authority
 - **AND** an inconclusive lookup or generic unavailability leaves the result unknown without submitting another write
 
+#### Scenario: Recover a Message send using its recorded preparation
+
+- **WHEN** Message preparation, lookup, or a submission proven unsent fails transiently
+- **THEN** the client retries within the original deadline and verifies the same source seat
+- **AND** after a possibly dispatched submission it looks up the original Command ID
+- **AND** it returns an existing receipt or submits the original body once more only if the lookup confirms a still-open preparation
+- **AND** an unavailable or unauthorized lookup leaves the outcome unknown
+
 #### Scenario: Resume a write proven not to have executed
 
 - **WHEN** a transient connection failure proves the request was unsent, or an authenticated typed refusal proves execution did not start

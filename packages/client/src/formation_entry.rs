@@ -213,7 +213,7 @@ impl Client {
             && error.message.as_deref() == Some(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
         {
             ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable)
-        } else if transient_connect_failure(&error) {
+        } else if transient_connect_failure(&error) || response_interrupted(&error) {
             ClientError::Unavailable
         } else {
             self.classify_run_rpc_error(error)

@@ -138,8 +138,12 @@ fn classify(
         },
         (ErrorCode::Unimplemented, _) => ClientError::ProtocolIncompatible.into(),
         (ErrorCode::Unauthenticated, _) => Failure::Source,
+        (ErrorCode::Internal, _) if !submit && response_interrupted(&error) => {
+            ClientError::Unavailable.into()
+        }
         _ => {
-            let unsent = connect_failed_before_dispatch(&error);
+            let unsent =
+                connect_failed_before_dispatch(&error) || ledger_reader_unavailable(&error);
             let failure = client.classify_rpc_error(error);
             if submit
                 && !unsent
@@ -182,6 +186,40 @@ fn rate_detail(error: &ConnectError) -> Option<u64> {
 mod tests {
     use super::*;
     use axum::{Router, body::Body, response::Response, routing::post};
+
+    #[tokio::test]
+    async fn message_connection_refusal_is_a_proven_unsent_request() {
+        use team_message_request::Action;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let worker =
+            Client::new(&origin, 1_000, Credential::Worker("fixture-worker".into())).unwrap();
+        let member =
+            Client::new(&origin, 1_000, Credential::Member("fixture-member".into())).unwrap();
+        for action in [
+            Action::Prepare(Box::default()),
+            Action::Submit(Box::default()),
+            Action::Lookup(Box::default()),
+        ] {
+            let result = worker
+                .team_message(
+                    &member,
+                    TeamMessageRequest {
+                        action: Some(action),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            assert!(
+                matches!(
+                    result,
+                    Err(MessageCallError::Connection(ClientError::Unavailable))
+                ),
+                "{result:?}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn message_submit_does_not_repeat_when_the_reply_has_no_outcome() {
