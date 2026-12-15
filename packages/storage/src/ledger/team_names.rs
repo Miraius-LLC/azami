@@ -287,6 +287,36 @@ pub(super) async fn team_name_storage_contract(
         .unwrap();
     assert_eq!(projection(&selected).unwrap().id(), &first);
 
+    let task = Task {
+        id: TaskId("task:names-live".into()),
+        member: MemberId("names-lead".into()),
+        summary: "Keep the same work while changing the name".into(),
+        touching: vec![],
+        acceptance: vec!["Keep the original Delivery".into()],
+    };
+    let mut issue = entry(
+        &first,
+        "issue-names-task",
+        RunTransition::IssueTask {
+            by: task.member.clone(),
+            task: task.clone(),
+        },
+    );
+    issue.actor = LedgerActor {
+        member: Some(task.member.clone()),
+        role: Some(start.definition.coordinator.clone()),
+        session_id: Some("start-names-first".into()),
+    };
+    let live = storage
+        .append_task_delivery(
+            &issue,
+            create.projection.seat_binding(&task.member).unwrap(),
+            |_| Err(DeliveryDeferralReason::WorkerUnavailable),
+        )
+        .await
+        .unwrap();
+    let original_history = storage.read_run_events(&first).await.unwrap();
+
     let rename = || TeamRename {
         run: &first,
         command_id: "rename-names-first",
@@ -303,7 +333,26 @@ pub(super) async fn team_name_storage_contract(
         storage.rename_team(rename(), || Ok(())).await.unwrap(),
         new_name
     );
-    assert_eq!(storage.read_run_events(&first).await.unwrap().len(), 3);
+    let renamed_history = storage.read_run_events(&first).await.unwrap();
+    assert_eq!(renamed_history.len(), original_history.len() + 1);
+    assert_eq!(
+        &renamed_history[..original_history.len()],
+        original_history.as_slice()
+    );
+    let renamed = projection(&renamed_history).unwrap();
+    assert_eq!(renamed.task(&task.id), live.projection.task(&task.id));
+    let delivery = DeliveryId("delivery:issue-names-task".into());
+    assert_eq!(
+        renamed.delivery_binding(&delivery),
+        live.projection.delivery_binding(&delivery)
+    );
+    assert!(renamed.delivery_binding(&delivery).is_some());
+    let rebuilt = storage.read_team_directory_snapshot().await.unwrap();
+    assert!(
+        rebuilt
+            .iter()
+            .any(|team| team.id() == &first && team.name() == Some(&new_name))
+    );
     storage
         .append_seating_command(&b, &owner, None, |_| true)
         .await

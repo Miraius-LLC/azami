@@ -508,9 +508,27 @@ mod tests {
         .await
         .unwrap();
 
+        let formation = Migrator {
+            migrations: MIGRATIONS
+                .iter()
+                .filter(|migration| migration.version <= 3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        migrate(&fresh, startup()).await.unwrap();
+        migrate_with(&upgrade, &formation, startup()).await.unwrap();
+        assert!(matches!(
+            migrate(&upgrade, startup()).await,
+            Err(MigrationFailure::RequiresMigration)
+        ));
+        let version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+            .fetch_one(&upgrade)
+            .await
+            .unwrap();
+        assert_eq!(version, 3);
         for pool in [&fresh, &upgrade] {
-            migrate(pool, startup()).await.unwrap();
-
             let history: Vec<(i64, Vec<u8>)> = sqlx::query_as(
                 "SELECT version, checksum FROM _sqlx_migrations
                  WHERE version <= 3 AND success ORDER BY version",
