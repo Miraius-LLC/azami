@@ -11,7 +11,8 @@ first step without asking the person who created it.
 ## What Changes
 
 - Open one centered Herdr popup with three internal tabs. Picker reads one
-  local Formation TOML file, takes the required Team name and confirms one
+  local Formation TOML file, takes the required Team name and an optional
+  purpose, and confirms one
   atomic creation with the initial seats. Teams lists authorized active
   Teams by name and inspects one selected Team. Settings shows effective
   public settings and where to fix them.
@@ -23,7 +24,9 @@ first step without asking the person who created it.
 - Register one coordinator notice as part of shared Team creation whenever
   the create seats a coordinator, including `azami team create`. Deliver
   through the same native Delivery machinery used for private Message
-  notices. Show Team creation and notice evidence separately.
+  notices after the temporary native route recovery is integrated. Send the
+  Team ID and reading commands; authorized Team detail shows the purpose.
+  Show Team creation and notice evidence separately.
 - Publish one first-install path through keyless launch and the first
   Team. Users can choose a launch key. Document Auto Title coexistence
   separately.
@@ -40,7 +43,9 @@ first step without asking the person who created it.
 ## Dependencies
 
 Ship Team naming before this popup so creation can require a name and
-the directory supplies names with immutable IDs. Build on the read-only
+the directory supplies names with immutable IDs. Ship Server and unseated
+CLI create first, then connect the popup write and shared automated notice.
+Build on the read-only
 popup at `0a120f3e`, the Team naming contract at `780698e5`, and the
 [Team Message notice path](../add-team-messages/design.md#notice-recovery-admission-and-load)
 at `85f465e1`. The
