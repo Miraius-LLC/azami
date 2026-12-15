@@ -1699,6 +1699,12 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     .await
     .unwrap();
     stage("replacement paused");
+    let waiting = managed_worker::status(&receipt, pid)
+        .await
+        .expect("managed status must answer during a committed activation");
+    assert!(waiting.recovery_pending);
+    assert!(!waiting.delivery_ready);
+    assert!(waiting.running_fingerprint.is_none());
     // Lose the installer after the host commits, while the new child is
     // waiting on its first snapshot and cannot yet open admission.
     drop(installer);
@@ -1742,12 +1748,10 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
             let _ = kill_process(self.0, Signal::CONT);
         }
     }
-    let delivery_pid = managed_worker::status(&receipt, pid)
-        .await
-        .unwrap()
-        .delivery_pid
-        .unwrap();
-    let delivery_pid = Pid::from_raw(delivery_pid.try_into().unwrap()).unwrap();
+    let running = managed_worker::status(&receipt, pid).await.unwrap();
+    assert!(running.delivery_ready);
+    let running_pid = running.delivery_pid.unwrap();
+    let delivery_pid = Pid::from_raw(running_pid.try_into().unwrap()).unwrap();
     // Suspend only this test's delivery child so shutdown must outlive the
     // host's eight-second wait budget. The receipt listener stays reachable.
     kill_process(delivery_pid, Signal::STOP).unwrap();
@@ -1758,6 +1762,16 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
             .await
             .is_err()
     );
+    let stopping = managed_worker::status(&receipt, pid)
+        .await
+        .expect("managed status must answer while shutdown waits for its child");
+    assert_eq!(
+        stopping.admission.unwrap().state,
+        managed_worker::AdmissionState::Stopping
+    );
+    assert_eq!(stopping.delivery_pid, Some(running_pid));
+    assert!(!stopping.delivery_ready);
+    assert!(stopping.running_fingerprint.is_none());
     assert_eq!(fs::symlink_metadata(&receipt).unwrap().ino(), inode);
     assert!(UnixStream::connect(&receipt).await.is_ok());
     drop(resume);

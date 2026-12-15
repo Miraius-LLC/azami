@@ -2019,6 +2019,12 @@ fn client_entries_preserve_local_config_failure_diagnostics() {
             missing_pane.contains(r#""code":"client_member_credential_rejected""#),
             "{missing_pane}"
         );
+        let diagnostic: serde_json::Value = serde_json::from_str(&missing_pane).unwrap();
+        assert_eq!(
+            diagnostic["diagnostic"]["reason"],
+            "member_pane_context_missing"
+        );
+        assert_eq!(diagnostic["next_commands"][0], "azami member show");
         let (status, configured_pane) = run(&member, &[("HERDR_PANE_ID", "fixture-pane")]);
         assert_eq!(status, Some(78), "{configured_pane}");
         let mut member: serde_json::Value = serde_json::from_str(&configured_pane).unwrap();
@@ -2628,6 +2634,10 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
     ] {
         assert!(stderr.contains(field), "{stderr}");
     }
+    assert!(
+        stderr.contains(r#""reason":"member_verification_timed_out""#),
+        "{stderr}"
+    );
     assert!(stderr.contains(english), "{stderr}");
     assert!(!stderr.contains(body), "{stderr}");
 }
@@ -2937,25 +2947,32 @@ mod worker_connection {
             }
             let revoke_origin = fixture.origin.clone();
             tokio::task::spawn_blocking(move || {
-                let mut child = revoke
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                writeln!(child.stdin.take().unwrap(), "{OPERATOR}").unwrap();
-                let output = finish(child);
-                assert!(output.status.success());
-                let stdout = String::from_utf8(output.stdout).unwrap();
-                assert!(!stdout.contains(OPERATOR) && !stdout.contains(&input));
-                if json {
-                    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-                    assert_eq!(value, serde_json::json!({"result":{"status":"revoked","node_id":node,"server_url":revoke_origin}}));
-                } else {
-                    assert!(stdout.contains(&node) && stdout.contains(&revoke_origin));
-                    assert!(stdout.contains(if language == "ja" { "取り消しました" } else { "Revoked" }));
+                // Both the first revocation and its no-op retry report the same state.
+                for _ in 0..2 {
+                    let mut child = revoke
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .unwrap();
+                    writeln!(child.stdin.take().unwrap(), "{OPERATOR}").unwrap();
+                    let output = finish(child);
+                    assert!(output.status.success());
+                    let stdout = String::from_utf8(output.stdout).unwrap();
+                    assert!(!stdout.contains(OPERATOR) && !stdout.contains(&input));
+                    if json {
+                        let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+                        assert_eq!(value, serde_json::json!({"result":{"status":"revoked","node_id":node,"server_url":revoke_origin}}));
+                    } else {
+                        let expected = if language == "ja" {
+                            format!("{revoke_origin} に Worker Node {node} の有効な登録はありません。\n")
+                        } else {
+                            format!("No active Worker registration remains for Node {node} on {revoke_origin}.\n")
+                        };
+                        assert_eq!(stdout, expected);
+                    }
+                    assert!(output.stderr.is_empty());
                 }
-                assert!(output.stderr.is_empty());
             })
             .await
             .unwrap();
@@ -3706,6 +3723,17 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn task_create_retry_keeps_recorded_id_if_reoffer_reservation_fails() {
+        member_report_contract(
+            ServerFixture::new("reoffer"),
+            Addition::ReofferFailure,
+            None,
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
         let database_url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
@@ -3784,6 +3812,7 @@ mod worker_connection {
         Vacant,
         Legacy,
         New,
+        ReofferFailure,
     }
 
     #[cfg(unix)]
@@ -3975,6 +4004,7 @@ mod worker_connection {
             ),
             Reply,
             Replaced,
+            Unavailable,
             WaitForDisconnect,
         }
         let snapshot_replies = Arc::new(Mutex::new(VecDeque::<SnapshotReply>::new()));
@@ -4005,6 +4035,9 @@ mod worker_connection {
                         if matches!(reply, Some(SnapshotReply::WaitForDisconnect)) {
                             request.clear();
                             let _ = stream.read_line(&mut request).await;
+                            return;
+                        }
+                        if matches!(reply, Some(SnapshotReply::Unavailable)) {
                             return;
                         }
                         if matches!(reply, Some(SnapshotReply::Replaced)) {
@@ -4251,7 +4284,7 @@ mod worker_connection {
         assert!(output.status.success(), "{output:?}");
         assert!(snapshot_replies.lock().unwrap().is_empty());
 
-        let english = "Preparing the Member credential timed out. Check the local Herdr session and the Worker connection.";
+        let english = "Verifying the Member seat timed out before the binding could be confirmed. Check the local Herdr session and Worker connection, then run azami member show.";
         // The observation after the server prepares the credential stalls.
         snapshot_replies
             .lock()
@@ -4276,7 +4309,8 @@ mod worker_connection {
         for field in [
             r#""code":"client_deadline_exceeded""#,
             r#""retry_safe":false"#,
-            r#""next_commands":["azami worker --help"]"#,
+            r#""next_commands":["azami member show","azami worker --help"]"#,
+            r#""diagnostic":{"reason":"member_verification_timed_out"}"#,
             r#""exit_code":7"#,
             &format!(r#""message":"{english}""#),
         ] {
@@ -4386,6 +4420,100 @@ mod worker_connection {
             .unwrap()
             .unwrap();
         assert_eq!(offer.delivery_id, "delivery:assign-fixture");
+        if addition == Addition::ReofferFailure {
+            let mut retry = assign;
+            *retry.last_mut().unwrap() = "assign-reoffer-fixture";
+            let created = invoke("lead-pane", &retry, None).await.unwrap();
+            assert_eq!(created.status.code(), Some(0), "{created:?}");
+            let original_offer = timeout(Duration::from_secs(2), offers.receive())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                original_offer.delivery_id,
+                "delivery:assign-reoffer-fixture"
+            );
+            drop(offers);
+            heartbeat.finish().await;
+
+            let replacement = worker_client
+                .connect_input_worker(report(), true)
+                .await
+                .unwrap();
+            assert_ne!(replacement.generation(), worker.generation());
+            replacement
+                .report_observations(
+                    1,
+                    WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                        panes: panes(),
+                        ..Default::default()
+                    })),
+                )
+                .await
+                .unwrap();
+            let mut offers = replacement.subscribe_deliveries().await.unwrap();
+            // Keep automatic recovery waiting on the first offer while the
+            // CLI retries the second Task through CreateAssignment.
+            let blocker = timeout(Duration::from_secs(2), offers.receive())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(blocker.delivery_id, "delivery:assign-fixture");
+
+            use azami_storage::test_fixtures::reject_delivery_reoffer;
+            reject_delivery_reoffer(&source_ledger, true).await.unwrap();
+            let before_retry = source_history().await;
+            let retried = invoke("lead-pane", &retry, None).await.unwrap();
+            assert_eq!(retried.status.code(), Some(0), "{retried:?}");
+            assert!(retried.stderr.is_empty(), "{retried:?}");
+            let reply: serde_json::Value = serde_json::from_slice(&retried.stdout).unwrap();
+            assert_eq!(reply["result"]["task_id"], "task:assign-reoffer-fixture");
+            assert_eq!(reply["result"]["command_id"], "assign-reoffer-fixture");
+            assert_eq!(reply["result"]["delivery"]["status"], "not_confirmed");
+            assert_eq!(
+                reply["result"]["delivery"]["reason_code"],
+                "reoffer_unconfirmed"
+            );
+            assert_eq!(
+                reply["result"]["next_commands"][0],
+                format!("azami team show --team='{run}'")
+            );
+            assert_eq!(source_history().await, before_retry);
+
+            reject_delivery_reoffer(&source_ledger, false)
+                .await
+                .unwrap();
+            let recovered = invoke("lead-pane", &retry, None).await.unwrap();
+            assert_eq!(recovered.status.code(), Some(0), "{recovered:?}");
+            let reply: serde_json::Value = serde_json::from_slice(&recovered.stdout).unwrap();
+            assert_eq!(reply["result"]["task_id"], "task:assign-reoffer-fixture");
+            assert_eq!(reply["result"]["delivery"]["status"], "queued");
+            let after_retry = source_history().await;
+            let [reservation] = &after_retry[before_retry.len()..] else {
+                panic!("retry must add exactly one reservation");
+            };
+            assert!(matches!(
+                &reservation.entry.event.transition,
+                azami_formation::RunTransition::ReserveFencedDeliveryOffer {
+                    delivery, generation, previous_generation: Some(previous_generation),
+                } if *delivery == azami_formation::DeliveryId("delivery:assign-reoffer-fixture".into())
+                    && generation == replacement.generation()
+                    && previous_generation == worker.generation()
+            ));
+            let replacement_offer = timeout(Duration::from_secs(2), offers.receive())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(replacement_offer.delivery_id, original_offer.delivery_id);
+            herdr.abort();
+            assert!(herdr.await.unwrap_err().is_cancelled());
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+            return;
+        }
         let token = "a".repeat(64);
         let catalog = azami_worker::product_catalog(azami_cli::Language::English).unwrap();
         let delivered =
@@ -4845,24 +4973,76 @@ mod worker_connection {
             "{diagnostic}"
         );
 
-        let progress = invoke(
-            "review-pane",
-            &[
-                "task",
-                "write",
-                "--team",
-                run,
-                "--task",
-                "task:assign-fixture",
-                "--kind",
-                "progress",
-                "--command-id",
-                "progress-fixture",
-            ],
-            Some("Review underway"),
-        )
-        .await
-        .unwrap();
+        let progress_args = [
+            "task",
+            "write",
+            "--team",
+            run,
+            "--task",
+            "task:assign-fixture",
+            "--kind",
+            "progress",
+            "--command-id",
+            "progress-fixture",
+        ];
+        let progress_body = "Review underway";
+        if addition == Addition::Vacant {
+            let command = "azami task write --team='run:member-cli' --task='task:assign-fixture' --kind=progress --command-id='progress-fixture'";
+            for (observations, exit, code, reason, stage) in [
+                (
+                    vec![SnapshotReply::Unavailable],
+                    8,
+                    "client_unavailable",
+                    "member_observation_unavailable",
+                    "verification stopped at observation",
+                ),
+                (
+                    // Seat discovery reads three snapshots. The binding check
+                    // after reading stdin then stalls through the Report deadline.
+                    vec![
+                        SnapshotReply::Reply,
+                        SnapshotReply::Reply,
+                        SnapshotReply::Reply,
+                        SnapshotReply::WaitForDisconnect,
+                    ],
+                    7,
+                    "client_deadline_exceeded",
+                    "member_verification_timed_out",
+                    "Verifying the Member seat timed out",
+                ),
+            ] {
+                snapshot_replies.lock().unwrap().extend(observations);
+                let failed = invoke("review-pane", &progress_args, Some(progress_body))
+                    .await
+                    .unwrap();
+                assert_eq!(failed.status.code(), Some(exit), "{failed:?}");
+                assert!(failed.stdout.is_empty(), "{failed:?}");
+                let stderr = String::from_utf8(failed.stderr).unwrap();
+                assert!(!stderr.contains(progress_body), "{stderr}");
+                let diagnostic: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+                assert_eq!(diagnostic["code"], code);
+                assert_eq!(diagnostic["exit_code"], exit);
+                assert_eq!(diagnostic["retry_safe"], true);
+                assert_eq!(diagnostic["next_commands"], serde_json::json!([command]));
+                assert_eq!(diagnostic["diagnostic"]["reason"], reason);
+                let message = diagnostic["message"].as_str().unwrap();
+                assert!(message.contains(stage), "{message}");
+                assert!(
+                    message.contains("pass the original Report body on standard input"),
+                    "{message}"
+                );
+                assert!(snapshot_replies.lock().unwrap().is_empty());
+                assert!(
+                    !source_history()
+                        .await
+                        .iter()
+                        .any(|row| { row.entry.command_id.as_deref() == Some("progress-fixture") })
+                );
+            }
+        }
+        let progress = invoke("review-pane", &progress_args, Some(progress_body))
+            .await
+            .unwrap();
         assert!(progress.status.success(), "{progress:?}");
 
         let wait = [
@@ -6771,13 +6951,38 @@ mod worker_connection {
                 .err(),
             Some(ClientError::WorkerPairingInvalid),
         );
-        let mut recover = fixture.directory.azami();
-        recover.args(["worker", "recover", &fixture.origin]);
-        let restored = tokio::task::spawn_blocking(move || recover.output().unwrap())
-            .await
-            .unwrap();
-        assert!(restored.status.success(), "{restored:?}");
-        assert!(restored.stdout.is_empty());
+        for (options, expected) in [
+            (
+                &["--lang", "en"][..],
+                format!(
+                    "Verified the Worker enrollment and saved server origin {}.\n",
+                    fixture.origin
+                ),
+            ),
+            (
+                &["--lang", "ja"][..],
+                format!(
+                    "Worker の登録を確認し、サーバーの origin {} を保存しました。\n",
+                    fixture.origin
+                ),
+            ),
+            (&["--json"][..], "{\"result\":null}\n".to_owned()),
+        ] {
+            let mut recover = fixture.directory.azami();
+            recover
+                .args(options)
+                .args(["worker", "recover", &fixture.origin]);
+            let restored = tokio::task::spawn_blocking(move || recover.output().unwrap())
+                .await
+                .unwrap();
+            assert!(restored.status.success(), "{restored:?}");
+            assert_eq!(String::from_utf8(restored.stdout).unwrap(), expected);
+            assert!(restored.stderr.is_empty());
+            assert_eq!(
+                std::fs::read_to_string(&origin_path).unwrap().trim_end(),
+                fixture.origin
+            );
+        }
         assert_eq!(
             fixture
                 .worker_client()
@@ -7488,6 +7693,21 @@ fn hook_uninstall_does_not_write_when_uninstalled() {
     fixture.write("codex/hooks.json", codex);
     let output = run_hook_settings(&fixture, "uninstall");
     assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Claude Code: No managed receipt hook found.\nCodex: No managed receipt hook found.\n"
+    );
+    let json = fixture
+        .azami()
+        .args(["--json", "hooks", "uninstall"])
+        .env("HOME", fixture.0.join("home"))
+        .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
+        .env("CODEX_HOME", fixture.0.join("codex"))
+        .output()
+        .unwrap();
+    assert!(json.status.success(), "{json:?}");
+    assert!(json.stderr.is_empty(), "{json:?}");
+    assert_eq!(json.stdout, b"{\"result\":null}\n");
     assert!(!fixture.0.join("claude/settings.json").exists());
     assert_eq!(
         std::fs::read(fixture.0.join("codex/hooks.json")).unwrap(),
@@ -7537,7 +7757,12 @@ fn hook_uninstall_keeps_settings_added_after_installation() {
     let edited = format!("{{ \"other\": [ 4 ] ,{}", &installed[1..]);
     std::fs::write(&path, edited).unwrap();
 
-    assert!(run_hook_settings(&fixture, "uninstall").status.success());
+    let output = run_hook_settings(&fixture, "uninstall");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Claude Code: Removed the managed receipt hook.\nCodex: Removed the managed receipt hook.\n"
+    );
     assert_eq!(
         std::fs::read_to_string(path).unwrap(),
         "{\n  \"other\": [\n    4\n  ]\n}\n"
@@ -7605,10 +7830,14 @@ fn retained_legacy_hook_warns_in_the_selected_language_or_json_result() {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<_> = stderr.lines().collect();
+        assert_eq!(lines.len(), 2, "{output:?}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains(expected),
+            lines[0].starts_with("Claude Code: ") && lines[0].contains(expected),
             "{output:?}"
         );
+        assert!(lines[1].starts_with("Codex: "), "{output:?}");
     }
     let output = paths()
         .args(["--lang", "ja", "--json", "hooks", "uninstall"])

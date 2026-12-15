@@ -34,6 +34,7 @@ const SCHEMA_VERSION: i64 = 1;
 const FENCED_OFFER_VERSION: i64 = 2;
 const NATIVE_BIND_VERSION: i64 = 2;
 const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
+const DETAILED_DEFERRAL_VERSION: i64 = 3;
 
 /// A current occupant of an active Run, without credential or session material.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,6 +240,16 @@ pub struct LedgerEvent {
 pub struct LedgerCommandResult {
     pub sequences: Vec<i64>,
     pub projection: Run,
+    /// A separate reservation attempt after reconciling a recorded Task could not be confirmed.
+    pub delivery_reoffer_error: Option<LedgerError>,
+}
+
+enum CommandAppend {
+    Recorded(LedgerCommandResult),
+    TaskReplay {
+        recorded: LedgerCommandResult,
+        reoffer: Result<(), LedgerError>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -552,7 +563,8 @@ impl Storage {
     /// Issues a Delivery and allows a matching retry to replace an unadmitted offer.
     ///
     /// # Errors
-    /// Returns a typed error if the original command conflicts or a ledger write fails.
+    /// Returns a typed error if the original command conflicts or cannot be recorded.
+    /// A matching replay retains the recorded Task even if its reoffer fails.
     pub async fn append_task_fenced_delivery(
         &self,
         entry: &NewLedgerEvent,
@@ -1087,6 +1099,7 @@ impl Storage {
                 return Ok(None);
             };
             let event_id = format!("worker-delivery-deferral:{}", delivery.0);
+            let reason = compatible_deferral_reason(&mut transaction, reason).await?;
             let entry = NewLedgerEvent {
                 event_id: event_id.clone(),
                 occurred_at,
@@ -1839,7 +1852,9 @@ fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) ->
         ) => {
             recorded.node_id == retry.node_id
                 && delivery == retry_delivery
-                && reason == retry_reason
+                && (reason == retry_reason
+                    || (reason.has_detail() != retry_reason.has_detail()
+                        && reason.without_detail() == retry_reason.without_detail()))
                 && if *reason == DeliveryDeferralReason::WorkerAtCapacity {
                     generation == retry_generation
                 } else {
@@ -1880,6 +1895,9 @@ fn transition_schema_version(transition: &RunTransition) -> i64 {
             reason: DeliveryDeferralReason::PayloadTooLarge,
             ..
         } => PAYLOAD_SIZE_DEFERRAL_VERSION,
+        RunTransition::DeferDelivery { reason, .. } if reason.has_detail() => {
+            DETAILED_DEFERRAL_VERSION
+        }
         _ => SCHEMA_VERSION,
     }
 }
@@ -1898,6 +1916,33 @@ enum PayloadSizeEvent {
 #[serde(rename_all = "snake_case")]
 enum PayloadSizeReason {
     PayloadTooLarge,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DetailedDeferralEvent {
+    delivery: String,
+    generation: Option<String>,
+    reason: DeliveryDeferralReason,
+}
+
+async fn compatible_deferral_reason(
+    transaction: &mut LedgerWriteTx,
+    reason: DeliveryDeferralReason,
+) -> Result<DeliveryDeferralReason, LedgerError> {
+    let (kind, version, fallback) = if reason.has_detail() {
+        (
+            GatedEventKind::DeliveryDeferred,
+            DETAILED_DEFERRAL_VERSION,
+            reason.without_detail(),
+        )
+    } else {
+        return Ok(reason);
+    };
+    match require_active(transaction, kind.name(), version).await {
+        Ok(()) => Ok(reason),
+        Err(LedgerError::EventKindUnavailable) => Ok(fallback),
+        Err(error) => Err(error),
+    }
 }
 
 async fn append(
@@ -1965,6 +2010,15 @@ async fn append(
             delivery: delivery.0.clone(),
             generation: generation.clone(),
             reason: PayloadSizeReason::PayloadTooLarge,
+        }),
+        RunTransition::DeferDelivery {
+            delivery,
+            generation,
+            reason,
+        } if reason.has_detail() => serde_json::to_string(&DetailedDeferralEvent {
+            delivery: delivery.0.clone(),
+            generation: generation.clone(),
+            reason: *reason,
         }),
         _ => v1::encode(transition),
     }
@@ -2307,12 +2361,28 @@ async fn append_command(
     // Serialize command lookup, validation, and insertion with every ledger writer.
     let mut transaction = storage.begin_ledger_write().await?;
     let outcome = append_in_transaction(&mut transaction, entries, first, command, write).await;
-    transaction
-        .finish(outcome.and_then(|result| {
-            confirm_connection()?;
-            Ok(result)
-        }))
-        .await
+    match outcome {
+        Ok(CommandAppend::TaskReplay {
+            mut recorded,
+            reoffer,
+        }) => {
+            if reoffer.is_ok()
+                && let Err(error) = confirm_connection()
+            {
+                return transaction.finish(Err(error)).await;
+            }
+            // A failed reservation must roll back the whole current transaction.
+            // Its outcome cannot undo the original, already reconciled command.
+            recorded.delivery_reoffer_error = transaction.finish(reoffer).await.err();
+            Ok(recorded)
+        }
+        Ok(CommandAppend::Recorded(recorded)) => {
+            transaction
+                .finish(confirm_connection().map(|()| recorded))
+                .await
+        }
+        Err(error) => transaction.finish(Err(error)).await,
+    }
 }
 
 async fn append_in_transaction(
@@ -2321,7 +2391,7 @@ async fn append_in_transaction(
     first: &NewLedgerEvent,
     command: &str,
     mut write: CommandWrite<'_>,
-) -> Result<LedgerCommandResult, LedgerError> {
+) -> Result<CommandAppend, LedgerError> {
     let run = &first.event.run;
     let content = write.take_content();
     let actor = write.actor();
@@ -2409,9 +2479,14 @@ async fn append_in_transaction(
             ..
         } = write
         {
-            reoffer_unadmitted_delivery(transaction, first, command, expected, reserve).await?;
+            let reoffer =
+                reoffer_unadmitted_delivery(transaction, first, command, expected, reserve).await;
+            return Ok(CommandAppend::TaskReplay {
+                recorded: replay,
+                reoffer,
+            });
         }
-        return Ok(replay);
+        return Ok(CommandAppend::Recorded(replay));
     }
 
     // A matching retry of a legacy SQLite report can contain NUL. New bodies
@@ -2579,11 +2654,12 @@ async fn append_in_transaction(
                     Err(error) => return Err(error),
                 }
             }
-            Err(reason) => defer(reason),
+            Err(reason) => defer(compatible_deferral_reason(transaction, reason).await?),
         };
         let (kind, _) = transition_fields(&transition);
-        if is_gated(kind, SCHEMA_VERSION) && kinds.insert((kind, SCHEMA_VERSION)) {
-            require_active(transaction, kind, SCHEMA_VERSION).await?;
+        let version = transition_schema_version(&transition);
+        if is_gated(kind, version) && kinds.insert((kind, version)) {
+            require_active(transaction, kind, version).await?;
         }
         let outcome = NewLedgerEvent {
             event_id: format!("delivery-dispatch:{command}"),
@@ -2653,10 +2729,11 @@ async fn append_in_transaction(
         sequences.push(sequence);
     }
     record_command_range(transaction.connection(), command, run, &sequences).await?;
-    Ok(LedgerCommandResult {
+    Ok(CommandAppend::Recorded(LedgerCommandResult {
         sequences,
         projection,
-    })
+        delivery_reoffer_error: None,
+    }))
 }
 
 async fn record_command_range(
@@ -3053,6 +3130,7 @@ async fn role_add_retry(
     Ok(LedgerCommandResult {
         sequences: recorded.iter().map(|row| row.sequence).collect(),
         projection,
+        delivery_reoffer_error: None,
     })
 }
 
@@ -3109,6 +3187,7 @@ async fn replay_result(
         return Ok(LedgerCommandResult {
             sequences: recorded.iter().map(|row| row.sequence).collect(),
             projection,
+            delivery_reoffer_error: None,
         });
     }
     if recorded[0].seating_intent_digest.is_some() {
@@ -3135,6 +3214,7 @@ async fn replay_result(
         return Ok(LedgerCommandResult {
             sequences: recorded.iter().map(|r| r.sequence).collect(),
             projection,
+            delivery_reoffer_error: None,
         });
     }
     if write.reserves_delivery() && recorded.len() > 1 {
@@ -3191,6 +3271,7 @@ async fn replay_result(
         return Ok(LedgerCommandResult {
             sequences: recorded.iter().map(|row| row.sequence).collect(),
             projection,
+            delivery_reoffer_error: None,
         });
     }
     let matches = if is_seating_event(&entries[0].event.transition) {
@@ -3218,6 +3299,7 @@ async fn replay_result(
     Ok(LedgerCommandResult {
         sequences,
         projection,
+        delivery_reoffer_error: None,
     })
 }
 
@@ -3327,6 +3409,28 @@ impl EventRow {
                         delivery: DeliveryId(delivery),
                         generation,
                         reason: DeliveryDeferralReason::PayloadTooLarge,
+                    },
+                    None,
+                    None,
+                )
+            }
+            DETAILED_DEFERRAL_VERSION
+                if self.event_type == GatedEventKind::DeliveryDeferred.name() =>
+            {
+                let DetailedDeferralEvent {
+                    delivery,
+                    generation,
+                    reason,
+                } = serde_json::from_str(&self.transition)
+                    .map_err(|_| LedgerError::InvalidEvent)?;
+                if !reason.has_detail() {
+                    return Err(LedgerError::InvalidEvent);
+                }
+                (
+                    RunTransition::DeferDelivery {
+                        delivery: DeliveryId(delivery),
+                        generation,
+                        reason,
                     },
                     None,
                     None,
@@ -4851,6 +4955,22 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     let oversized_delivery = DeliveryId("delivery:worker-fence-oversized".into());
     let legacy = event_registry::register_reader_without_payload_size_version(&storage).await;
     let current = storage.register_ledger_reader().await.unwrap();
+    let offline = task("worker-fence-offline", "offline");
+    storage
+        .append_task_fenced_delivery(&offline, &binding, |_, _| {
+            Err(DeliveryDeferralReason::WorkerOffline)
+        })
+        .await
+        .unwrap();
+    let offline_event = storage.read_run_events(&run).await.unwrap().pop().unwrap();
+    assert_eq!(offline_event.schema_version, SCHEMA_VERSION);
+    assert!(matches!(
+        offline_event.entry.event.transition,
+        RunTransition::DeferDelivery {
+            reason: DeliveryDeferralReason::WorkerUnavailable,
+            ..
+        }
+    ));
     let defer_oversized = || {
         storage.append_worker_deferral_with_credential(
             &oversized_delivery,
@@ -4868,6 +4988,45 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     assert_eq!(after_deferral, before_deferral);
 
     legacy.retire().await.unwrap();
+    let no_socket = task("worker-fence-no-socket", "no-socket");
+    storage
+        .append_task_fenced_delivery(&no_socket, &binding, |_, _| Ok(("generation".into(), true)))
+        .await
+        .unwrap();
+    let no_socket_delivery = DeliveryId("delivery:worker-fence-no-socket".into());
+    let defer_no_socket = |reason| {
+        storage.append_worker_deferral_with_credential(
+            &no_socket_delivery,
+            (&binding.node_id, "generation"),
+            reason,
+            3,
+            (None, credential),
+            || Ok(()),
+        )
+    };
+    let saved_detail = defer_no_socket(DeliveryDeferralReason::NativeSocketMissing)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        defer_no_socket(DeliveryDeferralReason::NoEligibleNativeRoute).await,
+        Ok(Some(saved_detail.clone()))
+    );
+    assert_eq!(
+        defer_no_socket(DeliveryDeferralReason::NativeExecutableMissing).await,
+        Err(LedgerError::CommandConflict)
+    );
+    let detail_event = storage.read_run_events(&run).await.unwrap().pop().unwrap();
+    assert_eq!(detail_event.entry.event_id, saved_detail);
+    assert_eq!(detail_event.schema_version, DETAILED_DEFERRAL_VERSION);
+    assert!(matches!(
+        detail_event.entry.event.transition,
+        RunTransition::DeferDelivery {
+            reason: DeliveryDeferralReason::NativeSocketMissing,
+            ..
+        }
+    ));
+    let before_deferral = storage.read_run_events(&run).await.unwrap();
     let saved = defer_oversized().await.unwrap().unwrap();
     assert_eq!(defer_oversized().await, Ok(Some(saved.clone())));
     let events = storage.read_run_events(&run).await.unwrap();

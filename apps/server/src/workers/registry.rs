@@ -89,6 +89,14 @@ pub(crate) struct TaskOfferReservation {
     permit: mpsc::OwnedPermit<Delivery>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TaskOfferDispatch {
+    Queued,
+    Deferred(DeliveryDeferralReason),
+    WorkerConnectionEnded,
+    DeferralUnconfirmed(DeliveryDeferralReason),
+}
+
 struct Node {
     projection: ObservationProjection,
     connection: Option<Connection>,
@@ -423,7 +431,7 @@ impl WorkerConnections {
         let node = nodes
             .get(&destination.node_id)
             .filter(|node| node.has_live_connection(now))
-            .ok_or(DeliveryDeferralReason::WorkerUnavailable)?;
+            .ok_or(DeliveryDeferralReason::WorkerOffline)?;
         let connection = node
             .connection
             .as_ref()
@@ -433,21 +441,20 @@ impl WorkerConnections {
                     .iter()
                     .any(|id| id == WORKER_DELIVERY_OFFERS_CAPABILITY)
             })
-            .ok_or(DeliveryDeferralReason::WorkerUnavailable)?;
+            .ok_or(DeliveryDeferralReason::WorkerIncompatible)?;
         if !connection
             .capabilities
             .iter()
             .any(|id| id == WORKER_DELIVERY_INPUT_CAPABILITY)
         {
-            return Err(DeliveryDeferralReason::NoEligibleNativeRoute);
+            return Err(DeliveryDeferralReason::WorkerIncompatible);
         }
         if connection
             .retirement
             .as_ref()
             .is_some_and(|pause| pause.active(now))
         {
-            // A concurrent issue still records the ordinary explicit deferral.
-            return Err(DeliveryDeferralReason::WorkerUnavailable);
+            return Err(DeliveryDeferralReason::WorkerMaintenance);
         }
         let fenced = connection
             .capabilities
@@ -476,7 +483,14 @@ impl WorkerConnections {
         let permit = sender
             .clone()
             .try_reserve_owned()
-            .map_err(|_| DeliveryDeferralReason::WorkerUnavailable)?;
+            .map_err(|error| match error {
+                tokio::sync::mpsc::error::TrySendError::Full(_) => {
+                    DeliveryDeferralReason::WorkerQueueFull
+                }
+                tokio::sync::mpsc::error::TrySendError::Closed(_) => {
+                    DeliveryDeferralReason::WorkerUnavailable
+                }
+            })?;
         Ok(TaskOfferReservation {
             generation: connection.generation.clone(),
             fenced,
@@ -491,7 +505,7 @@ impl WorkerConnections {
         lifecycle: &RunLifecycle,
         reservation: TaskOfferReservation,
         offer: Delivery,
-    ) -> Result<(), ConnectError> {
+    ) -> TaskOfferDispatch {
         let TaskOfferReservation {
             destination,
             generation,
@@ -510,7 +524,7 @@ impl WorkerConnections {
                         .is_some_and(|connection| connection.generation == generation)
             }) else {
                 // The reserved generation disappeared. Leave the committed offer pending.
-                return Ok(());
+                return TaskOfferDispatch::WorkerConnectionEnded;
             };
             if !node.projection.is_current() {
                 DeliveryDeferralReason::ObservationUnavailable
@@ -520,21 +534,31 @@ impl WorkerConnections {
                 &destination.session_id,
             ) == Some(&revision)
             {
-                permit.send(offer);
-                return Ok(());
+                return if permit.send(offer).is_closed() {
+                    TaskOfferDispatch::WorkerConnectionEnded
+                } else {
+                    TaskOfferDispatch::Queued
+                };
             } else {
                 DeliveryDeferralReason::BindingChanged
             }
         };
         drop(permit);
-        lifecycle
+        let occurred_at = match now_ms() {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(code = ?error.code, "Unable to time Task Delivery deferral");
+                return TaskOfferDispatch::DeferralUnconfirmed(reason);
+            }
+        };
+        match lifecycle
             .defer_delivery_checked(
                 &destination.node_id,
                 &DeliveryCommand {
                     delivery: &delivery,
                     // The deferred Event is keyed by Delivery, independently of this request ID.
                     command_id: "server-binding-check",
-                    occurred_at: now_ms()?,
+                    occurred_at,
                 },
                 &generation,
                 reason,
@@ -542,13 +566,17 @@ impl WorkerConnections {
                 || self.confirm_delivery_generation(&destination.node_id, &generation),
             )
             .await
-            .map(|_| ())
-            .or_else(|error| match error {
-                DeliveryReceiptError::Ledger(LedgerError::WorkerDeliveryConnectionExpired) => {
-                    Ok(())
-                }
-                error => Err(delivery_receipt_error(error)),
-            })
+        {
+            Ok(_) => TaskOfferDispatch::Deferred(reason),
+            Err(DeliveryReceiptError::Ledger(LedgerError::WorkerDeliveryConnectionExpired)) => {
+                TaskOfferDispatch::WorkerConnectionEnded
+            }
+            Err(error) => {
+                let error = delivery_receipt_error(error);
+                tracing::warn!(code = ?error.code, "Unable to confirm Task Delivery deferral");
+                TaskOfferDispatch::DeferralUnconfirmed(reason)
+            }
+        }
     }
 
     /// Return the resource report for a current Worker generation.
@@ -1320,7 +1348,79 @@ mod tests {
                 },
                 None
             ),
-            Err(DeliveryDeferralReason::NoEligibleNativeRoute)
+            Err(DeliveryDeferralReason::WorkerIncompatible)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_full_queue_paused_worker_and_disconnected_worker_have_distinct_reasons() {
+        use crate::observations::{ObservationReport, PaneObservation, SessionObservation};
+        use azami_protocol::{WORKER_RETIREMENT_CAPABILITY, azami::v1::worker_retirement::Action};
+
+        let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
+        let destination = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        let reserve = || connections.reserve_task_offer(&destination, None);
+        assert!(matches!(
+            reserve(),
+            Err(DeliveryDeferralReason::WorkerOffline)
+        ));
+
+        connections.connect(
+            "node",
+            "generation",
+            WorkerResources::default(),
+            vec![
+                WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                WORKER_DELIVERY_INPUT_CAPABILITY.into(),
+                WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+                WORKER_RETIREMENT_CAPABILITY.into(),
+            ],
+        );
+        let subscription = connections.subscribe("node", "generation").unwrap();
+        connections
+            .nodes()
+            .get_mut("node")
+            .unwrap()
+            .projection
+            .report(
+                "node",
+                "generation",
+                1,
+                ObservationReport::Snapshot(vec![PaneObservation {
+                    pane_id: destination.pane_id.clone(),
+                    label: None,
+                    session: Some(SessionObservation {
+                        session_id: destination.session_id.clone(),
+                        agent_runtime_id: None,
+                        activity: None,
+                    }),
+                }]),
+            );
+        let first = reserve().unwrap();
+        assert!(matches!(
+            reserve(),
+            Err(DeliveryDeferralReason::WorkerQueueFull)
+        ));
+        connections
+            .update_retirement("node", "generation", "switch", Action::Pause)
+            .unwrap();
+        drop(first);
+        assert!(matches!(
+            reserve(),
+            Err(DeliveryDeferralReason::WorkerMaintenance)
+        ));
+        connections
+            .update_retirement("node", "generation", "switch", Action::Release)
+            .unwrap();
+        assert!(reserve().is_ok());
+        drop(subscription);
+        assert!(matches!(
+            reserve(),
+            Err(DeliveryDeferralReason::WorkerOffline)
         ));
     }
 

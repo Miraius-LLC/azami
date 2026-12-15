@@ -72,8 +72,17 @@ cli-error-hook-uninstall-partial = The Claude Code receipt hook was removed. The
 cli-error-hook-settings-conflict = The hook settings changed or another writer is updating them. Retry after the other update finishes.
 cli-error-hook-settings-conflict-partial = The Claude Code settings were updated. The Codex settings changed or another writer is updating them. Retry after the other update finishes.
 cli-warning-unverified-legacy-receipt-hook = An unverified legacy receipt hook was kept in { $path }. If it belongs to Azami, run the command with the original Azami executable or review the hook before removing it manually.
-cli-error-report-input = Provide non-empty UTF-8 report text on standard input.
+cli-error-report-input = The Report body on standard input is empty or contains only whitespace. Supply nonempty UTF-8 text.
+cli-error-report-input-unreadable = Could not read the Report body from standard input. Check that the input file or pipe is readable, then submit the Report again.
+cli-error-report-input-encoding = The Report body on standard input is not valid UTF-8. Convert it to UTF-8, then submit the Report again.
 cli-assigned = Recorded Task { $id } (command { $command }).
+cli-task-create-queued = Delivery was queued for the Worker. Check Team status for a Receipt.
+cli-task-create-deferred = A Delivery deferral was recorded: { cli-delivery-reason }.
+cli-task-create-worker-ended = Delivery not confirmed: the reserved Worker connection ended.
+cli-task-create-deferral-unconfirmed = Delivery not confirmed: { cli-delivery-reason }, and the Server could not confirm recording the deferral.
+cli-task-create-reoffer-unconfirmed = Delivery not confirmed: the Server could not confirm a new reservation for this recorded Task.
+cli-task-create-not-confirmed = This reply does not confirm Delivery. Check Team status for current evidence.
+cli-task-create-retry-guidance = Inspect the existing Task before retrying. The same Command ID and inputs refer to this Task and may reoffer eligible Delivery.
 cli-reported = Recorded Report { $id } (command { $command }).
 cli-inbox-more = Continue with { $command }.
 cli-inbox-allowed-paths = Allowed paths:
@@ -112,11 +121,17 @@ cli-delivery-reason = { $reason ->
     [recovery_unavailable] required Worker or Ledger reader support is unavailable
     [handoff_outcome_unknown] the handoff outcome is unknown
     [worker_unavailable] the Worker is unavailable
+    [worker_offline] the destination Worker is disconnected
+    [worker_maintenance] the Worker paused delivery for maintenance
+    [worker_incompatible] the connected Worker lacks delivery support
+    [native_executable_missing] the Worker could not find the Codex executable on its PATH
+    [native_agent_unsupported] the destination agent has no supported native route
+    [native_socket_missing] the destination session has no native socket
     [binding_changed] the seat binding changed
     [no_eligible_native_route] no eligible native route was available
     [observation_unavailable] the pane observation is unavailable
     [payload_too_large] the rendered message exceeds the Codex queue limit
-    [worker_at_capacity] the Worker is at capacity
+    [worker_at_capacity] the Worker delivery queue is full
     [operator_reported_unknown_outcome] the Operator recorded an unknown input outcome
    *[other] the reason is unknown
     }
@@ -230,7 +245,13 @@ cli-error-timeout = Work timed out.
 cli-error-resource-exhausted = Work stopped because resources were exhausted.
 cli-error-invalid-configuration = The client settings are invalid.
 cli-error-missing-formation-server-origin = Set server_url to the Formation server origin.
-cli-error-member-preparation-timeout = Preparing the Member credential timed out. Check the local Herdr session and the Worker connection.
+cli-error-member-preparation-timeout = Verifying the Member seat timed out before the binding could be confirmed. Check the local Herdr session and Worker connection, then run azami member show.
+cli-member-no-pane = Member seat verification stopped before observation because no Herdr pane context is available. Use azami member show from your seated agent pane.
+cli-member-observation-unavailable = Member seat verification stopped at observation because no usable pane and agent session observation is available. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then interact with the agent in that pane once and run azami member show.
+cli-member-binding-changed = Member seat verification stopped because the observed binding changed during the check. Interact with the agent in that pane once, then run azami member show to verify your seat.
+cli-member-preparation-expired = Member credential exchange stopped because the verified preparation expired. Use azami member show to check your seat before issuing the command again.
+cli-member-prepare-rpc-timeout = The client could not confirm the Member credential preparation response before the deadline. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then run azami member show.
+cli-member-exchange-rpc-timeout = The client could not confirm the Member credential exchange response before the deadline. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then run azami member show.
 cli-error-client-deadline-exceeded = The server call exceeded its deadline.
 cli-error-client-unavailable = The server is temporarily unavailable.
 cli-error-client-outcome-unknown = The server may have applied the command. Inspect its outcome.
@@ -649,7 +670,42 @@ cli-join-revoke-unknown-node = Identify the previous Node on { $origin }, then r
 cli-error-worker-enrollment-busy = Another local enrollment or recovery is in progress. Wait for it to finish before trying again.
 cli-option-replace = Explicitly replace an existing local Worker enrollment.
 cli-error-worker-input-empty = The input is empty. Supply the pairing input or Operator token on standard input as described in the command help.
+cli-error-worker-stdin-unreadable = Could not read the Worker input from standard input. Check that the input file or pipe is readable and try again.
+cli-error-worker-input-encoding = The Worker input on standard input is not valid UTF-8. Copy the original pairing input or Operator token again and supply only its first line.
+cli-error-worker-input-too-long = The first line of Worker input exceeds the 4 KiB limit. Supply only the pairing input or Operator token on standard input.
+cli-error-worker-pairing-terminal = Worker pairing needs terminal standard output to display the one-time secret. In a terminal, repeat the command without redirecting standard output and without --json.
+cli-error-worker-node-id = The Node ID must be nonempty and contain only hexadecimal digits. Use the Node ID from the pairing output or Worker status.
 cli-worker-enrolled = Enrolled Worker Node { $node } for { $origin }.
-cli-worker-revoked = Revoked Worker Node { $node } on { $origin }.
+cli-worker-recovered = Verified the Worker enrollment and saved server origin { $origin }.
+cli-worker-revoked = No active Worker registration remains for Node { $node } on { $origin }.
 cli-hook-settings-updated = Installed the receipt hook in { $path }.
 cli-hook-settings-current = The receipt hook is already configured in { $path }.
+
+cli-service-admission-awaiting-child = Delivery is closed. The host is waiting for the delivery child.
+cli-service-admission-connecting = Delivery is closed. The child is connecting to the server.
+cli-service-admission-server-unavailable = Delivery is closed. The child could not establish or retain a server connection. Check the Worker logs below.
+cli-service-admission-server-incompatible = Delivery is closed. The child and server could not agree on delivery or observation support. Check their versions and the Worker logs below.
+cli-service-admission-preparing-observations = Delivery is closed. The child is preparing the initial pane observations.
+cli-service-admission-observation-failed = Delivery is closed. Initial pane observation setup failed. Check Herdr availability and the Worker logs below.
+cli-service-admission-child-ready = Delivery is closed. The child reported readiness and the host is checking it.
+cli-service-admission-origin-mismatch = Delivery is closed. The host rejected child readiness because the server origins differed. Check the saved Worker configuration and the Worker logs below.
+cli-service-admission-retirement-unsupported = Delivery is closed. The replacement child could not verify server support for safe handover. Check the Worker logs below and compare the Worker and server versions.
+cli-service-admission-receipt-failed = Delivery is closed. The host could not attach the child to the Receipt store. Check the Worker logs below.
+cli-service-admission-open-not-sent = Delivery is closed. The host could not send Open to the child. Check the Worker logs below.
+cli-service-admission-awaiting-confirmation = Delivery is closed. The host sent Open and is waiting for the child to confirm it.
+cli-service-admission-confirmation-timeout = Delivery is closed. The host sent Open, but the child did not confirm it before the deadline. Check the Worker logs below.
+cli-service-admission-confirmation-failed = Delivery is closed. The host sent Open but did not receive a valid confirmation. Check the Worker logs below.
+cli-service-admission-open = Delivery is open.
+cli-service-admission-child-disconnected = Delivery is closed. The child disconnected from the host. Check the Worker logs below.
+cli-service-admission-activation-pending = Delivery is closed while the host verifies the committed handover.
+cli-service-admission-stopping = Delivery is closed while the managed Worker is stopping.
+
+cli-delivery-check-worker = On the destination machine, inspect { $command } and its logs before taking further action.
+cli-delivery-check-compatibility = On the destination machine, inspect { $command } and compare the Worker and server versions for delivery support.
+cli-delivery-wait-maintenance = Wait for Worker maintenance to finish, then check the Task again. Azami retries when automatic recovery is available.
+cli-delivery-wait-capacity = Leave the original delivery pending. Azami retries when capacity returns and automatic recovery is available.
+cli-delivery-check-executable = On the destination machine, use { $command } to check whether the Worker can find Codex on its saved PATH.
+cli-delivery-check-agent = Check the agent directly in the destination pane. On that machine, use { $command } to find the Worker logs.
+cli-delivery-check-socket = On the destination machine, use { $command } to inspect the Worker logs and check that the destination session has opened its native socket.
+cli-hook-settings-removed = { $provider }: Removed the managed receipt hook.
+cli-hook-settings-absent = { $provider }: No managed receipt hook found.
