@@ -489,3 +489,39 @@ async fn sqlite_startup_keeps_the_connection_and_restores_its_busy_timeout() {
     assert_eq!(generation, 1);
     assert_eq!(current, original);
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn sqlite_refuses_team_naming_migration_on_an_existing_ledger() {
+    let pool = connect("sqlite://:memory:").await.unwrap();
+    let previous = Migrator {
+        migrations: MIGRATIONS
+            .iter()
+            .filter(|migration| migration.version < 8)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..Migrator::DEFAULT
+    };
+    migrate_with(&pool, &previous, None).await.unwrap();
+    for mode in [
+        Some(Instant::now() + std::time::Duration::from_secs(10)),
+        None,
+    ] {
+        assert_eq!(
+            migrate(&pool, mode).await,
+            Err(MigrationFailure::FreshLedgerRequired)
+        );
+    }
+    let history: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(history, 7);
+    let projection_objects: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'azami%team_name%'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(projection_objects, 0);
+}

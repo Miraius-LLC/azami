@@ -861,6 +861,7 @@ pub mod native_input {
                 Ok(Err(reason)) => reason,
                 Err(_) => {
                     reobservation.last_observation_timed_out = true;
+                    reason = NativeRouteRejection::DeadlineExpired;
                     break;
                 }
             };
@@ -1045,16 +1046,10 @@ pub mod native_input {
             if recovery_check {
                 return report_recovery(worker, offer, RecoveryOutcome::PayloadTooLarge).await;
             }
+            let diagnostic = oversized_payload_diagnostic(&catalog.messages, &offer.run_id);
             crate::diagnostics::emit(
-                crate::diagnostics::Priority::Routine,
-                format_args!(
-                    "{}",
-                    serde_json::json!({
-                        "event": "native_delivery_deferred",
-                        "stage": "before_input",
-                        "reason": "payload_too_large",
-                    })
-                ),
+                crate::diagnostics::Priority::Cause,
+                format_args!("{diagnostic}"),
             );
             if worker.supports_payload_size_deferral() {
                 return OfferDeferralReason::PayloadTooLarge
@@ -1086,32 +1081,249 @@ pub mod native_input {
                 token_digest: Sha256::digest(token.as_bytes()).to_vec(),
                 ..Default::default()
             };
-            let event = match until(deadline, worker.bind_delivery_session(bind)).await {
-                Some(Ok(event)) => event,
-                // A previous offer may have saved a different token for
-                // this same Delivery. It is evidence-only from here on.
-                Some(Err(error)) if error.code() == "ledger_command_conflict" => {
-                    return Err(ClientError::OutcomeUnknown);
-                }
-                Some(Err(error)) => return Err(error),
-                None => return Err(ClientError::OutcomeUnknown),
-            };
-            until(
-                deadline,
-                worker.begin_delivery_input(&offer.delivery_id, &binding.0, &event),
+            let event = check_admission(
+                &catalog.messages,
+                &offer.run_id,
+                AdmissionStep::BindSession,
+                until(deadline, worker.bind_delivery_session(bind)).await,
+            )?;
+            check_admission(
+                &catalog.messages,
+                &offer.run_id,
+                AdmissionStep::BeginInput,
+                until(
+                    deadline,
+                    worker.begin_delivery_input(&offer.delivery_id, &binding.0, &event),
+                )
+                .await,
             )
-            .await
-            .ok_or(ClientError::OutcomeUnknown)?
         };
         match route_delivery(gate, &selected, route, request, admission).await {
             Ok(None) | Err(ClientError::OutcomeUnknown) => Ok(()),
             Ok(Some(disposition)) => {
+                if let DeliveryDisposition::Deferred { reason, .. } = &disposition {
+                    let reason = match reason {
+                        DeferralReason::DeadlineExpired => "deadline_expired",
+                        DeferralReason::SessionMismatch => "session_mismatch",
+                        DeferralReason::RejectedBeforeInput => "rejected_before_input",
+                        DeferralReason::Unavailable => "unavailable",
+                    };
+                    log_input_diagnostic(
+                        &catalog.messages,
+                        &offer.run_id,
+                        "before_input",
+                        reason,
+                        InputOutcome::RefusedBeforeInput,
+                    );
+                }
                 disposition.persist_deferral(worker).await?;
                 Ok(())
             }
             Err(error) if delivery_refused(&error) => Ok(()),
             Err(error) => Err(error),
         }
+    }
+
+    #[derive(Clone, Copy)]
+    enum AdmissionStep {
+        BindSession,
+        BeginInput,
+    }
+
+    impl AdmissionStep {
+        fn code(self) -> &'static str {
+            match self {
+                Self::BindSession => "bind_session",
+                Self::BeginInput => "begin_input",
+            }
+        }
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    enum AdmissionFailure {
+        #[error("the Delivery deadline elapsed")]
+        Deadline,
+        #[error("an earlier binding may still have evidence")]
+        BindingConflict,
+        #[error(transparent)]
+        Rpc(#[from] ClientError),
+    }
+
+    impl AdmissionFailure {
+        fn resolve<T>(
+            step: AdmissionStep,
+            result: Option<Result<T, ClientError>>,
+        ) -> Result<T, Self> {
+            match result {
+                Some(Ok(value)) => Ok(value),
+                Some(Err(error))
+                    if matches!(step, AdmissionStep::BindSession)
+                        && error.code() == "ledger_command_conflict" =>
+                {
+                    Err(Self::BindingConflict)
+                }
+                Some(Err(error)) => Err(Self::Rpc(error)),
+                None => Err(Self::Deadline),
+            }
+        }
+
+        fn client_error(&self) -> ClientError {
+            match self {
+                Self::Rpc(error) => *error,
+                Self::BindingConflict | Self::Deadline => ClientError::OutcomeUnknown,
+            }
+        }
+
+        fn reason(&self) -> &'static str {
+            match self {
+                Self::Deadline => "delivery_deadline_expired",
+                Self::BindingConflict => "ledger_command_conflict",
+                Self::Rpc(error) => error.code(),
+            }
+        }
+
+        fn outcome(&self) -> InputOutcome {
+            match self {
+                Self::Rpc(error) if error.code() == "delivery_outcome_recorded" => {
+                    InputOutcome::AlreadyRecorded
+                }
+                Self::Rpc(error)
+                    if delivery_refused(error)
+                        && error.code() != "delivery_input_already_admitted" =>
+                {
+                    InputOutcome::RefusedBeforeInput
+                }
+                _ => InputOutcome::AdmissionUnconfirmed,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum InputOutcome {
+        RefusedBeforeInput,
+        AdmissionUnconfirmed,
+        AlreadyRecorded,
+    }
+
+    impl InputOutcome {
+        fn code_and_message(self) -> (&'static str, &'static str) {
+            match self {
+                Self::RefusedBeforeInput => {
+                    ("refused_before_input", "worker-delivery-input-refused")
+                }
+                Self::AdmissionUnconfirmed => (
+                    "admission_unconfirmed",
+                    "worker-delivery-admission-unconfirmed",
+                ),
+                Self::AlreadyRecorded => ("outcome_recorded", "worker-delivery-outcome-recorded"),
+            }
+        }
+    }
+
+    fn team_show_command(run: &str) -> String {
+        format!("azami team show --team={}", shell_argument(run))
+    }
+
+    fn oversized_payload_diagnostic(catalog: &Catalog, run: &str) -> serde_json::Value {
+        let command = team_show_command(run);
+        let worker = "azami worker status";
+        let message = catalog
+            .render(
+                "worker-delivery-payload-too-large",
+                &[
+                    ("command", MessageValue::Text(&command)),
+                    ("worker", MessageValue::Text(worker)),
+                ],
+            )
+            .ok();
+        serde_json::json!({
+            "event": "native_delivery_deferred",
+            "stage": "before_input",
+            "reason": "payload_too_large",
+            "retry_safe": false,
+            "next_commands": [command, worker],
+            "message": message,
+        })
+    }
+
+    fn input_diagnostic(
+        catalog: &Catalog,
+        run: &str,
+        step: &'static str,
+        reason: &'static str,
+        outcome: InputOutcome,
+    ) -> serde_json::Value {
+        let command = team_show_command(run);
+        let (outcome, key) = outcome.code_and_message();
+        let stage = catalog
+            .render(
+                "worker-delivery-input-stage",
+                &[("stage", MessageValue::Text(step))],
+            )
+            .ok();
+        let detail = catalog
+            .render(
+                "worker-delivery-input-reason",
+                &[("reason", MessageValue::Text(reason))],
+            )
+            .ok();
+        let message = catalog
+            .render(
+                key,
+                &[
+                    (
+                        "stage",
+                        MessageValue::Text(stage.as_deref().unwrap_or(step)),
+                    ),
+                    (
+                        "reason",
+                        MessageValue::Text(detail.as_deref().unwrap_or(reason)),
+                    ),
+                    ("command", MessageValue::Text(&command)),
+                ],
+            )
+            .ok();
+        serde_json::json!({
+            "event": "native_delivery_input",
+            "stage": step,
+            "reason": reason,
+            "outcome": outcome,
+            "retry_safe": false,
+            "next_commands": [command],
+            "message": message,
+        })
+    }
+
+    fn log_input_diagnostic(
+        catalog: &Catalog,
+        run: &str,
+        step: &'static str,
+        reason: &'static str,
+        outcome: InputOutcome,
+    ) {
+        let diagnostic = input_diagnostic(catalog, run, step, reason, outcome);
+        crate::diagnostics::emit(
+            crate::diagnostics::Priority::Cause,
+            format_args!("{diagnostic}"),
+        );
+    }
+
+    fn check_admission<T>(
+        catalog: &Catalog,
+        run: &str,
+        step: AdmissionStep,
+        reply: Option<Result<T, ClientError>>,
+    ) -> Result<T, ClientError> {
+        AdmissionFailure::resolve(step, reply).map_err(|failure| {
+            log_input_diagnostic(
+                catalog,
+                run,
+                step.code(),
+                failure.reason(),
+                failure.outcome(),
+            );
+            failure.client_error()
+        })
     }
 
     /// Build the native input text from the server's offer and the correlation token.
@@ -1469,15 +1681,16 @@ pub mod native_input {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn defer_claude_input(reason: NativeRouteRejection) -> SubmissionOutcome {
         log_native_deferral("before_input", reason);
-        if matches!(
-            reason,
+        match reason {
+            NativeRouteRejection::DeadlineExpired => {
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
+            }
             NativeRouteRejection::AgentSessionMismatch
-                | NativeRouteRejection::BindingMismatch
-                | NativeRouteRejection::DestinationPaneChanged
-        ) {
-            SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
-        } else {
-            SubmissionOutcome::Unavailable
+            | NativeRouteRejection::BindingMismatch
+            | NativeRouteRejection::DestinationPaneChanged => {
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
+            }
+            _ => SubmissionOutcome::Unavailable,
         }
     }
 
@@ -1532,10 +1745,7 @@ pub mod native_input {
             return defer_claude_input(NativeRouteRejection::PeerPidMismatch);
         }
         if Instant::now() >= deadline {
-            log_native_deferral("before_input", NativeRouteRejection::DeadlineExpired);
-            return SubmissionOutcome::DefinitiveNonSubmission(
-                NonSubmissionReason::DeadlineExpired,
-            );
+            return defer_claude_input(NativeRouteRejection::DeadlineExpired);
         }
         // Reconcile once any input may have reached the verified stream.
         match stream.try_write(payload) {
@@ -1560,7 +1770,7 @@ pub mod native_input {
 
         use super::*;
 
-        #[tokio::test]
+        #[tokio::test(start_paused = true)]
         async fn macos_socket_fixture_requires_the_same_peer_and_live_binding() {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = directory.path().join("peer.sock");
@@ -1597,18 +1807,28 @@ pub mod native_input {
                 change(&mut observed);
                 cases.push((name, uid, expected.clone(), Some(observed)));
             }
+            cases.push(("partial", uid, expected.clone(), Some(expected.clone())));
 
             for (name, uid, expected, observed) in cases {
                 let stream = UnixStream::connect(&path).await.unwrap();
                 let (mut peer, _) = listener.accept().await.unwrap();
+                let large_payload;
+                let payload = if name == "partial" {
+                    use nix::sys::socket::{setsockopt, sockopt::SndBuf};
+                    setsockopt(&stream, SndBuf, &4096).unwrap();
+                    large_payload = vec![b'x'; 1024 * 1024];
+                    large_payload.as_slice()
+                } else {
+                    b"fixture input"
+                };
                 stream.writable().await.unwrap();
                 let outcome = write_verified_macos_claude(
                     stream,
                     uid,
                     &expected,
                     observed.as_ref(),
-                    b"fixture input",
-                    Instant::now() + Duration::from_secs(1),
+                    payload,
+                    (tokio::time::Instant::now() + Duration::from_secs(1)).into_std(),
                 )
                 .await;
                 let mut received = Vec::new();
@@ -1619,6 +1839,15 @@ pub mod native_input {
                 if name == "matched" {
                     assert_eq!(outcome, SubmissionOutcome::Uncertain);
                     assert_eq!(received, b"fixture input");
+                } else if name == "partial" {
+                    assert!(!received.is_empty());
+                    assert!(received.len() < payload.len());
+                    assert_eq!(received, payload[..received.len()]);
+                    let route = NativeRoute::SessionSocket;
+                    assert_eq!(
+                        classify(route, outcome, "delivery", "admission"),
+                        DeliveryDisposition::Reconcile(route)
+                    );
                 } else {
                     let expected_outcome = match name {
                         "pane" | "session" | "binding" => {
@@ -1644,6 +1873,74 @@ pub mod native_input {
 
         use super::*;
         use crate::delivery::tests::{append_fixture_field, connect_fixture_worker};
+
+        #[test]
+        fn admission_diagnostics_preserve_the_stage_and_uncertainty() {
+            let expired =
+                AdmissionFailure::resolve::<()>(AdmissionStep::BindSession, None).unwrap_err();
+            assert_eq!(expired.reason(), "delivery_deadline_expired");
+            assert_eq!(expired.client_error(), ClientError::OutcomeUnknown);
+            assert_eq!(expired.outcome(), InputOutcome::AdmissionUnconfirmed);
+
+            let lost = AdmissionFailure::resolve::<()>(
+                AdmissionStep::BeginInput,
+                Some(Err(ClientError::OutcomeUnknown)),
+            )
+            .unwrap_err();
+            assert_eq!(lost.outcome(), InputOutcome::AdmissionUnconfirmed);
+            let catalog = runtime_catalog(Language::English).unwrap();
+            let unknown = input_diagnostic(
+                &catalog.messages,
+                "run:fixture",
+                AdmissionStep::BeginInput.code(),
+                lost.reason(),
+                lost.outcome(),
+            );
+            assert_eq!(unknown["stage"], "begin_input");
+            assert_eq!(unknown["reason"], "client_outcome_unknown");
+            assert_eq!(unknown["outcome"], "admission_unconfirmed");
+            assert_eq!(unknown["retry_safe"], false);
+            assert_eq!(
+                unknown["next_commands"][0],
+                "azami team show --team='run:fixture'"
+            );
+            assert!(
+                unknown["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Do not resend.")
+            );
+
+            let refused = input_diagnostic(
+                &catalog.messages,
+                "run:fixture",
+                "before_input",
+                "session_mismatch",
+                InputOutcome::RefusedBeforeInput,
+            );
+            assert_eq!(refused["outcome"], "refused_before_input");
+            assert_eq!(refused["reason"], "session_mismatch");
+            assert!(
+                refused["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("stopped before submitting")
+            );
+            let ja = runtime_catalog(Language::Japanese).unwrap();
+            let unknown_ja = input_diagnostic(
+                &ja.messages,
+                "run:fixture",
+                AdmissionStep::BindSession.code(),
+                expired.reason(),
+                expired.outcome(),
+            );
+            assert!(
+                unknown_ja["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("再送せず、")
+            );
+        }
 
         #[test]
         fn native_deferral_diagnostic_contains_only_fixed_codes() {
@@ -1708,7 +2005,7 @@ pub mod native_input {
                 serde_json::json!({
                     "event": "native_delivery_deferred",
                     "stage": "selection",
-                    "reason": "foreground_count_mismatch",
+                    "reason": "deadline_expired",
                     "foreground_reobservation": {
                         "last_count_mismatch": "multiple",
                         "observations": 3,
@@ -1756,6 +2053,75 @@ pub mod native_input {
             };
             assert_eq!(failure.reason, NativeRouteRejection::DeadlineExpired);
             assert!(failure.reobservation.is_none());
+        }
+
+        #[cfg(target_os = "macos")]
+        #[tokio::test(start_paused = true)]
+        async fn macos_final_observation_timeout_reports_admitted_deadline_without_input() {
+            use std::num::NonZeroU64;
+            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let socket = NativeSocket {
+                path: directory.path().join("peer.sock"),
+                identity: NativeSessionIdentity {
+                    target: TargetId("pane".into()),
+                    binding: SessionId(BINDING.into()),
+                    agent_label: "claude".into(),
+                    id: SESSION.into(),
+                },
+                process_id: std::process::id(),
+                process_generation: NonZeroU64::MIN,
+            };
+            let listener = UnixListener::bind(&socket.path).unwrap();
+            let host = Host {
+                agent: "claude",
+                socket: Some(socket.clone()),
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let host = TransientHost {
+                host: &host,
+                socket_checks: AtomicUsize::new(0),
+                failed_socket_checks: 1,
+                failure: None,
+            };
+            let deadline = (tokio::time::Instant::now() + Duration::from_secs(1)).into_std();
+            let (outcome, received) = tokio::join!(
+                submit_macos_claude(
+                    &host,
+                    &socket,
+                    Submission {
+                        target: &socket.identity.target,
+                        expected_session: &socket.identity.binding,
+                        text: "fixture input",
+                        deadline,
+                    },
+                ),
+                async {
+                    let (mut peer, _) =
+                        tokio::time::timeout(Duration::from_secs(2), listener.accept())
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    let mut received = Vec::new();
+                    peer.read_to_end(&mut received).await.unwrap();
+                    received
+                },
+            );
+            assert_eq!(host.socket_checks.load(Ordering::Relaxed), 1);
+            assert!(received.is_empty());
+            assert_eq!(
+                classify(NativeRoute::SessionSocket, outcome, "delivery", "admission"),
+                DeliveryDisposition::Deferred {
+                    route: NativeRoute::SessionSocket,
+                    reason: DeferralReason::DeadlineExpired,
+                    delivery_id: "delivery".into(),
+                    admission_event_id: Some("admission".into()),
+                }
+            );
         }
 
         const SESSION: &str = "e7393f7a-5df7-4984-a32e-5e805aa92377";
@@ -2013,6 +2379,95 @@ exit 1
                 "application/proto",
                 b"\x10\x88\x27\x0a\x09admission".to_vec(),
             )
+        }
+
+        #[tokio::test]
+        async fn existing_receipt_outcome_and_oversized_payload_keep_safe_guidance() {
+            for (recorded, language) in [
+                (true, Language::English),
+                (true, Language::Japanese),
+                (false, Language::English),
+                (false, Language::Japanese),
+            ] {
+                // Model the Server's BeginDeliveryInput reply when a Receipt
+                // already exists. The other peer cannot persist a size reason.
+                let responses = if recorded {
+                    vec![
+                        bind_ack(),
+                        (
+                            "/azami.v1.WorkerService/BeginDeliveryInput",
+                            "400 Bad Request",
+                            "application/json",
+                            br#"{"code":"failed_precondition","message":"delivery_outcome_recorded"}"#
+                                .to_vec(),
+                        ),
+                    ]
+                } else {
+                    vec![]
+                };
+                let (worker, server) = connect_fixture_worker(responses).await;
+                assert!(!worker.supports_payload_size_deferral());
+                let dir = tempfile::tempdir().unwrap();
+                let program = queue_fixture(dir.path());
+                let mut offer = offer();
+                if !recorded {
+                    offer.message.get_or_insert_default().body = "private body".repeat(128 * 1024);
+                }
+                let gate = DeliveryInputGate::for_offer(&offer, "generation");
+                let host = Host {
+                    agent: "codex",
+                    socket: None,
+                    changes: AtomicUsize::new(0),
+                    replace_after_selection: false,
+                    failed_lookups: 0,
+                    lookup_delay: Duration::ZERO,
+                };
+                let (send, mut logs) = tokio::sync::mpsc::unbounded_channel();
+                crate::diagnostics::with_sink(
+                    move |_, log| send.send(log).unwrap(),
+                    handle_offer_with(
+                        &host,
+                        &runtime_catalog(language).unwrap(),
+                        &worker,
+                        &gate,
+                        offer,
+                        Duration::from_secs(3),
+                        async |_, _| Ok(program.clone()),
+                    ),
+                )
+                .await
+                .unwrap();
+                assert_eq!(server.await.unwrap().len(), if recorded { 2 } else { 0 });
+                assert!(!dir.path().join("transcript").exists());
+                let line = logs.try_recv().unwrap();
+                assert!(!line.contains("private body"));
+                let diagnostic: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(diagnostic["retry_safe"], false);
+                assert_eq!(
+                    diagnostic["next_commands"][0],
+                    "azami team show --team='run:fixture'"
+                );
+                let message = diagnostic["message"].as_str().unwrap();
+                if recorded {
+                    assert_eq!(diagnostic["outcome"], "outcome_recorded");
+                    assert_eq!(diagnostic["stage"], "begin_input");
+                    assert!(message.starts_with(match language {
+                        Language::English => "Do not resend.",
+                        Language::Japanese => "再送せず、",
+                    }));
+                    assert!(message.contains(match language {
+                        Language::English => "already has a recorded outcome",
+                        Language::Japanese => "結果は記録済み",
+                    }));
+                } else {
+                    assert_eq!(diagnostic["reason"], "payload_too_large");
+                    assert_eq!(diagnostic["next_commands"][1], "azami worker status");
+                    assert!(message.contains(match language {
+                        Language::English => "on the destination machine",
+                        Language::Japanese => "届け先の機械",
+                    }));
+                }
+            }
         }
 
         #[tokio::test]
@@ -3444,7 +3899,7 @@ pub mod hook_receipts {
     use serde::{Deserialize, Serialize};
     use sha2::{Digest, Sha256};
     use tokio::{
-        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _},
         net::{UnixListener, UnixStream},
         time::{Instant, sleep, timeout, timeout_at},
     };
@@ -3475,6 +3930,7 @@ pub mod hook_receipts {
             "event": "hook_receipt_intake_failed",
             "stage": stage,
             "reason": reason,
+            "next_commands": ["azami worker status"],
         });
         if let Some(id) = delivery_id {
             record["delivery_id"] = serde_json::json!(id);
@@ -3591,7 +4047,9 @@ pub mod hook_receipts {
         Encode,
         #[error("local report exceeds the size limit")]
         TooLarge,
-        #[error("{0}")]
+        #[error("Worker receipt socket not found")]
+        SocketMissing,
+        #[error("could not connect to the Worker receipt socket: {0}")]
         Connect(io::ErrorKind),
         #[error("local connection timed out before sending")]
         ConnectTimeout,
@@ -3601,6 +4059,22 @@ pub mod hook_receipts {
         Acknowledge(io::ErrorKind),
         #[error("local acknowledgement timed out; the Worker may already have saved it")]
         AcknowledgeTimeout,
+    }
+
+    impl HookForwardFailure {
+        /// A bounded reason for a local hook diagnostic.
+        pub fn code(&self) -> &'static str {
+            match self {
+                Self::Encode => "encode_failed",
+                Self::TooLarge => "report_too_large",
+                Self::SocketMissing => "worker_socket_missing",
+                Self::Connect(_) => "connect_failed",
+                Self::ConnectTimeout => "connect_timed_out",
+                Self::PermissionDenied => "peer_rejected",
+                Self::Acknowledge(_) => "acknowledgement_failed",
+                Self::AcknowledgeTimeout => "acknowledgement_timed_out",
+            }
+        }
     }
 
     /// Forward a framed observation without blocking the prompt on failure.
@@ -3678,7 +4152,10 @@ pub mod hook_receipts {
         let mut stream = timeout_at(deadline, connect())
             .await
             .map_err(|_| HookForwardFailure::ConnectTimeout)?
-            .map_err(|error| HookForwardFailure::Connect(error.kind()))?;
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => HookForwardFailure::SocketMissing,
+                kind => HookForwardFailure::Connect(kind),
+            })?;
         if !local_uid().is_ok_and(|uid| is_same_user(&stream, uid)) {
             return Err(HookForwardFailure::PermissionDenied);
         }
@@ -4272,8 +4749,8 @@ pub mod hook_receipts {
                     continue;
                 }
                 match timeout(read_budget, read_report(&mut stream)).await {
-                    Ok(Some(request)) => return Ok((request, stream)),
-                    Ok(None) => log_intake_failure("read_report", "unreadable_report", None, None),
+                    Ok(Ok(request)) => return Ok((request, stream)),
+                    Ok(Err(error)) => error.log(),
                     Err(_) => log_intake_failure("read_report", "read_timed_out", None, None),
                 }
             }
@@ -4288,17 +4765,40 @@ pub mod hook_receipts {
         }
     }
 
-    async fn read_report(stream: &mut UnixStream) -> Option<RecordDeliveryReceiptRequest> {
+    #[derive(Debug, thiserror::Error)]
+    enum ReportReadError {
+        #[error("could not read the hook report")]
+        Read(#[from] io::Error),
+        #[error("the hook report exceeds the size limit")]
+        TooLarge,
+        #[error("the hook report is malformed")]
+        Malformed,
+    }
+
+    impl ReportReadError {
+        fn log(self) {
+            let (reason, kind) = match self {
+                Self::Read(error) => ("read_failed", Some(error.kind())),
+                Self::TooLarge => ("report_too_large", None),
+                Self::Malformed => ("unreadable_report", None),
+            };
+            log_intake_failure("read_report", reason, None, kind);
+        }
+    }
+
+    async fn read_report(
+        stream: &mut (impl AsyncRead + Unpin),
+    ) -> Result<RecordDeliveryReceiptRequest, ReportReadError> {
         let mut bytes = Vec::new();
         stream
             .take((MAX_REPORT_BYTES + 1) as u64)
             .read_to_end(&mut bytes)
-            .await
-            .ok()?;
+            .await?;
         if bytes.len() > MAX_REPORT_BYTES {
-            return None;
+            return Err(ReportReadError::TooLarge);
         }
-        request_from_report(serde_json::from_slice(&bytes).ok()?)
+        let report = serde_json::from_slice(&bytes).map_err(|_| ReportReadError::Malformed)?;
+        request_from_report(report).ok_or(ReportReadError::Malformed)
     }
 
     fn request_from_report(report: HookReport<'_>) -> Option<RecordDeliveryReceiptRequest> {
@@ -4425,6 +4925,12 @@ pub mod hook_receipts {
                                 .await
                                 .unwrap();
                             invalid.shutdown().await.unwrap();
+                            let mut oversized = UnixStream::connect(&path).await.unwrap();
+                            oversized
+                                .write_all(&vec![b'x'; MAX_REPORT_BYTES + 1])
+                                .await
+                                .unwrap();
+                            oversized.shutdown().await.unwrap();
                             let mut valid = UnixStream::connect(&path).await.unwrap();
                             valid
                                 .write_all(&serde_json::to_vec(&report("private-session")).unwrap())
@@ -4446,21 +4952,30 @@ pub mod hook_receipts {
             )
             .await;
             let records = records.lock().unwrap();
-            assert_eq!(records.len(), 3);
+            assert_eq!(records.len(), 4);
             for (line, expected) in records.iter().zip([
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
+                    "next_commands": ["azami worker status"],
                     "stage": "read_report",
                     "reason": "unreadable_report",
                 }),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
+                    "next_commands": ["azami worker status"],
+                    "stage": "read_report",
+                    "reason": "report_too_large",
+                }),
+                serde_json::json!({
+                    "event": "hook_receipt_intake_failed",
+                    "next_commands": ["azami worker status"],
                     "stage": "verify_session",
                     "reason": "observation_unavailable",
                     "delivery_id": "delivery:42",
                 }),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
+                    "next_commands": ["azami worker status"],
                     "stage": "acknowledge",
                     "reason": "write_failed",
                     "error_kind": io::ErrorKind::BrokenPipe.to_string(),
@@ -4471,6 +4986,44 @@ pub mod hook_receipts {
                     expected
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn hook_receipt_read_error_logs_the_kind_without_the_reader_detail() {
+            struct FailingReader;
+
+            impl AsyncRead for FailingReader {
+                fn poll_read(
+                    self: std::pin::Pin<&mut Self>,
+                    _: &mut std::task::Context<'_>,
+                    _: &mut tokio::io::ReadBuf<'_>,
+                ) -> std::task::Poll<io::Result<()>> {
+                    std::task::Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::ConnectionReset,
+                        "private fixture detail",
+                    )))
+                }
+            }
+
+            let (send, mut records) = tokio::sync::mpsc::unbounded_channel();
+            crate::diagnostics::with_sink(
+                move |priority, line| send.send((priority, line)).unwrap(),
+                async { read_report(&mut FailingReader).await.unwrap_err().log() },
+            )
+            .await;
+            let (priority, line) = records.try_recv().unwrap();
+            assert_eq!(priority, crate::diagnostics::Priority::Cause);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+                serde_json::json!({
+                    "event": "hook_receipt_intake_failed",
+                    "next_commands": ["azami worker status"],
+                    "stage": "read_report",
+                    "reason": "read_failed",
+                    "error_kind": io::ErrorKind::ConnectionReset.to_string(),
+                })
+            );
+            assert!(records.try_recv().is_err());
         }
 
         #[tokio::test]
@@ -4578,8 +5131,8 @@ pub mod hook_receipts {
                     .expect("hook must retry the refused connection")
                     .unwrap();
                 assert_eq!(
-                    read_report(&mut peer).await,
-                    request_from_report(report("observed"))
+                    read_report(&mut peer).await.unwrap(),
+                    request_from_report(report("observed")).unwrap()
                 );
                 peer.write_all(DURABLE_ACK).await.unwrap();
             };
@@ -4622,7 +5175,10 @@ pub mod hook_receipts {
                 result = &mut hook => panic!("hook completed before acknowledgement: {result:?}"),
                 request = read_report(&mut peer) => request,
             };
-            assert_eq!(request, request_from_report(report("observed")));
+            assert_eq!(
+                request.unwrap(),
+                request_from_report(report("observed")).unwrap()
+            );
             tokio::select! {
                 biased;
                 result = &mut hook => panic!("hook completed before acknowledgement: {result:?}"),
@@ -4649,8 +5205,8 @@ pub mod hook_receipts {
                     .unwrap()
                     .unwrap();
                 assert_eq!(
-                    read_report(&mut peer).await,
-                    request_from_report(report("observed"))
+                    read_report(&mut peer).await.unwrap(),
+                    request_from_report(report("observed")).unwrap()
                 );
                 peer
             };

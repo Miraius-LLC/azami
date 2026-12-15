@@ -96,7 +96,9 @@ id = "lead"
 These instructions target the Stage 1 Team CLI cutover, integrated with its
 matching executable. Earlier `0.0.3-dev` builds also use different commands;
 check the embedded commit and `azami team create --help` before proceeding.
-Follow the [upgrade guide](docs/operations/upgrade-v0-0-3.md) for an existing deployment. For an installed v0.0.2 release, follow the
+Move to v0.0.3 with a fresh Ledger and matching server, Worker, and CLI builds.
+Use the [cutover guide](docs/operations/upgrade-v0-0-3.md) to archive your old deployment.
+For an installed v0.0.2 release, follow the
 [v0.0.2 guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/getting-started.md).
 
 1. [Check the prerequisites](docs/getting-started.md#before-you-start),

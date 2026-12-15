@@ -43,7 +43,7 @@ azami task close '[TASK ID]' --team '[TEAM ID]'
 
 Always identify Tasks for wait/close/cancel explicitly. Task read/write omission refers only to one currently held open Task, not work you created. Team closure also requires an explicit Team.
 
-Use team create or member add/delete/move only with authorization and installed help. This skill grants no extra permission for communications, parallel agents or environment changes. Preserve the requested language and exact IDs. Pin continuing work with --team; another Team ending can change inferred context.
+Use `team create NAME` or member add/delete/move only with authorization and installed help. This skill grants no extra permission for communications, parallel agents or environment changes. Preserve the requested language and exact IDs. Pin continuing work with --team; another Team ending can change inferred context.
 
 Missing work: check task list, member show, then team show for unread requests, seats and cancellation. Ask the coordinator if blocked; unresolved delivery goes to a human for worker status or help setup. Never change services without authorization.
 

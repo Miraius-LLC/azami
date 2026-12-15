@@ -33,11 +33,11 @@ pub use azami_protocol::azami::v1::{
     ObservationSnapshot, ObservedPane, ObservedSession, PickerPaneObservation, PickerSeat,
     PickerSeating, ReadInboxRequest, ReadInboxResponse, ReadPickerViewRequest,
     ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource,
-    ReceiptStage, RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest,
-    ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer,
-    SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction,
-    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
-    TaskCreateDeliveryStatus, WorkerHandshake, WorkerResources,
+    ReceiptStage, RecordDeliveryReceiptRequest, RenameTeamRequest, RenameTeamResponse,
+    ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat,
+    SeatTarget, SeatTransfer, SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason,
+    SeatingRecoveryAction, StartRunRequest, StartRunResponse, SubmitReportRequest,
+    SubmitReportResponse, TaskCreateDeliveryStatus, WorkerHandshake, WorkerResources,
     report_observations_request::Report as WorkerObservationReport, seating_change,
     worker_retirement::Action as WorkerRetirementAction,
 };
@@ -142,6 +142,8 @@ pub enum ClientError {
     MemberCredentialRejected,
     MemberBinding(MemberBindingFailure),
     ProtocolIncompatible,
+    /// The server negotiated a wire version but lacks support for adding Roles.
+    RoleAdditionUnsupported,
     ServerErrorUnknown,
     RunRejected(RunRejection),
     DeadlineExceeded,
@@ -226,10 +228,15 @@ pub struct RunRejection {
 }
 
 impl RunRejection {
+    const TEAM_DIRECTORY_CURSOR: &'static str = "invalid_team_directory_cursor";
+    const REPORT_TOO_LARGE: &'static str = "report_body_too_large";
+    const INVALID_LEDGER_COMMAND: &'static str = "ledger_invalid_command";
+    const INVALID_LEDGER_EVENT: &'static str = "ledger_invalid_event";
     const DIRECT_CODES: &[(ErrorCode, &'static str, u8)] = &[
         (ErrorCode::NotFound, "run_not_found", 5),
         (ErrorCode::PermissionDenied, "run_actor_required", 6),
         (ErrorCode::InvalidArgument, "invalid_arguments", 2),
+        (ErrorCode::InvalidArgument, "team_target_id_required", 2),
         (ErrorCode::InvalidArgument, "reserved_member_id", 2),
         (ErrorCode::InvalidArgument, "ledger_contains_secret", 2),
         (ErrorCode::InvalidArgument, "invalid_task_list_cursor", 2),
@@ -238,6 +245,10 @@ impl RunRejection {
     const IDENTITY_PENDING: &'static str = "seat_identity_pending";
 
     const PRECONDITION_CODES: &[&'static str] = &[
+        "team_name_conflict",
+        "team_name_not_found",
+        "team_name_ambiguous",
+        "member_pane_unseated",
         "member_selection_no_match",
         "member_selection_ambiguous",
         "task_selection_no_match",
@@ -270,7 +281,29 @@ impl RunRejection {
             .iter()
             .map(|&(_, code, _)| code)
             .chain(Self::PRECONDITION_CODES.iter().copied())
-            .chain([Self::IDENTITY_PENDING])
+            .chain([
+                Self::IDENTITY_PENDING,
+                Self::TEAM_DIRECTORY_CURSOR,
+                Self::REPORT_TOO_LARGE,
+                Self::INVALID_LEDGER_COMMAND,
+                Self::INVALID_LEDGER_EVENT,
+            ])
+    }
+
+    fn exact(
+        error: &ConnectError,
+        status: ErrorCode,
+        code: &'static str,
+        exit_code: u8,
+    ) -> Option<ClientError> {
+        (error.code == status && error.message.as_deref() == Some(code)).then_some(
+            ClientError::RunRejected(Self {
+                code,
+                exit_code,
+                recovery: RecoveryAction::InspectOutcome,
+                abandon_after_unix_ms: None,
+            }),
+        )
     }
 
     fn from_rpc(error: &ConnectError) -> Option<Self> {
@@ -330,6 +363,52 @@ fn delivery_input_lease_detail(error: &ConnectError) -> Option<i64> {
     })
 }
 
+#[cfg(test)]
+#[test]
+fn ledger_write_rejections_are_scoped_and_match_exact_codes() {
+    let client = Client::new(
+        "http://127.0.0.1:1",
+        1000,
+        Credential::Client(SecretString::from("fixture")),
+    )
+    .unwrap();
+    let invalid_command = client.classify_ledger_write_rpc_error(
+        ConnectError::invalid_argument("ledger_invalid_command"),
+        false,
+    );
+    let invalid_event = client
+        .classify_ledger_write_rpc_error(ConnectError::internal("ledger_invalid_event"), false);
+    let oversized = || ConnectError::invalid_argument("report_body_too_large");
+    let report = client.classify_ledger_write_rpc_error(oversized(), true);
+    for (failure, code, exit) in [
+        (invalid_command, "ledger_invalid_command", 2),
+        (invalid_event, "ledger_invalid_event", 5),
+        (report, "report_body_too_large", 2),
+    ] {
+        assert_eq!(
+            (failure.code(), failure.exit_code(), failure.retry_safe()),
+            (code, exit, false)
+        );
+    }
+    assert_eq!(
+        client
+            .classify_ledger_write_rpc_error(oversized(), false)
+            .code(),
+        "invalid_arguments"
+    );
+    assert_eq!(
+        client.classify_run_rpc_error(oversized()).code(),
+        "invalid_arguments"
+    );
+    assert_eq!(
+        client.classify_ledger_write_rpc_error(
+            ConnectError::internal("ledger_invalid_event extra"),
+            false,
+        ),
+        ClientError::ServerErrorUnknown
+    );
+}
+
 fn has_identity_pending_detail(error: &ConnectError) -> bool {
     error.details.iter().any(|detail| {
         if detail.type_url != SeatingIssue::FULL_NAME && detail.type_url != SeatingIssue::TYPE_URL {
@@ -386,7 +465,9 @@ impl ClientError {
             Self::WorkerPairingScopeMismatch => "client_worker_pairing_scope_mismatch",
             Self::MemberCredentialRejected => "client_member_credential_rejected",
             Self::MemberBinding(stage) => stage.classification().code(),
-            Self::ProtocolIncompatible => "client_protocol_incompatible",
+            Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => {
+                "client_protocol_incompatible"
+            }
             Self::ServerErrorUnknown => "client_server_error_unknown",
             Self::RunRejected(rejection) => rejection.code,
             Self::DeadlineExceeded => "client_deadline_exceeded",
@@ -418,7 +499,7 @@ impl ClientError {
             | Self::WorkerPairingExpired
             | Self::WorkerPairingRevoked
             | Self::WorkerPairingScopeMismatch => 12,
-            Self::ProtocolIncompatible => 13,
+            Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => 13,
             Self::ServerErrorUnknown => 14,
             Self::RunRejected(rejection) => rejection.exit_code,
             Self::MemberCredentialRejected => 15,
@@ -440,7 +521,9 @@ impl ClientError {
             Self::MemberCredentialRejected => RecoveryAction::RestoreMember,
             Self::MemberBinding(stage) => stage.classification().next_action(),
             Self::ProtocolIncompatible => RecoveryAction::UpdateClient,
-            Self::ServerErrorUnknown => RecoveryAction::CheckVersion,
+            Self::RoleAdditionUnsupported | Self::ServerErrorUnknown => {
+                RecoveryAction::CheckVersion
+            }
             Self::DeadlineExceeded | Self::Unavailable => RecoveryAction::RetrySameOperation,
             Self::RunRejected(rejection) => rejection.recovery,
             Self::OutcomeUnknown => RecoveryAction::InspectOutcome,
@@ -1277,7 +1360,7 @@ impl Client {
         .map_err(|error| {
             let unsent = connect_failed_before_dispatch(&error);
             let failure = client.classify_rpc_error(error);
-            if failure.retry_safe() && !unsent {
+            if !unsent && (failure.retry_safe() || failure == ClientError::ServerErrorUnknown) {
                 ClientError::OutcomeUnknown
             } else {
                 failure
@@ -1291,13 +1374,13 @@ impl Client {
                 let node_id = enrollment
                     .node_id
                     .filter(|id| !id.is_empty())
-                    .ok_or(ClientError::ProtocolIncompatible)?;
+                    .ok_or(ClientError::OutcomeUnknown)?;
                 let credential = headers
                     .get(ENROLLMENT_CREDENTIAL_HEADER)
                     .and_then(|value| value.to_str().ok())
                     .filter(|value| !value.is_empty())
                     .map(SecretString::from)
-                    .ok_or(ClientError::ProtocolIncompatible)?;
+                    .ok_or(ClientError::OutcomeUnknown)?;
                 Ok(WorkerEnrollment {
                     node_id,
                     credential,
@@ -1310,10 +1393,10 @@ impl Client {
                     Some(Code::PairingExpired) => ClientError::WorkerPairingExpired,
                     Some(Code::PairingRevoked) => ClientError::WorkerPairingRevoked,
                     Some(Code::ScopeMismatch) => ClientError::WorkerPairingScopeMismatch,
-                    _ => ClientError::ProtocolIncompatible,
+                    _ => ClientError::OutcomeUnknown,
                 })
             }
-            _ => Err(ClientError::ProtocolIncompatible),
+            _ => Err(ClientError::OutcomeUnknown),
         }
     }
 
@@ -1573,10 +1656,32 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::IdempotentCommand { has_command_id },
             None,
-            |error| self.classify_run_rpc_error(error),
+            |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| {
                 client
                     .start_run_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
+        .await
+    }
+
+    /// Rename an explicitly identified Team through the selected credential.
+    ///
+    /// # Errors
+    /// Returns a classified authority, intent or transport failure.
+    pub async fn rename_team(
+        &self,
+        request: azami_protocol::azami::v1::RenameTeamRequest,
+    ) -> Result<azami_protocol::azami::v1::RenameTeamResponse, ClientError> {
+        self.formation_unary(
+            ReplayPolicy::Mutation,
+            None,
+            |error| self.classify_run_rpc_error(error),
+            async |client, options| {
+                client
+                    .rename_team_with_options(request.clone(), options)
                     .await
                     .map(|response| response.into_owned())
             },
@@ -1593,7 +1698,7 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::Mutation,
             capability,
-            |error| self.classify_run_rpc_error(error),
+            |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| {
                 client
                     .apply_seating_plan_with_options(request.clone(), options)
@@ -1609,7 +1714,7 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::Mutation,
             None,
-            |error| self.classify_run_rpc_error(error),
+            |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| {
                 client
                     .end_run_with_options(request.clone(), options)
@@ -1628,7 +1733,7 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::Mutation,
             None,
-            |error| self.classify_run_rpc_error(error),
+            |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| {
                 client
                     .abandon_delivery_input_with_options(request.clone(), options)
@@ -1647,7 +1752,7 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::Mutation,
             None,
-            |error| self.classify_run_rpc_error(error),
+            |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| {
                 client
                     .create_assignment_with_options(request.clone(), options)
@@ -1666,7 +1771,7 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::Mutation,
             None,
-            |error| self.classify_run_rpc_error(error),
+            |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| match client
                 .cancel_assignment_with_options(request.clone(), options)
                 .await
@@ -1688,7 +1793,7 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::Mutation,
             None,
-            |error| self.classify_run_rpc_error(error),
+            |error| self.classify_ledger_write_rpc_error(error, false),
             async |client, options| match client
                 .close_assignment_with_options(request.clone(), options)
                 .await
@@ -1813,7 +1918,7 @@ impl Client {
                     deadline,
                     policy,
                     None,
-                    &|error| client.classify_run_rpc_error(error),
+                    &|error| client.classify_ledger_write_rpc_error(error, true),
                     &send,
                     &mut possibly_committed,
                 )
@@ -1969,7 +2074,15 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::ReadOnly,
             Some(azami_protocol::ACTIVE_TEAM_DIRECTORY_CAPABILITY),
-            |error| self.classify_run_rpc_error(error),
+            |error| {
+                RunRejection::exact(
+                    &error,
+                    ErrorCode::InvalidArgument,
+                    RunRejection::TEAM_DIRECTORY_CURSOR,
+                    2,
+                )
+                .unwrap_or_else(|| self.classify_run_rpc_error(error))
+            },
             async |client, options| {
                 client
                     .list_active_teams_with_options(request.clone(), options)
@@ -2021,7 +2134,18 @@ impl Client {
             .await?;
 
         let seating = view.seating.as_option();
-        if seating.map(|seating| seating.run_id.as_str()) != request.run_id.as_deref()
+        let target_matches = if let Some(name) = &request.team_name {
+            seating.is_some_and(|seating| {
+                seating.team_name.as_ref() == Some(name)
+                    && seating
+                        .run_id
+                        .strip_prefix("run:")
+                        .is_some_and(|suffix| !suffix.is_empty())
+            })
+        } else {
+            seating.map(|seating| seating.run_id.as_str()) == request.run_id.as_deref()
+        };
+        if !target_matches
             || seating.is_some_and(|seating| seating.seating_plan_revision.is_empty())
         {
             return Err(ClientError::ProtocolIncompatible);
@@ -2176,16 +2300,40 @@ impl Client {
             return Err(ClientError::InvalidConfiguration);
         }
         let version = negotiated_version(&response)?;
-        if required_capability.is_some_and(|required| {
-            !response
+        if let Some(required) = required_capability
+            && !response
                 .peer
                 .capabilities
                 .iter()
                 .any(|capability| capability == required)
-        }) {
-            return Err(ClientError::ProtocolIncompatible);
+        {
+            return Err(if required == azami_protocol::ROLE_ADDITION_CAPABILITY {
+                ClientError::RoleAdditionUnsupported
+            } else {
+                ClientError::ProtocolIncompatible
+            });
         }
         Ok((version, response))
+    }
+
+    fn classify_ledger_write_rpc_error(&self, error: ConnectError, report: bool) -> ClientError {
+        [
+            report.then_some((
+                ErrorCode::InvalidArgument,
+                RunRejection::REPORT_TOO_LARGE,
+                2,
+            )),
+            Some((
+                ErrorCode::InvalidArgument,
+                RunRejection::INVALID_LEDGER_COMMAND,
+                2,
+            )),
+            Some((ErrorCode::Internal, RunRejection::INVALID_LEDGER_EVENT, 5)),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|(status, code, exit)| RunRejection::exact(&error, status, code, exit))
+        .unwrap_or_else(|| self.classify_run_rpc_error(error))
     }
 
     fn classify_run_rpc_error(&self, error: ConnectError) -> ClientError {

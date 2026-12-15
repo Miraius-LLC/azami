@@ -116,10 +116,16 @@ either command.
 The handler forwards the trailing Delivery frame and observed session
 identifier to the local Worker. Ordinary prompts produce no report.
 A missing Worker or failed local acceptance lets the prompt proceed
-and may leave the Delivery outcome unknown. For an unacknowledged
-Codex submission, check the latest failure in
-`$CODEX_HOME/azami-hook-receipt-error.log` (defaulting to `~/.codex`).
-The record excludes prompt content and the correlation token. See
+and may leave the Delivery outcome unknown. The hook replaces a single
+private diagnostic for a framed submission that lacks acknowledgement,
+when its config directory is writable. For Claude Code, check
+`$CLAUDE_CONFIG_DIR/azami-hook-receipt-error.log` (defaulting to
+`~/.claude/azami-hook-receipt-error.log`). For Codex, check
+`$CODEX_HOME/azami-hook-receipt-error.log` (defaulting to
+`~/.codex/azami-hook-receipt-error.log`). Run `azami worker status`
+and inspect the Worker logs. A missing acknowledgement can accompany a
+saved Receipt. The diagnostic excludes the prompt, session ID and
+correlation token. See
 [Delivery and Report recovery](../adr/0004-delivery-and-state.md#updates-and-leases)
 for saving and resending accepted evidence.
 

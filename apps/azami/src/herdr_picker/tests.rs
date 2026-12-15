@@ -166,8 +166,14 @@ fn teams_marks_available_but_stale_activity_as_stale() {
     let home = tempfile::tempdir().unwrap();
     let mut popup = popup(home.path());
     popup.tab = Tab::Teams;
+    popup.teams.rows.push(azami_client::ActiveTeam {
+        team_id: "run:fixture".into(),
+        team_name: Some("before-rename".into()),
+        ..Default::default()
+    });
     popup.teams.detail = Some(ReadRunStatusResponse {
         run_id: "run:fixture".into(),
+        team_name: Some("current-name".into()),
         member_overview: RunMemberOverview {
             members: vec![RunMemberStatus {
                 member_id: "member-1".into(),
@@ -187,6 +193,8 @@ fn teams_marks_available_but_stale_activity_as_stale() {
         ..Default::default()
     });
     let rendered = frame(&popup);
+    assert!(rendered.contains("before-rename  ·  run:fixture"));
+    assert!(rendered.contains("current-name  ·  run:fixture"));
     assert!(rendered.contains("Lead  ·  member-1  ·  Stale"));
     assert!(!rendered.contains("old activity"));
 }

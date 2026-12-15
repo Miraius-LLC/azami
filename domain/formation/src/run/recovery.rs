@@ -430,6 +430,43 @@ mod tests {
     }
 
     #[test]
+    fn an_existing_receipt_blocks_admission_as_a_recorded_outcome() {
+        let (mut run, delivery) = fixture();
+        apply(
+            &mut run,
+            RunTransition::RecordDeliveryReceipt {
+                delivery: delivery.clone(),
+                receipt: DeliveryReceiptRecord {
+                    event_id: "receipt".into(),
+                    occurred_at: 1,
+                    source_at: None,
+                    stage: DeliveryReceiptStage::Received,
+                    source: DeliveryReceiptSource::Worker,
+                    after_run_end: false,
+                },
+                hook_evidence: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            apply(
+                &mut run,
+                RunTransition::AdmitDeliveryInput {
+                    delivery: delivery.clone(),
+                    admission: DeliveryInputAdmission {
+                        generation: "generation".into(),
+                        expected_session_id: "session".into(),
+                        bind_event_id: "bind".into(),
+                        abandon_after_ms: 100,
+                    },
+                },
+            ),
+            Err(TransitionError::DeliveryOutcomeRecorded)
+        );
+        assert_eq!(run.delivery_receipts(&delivery).len(), 1);
+    }
+
+    #[test]
     fn retirement_ignores_closed_task_reservations_only_without_unresolved_input() {
         let (mut unused, delivery) = fixture();
         let task = TaskId("task".into());
@@ -561,6 +598,49 @@ mod tests {
                 reason != DeliveryNonSubmissionReason::SessionMismatch
             );
         }
+    }
+
+    #[test]
+    fn temporary_observation_failure_allows_recovery_of_the_same_destination() {
+        let (mut run, delivery) = fixture();
+        let destination = run.deliveries[&delivery].destination.clone();
+        apply(
+            &mut run,
+            RunTransition::DeferDelivery {
+                delivery: delivery.clone(),
+                generation: Some("generation".into()),
+                reason: DeliveryDeferralReason::ObservationUnavailable,
+            },
+        )
+        .unwrap();
+        apply(
+            &mut run,
+            RunTransition::RecordDeliveryRecovery {
+                delivery: delivery.clone(),
+                outcome: DeliveryRecoveryOutcome::ObservationUnavailable,
+            },
+        )
+        .unwrap();
+        assert_eq!(run.delivery_recovery_target(&delivery), Some(&destination));
+
+        apply(
+            &mut run,
+            RunTransition::RecordDeliveryRecovery {
+                delivery: delivery.clone(),
+                outcome: DeliveryRecoveryOutcome::Ready,
+            },
+        )
+        .unwrap();
+        let successor = DeliveryId("delivery:successor".into());
+        apply(
+            &mut run,
+            RunTransition::RegisterDeliverySuccessor {
+                delivery: successor.clone(),
+                predecessor: delivery,
+            },
+        )
+        .unwrap();
+        assert_eq!(run.deliveries[&successor].destination, destination);
     }
 
     #[test]

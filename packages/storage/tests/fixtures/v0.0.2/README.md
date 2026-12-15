@@ -55,14 +55,12 @@ report body. The import test uses the current migrations, replays the Run,
 retries the original creation/report, rejects changed intent/actor, and checks
 that no Event was added. No database schema or stored name is translated.
 
-The protocol fixtures in `../../../../protocol/tests/fixtures/v0.0.2` contain
-three binary messages emitted by the tag's generated bindings. Their schema
-snapshot is byte-for-byte `git show v0.0.2:packages/protocol/proto/azami/v1/formation.proto`.
-The tests retain all old declarations in their original scope and check
-CreateAssignment/SubmitReport/ListAssignmentReports routes and fixed bytes.
-Additional protocol declarations remain possible; renaming an old declaration
-is not an additive change. The existing generated-binding test separately
-checks checked-in output against regeneration.
+The three wire messages and schema snapshot used by the retired protocol
+fixture tests are preserved in Git at `175ee5ac`. At that revision,
+`packages/protocol/tests/release_contract.rs` checks the fixed bytes,
+declarations, and CreateAssignment, SubmitReport, and ListAssignmentReports
+routes against those fixtures. The current generated-binding test compares
+checked-in output with regeneration from the current schema.
 
 ## Coverage
 
