@@ -13,8 +13,9 @@ date = "2026-12-15"
 topic = "server"
 trial_kind = "latency"
 title = "Qualify command recovery with 67-operation Server swaps"
-status = "In progress"
-reason = "The repeated HTTP, isolated TLS and rollback samples are preregistered."
+status = "Stopped"
+reason = "Three local samples passed. The isolated TLS runner stopped before its workload because PostgreSQL Server executables were absent."
+revisit_when = "Provide PostgreSQL 19 in disposable storage and run the registered 67-operation HTTPS sample with zero failed operations, duplicate or missing effects, and manual recovery."
 anchor = "67-operation-qualification"
 +++
 
@@ -278,6 +279,7 @@ the probe cadence and depend on scheduling, workload and host.
 | [Local HTTP 1](develop-server-swap-qualification-http-1.jsonl) | 67 | 0 | 0 | 0 | 0 | 419.0 ms | 129.6 ms |
 | [Local HTTP 2](develop-server-swap-qualification-http-2.jsonl) | 67 | 0 | 0 | 0 | 0 | 479.9 ms | 187.6 ms |
 | [Local HTTP 3](develop-server-swap-qualification-http-3.jsonl) | 67 | 0 | 0 | 0 | 0 | 449.2 ms | 158.1 ms |
+| Isolated TLS | 0 attempted | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Unmeasured |
 
 Each local trace contains a matched start and finish for 13 operations
 of each CLI family and 15 Hooks. Each sample recorded 13 Task creates,
@@ -306,3 +308,30 @@ is documented in [the original swap record](develop-server-swap.md#results).
 3. Use a fallback already verified on a disposable copy of the post-swap Ledger.
 4. For this pair, use a compatible roll-forward build because `549c63a0` fails reader registration.
 5. Check readiness, authenticated reads and Worker recovery. Treat restoring a pre-swap backup as separate data recovery.
+
+### Isolated TLS attempt
+
+The Linux x86-64 host (32 logical CPUs) built both pinned revisions in
+separate work directories. The baseline binary SHA-256 was
+`b8e7c0bd6704aa0017c8ee5eefde6b11423d9793501200cdf080c6dc71e2734c`
+and the candidate with the fixture CA was
+`45684ae323c83faf0a33e08e9d12280cbc859bd0ee78144591150a106d943a12`.
+The preflight verified distinct Server and client mount and network
+namespaces, successful SIGTERM delivery to a disposable process, and
+the certificate for the correct IP with rejection of the wrong IP.
+A preflight wrapper initially invoked itself. Its test processes were
+stopped before the corrected namespace check and queued attempt.
+
+The queued attempt exited 1 during disposable PostgreSQL setup.
+Homebrew's `libpq` supplied `initdb` but the corresponding `postgres`
+executable was absent. No database cluster or Server process started.
+The [sanitized setup diagnostic](develop-server-swap-qualification-tls-setup.jsonl)
+records the stop. The 67-operation workload never started and TLS results
+are unmeasured. The regular deployment was untouched.
+
+Resume the registered HTTPS trial once a disposable PostgreSQL 19
+server distribution is available. The intended route uses only an
+isolated build with the fixture CA. Verification with the default
+client roots on the actual deployment remains separate.
+
+The sanitized setup diagnostic has SHA-256 `89b0d178447a43c37c99d8288494739b763598259411407aa3e0c63c2602e3e8`.
