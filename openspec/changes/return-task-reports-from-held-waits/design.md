@@ -9,7 +9,7 @@ exchanges to read its first nonempty body page. See the Report-write
 cohort in the Formation hot-path experiment on the research branch.
 Research commits `b76a0eda` and `1642d535` retain the raw timings and
 shorter-poll comparison. The prepared reader already authorizes one Team, pins placement, and
-visits up to eight Tasks per batch. The CLI owns matching and positions.
+currently visits up to eight Tasks per batch. The CLI owns matching and positions.
 
 ## Goals / Non-Goals
 
@@ -70,15 +70,10 @@ change since subscription as pending through that read and the decision
 to sleep. A commit before subscription is seen in the initial snapshot.
 A commit after that snapshot wakes a fresh read. Acknowledge an observed
 wake **before** starting its next read, so an intervening commit can
-leave one more wake pending. Cap a held request at 15 seconds, including
-reads. Fresh snapshots at five-second intervals, including a final check
-or the next immediate request at expiry, cover a lost signal. Hold
-across these checks when all requested Tasks fit the batch. For more
-than eight Tasks, only the first group of an idle sweep may hold, for
-at most five seconds. A Team wake returns that group after a fresh read,
-even if the Report is for a later group, so the CLI visits the remaining
-groups immediately. The five-second check also returns control for the
-later groups if a signal is lost or a commit occurs between sweeps.
+leave one more wake pending. Cap a held request at five seconds. Return the empty batch on expiry;
+the next RPC immediately checks the Ledger. One batch covers all targets
+for waits of up to 16 Tasks, using the same snapshot after subscription.
+For more than 16 Tasks retain paced short batches throughout the sweep.
 Keep fair page order and the 1 MiB response bound. There is only one
 request in flight per CLI invocation.
 
@@ -137,8 +132,11 @@ The CLI remains the sole matcher. Consume visits in order and reports
 in Event order. In default mode a Result matches even with a later
 Progress on the same page. With `--progress`, the first unconsumed
 Progress or Result in that order matches. `--after` suppresses consumed
-Progress for the same caller and does not hide a Result. Commit
-positions for consumed observations only. Do not change the matching or
+Progress for the same caller and does not hide a Result. Advance positions for consumed observations only. Keep the selected Report
+unconsumed until its body is acquired or the invocation can return the match
+with an expired or oversize body state. On failure, expose positions from
+before the match, so resuming cannot skip its Progress. Verify that a Team
+ended between selection and body lookup cannot disclose the body. Do not change the matching or
 pagination of other targets. `observed_progress` remains metadata.
 
 After selection, use the same prepared reader for its existing
@@ -176,21 +174,20 @@ it dominates.
 
 ## Risks / Trade-offs
 
-- The estimate for a fully idle single-batch waiter is about four RPCs
-  and 48–64 SQL exchanges per minute, depending on whether the expiry
-  check and next request duplicate a read. The baseline is 12 and 48.
+- The estimate for a fully idle single-batch waiter is about 12 RPCs
+  and 48 SQL exchanges per minute, with no internal periodic queries. Baseline 9–16 target sweeps use two
+  RPCs and twice the steady database work.
   A matching wake adds one authorized batch read. Compare against
   shortening to two seconds, which costs about 30 RPCs and 120
   exchanges per minute. No claim about CPU or tails before sampling.
 - Team-level signaling may wake an unrelated wait within one Team.
   Coalesce; count wake-ups and rows scanned under active Report traffic
   before adding per-Task indexes or registrations.
-- Budget about 180–230 handwritten product lines, excluding generated
+- Budget about 155–205 handwritten product lines, excluding generated
   bindings and tests. Keep the existing body RPC, Team-local signal
   and ordinary polling fallback. If the diff grows materially past
   this range, remove any fast path for selecting/packing bodies or
-  per-Task subscriptions first. If needed, compare a five-second held
-  request with fewer internal checks before generalizing the scheduler.
+  per-Task subscriptions first. Keep the five-second budget and the next read as the only periodic check.
 - PostgreSQL LISTEN adds an owned connection and reconnect semantics
   for the same process that already knows its successful commit.
   Durable wakes and unconditional fast polling add I/O or startup

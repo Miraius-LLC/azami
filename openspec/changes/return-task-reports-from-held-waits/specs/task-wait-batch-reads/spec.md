@@ -8,13 +8,11 @@ Wait SHALL preserve one overall deadline, interruption, and the original
 pinned actor and placement. Batches SHALL end at a sweep boundary.
 Unvisited targets and unread continuations SHALL retain immediate visits
 with per-Task positions. Eligible idle sweeps MAY hold one batch request
-for at most 15 seconds and SHOULD wake after a Report commit for the
+for at most five seconds for up to 16 targets and SHOULD wake after a Report commit for the
 Team. A wake SHALL require a new authorized Ledger read. Each held
-request SHALL register before its first read and recheck at least every
-five seconds even when the signal is missing. A held sweep that cannot
-fit in one batch SHALL release to the remaining groups at a wake or
-within the five-second idle interval, excluding the time to perform
-the read. No database transaction or connection SHALL be held while
+request SHALL register before its first read and cover all targets in the same snapshot. The next immediate read SHALL
+cover missing signals after expiry. Waits with more than 16 targets SHALL
+use paced short batches. No database transaction or connection SHALL be held while
 waiting for a signal. Request capacity exhaustion SHALL fall back to
 short reads and existing idle pacing. Server quiescing SHALL end held
 reads promptly with retryable unavailability within the existing
@@ -28,7 +26,7 @@ drain budget.
 
 #### Scenario: A larger sweep is idle or still draining history
 
-- **WHEN** a sweep visits more than eight Tasks or has an unread page
+- **WHEN** a sweep visits more than 16 Tasks or has an unread page
 - **THEN** the CLI continues to visit every group fairly
 - **AND** sleeping occurs only after all outstanding visits in that sweep are consumed
 

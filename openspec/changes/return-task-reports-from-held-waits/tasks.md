@@ -14,7 +14,7 @@
   an empty batch caused by exhausted capacity does not spin or block
   unrelated commands. Assert transaction and pool reuse while sleepers
   are open, and receiver/permit release after disconnect.
-- [ ] 1.3 Verify 1, 8 and 9+ targets, fair continuation draining, default Result
+- [ ] 1.3 Verify 1, 8, 9, 12 and above-16 targets, fair continuation draining, default Result
   followed by Progress, `--progress` plus `--after`, deduplication, expired or
   revoked reader, reseating, cancellation/closure with and without an
   existing Report, Ctrl-C, and insufficient remaining time for a hold.
@@ -45,7 +45,7 @@
   the generated decision index with the candidate.
 - [ ] 2.2 Measure write post-commit, writer exit, authorized match and wait
   exit with body. Report p50/p95/p99 for first-empty and capped-idle
-  phases, Progress resume, 8/9+ targets, signal lost, and held request
+  phases, Progress resume, 1/8/9/12 targets, including a last-target commit immediately before subscription, signal lost, and held request
   across replacement. Compare same commands and expected Report/actor
   including body. Use the separate `task read` exit as the baseline
   body boundary. For steady idle and bursts, compare 1 and 32 concurrent
@@ -56,9 +56,7 @@
   SQL in matched tracing arms. Use the shared heavy-check queue.
 - [ ] 2.3 Proceed only if correctness and the existing drain budget hold,
   the capped-phase healthy-signal p95 improves beyond A/A spread and is
-  at most 500 ms on loopback, and the idle resource check shows fewer
-  RPCs and at most 64 SQL exchanges per waiter-minute in the single
-  batch case. Stop for a missed committed Report beyond fallback plus
+  at most 500 ms on loopback, and the idle resource check is at or below the baseline RPC and SQL counts in each cohort. Stop for a missed committed Report beyond fallback plus
   read/transport time, wrong/unauthorized body, cursor gap, excess
   shutdown delay, or reproducible CPU or unrelated command p95 regression
   above both 10% and A/A spread under the agreed shared load. Keep a

@@ -53,7 +53,10 @@ before each request. After an idle sweep it SHALL use a bounded held
 read when available. Unsuccessful short reads SHALL keep the existing
 idle sweep cap. New evidence or pending pages SHALL resume immediate
 visits. Renewal SHALL retain the original placement and unconsumed
-positions within the original deadline. A definitive failure or
+positions within the original deadline. The selected Report SHALL remain
+unconsumed until its body or an explicit unavailable or oversized body
+result is returned. A body-read failure or interruption SHALL expose the
+cursor before that match. A definitive failure or
 rejected fresh credential SHALL end the wait. Overall expiry and
 interruption SHALL cancel pending work.
 
