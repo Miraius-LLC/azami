@@ -407,22 +407,26 @@ fn ledger_reader_timeout_does_not_offer_a_lossy_retry_command() {
 }
 
 #[test]
-fn hook_conflicts_offer_the_original_command_after_the_other_writer_finishes() {
+fn hook_conflicts_offer_help_for_the_intended_operation() {
     for (failure, next, partial) in [
-        (Failure::HookInstallConflict, "azami hooks install", false),
+        (
+            Failure::HookInstallConflict,
+            "azami hooks install --help",
+            false,
+        ),
         (
             Failure::HookUninstallConflict,
-            "azami hooks uninstall",
+            "azami hooks uninstall --help",
             false,
         ),
         (
             Failure::CodexHookInstallConflictAfterClaude,
-            "azami hooks install",
+            "azami hooks install --help",
             true,
         ),
         (
             Failure::CodexHookUninstallConflictAfterClaude,
-            "azami hooks uninstall",
+            "azami hooks uninstall --help",
             true,
         ),
     ] {
@@ -434,8 +438,8 @@ fn hook_conflicts_offer_the_original_command_after_the_other_writer_finishes() {
             assert!(!report.retry_safe);
             assert_eq!(report.next_commands, [next]);
         }
-        assert!(english.message.contains("another writer"));
-        assert!(japanese.message.contains("別の処理"));
+        assert_eq!(english.message.contains("another writer"), !partial);
+        assert_eq!(japanese.message.contains("別の処理"), !partial);
         assert_eq!(
             english
                 .message

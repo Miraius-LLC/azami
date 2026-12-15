@@ -1503,6 +1503,12 @@ impl CancelArgs {
         let inspect = self
             .member_actor()
             .map_or_else(|| status_command(&self.run), |actor| actor.status_command());
+        let operator_inspect = self.operator.then(|| {
+            format!(
+                "azami team show --operator --team={}",
+                quote_shell_word(&self.run)
+            )
+        });
         let id = self.command_id.unwrap_or_else(|| new_command_id("cancel"));
         let result = client
             .cancel_task(CancelAssignmentRequest {
@@ -1518,7 +1524,7 @@ impl CancelArgs {
             summary_key: "cli-task-canceled",
             recorded_id: result.assignment_id,
             command_id: id,
-            inspect,
+            inspect: operator_inspect.unwrap_or(inspect),
         };
         if json {
             write_json(

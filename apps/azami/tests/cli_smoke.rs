@@ -7181,6 +7181,116 @@ mod worker_connection {
             assert!(closed.status.success(), "{closed:?}");
         }
 
+        if addition == Addition::Vacant {
+            use std::{os::fd::OwnedFd, os::unix::net::UnixStream};
+
+            let broken_stdout = |mut command: std::process::Command| {
+                let (writer, reader) = UnixStream::pair().unwrap();
+                drop(reader);
+                command.stdout(Stdio::from(OwnedFd::from(writer)));
+                tokio::task::spawn_blocking(move || command.output().unwrap())
+            };
+            let mut create = fixture.directory.azami();
+            create
+                .env("HERDR_PANE_ID", "lead-pane")
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .args([
+                    "--json",
+                    "task",
+                    "create",
+                    "--team",
+                    run,
+                    "--member",
+                    "reviewer",
+                    "--summary",
+                    "Check a first write with closed stdout",
+                    "--acceptance",
+                    "Read the resulting Task",
+                ]);
+            let output = broken_stdout(create).await.unwrap();
+            assert_eq!(output.status.code(), Some(74), "{output:?}");
+            let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(failure["code"], "output_failed");
+            assert_eq!(failure["retry_safe"], false);
+            assert_eq!(
+                failure["next_commands"],
+                serde_json::json!([format!("azami team show --team='{run}'")])
+            );
+            let events = source_history().await;
+            let matching: Vec<_> = events
+                .iter()
+                .filter_map(|row| match &row.entry.event.transition {
+                    azami_formation::RunTransition::IssueTask { task, .. }
+                        if task.summary == "Check a first write with closed stdout" =>
+                    {
+                        Some((task.id.0.as_str(), row.entry.command_id.as_deref().unwrap()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let &[(task, command_id)] = matching.as_slice() else {
+                panic!("expected exactly one recorded Task, got {matching:?}");
+            };
+            let message = failure["message"].as_str().unwrap();
+            assert!(
+                message.contains(task) && message.contains(command_id),
+                "{message}"
+            );
+            assert!(!message.contains("retry"), "{message}");
+            let inspected = invoke("lead-pane", &["team", "show", "--team", run], None)
+                .await
+                .unwrap();
+            assert!(inspected.status.success(), "{inspected:?}");
+            assert!(
+                String::from_utf8_lossy(&inspected.stdout).contains(task),
+                "{inspected:?}"
+            );
+
+            // A clean Operator environment has no pane context to fall back to.
+            let mut cancel = fixture.directory.azami();
+            cancel.env(azami_config::CLIENT_TOKEN_ENV, OPERATOR).args([
+                "--json",
+                "task",
+                "cancel",
+                "--operator",
+                "--team",
+                run,
+                task,
+                "--reason",
+                "Inspection complete",
+                "--command-id",
+                "operator-output",
+            ]);
+            let output = broken_stdout(cancel).await.unwrap();
+            assert_eq!(output.status.code(), Some(74), "{output:?}");
+            let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(failure["code"], "output_failed");
+            assert_eq!(failure["retry_safe"], false);
+            assert_eq!(failure["actor"]["mode"], "operator");
+            assert_eq!(
+                failure["next_commands"],
+                serde_json::json!([format!("azami team show --operator --team='{run}'")])
+            );
+            let mut inspect = fixture.directory.azami();
+            inspect.env(azami_config::CLIENT_TOKEN_ENV, OPERATOR).args([
+                "--json",
+                "team",
+                "show",
+                "--operator",
+                "--team",
+                run,
+            ]);
+            let output = tokio::task::spawn_blocking(move || inspect.output().unwrap())
+                .await
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                status["result"]["latest_task_cancellation"]["task_id"],
+                task
+            );
+        }
+
         let ended = invoke("lead-pane", &["team", "close", "--team", run], None)
             .await
             .unwrap();

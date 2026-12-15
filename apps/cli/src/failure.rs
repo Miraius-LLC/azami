@@ -296,9 +296,6 @@ impl Failure {
                 ..
             }
             | Self::RunStatus { command, .. }
-            | Self::RecordedTaskOutput {
-                inspect: command, ..
-            }
             | Self::TaskInputUnresolved {
                 inspect_command: command,
                 ..
@@ -386,17 +383,12 @@ impl Failure {
                 crate::formation::render_run_message(language, cause.message_key(), &values)
                     .unwrap_or_else(|| format!("{provider}: {cause}."));
             report.message = if *partial {
-                format!("{} {message}", report.message)
+                let updated = product_message(language, "cli-error-hook-settings-conflict-partial")
+                    .unwrap_or_else(|| "The Claude Code settings were updated.".into());
+                format!("{updated} {message}")
             } else {
                 message
             };
-            report.next_commands = vec![match failure.as_ref() {
-                Self::HookUninstallFailed
-                | Self::CodexHookUninstallFailedAfterClaude
-                | Self::HookUninstallConflict
-                | Self::CodexHookUninstallConflictAfterClaude => "azami hooks uninstall",
-                _ => "azami hooks install",
-            }];
             return report;
         }
         if let Self::SelectedMember { run, member, error } = self {
@@ -575,12 +567,18 @@ impl Failure {
                 "azami hooks install --help",
                 1,
             ),
-            Self::HookInstallConflict | Self::CodexHookInstallConflictAfterClaude => {
-                ("hook_settings_conflict", false, "azami hooks install", 1)
-            }
-            Self::HookUninstallConflict | Self::CodexHookUninstallConflictAfterClaude => {
-                ("hook_settings_conflict", false, "azami hooks uninstall", 1)
-            }
+            Self::HookInstallConflict | Self::CodexHookInstallConflictAfterClaude => (
+                "hook_settings_conflict",
+                false,
+                "azami hooks install --help",
+                1,
+            ),
+            Self::HookUninstallConflict | Self::CodexHookUninstallConflictAfterClaude => (
+                "hook_settings_conflict",
+                false,
+                "azami hooks uninstall --help",
+                1,
+            ),
             Self::ReadinessCheckFailed { retry_command, .. } => {
                 ("readiness_check_failed", true, retry_command.as_str(), 4)
             }
@@ -1066,7 +1064,8 @@ impl Failure {
             .unwrap_or_else(|| format!("Recorded {id} (command {command})."));
             let guidance = product_message(language, "cli-error-recorded-task-output")
                 .unwrap_or_else(|| {
-                    "Result output failed. Inspect the recorded change before retrying.".into()
+                    "Result output failed. Use the command below to inspect the recorded change."
+                        .into()
                 });
             return format!("{summary} {guidance}");
         }
