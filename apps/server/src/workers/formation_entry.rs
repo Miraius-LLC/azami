@@ -1135,11 +1135,12 @@ impl WorkerTransport {
             }
             WireCommand::OpenReportReader(_) if route == Route::TaskWait => {
                 self.consume_prepared_read(&pending, token).await?;
+                let lifetime = self.lifetimes.member_credential();
                 let reader = self
                     .formation_preparations
                     .lock()
                     .expect("Formation preparation mutex")
-                    .open_reader(pending, Instant::now(), self.lifetimes.member_credential())
+                    .open_reader(pending, Instant::now(), lifetime)
                     .map_err(EntryError::rpc_error)?;
                 let mut header = HeaderValue::from_str(reader.expose_secret())
                     .map_err(|_| EntryError::Unavailable.rpc_error())?;
@@ -1149,6 +1150,10 @@ impl WorkerTransport {
                     ..Default::default()
                 })
                 .with_header(azami_protocol::FORMATION_REPORT_READER_HEADER, header)
+                .with_header(
+                    azami_protocol::FORMATION_REPORT_READER_TTL_HEADER,
+                    lifetime.as_millis().to_string(),
+                )
                 .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store")));
             }
             _ => return Err(EntryError::Rejected.rpc_error()),

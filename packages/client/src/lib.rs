@@ -143,6 +143,8 @@ pub enum ClientError {
     MemberCredentialRejected,
     /// The enrolled Server rejected this invocation's proof before dispatch after replacement.
     FormationIssuerChanged,
+    /// The current wait's cached report reader reached its announced lifetime.
+    FormationReportReaderExpired,
     MemberBinding(MemberBindingFailure),
     ProtocolIncompatible,
     /// The server negotiated a wire version but lacks support for adding Roles.
@@ -511,7 +513,9 @@ impl ClientError {
             Self::WorkerRetirement(reason) => reason.code(),
             Self::ServerErrorUnknown => "client_server_error_unknown",
             Self::RunRejected(rejection) => rejection.code,
-            Self::DeadlineExceeded => "client_deadline_exceeded",
+            Self::DeadlineExceeded | Self::FormationReportReaderExpired => {
+                "client_deadline_exceeded"
+            }
             Self::Unavailable => "client_unavailable",
             Self::LedgerReaderUnavailable => "client_ledger_reader_unavailable",
             Self::LedgerReaderDeadlineExceeded => "client_ledger_reader_deadline_exceeded",
@@ -537,7 +541,9 @@ impl ClientError {
     pub fn exit_code(self) -> u8 {
         match self {
             Self::InvalidConfiguration => 78,
-            Self::DeadlineExceeded | Self::LedgerReaderDeadlineExceeded => 7,
+            Self::DeadlineExceeded
+            | Self::LedgerReaderDeadlineExceeded
+            | Self::FormationReportReaderExpired => 7,
             Self::Unavailable | Self::LedgerReaderUnavailable => 8,
             Self::OutcomeUnknown => 9,
             Self::EndpointRejected => 10,
@@ -577,6 +583,7 @@ impl ClientError {
                 RecoveryAction::CheckVersion
             }
             Self::DeadlineExceeded
+            | Self::FormationReportReaderExpired
             | Self::Unavailable
             | Self::LedgerReaderUnavailable
             | Self::LedgerReaderDeadlineExceeded => RecoveryAction::RetrySameOperation,
