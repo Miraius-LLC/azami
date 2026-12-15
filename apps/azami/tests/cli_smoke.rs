@@ -6558,18 +6558,71 @@ mod worker_connection {
         }
 
         let observation_assignment = "task:assign-observation-fixture";
+        let write_observation = [
+            "task",
+            "write",
+            "--team",
+            run,
+            "--task",
+            observation_assignment,
+            "--kind",
+            "result",
+            "--command-id",
+            "observation-report",
+        ];
+        if addition == Addition::Vacant {
+            let rejected = invoke(
+                "lead-pane",
+                &[
+                    "team",
+                    "list",
+                    "--operator",
+                    "--page-size",
+                    "3",
+                    "--page-token",
+                    "private-cursor",
+                ],
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+            let diagnostic: serde_json::Value = serde_json::from_slice(&rejected.stderr).unwrap();
+            assert_eq!(diagnostic["code"], "invalid_team_directory_cursor");
+            assert_eq!(diagnostic["actor"]["mode"], "operator");
+            assert_eq!(
+                diagnostic["next_commands"],
+                serde_json::json!(["azami team list --page-size=3 --operator"])
+            );
+            assert!(!diagnostic.to_string().contains("private-cursor"));
+
+            const OVERSIZED: &[u8] = &[b'x'; 65_537];
+            let rejected = invoke(
+                "review-pane",
+                &write_observation,
+                Some(std::str::from_utf8(OVERSIZED).unwrap()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+            assert!(rejected.stdout.is_empty());
+            let diagnostic: serde_json::Value = serde_json::from_slice(&rejected.stderr).unwrap();
+            assert_eq!(diagnostic["code"], "report_body_too_large");
+            assert_eq!(diagnostic["retry_safe"], false);
+            let message = diagnostic["message"].as_str().unwrap();
+            assert!(message.contains("65537 bytes"));
+            assert!(message.contains("64 KiB"));
+            assert!(!message.contains("xxxxxxxx"));
+            assert_eq!(
+                diagnostic["next_commands"],
+                serde_json::json!([format!(
+                    "azami task write --team='{run}' --task='{observation_assignment}' --kind=result --command-id='observation-report'"
+                )])
+            );
+        }
         let reported = invoke(
             "review-pane",
-            &[
-                "task",
-                "write",
-                "--team",
-                run,
-                "--task",
-                observation_assignment,
-                "--kind",
-                "result",
-            ],
+            &write_observation,
             Some("Observation check complete"),
         )
         .await

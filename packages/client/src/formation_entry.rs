@@ -197,7 +197,11 @@ impl PreparedFormationEntry {
                 };
             }
             let unsent = connect_failed_before_dispatch(&error);
-            let failure = self.owner.classify_run_rpc_error(error);
+            let failure = if write {
+                self.owner.classify_ledger_write_rpc_error(error, report)
+            } else {
+                self.owner.classify_run_rpc_error(error)
+            };
             if write
                 && !unsent
                 && failure.retry_safe()

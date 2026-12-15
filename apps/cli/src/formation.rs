@@ -1252,10 +1252,19 @@ impl ReportArgs {
         language: Language,
     ) -> Result<RecordedTaskWrite, Failure> {
         let body = read_report_input(input)?;
+        let bytes = body.len();
         let id = self.command_id.unwrap_or_else(|| new_command_id("report"));
         let (kind, kind_arg) = match self.kind {
             ReportType::Progress => (ReportKind::Progress, "progress"),
             ReportType::Result => (ReportKind::Result, "result"),
+        };
+        let retry_command = || {
+            format!(
+                "azami task write --team={} --task={} --kind={kind_arg} --command-id={}",
+                quote_shell_word(&self.actor.run),
+                quote_shell_word(&self.task),
+                quote_shell_word(&id)
+            )
         };
         let result = submit(SubmitReportRequest {
             command_id: id.clone(),
@@ -1266,18 +1275,19 @@ impl ReportArgs {
         })
         .await
         .map_err(|failure| match failure {
+            Failure::MemberConnection(error) if error.code() == "report_body_too_large" => {
+                Failure::ReportTooLarge {
+                    bytes,
+                    retry_command: retry_command(),
+                }
+            }
             Failure::MemberConnection(error)
                 if !id.trim().is_empty()
                     && (error.retry_safe() || error == ClientError::OutcomeUnknown) =>
             {
                 Failure::ReportRetry {
                     error,
-                    retry_command: format!(
-                        "azami task write --team={} --task={} --kind={kind_arg} --command-id={}",
-                        quote_shell_word(&self.actor.run),
-                        quote_shell_word(&self.task),
-                        quote_shell_word(&id)
-                    ),
+                    retry_command: retry_command(),
                 }
             }
             Failure::MemberConnection(error) => Failure::RunWrite {

@@ -267,6 +267,7 @@ pub(super) async fn dispatch_single_task(
             let settings = configuration.resolve()?;
             // Read stdin once, keeping the original bytes for confirmed legacy fallback.
             let body = azami_cli::read_report_input(io::stdin().lock())?;
+            let bytes = body.len();
             let (mut request, supplied) = args.prepare_request(body);
             let kind = request.kind.as_known().ok_or(Failure::InvalidArguments)?;
             let reconcile_only = supplied && request.assignment_id.is_empty();
@@ -312,6 +313,10 @@ pub(super) async fn dispatch_single_task(
             .await
             .map_err(|error| {
                 let failure = match error {
+                    error if error.code() == "report_body_too_large" => Failure::ReportTooLarge {
+                        bytes,
+                        retry_command: retry,
+                    },
                     ClientError::OutcomeUnknown
                     | ClientError::DeadlineExceeded
                     | ClientError::Unavailable => Failure::ReportRetry {
@@ -438,6 +443,76 @@ fn publish_single_task_result(
         )
         .map_err(&output_failure)?;
         stdout.write_all(output).map_err(output_failure)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn shared_task_writes_keep_inspection_context_when_stdout_fails() {
+    struct ClosedOutput;
+    impl Write for ClosedOutput {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let actor = MemberArgs {
+        run: "run:fixture".into(),
+        as_member: "member-1".into(),
+    };
+    for json in [false, true] {
+        let mut report = Vec::new();
+        let written = azami_cli::write_task_report_result(
+            &mut report,
+            "report:fixture".into(),
+            "report-command".into(),
+            &actor.run,
+            "task:fixture",
+            (json, Language::English),
+        )
+        .unwrap();
+        let mut created_output = Vec::new();
+        let created = azami_cli::write_task_create_result(
+            &mut created_output,
+            azami_client::CreateAssignmentResponse {
+                assignment_id: "task:fixture".into(),
+                ..Default::default()
+            },
+            "create-command".into(),
+            "azami team show --team='run:fixture'",
+            json,
+            Language::English,
+        )
+        .unwrap();
+        for (output, recorded, id, next) in [
+            (
+                report,
+                written,
+                "report-command",
+                "azami task read 'task:fixture' --team='run:fixture'",
+            ),
+            (
+                created_output,
+                created,
+                "create-command",
+                "azami team show --team='run:fixture'",
+            ),
+        ] {
+            let failure =
+                publish_single_task_result(ClosedOutput, &output, &actor, Some(&recorded), json)
+                    .unwrap_err();
+            let report = failure.report();
+            assert_eq!(
+                (report.code, report.exit_code, report.retry_safe),
+                ("output_failed", 74, false)
+            );
+            assert_eq!(report.next_commands, [next]);
+            assert_eq!(report.actor.unwrap()["member_id"], "member-1");
+            assert!(report.message.contains(id));
+        }
     }
 }
 
