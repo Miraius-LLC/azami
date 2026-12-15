@@ -254,9 +254,9 @@ JSON reports it as `abandon_after_unix_ms`.
 `azami task close` requires a Result from the current assignment. When that
 Result is recorded and the input lease and grace period have expired, close
 records any unresolved Delivery input as unknown and closes the Task in one
-write. An active lease advises when to retry. Without a current Result, the
-existing `delivery_input_unresolved` guidance identifies the blocking Delivery
-when available and explains Operator abandonment.
+write. An active lease advises retrying the same close after expiry. Without a
+current Result, the existing `delivery_input_unresolved` guidance identifies
+the blocking Delivery when available and explains Operator abandonment.
 
 The Team Operator or current coordinator can cancel an open Task
 without a Result Report. The Operator runs

@@ -1039,26 +1039,20 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
 
 #[test]
 fn task_close_with_a_result_explains_the_active_input_lease_in_both_languages() {
-    for (language, waiting, minutes, closed) in [
+    for (language, waiting, closed) in [
         (
             Language::English,
-            "The Result is recorded",
-            "Retry in about",
+            "The Result is recorded. Run the same task close command again after the input lease and grace period expire.",
             "Closed Task",
         ),
         (
             Language::Japanese,
-            "結果は届いています",
-            "あと約",
+            "結果は届いています。入力の期限と猶予が過ぎたら、同じ task close をもう一度実行してください。",
             "を閉じました",
         ),
     ] {
         let message = product_message(language, "cli-error-task-close-input-active").unwrap();
-        assert!(message.contains(waiting), "{message}");
-        assert!(message.contains("task close"), "{message}");
-        assert!(!message.contains("abandon-input"), "{message}");
-        let note = task_close_wait_note(language, "2").unwrap();
-        assert!(note.contains(minutes) && note.contains('2'), "{note}");
+        assert_eq!(message, waiting);
         let success = crate::formation::render_run_message(
             language,
             "cli-task-closed",
@@ -1069,7 +1063,7 @@ fn task_close_with_a_result_explains_the_active_input_lease_in_both_languages() 
         )
         .unwrap();
         assert!(success.contains(closed), "{success}");
-        println!("{message} {note}\n{success}");
+        println!("{message}\n{success}");
     }
 }
 
