@@ -193,6 +193,7 @@ async fn require_current_reader(
         wire::WORKER_SERVICE_DISCOVER_MEMBER_SEATS_SPEC.procedure,
         wire::WORKER_SERVICE_PREPARE_MEMBER_CREDENTIAL_SPEC.procedure,
         wire::WORKER_SERVICE_EXCHANGE_MEMBER_CREDENTIAL_SPEC.procedure,
+        wire::WORKER_SERVICE_PREPARE_FORMATION_ENTRY_SPEC.procedure,
     ]
     .contains(&procedure);
     let span = tracing::trace_span!(

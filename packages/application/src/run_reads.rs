@@ -6,7 +6,7 @@ use azami_formation::{
     DeliveryDeferralReason, DeliveryId, DeliveryNonSubmission, DeliveryReceiptRecord, MemberId,
     Report, Run, RunId, RunTransition, TaskId,
 };
-use azami_storage::LedgerEvent;
+use azami_storage::{LedgerError, LedgerEvent, MemberReadScope};
 use thiserror::Error;
 
 use crate::{LoadRunError, RunIntent, RunLifecycle, RunPrincipal};
@@ -149,8 +149,21 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         id: &RunId,
     ) -> Result<RunStatus, ReadRunError> {
+        self.read_status_with_entry(principal, id, None).await
+    }
+
+    /// Read status with optional current shared-entry scope verification.
+    ///
+    /// # Errors
+    /// Returns a ledger or authorization error.
+    pub async fn read_status_with_entry(
+        &self,
+        principal: &RunPrincipal,
+        id: &RunId,
+        entry: Option<MemberReadScope<'_>>,
+    ) -> Result<RunStatus, ReadRunError> {
         let (run, events) = self
-            .read_projection(principal, id, RunIntent::Status)
+            .read_projection(principal, id, RunIntent::Status, entry)
             .await?;
         let ledger_sequence = events.last().map_or(0, |event| event.sequence);
         let definition = &run.start_facts().definition;
@@ -287,11 +300,27 @@ impl RunLifecycle {
         recipient: &MemberId,
         after: i64,
     ) -> Result<InboxPage, ReadRunError> {
+        self.read_inbox_with_entry(principal, id, recipient, after, None)
+            .await
+    }
+
+    /// Read an inbox with optional current shared-entry scope verification.
+    ///
+    /// # Errors
+    /// Returns an invalid cursor, ledger or authorization error.
+    pub async fn read_inbox_with_entry(
+        &self,
+        principal: &RunPrincipal,
+        id: &RunId,
+        recipient: &MemberId,
+        after: i64,
+        entry: Option<MemberReadScope<'_>>,
+    ) -> Result<InboxPage, ReadRunError> {
         if after < 0 {
             return Err(ReadRunError::InvalidCursor);
         }
         let (run, events) = self
-            .read_projection(principal, id, RunIntent::Inbox { recipient })
+            .read_projection(principal, id, RunIntent::Inbox { recipient }, entry)
             .await?;
         let mut entries = events
             .iter()
@@ -353,11 +382,27 @@ impl RunLifecycle {
         task: &TaskId,
         after: i64,
     ) -> Result<TaskReportPage, ReadRunError> {
+        self.read_task_reports_with_entry(principal, id, task, after, None)
+            .await
+    }
+
+    /// Apply the same report policy with a current placement check at each read.
+    ///
+    /// # Errors
+    /// Returns a read or authorization failure without exposing a body.
+    pub async fn read_task_reports_with_entry(
+        &self,
+        principal: &RunPrincipal,
+        id: &RunId,
+        task: &TaskId,
+        after: i64,
+        entry: Option<MemberReadScope<'_>>,
+    ) -> Result<TaskReportPage, ReadRunError> {
         if after < 0 {
             return Err(ReadRunError::InvalidCursor);
         }
         let (_, events) = self
-            .read_projection(principal, id, RunIntent::ReadReports { task })
+            .read_projection(principal, id, RunIntent::ReadReports { task }, entry)
             .await?;
         let mut reports = events.into_iter().filter_map(|event| {
             if event.sequence <= after {
@@ -381,11 +426,20 @@ impl RunLifecycle {
             .next()
             .and_then(|_| entries.last().map(|entry| entry.sequence));
         let sequences: Vec<_> = entries.iter().map(|entry| entry.sequence).collect();
-        let mut bodies = self
-            .storage
-            .read_report_bodies(id, &sequences)
-            .await
-            .map_err(LoadRunError::from)?;
+        let mut bodies = match entry {
+            Some(scope) => {
+                self.storage
+                    .read_member_entry_report_bodies(id, &sequences, scope, |current| {
+                        principal
+                            .authorize(current, RunIntent::ReadReports { task })
+                            .map(|_| ())
+                            .map_err(|_| LedgerError::SeatBindingChanged)
+                    })
+                    .await
+            }
+            None => self.storage.read_report_bodies(id, &sequences).await,
+        }
+        .map_err(LoadRunError::from)?;
         for entry in &mut entries {
             entry.body = bodies.remove(&entry.sequence);
         }
@@ -400,13 +454,26 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         id: &RunId,
         intent: RunIntent<'_>,
+        entry: Option<MemberReadScope<'_>>,
     ) -> Result<(Run, Vec<LedgerEvent>), ReadRunError> {
         principal.check_run_scope(id).map_err(LoadRunError::from)?;
-        let events = self
-            .storage
-            .read_run_events(id)
-            .await
-            .map_err(LoadRunError::from)?;
+        let (projection, events) = match entry {
+            Some(scope) => {
+                let (run, events) = self
+                    .storage
+                    .read_member_entry_history(id, scope)
+                    .await
+                    .map_err(LoadRunError::from)?;
+                (Some(run), events)
+            }
+            None => (
+                None,
+                self.storage
+                    .read_run_events(id)
+                    .await
+                    .map_err(LoadRunError::from)?,
+            ),
+        };
         if events.is_empty() {
             return Err(ReadRunError::NotFound);
         }
@@ -414,7 +481,10 @@ impl RunLifecycle {
             .iter()
             .map(|event| event.entry.event.clone())
             .collect();
-        let run = Run::replay(&history).map_err(LoadRunError::from)?;
+        let run = match projection {
+            Some(run) => run,
+            None => Run::replay(&history).map_err(LoadRunError::from)?,
+        };
         let intent = if intent == RunIntent::Status
             && matches!(principal, RunPrincipal::Member { .. })
             && run.has_late_delivery_receipts()

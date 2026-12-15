@@ -14,6 +14,7 @@ use crate::{Backend, Pool, Storage};
 pub(super) mod event_registry;
 // Frozen persistence codecs own serialized vocabulary; domain names are not
 pub(super) mod member_entry;
+use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_in_transaction};
 // storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
 mod cancellation;
 pub use cancellation::CancellationOffer;
@@ -64,14 +65,18 @@ impl LedgerTransaction {
         }
     }
 
-    async fn finish<T>(self, outcome: Result<T, LedgerError>) -> Result<T, LedgerError> {
-        match (self, outcome.is_ok()) {
+    async fn complete(self, commit: bool) -> Result<(), LedgerError> {
+        match (self, commit) {
             (Self::Sqlite(transaction), true) => transaction.commit().await,
             (Self::Sqlite(transaction), false) => transaction.rollback().await,
             (Self::Postgres(transaction), true) => transaction.commit().await,
             (Self::Postgres(transaction), false) => transaction.rollback().await,
         }
-        .map_err(|_| LedgerError::Write)?;
+        .map_err(|_| LedgerError::Write)
+    }
+
+    async fn finish<T>(self, outcome: Result<T, LedgerError>) -> Result<T, LedgerError> {
+        self.complete(outcome.is_ok()).await?;
         outcome
     }
 }
@@ -2276,6 +2281,16 @@ async fn append_command(
     write: CommandWrite<'_>,
     confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
 ) -> Result<LedgerCommandResult, LedgerError> {
+    append_command_with_admission(storage, entries, write, confirm_connection, None).await
+}
+
+async fn append_command_with_admission(
+    storage: &Storage,
+    entries: &[NewLedgerEvent],
+    write: CommandWrite<'_>,
+    confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    admission: Option<MemberWriteAdmission<'_>>,
+) -> Result<LedgerCommandResult, LedgerError> {
     if entries.iter().any(|entry| {
         matches!(
             entry.event.transition,
@@ -2302,13 +2317,35 @@ async fn append_command(
 
     // Serialize command lookup, validation, and insertion with every ledger writer.
     let mut transaction = storage.begin_ledger_write().await?;
-    let outcome = append_in_transaction(&mut transaction, entries, first, command, write).await;
-    transaction
-        .finish(outcome.and_then(|result| {
-            confirm_connection()?;
-            Ok(result)
-        }))
-        .await
+    let outcome = async {
+        if let Some(admission) = &admission {
+            admit_member_write_in_transaction(&mut transaction, admission).await?;
+        }
+        let result =
+            append_in_transaction(&mut transaction, entries, first, command, write).await?;
+        confirm_connection()?;
+        if let Some(admission) = &admission {
+            (admission.confirm_live)()?;
+        }
+        Ok(result)
+    }
+    .await;
+
+    if let Some(admission) = admission {
+        let completion = transaction.0.complete(outcome.is_ok()).await;
+        let status = match (&outcome, &completion) {
+            (Ok((_, true)), Ok(())) => MemberWriteOutcome::Replayed,
+            (Ok((_, false)), Ok(())) => MemberWriteOutcome::Committed,
+            (Err(_), Ok(())) => MemberWriteOutcome::RolledBack,
+            (Ok(_), Err(_)) => MemberWriteOutcome::CommitUnknown,
+            (Err(_), Err(_)) => MemberWriteOutcome::RollbackUnconfirmed,
+        };
+        (admission.record_outcome)(status);
+        completion?;
+        outcome.map(|(result, _)| result)
+    } else {
+        transaction.finish(outcome.map(|(result, _)| result)).await
+    }
 }
 
 async fn append_in_transaction(
@@ -2317,7 +2354,7 @@ async fn append_in_transaction(
     first: &NewLedgerEvent,
     command: &str,
     mut write: CommandWrite<'_>,
-) -> Result<LedgerCommandResult, LedgerError> {
+) -> Result<(LedgerCommandResult, bool), LedgerError> {
     let run = &first.event.run;
     let content = write.take_content();
     let actor = write.actor();
@@ -2407,7 +2444,7 @@ async fn append_in_transaction(
         {
             reoffer_unadmitted_delivery(transaction, first, command, expected, reserve).await?;
         }
-        return Ok(replay);
+        return Ok((replay, true));
     }
 
     // A matching retry of a legacy SQLite report can contain NUL. New bodies
@@ -2649,10 +2686,13 @@ async fn append_in_transaction(
         sequences.push(sequence);
     }
     record_command_range(transaction.connection(), command, run, &sequences).await?;
-    Ok(LedgerCommandResult {
-        sequences,
-        projection,
-    })
+    Ok((
+        LedgerCommandResult {
+            sequences,
+            projection,
+        },
+        false,
+    ))
 }
 
 async fn record_command_range(

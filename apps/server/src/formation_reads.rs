@@ -111,6 +111,12 @@ fn read_error(error: ReadRunError) -> ConnectError {
         ReadRunError::Load(LoadRunError::Authorization(RunAuthorizationError::RunEnded)) => {
             ConnectError::failed_precondition(LedgerError::RunEnded.code())
         }
+        ReadRunError::Load(LoadRunError::Ledger(LedgerError::WorkerCredentialRejected)) => {
+            ConnectError::unauthenticated("Worker credential rejected")
+        }
+        ReadRunError::Load(LoadRunError::Ledger(LedgerError::SeatBindingChanged)) => {
+            ConnectError::permission_denied("Member binding is no longer current")
+        }
         ReadRunError::Load(_) => ConnectError::internal("Could not read the Run ledger"),
     }
 }
@@ -122,20 +128,30 @@ async fn read_status(
     request: ReadRunStatusRequest,
 ) -> ServiceResult<ReadRunStatusResponse> {
     let principal = principal_from_request_extensions(&ctx)?;
+    read_status_with_entry(&lifecycle, &connections, principal, request, None).await
+}
+
+pub(super) async fn read_status_with_entry(
+    lifecycle: &RunLifecycle,
+    connections: &crate::workers::WorkerConnections,
+    principal: &RunPrincipal,
+    request: ReadRunStatusRequest,
+    entry: Option<azami_storage::MemberReadScope<'_>>,
+) -> ServiceResult<ReadRunStatusResponse> {
     let id = run_id(request.run_id)?;
     let status = lifecycle
-        .read_status(principal, &id)
+        .read_status_with_entry(principal, &id, entry)
         .await
         .map_err(read_error)?;
     let member_overview = crate::member_status::wire_overview(
         status.member_overview,
-        Some(connections.as_ref()),
+        Some(connections),
         status.ended,
     )?;
     let recovery: Vec<_> = status
         .delivery_recovery
         .into_iter()
-        .map(|summary| wire_recovery(summary, &connections))
+        .map(|summary| wire_recovery(summary, connections))
         .collect();
     let count = |state: &str| recovery.iter().filter(|item| item.state == state).count() as u64;
     let (waiting, blocked, uncertain) = (count("waiting"), count("blocked"), count("uncertain"));
@@ -300,11 +316,21 @@ async fn read_inbox(
     request: ReadInboxRequest,
 ) -> ServiceResult<ReadInboxResponse> {
     let principal = principal_from_request_extensions(&ctx)?;
+    read_inbox_with_entry(&lifecycle, &connections, principal, request, None).await
+}
+
+pub(super) async fn read_inbox_with_entry(
+    lifecycle: &RunLifecycle,
+    connections: &crate::workers::WorkerConnections,
+    principal: &RunPrincipal,
+    request: ReadInboxRequest,
+    entry: Option<azami_storage::MemberReadScope<'_>>,
+) -> ServiceResult<ReadInboxResponse> {
     let id = run_id(request.run_id)?;
     let after = i64::try_from(request.after_sequence)
         .map_err(|_| ConnectError::invalid_argument("Invalid ledger cursor"))?;
     let page = lifecycle
-        .read_inbox(principal, &id, &MemberId(request.member_id), after)
+        .read_inbox_with_entry(principal, &id, &MemberId(request.member_id), after, entry)
         .await
         .map_err(read_error)?;
     let entries = page
@@ -336,7 +362,7 @@ async fn read_inbox(
                 delivery_recovery: entry
                     .delivery_recovery
                     .into_iter()
-                    .map(|summary| wire_recovery(summary, &connections))
+                    .map(|summary| wire_recovery(summary, connections))
                     .collect(),
                 sequence: sequence(entry.sequence)?,
                 assignment_id: entry.task.0,
@@ -371,6 +397,15 @@ async fn list_reports(
     request: ListAssignmentReportsRequest,
 ) -> ServiceResult<ListAssignmentReportsResponse> {
     let principal = principal_from_request_extensions(&ctx)?;
+    list_reports_with_entry(&lifecycle, principal, request, None).await
+}
+
+pub(super) async fn list_reports_with_entry(
+    lifecycle: &RunLifecycle,
+    principal: &RunPrincipal,
+    request: ListAssignmentReportsRequest,
+    entry: Option<azami_storage::MemberReadScope<'_>>,
+) -> ServiceResult<ListAssignmentReportsResponse> {
     let id = run_id(request.run_id)?;
     let task = TaskId(request.assignment_id);
     let after = if request.page_token.is_empty() {
@@ -382,7 +417,7 @@ async fn list_reports(
             .map_err(|_| ConnectError::invalid_argument("Invalid report page token"))?
     };
     let page = lifecycle
-        .read_task_reports(principal, &id, &task, after)
+        .read_task_reports_with_entry(principal, &id, &task, after, entry)
         .await
         .map_err(read_error)?;
     let limit = if request.page_size == 0 {

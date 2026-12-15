@@ -4080,3 +4080,255 @@ id = 'lead'
             .is_none()
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn prepared_write_completes_before_waiting_revocation_on_sqlite() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("entry-locks.sqlite");
+    let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", file.display()))
+        .await
+        .unwrap();
+    prepared_write_and_revocation(storage).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+async fn postgres_prepared_write_completes_before_waiting_revocation() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ENTRY_LOCKS_URL").unwrap();
+    prepared_write_and_revocation(Storage::connect(&url).await.unwrap()).await;
+}
+
+async fn prepared_write_and_revocation(storage: Storage) {
+    use azami_application::{InitialSeating, RunCommand, SeatingCommand};
+    use azami_formation::{
+        FormationDefinition, Report, ReportId, ReportKind, RunStart, SeatBinding, SeatingActor,
+        SeatingChange, Task, TaskId,
+    };
+    use azami_protocol::azami::v1::{ObservationSnapshot, ObservedSession};
+    use azami_storage::{MemberEntryQuery, MemberWriteAdmission, MemberWriteOutcome};
+
+    storage
+        .migrate(azami_storage::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let origin = "http://127.0.0.1:4210";
+    let credential = [42; 32];
+    storage
+        .create_worker_pairing("fixture-node", origin, &[11; 32], Duration::from_secs(30))
+        .await
+        .unwrap();
+    storage
+        .redeem_worker_pairing(origin, &[11; 32], &credential)
+        .await
+        .unwrap();
+    let transport = Arc::new(WorkerTransport::new(
+        Arc::new(storage),
+        Duration::from_secs(30),
+        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes {
+            client: None,
+            worker: None,
+        },
+    ));
+    let binding = SeatBinding {
+        node_id: "fixture-node".into(),
+        pane_id: "pane".into(),
+        session_id: "session".into(),
+    };
+    transport.connections.connect(
+        &binding.node_id,
+        "generation",
+        WorkerResources::default(),
+        vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+    );
+    transport
+        .connections
+        .report_observations(
+            &binding.node_id,
+            ReportObservationsRequest {
+                connection_generation: "generation".into(),
+                sequence: 1,
+                report: Some(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: binding.pane_id.clone(),
+                            session: ObservedSession {
+                                session_id: binding.session_id.clone(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let expected = discovery_revision(&transport.connections, &binding).unwrap();
+    let run = RunId("run:fixture".into());
+    let role = RoleId("lead".into());
+    let member = MemberId("fixture-member".into());
+    transport.lifecycle.start_with_seating(
+        &SeatingCommand {
+            run: &run,
+            command_id: "fixture-start",
+            occurred_at: 1,
+            actor: &SeatingActor::Operator { operator_id: "operator".into() },
+        },
+        InitialSeating {
+            start: RunStart {
+                definition: FormationDefinition::from_toml("version = 1\nid = 'fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n").unwrap(),
+                definition_digest: "fixture-digest".into(),
+                azami_version: "0.0.3-dev".into(),
+                policy_version: "1".into(),
+            },
+            operator_id: "operator".into(),
+            communication_tag: None,
+            source_run: None,
+            seats: vec![SeatingChange::Add { role: role.clone(), member: member.clone(), binding: binding.clone() }],
+        },
+        |_| true,
+    ).await.unwrap();
+    let principal = RunPrincipal::Member {
+        run: run.clone(),
+        member: member.clone(),
+        role,
+        binding: binding.clone(),
+    };
+    let task = TaskId("task:fixture".into());
+    transport
+        .lifecycle
+        .create_task(
+            &RunCommand {
+                run: &run,
+                command_id: "fixture-task",
+                occurred_at: 2,
+            },
+            &principal,
+            Task {
+                id: task.clone(),
+                member: member.clone(),
+                summary: "Fixture Task".into(),
+                touching: vec![],
+                acceptance: vec!["Report the marker".into()],
+            },
+        )
+        .await
+        .unwrap();
+
+    let (writer_entered, entered) = tokio::sync::oneshot::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let writer = tokio::spawn({
+        let transport = Arc::clone(&transport);
+        let binding = binding.clone();
+        let run = run.clone();
+        async move {
+            let writer_entered = Mutex::new(Some(writer_entered));
+            let release_rx = Mutex::new(release_rx);
+            let live = || {
+                (discovery_revision(&transport.connections, &binding).as_ref() == Some(&expected))
+                    .then_some(())
+                    .ok_or(LedgerError::SeatBindingChanged)
+            };
+            let consume = |placements: &[azami_storage::MemberPlacement]| {
+                assert_eq!(placements.len(), 1);
+                writer_entered
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .send(())
+                    .unwrap();
+                release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap();
+                live()
+            };
+            transport
+                .lifecycle
+                .report_with_entry(
+                    &RunCommand {
+                        run: &run,
+                        command_id: "fixture-report",
+                        occurred_at: 3,
+                    },
+                    &principal,
+                    &task,
+                    Report {
+                        id: ReportId("report:fixture".into()),
+                        kind: ReportKind::Result,
+                        by: member,
+                    },
+                    "Fixture report",
+                    MemberWriteAdmission {
+                        query: MemberEntryQuery {
+                            binding: &binding,
+                            team: Some(&run),
+                            allow_ended_coordinator: false,
+                        },
+                        credential: (origin, &credential),
+                        consume: &consume,
+                        confirm_live: &live,
+                        record_outcome: &|outcome| {
+                            assert_eq!(outcome, MemberWriteOutcome::Committed)
+                        },
+                    },
+                )
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(3), entered)
+        .await
+        .unwrap()
+        .unwrap();
+    let revoker = tokio::spawn({
+        let transport = Arc::clone(&transport);
+        async move {
+            transport
+                .revoke(
+                    &WorkerManagement::authorize(crate::worker_access::WorkerPrincipal::Operator)
+                        .unwrap(),
+                    "fixture-node",
+                )
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while transport.admission.try_lock().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        !revoker.is_finished(),
+        "revocation must wait for the writer fence"
+    );
+    release.send(()).unwrap();
+
+    let (write_result, revoke_result) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(writer, revoker)
+    })
+    .await
+    .unwrap();
+    write_result.unwrap().unwrap();
+    assert!(revoke_result.unwrap().unwrap());
+    assert!(
+        transport
+            .storage
+            .authenticate_worker(origin, &credential)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(transport.storage.read_run_events(&run).await.unwrap().iter().any(|event| {
+        matches!(&event.entry.event.transition, azami_formation::RunTransition::RecordReport { report, .. }
+            if report.id.0 == "report:fixture")
+    }));
+}

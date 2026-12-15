@@ -406,7 +406,8 @@ impl Run {
         Ok(())
     }
 
-    fn open_tasks_for(&self, member: &MemberId) -> Vec<&TaskId> {
+    /// Return the currently assigned open Task identifiers in stable order.
+    pub fn open_tasks_for(&self, member: &MemberId) -> Vec<&TaskId> {
         let mut ids: Vec<_> = self
             .tasks
             .iter()
