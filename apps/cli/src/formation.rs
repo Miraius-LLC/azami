@@ -1018,7 +1018,10 @@ fn render_status(
         }
     }
     if status.recovery_details_in_task_list {
-        let command = format!("azami task list --team={}", quote_shell_word(context.run));
+        let command = format!(
+            "azami task list --team={} --all",
+            quote_shell_word(context.run)
+        );
         let message = render_run_message(
             language,
             "cli-recovery-more-in-task-list",
@@ -1405,7 +1408,7 @@ impl ReportArgs {
                     )
                 } else if error.code() == "assignment_already_closed" {
                     format!(
-                        "azami task list --team={}",
+                        "azami task list --team={} --all",
                         quote_shell_word(&self.actor.run)
                     )
                 } else {
@@ -1907,6 +1910,9 @@ pub struct InboxArgs {
     /// Continue with a cursor returned by the previous page for the same seat.
     #[arg(long)]
     after: Option<String>,
+    /// Include closed and canceled Tasks and their history.
+    #[arg(long)]
+    pub all: bool,
 }
 
 fn valid_task_list_cursor_format(cursor: &str) -> bool {
@@ -1931,14 +1937,19 @@ impl InboxArgs {
     }
 
     pub fn start_command(&self) -> String {
-        if self.actor.run.is_empty() {
-            "azami task list".into()
-        } else {
-            format!(
-                "azami task list --team={}",
-                quote_shell_word(&self.actor.run)
-            )
+        self.team_command(&self.actor.run)
+    }
+
+    /// Preserve the selected view when continuing a resolved Team context.
+    pub fn team_command(&self, team: &str) -> String {
+        let mut command = "azami task list".to_owned();
+        if !team.is_empty() {
+            command.push_str(&format!(" --team={}", quote_shell_word(team)));
         }
+        if self.all {
+            command.push_str(" --all");
+        }
+        command
     }
 
     /// Check the cursor format and Team selection before opening a connection.
@@ -1973,6 +1984,7 @@ impl InboxArgs {
                 run_id: self.actor.run,
                 member_id: self.actor.as_member,
                 cursor: self.after,
+                open_only: !self.all,
                 ..Default::default()
             })
             .await
@@ -1994,13 +2006,15 @@ impl InboxArgs {
                 command,
             });
         }
-        Self::render_page(page, &restart, output, json, language)
+        Self::render_page(page, &restart, self.all, continuing, output, json, language)
     }
 
     /// Render the same inbox representation regardless of the entry route.
     pub fn render_page(
         page: azami_client::ReadInboxResponse,
         restart: &str,
+        all: bool,
+        continuing: bool,
         mut output: impl Write,
         json: bool,
         language: Language,
@@ -2019,6 +2033,8 @@ impl InboxArgs {
                     "kind": entry.kind.to_i32(),
                     "command_id": entry.command_id,
                     "summary": entry.summary,
+                    "status": entry.task_status,
+                    "assignee_member_id": entry.assignee_member_id,
                     "touching": entry.touching,
                     "acceptance": entry.acceptance,
                     "delivery_receipts": receipts,
@@ -2034,7 +2050,44 @@ impl InboxArgs {
                 result: serde_json::json!({ "entries": entries, "next_after": page.next_cursor }),
             }).map_err(Failure::OutputFailed);
         }
+        let heading = |key, fallback: &str| {
+            render_run_message(language, key, &[]).unwrap_or_else(|| fallback.to_owned())
+        };
+        if !all && page.entries.is_empty() {
+            let empty = if continuing {
+                heading(
+                    "cli-task-list-continuation-empty",
+                    "No open Tasks after this cursor. Remove --after to start from the beginning.",
+                )
+            } else {
+                heading("cli-task-list-empty", "No open Tasks.")
+            };
+            writeln!(output, "{empty}").map_err(Failure::OutputFailed)?;
+        }
         for entry in page.entries {
+            let label = match entry.task_status.as_str() {
+                "open" => Some(("cli-task-list-open", "Open")),
+                "result_submitted" => Some(("cli-task-list-result", "Result submitted")),
+                "closed" => Some(("cli-task-list-closed", "Closed")),
+                "canceled" => Some(("cli-task-list-canceled", "Canceled")),
+                _ => None,
+            }
+            .filter(|_| !entry.summary.is_empty());
+            if let Some((key, fallback)) = label {
+                let status = heading(key, fallback);
+                writeln!(
+                    output,
+                    "{} {} [{status}] {} {}",
+                    entry.sequence,
+                    escape_terminal_text(&entry.assignment_id, false),
+                    escape_terminal_text(&entry.assignee_member_id, false),
+                    escape_terminal_text(&entry.summary, false),
+                )
+                .map_err(Failure::OutputFailed)?;
+                if !all {
+                    continue;
+                }
+            }
             for notice in &entry.cancellation_notices {
                 NoticeOutput::from(notice).write(&mut output, language)?;
             }
@@ -2046,7 +2099,7 @@ impl InboxArgs {
                 && cancellation.is_some()
             {
                 write!(output, "{} ", entry.sequence).map_err(Failure::OutputFailed)?;
-            } else {
+            } else if label.is_none() {
                 writeln!(
                     output,
                     "{} {}: {}",
@@ -2090,6 +2143,13 @@ impl InboxArgs {
             )
             .unwrap_or(command);
             writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+        }
+        if !all {
+            let history = heading(
+                "cli-task-list-history",
+                "Use --all to include closed and canceled Tasks.",
+            );
+            writeln!(output, "{history}").map_err(Failure::OutputFailed)?;
         }
         Ok(())
     }

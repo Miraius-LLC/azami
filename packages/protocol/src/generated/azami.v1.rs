@@ -17763,6 +17763,8 @@ pub struct ReadInboxRequest {
     pub after_sequence: u64,
     /// Field 4: `cursor`
     pub cursor: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 5: `open_only`
+    pub open_only: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -17773,6 +17775,7 @@ impl ::core::fmt::Debug for ReadInboxRequest {
             .field("member_id", &self.member_id)
             .field("after_sequence", &self.after_sequence)
             .field("cursor", &self.cursor)
+            .field("open_only", &self.open_only)
             .finish()
     }
 }
@@ -17828,6 +17831,9 @@ impl ::buffa::Message for ReadInboxRequest {
         if let Some(ref v) = self.cursor {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.open_only {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -17849,6 +17855,9 @@ impl ::buffa::Message for ReadInboxRequest {
         }
         if let Some(ref v) = self.cursor {
             ::buffa::types::put_string_field(4u32, v, buf);
+        }
+        if self.open_only {
+            ::buffa::types::put_bool_field(5u32, self.open_only, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -17894,6 +17903,13 @@ impl ::buffa::Message for ReadInboxRequest {
                     buf,
                 )?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.open_only = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -17906,6 +17922,7 @@ impl ::buffa::Message for ReadInboxRequest {
         self.member_id.clear();
         self.after_sequence = 0u64;
         self.cursor = ::core::option::Option::None;
+        self.open_only = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -17966,6 +17983,10 @@ pub struct InboxEntry {
     pub cancellation_notices: ::buffa::alloc::vec::Vec<CancellationNotice>,
     /// Field 24: `cursor`
     pub cursor: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 25: `task_status`
+    pub task_status: ::buffa::alloc::string::String,
+    /// Field 26: `assignee_member_id`
+    pub assignee_member_id: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -17987,6 +18008,8 @@ impl ::core::fmt::Debug for InboxEntry {
             .field("delivery_recovery", &self.delivery_recovery)
             .field("cancellation_notices", &self.cancellation_notices)
             .field("cursor", &self.cursor)
+            .field("task_status", &self.task_status)
+            .field("assignee_member_id", &self.assignee_member_id)
             .finish()
     }
 }
@@ -18123,6 +18146,15 @@ impl ::buffa::Message for InboxEntry {
         if let Some(ref v) = self.cursor {
             size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if !self.task_status.is_empty() {
+            size += 2u64 + ::buffa::types::string_encoded_len(&self.task_status) as u64;
+        }
+        if !self.assignee_member_id.is_empty() {
+            size
+                += 2u64
+                    + ::buffa::types::string_encoded_len(&self.assignee_member_id)
+                        as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -18215,6 +18247,12 @@ impl ::buffa::Message for InboxEntry {
         }
         if let Some(ref v) = self.cursor {
             ::buffa::types::put_string_field(24u32, v, buf);
+        }
+        if !self.task_status.is_empty() {
+            ::buffa::types::put_string_field(25u32, &self.task_status, buf);
+        }
+        if !self.assignee_member_id.is_empty() {
+            ::buffa::types::put_string_field(26u32, &self.assignee_member_id, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -18381,6 +18419,20 @@ impl ::buffa::Message for InboxEntry {
                     buf,
                 )?;
             }
+            25u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.task_status, buf)?;
+            }
+            26u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.assignee_member_id, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -18404,6 +18456,8 @@ impl ::buffa::Message for InboxEntry {
         self.delivery_recovery.clear();
         self.cancellation_notices.clear();
         self.cursor = ::core::option::Option::None;
+        self.task_status.clear();
+        self.assignee_member_id.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -56722,6 +56776,8 @@ pub mod __buffa {
             pub after_sequence: u64,
             /// Field 4: `cursor`
             pub cursor: ::core::option::Option<&'a str>,
+            /// Field 5: `open_only`
+            pub open_only: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadInboxRequestView<'a> {
@@ -56788,6 +56844,13 @@ pub mod __buffa {
                         )?;
                         view.cursor = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.open_only = ::buffa::types::decode_bool(&mut cur)?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -56821,6 +56884,7 @@ pub mod __buffa {
                     member_id: self.member_id.to_string(),
                     after_sequence: self.after_sequence,
                     cursor: self.cursor.map(|s| s.to_string()),
+                    open_only: self.open_only,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -56854,6 +56918,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.cursor {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if self.open_only {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -56876,6 +56943,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.cursor {
                     ::buffa::types::put_string_field(4u32, v, buf);
+                }
+                if self.open_only {
+                    ::buffa::types::put_bool_field(5u32, self.open_only, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -56994,6 +57064,11 @@ pub mod __buffa {
             pub fn cursor(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().cursor
             }
+            /// Field 5: `open_only`
+            #[must_use]
+            pub fn open_only(&self) -> bool {
+                self.0.reborrow().open_only
+            }
         }
         impl ::core::convert::From<::buffa::OwnedView<ReadInboxRequestView<'static>>>
         for ReadInboxRequestOwnedView {
@@ -57070,6 +57145,10 @@ pub mod __buffa {
             >,
             /// Field 24: `cursor`
             pub cursor: ::core::option::Option<&'a str>,
+            /// Field 25: `task_status`
+            pub task_status: &'a str,
+            /// Field 26: `assignee_member_id`
+            pub assignee_member_id: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for InboxEntryView<'a> {
@@ -57252,6 +57331,20 @@ pub mod __buffa {
                         )?;
                         view.cursor = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
+                    25u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.task_status = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    26u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.assignee_member_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
                     6u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -57419,6 +57512,8 @@ pub mod __buffa {
                         .map(|v| v.to_owned_from_source(__buffa_src))
                         .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
                     cursor: self.cursor.map(|s| s.to_string()),
+                    task_status: self.task_status.to_string(),
+                    assignee_member_id: self.assignee_member_id.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -57523,6 +57618,19 @@ pub mod __buffa {
                 if let Some(ref v) = self.cursor {
                     size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if !self.task_status.is_empty() {
+                    size
+                        += 2u64
+                            + ::buffa::types::string_encoded_len(&self.task_status)
+                                as u64;
+                }
+                if !self.assignee_member_id.is_empty() {
+                    size
+                        += 2u64
+                            + ::buffa::types::string_encoded_len(
+                                &self.assignee_member_id,
+                            ) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -57616,6 +57724,16 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.cursor {
                     ::buffa::types::put_string_field(24u32, v, buf);
+                }
+                if !self.task_status.is_empty() {
+                    ::buffa::types::put_string_field(25u32, &self.task_status, buf);
+                }
+                if !self.assignee_member_id.is_empty() {
+                    ::buffa::types::put_string_field(
+                        26u32,
+                        &self.assignee_member_id,
+                        buf,
+                    );
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -57819,6 +57937,16 @@ pub mod __buffa {
             #[must_use]
             pub fn cursor(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().cursor
+            }
+            /// Field 25: `task_status`
+            #[must_use]
+            pub fn task_status(&self) -> &'_ str {
+                self.0.reborrow().task_status
+            }
+            /// Field 26: `assignee_member_id`
+            #[must_use]
+            pub fn assignee_member_id(&self) -> &'_ str {
+                self.0.reborrow().assignee_member_id
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<InboxEntryView<'static>>>

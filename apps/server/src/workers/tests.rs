@@ -1461,12 +1461,16 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     assert_eq!(response.status(), StatusCode::OK);
     let pending_inbox: ReadInboxResponse =
         connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
-    assert_eq!(pending_inbox.entries.len(), 1);
+    assert_eq!(pending_inbox.entries.len(), 2);
     assert_eq!(
-        pending_inbox.entries[0].pending_delivery.delivery_id,
+        pending_inbox.entries[0].kind.as_known(),
+        Some(azami_protocol::azami::v1::InboxEntryKind::AssignmentIssued)
+    );
+    assert_eq!(
+        pending_inbox.entries[1].pending_delivery.delivery_id,
         offer.delivery_id
     );
-    assert!(pending_inbox.entries[0].delivery_receipts.is_empty());
+    assert!(pending_inbox.entries[1].delivery_receipts.is_empty());
     let defer = async |generation: &str, bearer: &str| {
         let body = connectrpc::codec::encode_proto(&ReportDeliveryDeferralRequest {
             command_id: "defer-fixture".into(),
@@ -1626,12 +1630,16 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     assert_eq!(coordinator_inbox.status(), StatusCode::OK);
     let coordinator_inbox: ReadInboxResponse =
         connectrpc::codec::decode_proto(&coordinator_inbox.bytes().await.unwrap()).unwrap();
-    assert_eq!(coordinator_inbox.entries.len(), 1);
+    assert_eq!(coordinator_inbox.entries.len(), 2);
     assert_eq!(
-        coordinator_inbox.entries[0].delivery_deferral,
+        coordinator_inbox.entries[0].kind.as_known(),
+        Some(azami_protocol::azami::v1::InboxEntryKind::AssignmentIssued)
+    );
+    assert_eq!(
+        coordinator_inbox.entries[1].delivery_deferral,
         status.latest_delivery_deferral
     );
-    assert!(coordinator_inbox.entries[0].delivery_receipts.is_empty());
+    assert!(coordinator_inbox.entries[1].delivery_receipts.is_empty());
     for (run_id, member_id) in [
         ("run:member-fixture", "other-member"),
         ("run:another-run", "member"),

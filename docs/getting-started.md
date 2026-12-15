@@ -133,7 +133,7 @@ azami --json task create --team first-review --member reviewer \
 If the notification is missing after create succeeds, check `result.delivery` and run the returned `team show` command to inspect delivery.
 
 When the notification reaches `reviewer`, the agent uses the included
-`azami task list` command to read the scope and acceptance criteria.
+`azami task list --json` command to read the scope and acceptance criteria.
 
 <a id="create-write-read-and-close-a-task"></a>
 

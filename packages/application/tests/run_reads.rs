@@ -395,4 +395,71 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
             .iter()
             .all(|entry| entry.delivery_receipts.is_empty())
     );
+
+    let canceled = TaskId("task-0".into());
+    lifecycle
+        .cancel_task(
+            &RunCommand {
+                run: &run,
+                command_id: "cancel-lead-task",
+                occurred_at: 60,
+            },
+            &coordinator,
+            canceled.clone(),
+            "No longer needed".into(),
+        )
+        .await
+        .unwrap();
+    let first = lifecycle
+        .read_inbox_with_entry(&coordinator, &run, &lead, None, true, None)
+        .await
+        .unwrap();
+    assert_eq!(first.entries.len(), 50);
+    assert!(!first.entries.iter().any(|entry| entry.task == canceled));
+    let transferred = first
+        .entries
+        .iter()
+        .find(|entry| entry.task == task)
+        .unwrap();
+    assert_eq!(transferred.task_details, Some(("open", successor.clone())));
+    let second = lifecycle
+        .read_inbox_with_entry(
+            &coordinator,
+            &run,
+            &lead,
+            first.next_cursor().as_deref(),
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.entries.len(), 2);
+    assert!(second.next_cursor().is_none());
+    let mut ids = std::collections::HashSet::new();
+    let mut previous = 0;
+    for entry in first.entries.iter().chain(&second.entries) {
+        assert!(ids.insert(&entry.task), "duplicate Task in open list");
+        assert!(entry.sequence > previous);
+        previous = entry.sequence;
+    }
+    let member_page = lifecycle
+        .read_inbox_with_entry(&principal, &run, &successor, None, true, None)
+        .await
+        .unwrap();
+    assert!(
+        !member_page
+            .entries
+            .iter()
+            .any(|entry| entry.task.0 == "task-51")
+    );
+    let history = lifecycle
+        .read_inbox(&coordinator, &run, &lead, None)
+        .await
+        .unwrap();
+    let archived = history
+        .entries
+        .iter()
+        .find(|entry| entry.task == canceled)
+        .unwrap();
+    assert_eq!(archived.task_details, Some(("canceled", lead)));
 }

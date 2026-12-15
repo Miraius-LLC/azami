@@ -1125,6 +1125,7 @@ message ReadInboxRequest {
   // Legacy cursor field. New servers reject nonzero unscoped values.
   uint64 after_sequence = 3;
   optional string cursor = 4;
+  bool open_only = 5;
 }
 
 enum InboxEntryKind {
@@ -1157,6 +1158,8 @@ message InboxEntry {
   repeated DeliveryRecoverySummary delivery_recovery = 22;
   repeated CancellationNotice cancellation_notices = 23;
   optional string cursor = 24;
+  string task_status = 25;
+  string assignee_member_id = 26;
 }
 
 message ReadInboxResponse {

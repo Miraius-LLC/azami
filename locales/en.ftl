@@ -3,7 +3,7 @@ worker-member-guidance = Follow the instructions for your { $role } role.
 worker-task-delivery =
     Team: { $run } | Member: { $member } | Azami Task: { $task }
     Report (stdin): { $command }
-    Scope and acceptance: { $task_list }
+    Scope and acceptance: { $task_list } --json
     Check the scope before working. No manual receipt operation is needed.
     Send your actual result on stdin. For progress or blockers, use --kind progress and say what help you need.
     Follow the next command shown in the error. Check recorded state before retrying an uncertain report. If reporting is unavailable, tell the coordinator here.
@@ -65,6 +65,7 @@ cli-option-task = Select the Task by its ID.
 cli-option-kind = Select progress or result. The report text is read from standard input.
 cli-option-after = Continue after the sequence returned by the previous page.
 cli-option-task-list-after = Continue with the cursor returned by the previous page for the same seat.
+cli-option-task-list-all = Include closed and canceled Tasks with cancellation and Delivery history.
 cli-error-hook-install-failed = Could not safely update the Claude Code or Codex hook settings.
 cli-error-hook-install-partial = The Claude Code hook is configured. The Codex hook could not be installed.
 cli-error-hook-uninstall-failed = Could not safely remove the Azami receipt hooks.
@@ -92,6 +93,13 @@ cli-task-create-not-confirmed = This reply does not confirm Delivery. Check Team
 cli-task-create-retry-guidance = Inspect the existing Task before retrying. The same Command ID and inputs refer to this Task and may reoffer eligible Delivery.
 cli-reported = Recorded Report { $id } (command { $command }).
 cli-inbox-more = Continue with { $command }.
+cli-task-list-open = Open
+cli-task-list-result = Result submitted
+cli-task-list-closed = Closed
+cli-task-list-canceled = Canceled
+cli-task-list-empty = No open Tasks.
+cli-task-list-continuation-empty = No open Tasks after this cursor. Remove --after to start from the beginning.
+cli-task-list-history = Use --all to include closed and canceled Tasks.
 cli-inbox-allowed-paths = Allowed paths:
 cli-inbox-acceptance = Acceptance criteria:
 cli-command-status = Inspect the current state of a Team.
@@ -567,12 +575,12 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attem
 cli-recovery-more-in-task-list = See { $command } and follow its pagination cursor for more recovery details.
 
 worker-task-cancellation = Team: { $run } | Member: { $member } | Canceled Azami Task: { $task }
-    This Task is canceled. No further work or Report is requested for it. Authorized replacement work is unaffected. Read current work: { $task_list }
+    This Task is canceled. No further work or Report is requested for it. Authorized replacement work is unaffected. Read cancellation history: { $task_list } --all
     This notice does not stop running tools or roll back their effects. Reason:
 
 cli-cancellation-notice = Cancellation notice { $delivery } for { $task }: { $state }. This does not confirm that prior work stopped.
 
-cli-cancellation-worker-unsupported = This Worker does not support cancellation notices. Update the Worker for future notices. This deferred notice will not be resent automatically. Check azami task list.
+cli-cancellation-worker-unsupported = This Worker does not support cancellation notices. Update the Worker for future notices. This deferred notice will not be resent automatically. Check azami task list --all.
 
 cli-error-task-selection-no-match = No open Task is assigned to this Member. Use azami task list and specify --task.
 cli-error-task-selection-ambiguous = Several open Tasks are assigned to this Member. Use azami task list and specify --task.
@@ -612,7 +620,10 @@ cli-command-task-write = Write --kind progress|result from standard input. Omit 
 
 cli-command-task-read = Read report bodies. Omit --task only for one currently held open Task.
 
-cli-command-task-list = Read your assigned requests, allowed paths, acceptance criteria and cancellation notices.
+cli-command-task-list =
+    List open Tasks. Use --json for allowed paths and acceptance criteria.
+    Result submitted means a Result has arrived and the Task is still open.
+    Use --all for closed and canceled Tasks, cancellation notices, and Delivery history.
 
 cli-command-task-close = Accept the result and close an explicit Task.
 
@@ -645,9 +656,9 @@ cli-root-long =
     Task reports
       task write requires --kind progress or --kind result; the body comes from stdin.
       Questions/blockers use progress. task wait defaults to Results; add --progress.
-      task read reads report bodies. task list reads your requests, allowed paths, acceptance and cancellations.
+      task read reads report bodies. task list --json shows scope and acceptance. Use task list --all for cancellations.
     Work missing?
-      Check task list → member show → team show for unread work, the seat and cancellation.
+      Check task list → member show → team show for unread work and the seat.
       If a check is blocked, ask the coordinator; do not seek Operator credentials.
       If delivery remains unclear, ask a human for worker status (help setup if unavailable).
 
