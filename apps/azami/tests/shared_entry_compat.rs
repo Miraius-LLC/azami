@@ -478,6 +478,7 @@ async fn stop(child: &mut Child) {
 }
 
 const PATHS: &[&str] = &[
+    HANDSHAKE,
     PREPARE_ENTRY,
     EXECUTE_ENTRY,
     "WorkerService/DiscoverMemberSeats",
@@ -490,6 +491,7 @@ const PATHS: &[&str] = &[
     "FormationService/SubmitReport",
     "FormationService/ListAssignmentReports",
 ];
+const HANDSHAKE: &str = "HandshakeService/Handshake";
 const PREPARE_CREDENTIAL: &str = "WorkerService/PrepareMemberCredential";
 const EXCHANGE_CREDENTIAL: &str = "WorkerService/ExchangeMemberCredential";
 const PREPARE_ENTRY: &str = "WorkerService/PrepareFormationEntry";
@@ -691,6 +693,13 @@ impl RpcTrace {
     }
 
     fn take(&self) -> Vec<&'static str> {
+        self.take_all()
+            .into_iter()
+            .filter(|path| *path != HANDSHAKE)
+            .collect()
+    }
+
+    fn take_all(&self) -> Vec<&'static str> {
         std::mem::take(&mut *self.paths.lock().unwrap())
     }
 
@@ -792,9 +801,24 @@ const WRITE: &[&str] = &[
 const READ: &[&str] = &["task", "read", "--team", TEAM, "--task", "task:matrix-task"];
 
 fn start_fake_herdr(socket: &Path) -> tokio::task::JoinHandle<()> {
+    start_fake_herdr_with_gate(socket, None)
+}
+
+struct CredentialGate {
+    paths: Arc<Mutex<Vec<&'static str>>>,
+    reached: tokio::sync::oneshot::Sender<()>,
+    resume: tokio::sync::oneshot::Receiver<()>,
+}
+
+fn start_fake_herdr_with_gate(
+    socket: &Path,
+    gate: Option<CredentialGate>,
+) -> tokio::task::JoinHandle<()> {
     let listener = UnixListener::bind(socket).unwrap();
+    let gate = Arc::new(Mutex::new(gate));
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
+            let gate = Arc::clone(&gate);
             tokio::spawn(async move {
                 let mut stream = BufReader::new(stream);
                 let mut line = String::new();
@@ -805,6 +829,20 @@ fn start_fake_herdr(socket: &Path) -> tokio::task::JoinHandle<()> {
                 let response = match request["method"].as_str() {
                     Some("events.subscribe") => serde_json::json!({"type":"subscription_started"}),
                     Some("session.snapshot") => {
+                        let pause = {
+                            let mut gate = gate.lock().unwrap();
+                            if gate.as_ref().is_some_and(|pause| {
+                                pause.paths.lock().unwrap().contains(&PREPARE_CREDENTIAL)
+                            }) {
+                                gate.take()
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(pause) = pause {
+                            pause.reached.send(()).unwrap();
+                            pause.resume.await.unwrap();
+                        }
                         serde_json::json!({"type":"session_snapshot","snapshot":{"panes":[
                             {"pane_id":PANE,"agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"fixture-session"}},
                             {"pane_id":REVIEW_PANE,"agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}}
@@ -903,6 +941,187 @@ async fn start_worker(
 }
 
 #[tokio::test]
+async fn rejected_member_exchange_reprepares_only_the_original_seat() {
+    use azami_application::{RunLifecycle, SeatingCommand};
+    use azami_formation::{MemberId, RoleId, Run, RunId, SeatBinding, SeatingActor, SeatingChange};
+
+    #[derive(Debug, Clone, Copy)]
+    enum Change {
+        Restart,
+        Transfer,
+        Revoke,
+        RefuseTwice,
+    }
+
+    let binary = Path::new(CURRENT);
+    for change in [
+        Change::Restart,
+        Change::Transfer,
+        Change::Revoke,
+        Change::RefuseTwice,
+    ] {
+        let (mut fixture, mut worker, herdr) = credential_fixture().await;
+        let operator =
+            Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+        let trace = fixture.trace.as_ref().unwrap();
+        trace.take();
+        let (reached, paused) = tokio::sync::oneshot::channel();
+        let (resume, released) = tokio::sync::oneshot::channel();
+        let cli_socket = fixture.directory.path().join("cli.sock");
+        let cli_herdr = start_fake_herdr_with_gate(
+            &cli_socket,
+            Some(CredentialGate {
+                paths: Arc::clone(&trace.paths),
+                reached,
+                resume: released,
+            }),
+        );
+        let cli = fixture_command(fixture.directory.path(), binary)
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env("HERDR_PANE_ID", PANE)
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, cli_socket)
+            .args(["--json", "team", "list"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        timeout(Duration::from_secs(5), paused)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let (exit, code, expected_calls) = match change {
+            Change::Restart => {
+                stop(&mut worker).await;
+                fixture.restart(binary).await;
+                worker = start_worker(&fixture, binary, &operator).await.0;
+                (
+                    0,
+                    None,
+                    vec![
+                        PREPARE_CREDENTIAL,
+                        EXCHANGE_CREDENTIAL,
+                        PREPARE_CREDENTIAL,
+                        EXCHANGE_CREDENTIAL,
+                        "FormationService/ListActiveTeams",
+                    ],
+                )
+            }
+            Change::Transfer => {
+                let storage = Arc::new(
+                    azami_storage::Storage::connect(&fixture.database_url)
+                        .await
+                        .unwrap(),
+                );
+                let history = history(&storage)
+                    .await
+                    .into_iter()
+                    .map(|row| row.entry.event)
+                    .collect::<Vec<_>>();
+                let run = Run::replay(&history).unwrap();
+                let outgoing = MemberId("leader".into());
+                let changes = [SeatingChange::Transfer {
+                    role: RoleId("lead".into()),
+                    binding: SeatBinding {
+                        pane_id: "successor-pane".into(),
+                        session_id: "successor-session".into(),
+                        ..run.seat_binding(&outgoing).unwrap().clone()
+                    },
+                    outgoing,
+                    successor: MemberId("successor".into()),
+                    tasks: vec![],
+                }];
+                RunLifecycle::new(storage)
+                    .apply_seating_plan(
+                        &SeatingCommand {
+                            run: &RunId(TEAM.into()),
+                            command_id: "fixture-transfer",
+                            occurred_at: 2,
+                            actor: &SeatingActor::Operator {
+                                operator_id: "operator".into(),
+                            },
+                        },
+                        &run.seating_revision(&changes),
+                        &changes,
+                        |_| true,
+                    )
+                    .await
+                    .unwrap();
+                (
+                    15,
+                    Some("client_member_credential_rejected"),
+                    vec![PREPARE_CREDENTIAL, EXCHANGE_CREDENTIAL, PREPARE_CREDENTIAL],
+                )
+            }
+            Change::Revoke => {
+                let view = operator.read_picker_view(Default::default()).await.unwrap();
+                let pane = view
+                    .panes
+                    .iter()
+                    .find(|pane| pane.pane.pane_id == PANE)
+                    .unwrap();
+                operator.revoke_worker(&pane.node_id).await.unwrap();
+                (
+                    12,
+                    Some("client_authentication_failed"),
+                    vec![PREPARE_CREDENTIAL, EXCHANGE_CREDENTIAL],
+                )
+            }
+            Change::RefuseTwice => {
+                trace.refuse(EXCHANGE_CREDENTIAL, PERMISSION_DENIED, true);
+                (
+                    15,
+                    Some("client_member_credential_rejected"),
+                    vec![
+                        PREPARE_CREDENTIAL,
+                        EXCHANGE_CREDENTIAL,
+                        PREPARE_CREDENTIAL,
+                        EXCHANGE_CREDENTIAL,
+                    ],
+                )
+            }
+        };
+        resume.send(()).unwrap();
+        let output = timeout(Duration::from_secs(10), cli.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        let (data, other) = if output.status.success() {
+            (&output.stdout, &output.stderr)
+        } else {
+            (&output.stderr, &output.stdout)
+        };
+        let json: serde_json::Value = serde_json::from_slice(data).unwrap_or_else(|error| {
+            panic!(
+                "{change:?}: {error}; stdout={:?}; stderr={:?}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+        assert_eq!(output.status.code(), Some(exit), "{change:?}: {json}");
+        assert_eq!(json["code"].as_str(), code, "{change:?}: {json}");
+        assert!(other.is_empty(), "{change:?}");
+        let calls: Vec<_> = fixture
+            .trace
+            .as_ref()
+            .unwrap()
+            .take()
+            .into_iter()
+            .filter(|route| *route != DISCOVER_SEATS)
+            .collect();
+        assert_eq!(calls, expected_calls, "{change:?}");
+        if !matches!(change, Change::Revoke) {
+            stop(&mut worker).await;
+        }
+        stop(&mut fixture.server).await;
+        cli_herdr.abort();
+        herdr.abort();
+    }
+}
+
+#[tokio::test]
 async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team() {
     let binary = Path::new(CURRENT);
     let mut fixture = Fixture::start_with_database(binary, false, None, true).await;
@@ -992,6 +1211,32 @@ fn assert_route(trace: &RpcTrace, cli_new: bool, server_new: bool, legacy_body: 
 }
 
 #[tokio::test]
+async fn team_list_success_uses_the_original_seven_rpcs() {
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take_all();
+    let (status, result) = fixture
+        .invoke_from(Path::new(CURRENT), PANE, &["team", "list"], None, false)
+        .await;
+    assert!(status.success(), "{status}: {result}");
+    assert_eq!(
+        trace.take_all(),
+        [
+            HANDSHAKE,
+            DISCOVER_SEATS,
+            HANDSHAKE,
+            PREPARE_CREDENTIAL,
+            EXCHANGE_CREDENTIAL,
+            HANDSHAKE,
+            "FormationService/ListActiveTeams",
+        ],
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
 async fn team_list_restarts_credential_preparation_on_unavailable() {
     check_read_credential_refusal(
         PREPARE_CREDENTIAL,
@@ -1024,12 +1269,17 @@ async fn team_list_prepares_a_new_proof_after_an_unavailable_exchange() {
 
 #[tokio::test]
 async fn team_list_does_not_retry_a_definitive_credential_refusal() {
-    check_read_credential_refusal(
-        EXCHANGE_CREDENTIAL,
-        PERMISSION_DENIED,
-        &[PREPARE_CREDENTIAL, EXCHANGE_CREDENTIAL],
-    )
-    .await;
+    for message in ["member_observation_changed", "member_preparation_expired"] {
+        check_read_credential_refusal(
+            EXCHANGE_CREDENTIAL,
+            Refusal {
+                status: 403,
+                message,
+            },
+            &[PREPARE_CREDENTIAL, EXCHANGE_CREDENTIAL],
+        )
+        .await;
+    }
 }
 
 #[tokio::test]
@@ -1081,6 +1331,13 @@ async fn message_write_recovers_pre_dispatch_gate_and_uncertain_submit() {
             EXCHANGE_CREDENTIAL,
             0,
             RpcFault::Refuse(OBSERVATION_UNAVAILABLE),
+            2,
+        ),
+        (
+            "credential-exchange-rejected",
+            EXCHANGE_CREDENTIAL,
+            0,
+            RpcFault::Refuse(PERMISSION_DENIED),
             2,
         ),
         (

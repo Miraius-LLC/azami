@@ -4,7 +4,7 @@ topic = "storage"
 trial_kind = "cpu"
 title = "Reuse one Team restoration per delivery candidate page"
 status = "Adopted"
-reason = "The same snapshot under three idle Workers used 9–11 MiB/s after page-local restoration, down from 141–251 MiB/s."
+reason = "Fixture database ingress fell from 141–251 to 9–11 MiB/s. Deployed Server ingress fell from 95.8 to 7.5 MiB/s in one before-and-after observation."
 +++
 
 # One Team restoration per delivery candidate page
@@ -104,6 +104,40 @@ across the dense cells. Process CPU fell by 91.8% and at least 92.6%,
 respectively. Foreground medians and maxima fell in these runs. The
 ten-call cohorts and varying host load limit what these measurements
 can say about production tail latency.
+
+### 2026-12-16 deployment follow-up
+
+The deployed Server changed from `df164d9f` to `ec282484`. It had two
+cores, three connected Workers, and approximately 11,800 Ledger Events.
+The measurements used four consecutive eight-second windows immediately
+before replacement and four more starting about two minutes after
+replacement. CPU measures Server process time. Network counters cover
+the entire Server, including traffic outside the database connection.
+Per-connection byte counts were unavailable.
+
+| Metric per eight-second window | Before, in order | After, in order |
+| --- | --- | --- |
+| Network received (KiB) | 762917, 747075, 814436, 815953 | 60247, 61401, 62098, 60517 |
+| Server process CPU (ms) | 9460, 9290, 10420, 10180 | 870, 780, 760, 790 |
+| Network sent (KiB) | 4208, 3691, 4022, 3900 | 266, 295, 274, 243 |
+
+Mean network ingress was 95.8 MiB/s before and 7.5 MiB/s after.
+Mean process CPU use was 1.23 cores before and 0.10 cores after.
+
+Each command ran ten times serially per revision. Timings include
+approximately 110 ms of measurement process overhead.
+
+| Command | Before median / max (ms) | After median / max (ms) |
+| --- | ---: | ---: |
+| `team show` | 599 / 669 | 398 / 552 |
+| Message status lookup | 1410 / 1666 | 837 / 897 |
+| `task list` | 593 / 800 | 393 / 501 |
+
+The one-minute load average on the measurement host was 24.26 before
+and 17.19 after. This single before-and-after pair under different
+loads cannot isolate how much of the command speedup came from the
+restoration change. The raw values were supplied in the task brief.
+There is no separate original measurement file.
 
 ## Decision
 

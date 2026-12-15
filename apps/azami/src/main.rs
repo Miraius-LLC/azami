@@ -2501,17 +2501,18 @@ async fn formation_member_client(
     )?;
     let deadline = member_phase_deadline(settings)?;
     // Neither preparation nor exchange dispatches the caller's command.
+    let mut reprepare = true;
     let credential = azami_client::retry_unavailable(deadline, async |deadline| {
         tokio::time::timeout_at(
             deadline,
             azami_worker::exchange_member_credential(
                 host,
                 &worker,
-                run_id,
-                member_id,
+                (run_id, member_id),
                 pane,
                 session,
                 deadline.saturating_duration_since(tokio::time::Instant::now()),
+                &mut reprepare,
             ),
         )
         .await
