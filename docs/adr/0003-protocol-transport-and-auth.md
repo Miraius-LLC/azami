@@ -1,5 +1,8 @@
 # 0003 — Protocol, transport, and authentication
 
+The compatibility and replacement policy below records the earlier design.
+[ADR 0012](0012-fresh-ledger-release-cutover.md) governs the v0.0.3 cutover.
+
 ## Context
 
 A central Azami server serves clients and Workers across multiple computers.

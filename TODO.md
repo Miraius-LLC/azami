@@ -42,7 +42,8 @@ command table. Each goes through research, need reviews, design and reviews.
 
 - [ ] Deliver automatic updates by default ([converge-local-installations](openspec/changes/converge-local-installations/tasks.md)
   stages 2–3). Close when a stable upgrade switches the live Worker, hooks
-  and skills without user commands and passes mixed-version acceptance.
+  and skills without user commands and passes acceptance with matching builds.
+  Verify a clear refusal when an unsupported peer connects.
 - [ ] Complete [publish-release-candidates](openspec/changes/publish-release-candidates/proposal.md).
   Close when numbered RCs publish as opt-in prereleases and stable channels
   stay unchanged.

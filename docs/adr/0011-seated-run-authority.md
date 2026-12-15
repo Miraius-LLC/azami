@@ -2,6 +2,10 @@
 
 ## Status
 
+[ADR 0012](0012-fresh-ledger-release-cutover.md) governs Ledger reuse and
+matching builds for the v0.0.3 cutover. The reader fences below describe how
+seated operations are protected.
+
 Proposed. The authority boundary below is the recommended design for
 [seated-run-commands](../../openspec/changes/seated-run-commands/proposal.md).
 The maintainer direction is to proceed with Stage B after Stage A. Stage A authority and addition are implemented in the current candidate;
