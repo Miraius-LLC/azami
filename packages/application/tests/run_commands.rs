@@ -55,6 +55,7 @@ async fn seated_run_in(database: &str) -> Fixture {
                 definition_digest: "fixture-digest".into(),
                 azami_version: "0.0.2".into(),
                 policy_version: "1".into(),
+                enrolled_create: None,
             },
             operator_id: "operator".into(),
             communication_tag: None,

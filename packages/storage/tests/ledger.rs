@@ -76,6 +76,7 @@ impl Fixture {
             definition_digest: "fixture-digest".into(),
             azami_version: "0.0.2".into(),
             policy_version: "1".into(),
+            enrolled_create: None,
         };
         let initial = [
             fixture.event(

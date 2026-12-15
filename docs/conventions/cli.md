@@ -35,6 +35,11 @@ Operator Team commands use `AZAMI_TOKEN`. Member commands use a Member token
 obtained through the local Worker. Worker enrollment and administration
 use the standard-input forms described under [Setup and remote access](#setup-and-remote-access).
 
+A verified unseated agent pane on an enrolled machine can run
+`azami team create NAME --formation FILE --seat 'lead=lead-member@Lead pane'`
+without an Operator token. Seat the coordinator Role from the Formation file in
+the invoking pane. The CLI can use the Worker origin recorded at enrollment.
+
 ### Human-readable output
 
 Start with a short summary of the current outcome and the next action, when

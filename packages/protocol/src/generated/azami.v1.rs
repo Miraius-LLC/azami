@@ -9429,6 +9429,11 @@ pub struct StartRunRequest {
     pub source_run_id: ::core::option::Option<::buffa::alloc::string::String>,
     /// Field 5: `team_name`
     pub team_name: ::buffa::alloc::string::String,
+    /// Field 6: `worker_create`
+    pub worker_create: ::buffa::MessageField<
+        WorkerCreateSource,
+        ::buffa::Inline<WorkerCreateSource>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -9440,6 +9445,7 @@ impl ::core::fmt::Debug for StartRunRequest {
             .field("initial_seats", &self.initial_seats)
             .field("source_run_id", &self.source_run_id)
             .field("team_name", &self.team_name)
+            .field("worker_create", &self.worker_create)
             .finish()
     }
 }
@@ -9504,6 +9510,14 @@ impl ::buffa::Message for StartRunRequest {
         if !self.team_name.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.team_name) as u64;
         }
+        if self.worker_create.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.worker_create.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -9533,6 +9547,14 @@ impl ::buffa::Message for StartRunRequest {
         }
         if !self.team_name.is_empty() {
             ::buffa::types::put_string_field(5u32, &self.team_name, buf);
+        }
+        if self.worker_create.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                6u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.worker_create.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -9592,6 +9614,17 @@ impl ::buffa::Message for StartRunRequest {
                 )?;
                 ::buffa::types::merge_string(&mut self.team_name, buf)?;
             }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.worker_create.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -9605,11 +9638,146 @@ impl ::buffa::Message for StartRunRequest {
         self.initial_seats.clear();
         self.source_run_id = ::core::option::Option::None;
         self.team_name.clear();
+        self.worker_create = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
 impl ::buffa::ExtensionSet for StartRunRequest {
     const PROTO_FQN: &'static str = "azami.v1.StartRunRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct WorkerCreateSource {
+    /// Field 1: `pane_id`
+    pub pane_id: ::buffa::alloc::string::String,
+    /// Field 2: `session_id`
+    pub session_id: ::buffa::alloc::string::String,
+    /// Stable digest of the caller's complete draft, used for scoped reconciliation.
+    ///
+    /// Field 3: `intent_digest`
+    pub intent_digest: ::buffa::alloc::vec::Vec<u8>,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for WorkerCreateSource {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("WorkerCreateSource")
+            .field("pane_id", &self.pane_id)
+            .field("session_id", &self.session_id)
+            .field("intent_digest", &self.intent_digest)
+            .finish()
+    }
+}
+impl WorkerCreateSource {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.WorkerCreateSource";
+}
+::buffa::impl_default_instance!(WorkerCreateSource);
+impl ::buffa::MessageName for WorkerCreateSource {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "WorkerCreateSource";
+    const FULL_NAME: &'static str = "azami.v1.WorkerCreateSource";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.WorkerCreateSource";
+}
+impl ::buffa::Message for WorkerCreateSource {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.pane_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.pane_id) as u64;
+        }
+        if !self.session_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.session_id) as u64;
+        }
+        if !self.intent_digest.is_empty() {
+            size += 1u64 + ::buffa::types::bytes_encoded_len(&self.intent_digest) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.pane_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.pane_id, buf);
+        }
+        if !self.session_id.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.session_id, buf);
+        }
+        if !self.intent_digest.is_empty() {
+            ::buffa::types::put_shared_bytes_field(3u32, &self.intent_digest, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.pane_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.session_id, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_bytes(&mut self.intent_digest, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.pane_id.clear();
+        self.session_id.clear();
+        self.intent_digest.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for WorkerCreateSource {
+    const PROTO_FQN: &'static str = "azami.v1.WorkerCreateSource";
     fn unknown_fields(&self) -> &::buffa::UnknownFields {
         &self.__buffa_unknown_fields
     }
@@ -17071,6 +17239,13 @@ pub struct ReadPickerViewRequest {
     pub seating_intent: ::core::option::Option<::buffa::alloc::vec::Vec<u8>>,
     /// Field 4: `team_name`
     pub team_name: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 5: `worker_create`
+    pub worker_create: ::buffa::MessageField<
+        WorkerCreateSource,
+        ::buffa::Inline<WorkerCreateSource>,
+    >,
+    /// Field 6: `worker_create_command_id`
+    pub worker_create_command_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -17081,6 +17256,8 @@ impl ::core::fmt::Debug for ReadPickerViewRequest {
             .field("seating_command_id", &self.seating_command_id)
             .field("seating_intent", &self.seating_intent)
             .field("team_name", &self.team_name)
+            .field("worker_create", &self.worker_create)
+            .field("worker_create_command_id", &self.worker_create_command_id)
             .finish()
     }
 }
@@ -17132,6 +17309,16 @@ impl ReadPickerViewRequest {
         self.team_name = Some(value.into());
         self
     }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::worker_create_command_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_worker_create_command_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.worker_create_command_id = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(ReadPickerViewRequest);
 impl ::buffa::MessageName for ReadPickerViewRequest {
@@ -17149,7 +17336,7 @@ impl ::buffa::Message for ReadPickerViewRequest {
     /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
     /// points reject, never a silently wrapped size.
     #[allow(clippy::let_and_return)]
-    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         let mut size = 0u64;
@@ -17165,12 +17352,23 @@ impl ::buffa::Message for ReadPickerViewRequest {
         if let Some(ref v) = self.team_name {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.worker_create.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.worker_create.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if let Some(ref v) = self.worker_create_command_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
     fn write_to(
         &self,
-        _cache: &mut ::buffa::SizeCache,
+        __cache: &mut ::buffa::SizeCache,
         buf: &mut impl ::buffa::EncodeSink,
     ) {
         #[allow(unused_imports)]
@@ -17186,6 +17384,17 @@ impl ::buffa::Message for ReadPickerViewRequest {
         }
         if let Some(ref v) = self.team_name {
             ::buffa::types::put_string_field(4u32, v, buf);
+        }
+        if self.worker_create.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                5u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.worker_create.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.worker_create_command_id {
+            ::buffa::types::put_string_field(6u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -17246,6 +17455,29 @@ impl ::buffa::Message for ReadPickerViewRequest {
                     buf,
                 )?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.worker_create.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .worker_create_command_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -17258,6 +17490,8 @@ impl ::buffa::Message for ReadPickerViewRequest {
         self.seating_command_id = ::core::option::Option::None;
         self.seating_intent = ::core::option::Option::None;
         self.team_name = ::core::option::Option::None;
+        self.worker_create = ::buffa::MessageField::none();
+        self.worker_create_command_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -17285,6 +17519,11 @@ pub struct ReadPickerViewResponse {
     ///
     /// Field 3: `committed_seating_run_id`
     pub committed_seating_run_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 4: `committed_worker_create`
+    pub committed_worker_create: ::buffa::MessageField<
+        StartRunResponse,
+        ::buffa::Inline<StartRunResponse>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -17294,6 +17533,7 @@ impl ::core::fmt::Debug for ReadPickerViewResponse {
             .field("panes", &self.panes)
             .field("seating", &self.seating)
             .field("committed_seating_run_id", &self.committed_seating_run_id)
+            .field("committed_worker_create", &self.committed_worker_create)
             .finish()
     }
 }
@@ -17355,6 +17595,14 @@ impl ::buffa::Message for ReadPickerViewResponse {
         if let Some(ref v) = self.committed_seating_run_id {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.committed_worker_create.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.committed_worker_create.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -17383,6 +17631,14 @@ impl ::buffa::Message for ReadPickerViewResponse {
         }
         if let Some(ref v) = self.committed_seating_run_id {
             ::buffa::types::put_string_field(3u32, v, buf);
+        }
+        if self.committed_worker_create.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                4u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.committed_worker_create.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -17432,6 +17688,17 @@ impl ::buffa::Message for ReadPickerViewResponse {
                     buf,
                 )?;
             }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.committed_worker_create.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -17443,6 +17710,7 @@ impl ::buffa::Message for ReadPickerViewResponse {
         self.panes.clear();
         self.seating = ::buffa::MessageField::none();
         self.committed_seating_run_id = ::core::option::Option::None;
+        self.committed_worker_create = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -37632,6 +37900,10 @@ pub mod __buffa {
             pub source_run_id: ::core::option::Option<&'a str>,
             /// Field 5: `team_name`
             pub team_name: &'a str,
+            /// Field 6: `worker_create`
+            pub worker_create: ::buffa::MessageFieldView<
+                super::super::__buffa::view::WorkerCreateSourceView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for StartRunRequestView<'a> {
@@ -37698,6 +37970,31 @@ pub mod __buffa {
                         )?;
                         view.team_name = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.worker_create.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.worker_create = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::WorkerCreateSourceView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
                     3u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -37756,6 +38053,15 @@ pub mod __buffa {
                         .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
                     source_run_id: self.source_run_id.map(|s| s.to_string()),
                     team_name: self.team_name.to_string(),
+                    worker_create: match self.worker_create.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::WorkerCreateSource,
+                                ::buffa::Inline<super::super::WorkerCreateSource>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -37798,6 +38104,14 @@ pub mod __buffa {
                         += 1u64
                             + ::buffa::types::string_encoded_len(&self.team_name) as u64;
                 }
+                if self.worker_create.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.worker_create.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -37828,6 +38142,14 @@ pub mod __buffa {
                 }
                 if !self.team_name.is_empty() {
                     ::buffa::types::put_string_field(5u32, &self.team_name, buf);
+                }
+                if self.worker_create.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        6u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.worker_create.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -37962,6 +38284,15 @@ pub mod __buffa {
             pub fn team_name(&self) -> &'_ str {
                 self.0.reborrow().team_name
             }
+            /// Field 6: `worker_create`
+            #[must_use]
+            pub fn worker_create(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::WorkerCreateSourceView<'_>,
+            > {
+                &self.0.reborrow().worker_create
+            }
         }
         impl ::core::convert::From<::buffa::OwnedView<StartRunRequestView<'static>>>
         for StartRunRequestOwnedView {
@@ -37984,6 +38315,297 @@ pub mod __buffa {
         impl ::buffa::HasMessageView for super::super::StartRunRequest {
             type View<'a> = StartRunRequestView<'a>;
             type ViewHandle = StartRunRequestOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct WorkerCreateSourceView<'a> {
+            /// Field 1: `pane_id`
+            pub pane_id: &'a str,
+            /// Field 2: `session_id`
+            pub session_id: &'a str,
+            /// Stable digest of the caller's complete draft, used for scoped reconciliation.
+            ///
+            /// Field 3: `intent_digest`
+            pub intent_digest: &'a [u8],
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for WorkerCreateSourceView<'a> {
+            type Owned = super::super::WorkerCreateSource;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.pane_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.session_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.intent_digest = ::buffa::types::borrow_bytes(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::WorkerCreateSource,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::WorkerCreateSource,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::WorkerCreateSource {
+                    pane_id: self.pane_id.to_string(),
+                    session_id: self.session_id.to_string(),
+                    intent_digest: (self.intent_digest).to_vec(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for WorkerCreateSourceView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.pane_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.pane_id) as u64;
+                }
+                if !self.session_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.session_id)
+                                as u64;
+                }
+                if !self.intent_digest.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::bytes_encoded_len(&self.intent_digest)
+                                as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.pane_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.pane_id, buf);
+                }
+                if !self.session_id.is_empty() {
+                    ::buffa::types::put_string_field(2u32, &self.session_id, buf);
+                }
+                if !self.intent_digest.is_empty() {
+                    ::buffa::types::put_shared_bytes_field(
+                        3u32,
+                        &self.intent_digest,
+                        buf,
+                    );
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for WorkerCreateSourceView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "WorkerCreateSource";
+            const FULL_NAME: &'static str = "azami.v1.WorkerCreateSource";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.WorkerCreateSource";
+        }
+        ::buffa::impl_default_view_instance!(WorkerCreateSourceView);
+        ::buffa::impl_view_reborrow!(WorkerCreateSourceView);
+        /** Self-contained, `'static` owned view of a `WorkerCreateSource` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`WorkerCreateSourceView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`WorkerCreateSourceView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct WorkerCreateSourceOwnedView(
+            ::buffa::OwnedView<WorkerCreateSourceView<'static>>,
+        );
+        impl WorkerCreateSourceOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    WorkerCreateSourceOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    WorkerCreateSourceOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::WorkerCreateSource,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    WorkerCreateSourceOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`WorkerCreateSourceView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &WorkerCreateSourceView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::WorkerCreateSource {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `pane_id`
+            #[must_use]
+            pub fn pane_id(&self) -> &'_ str {
+                self.0.reborrow().pane_id
+            }
+            /// Field 2: `session_id`
+            #[must_use]
+            pub fn session_id(&self) -> &'_ str {
+                self.0.reborrow().session_id
+            }
+            /// Stable digest of the caller's complete draft, used for scoped reconciliation.
+            ///
+            /// Field 3: `intent_digest`
+            #[must_use]
+            pub fn intent_digest(&self) -> &'_ [u8] {
+                self.0.reborrow().intent_digest
+            }
+        }
+        impl ::core::convert::From<::buffa::OwnedView<WorkerCreateSourceView<'static>>>
+        for WorkerCreateSourceOwnedView {
+            fn from(inner: ::buffa::OwnedView<WorkerCreateSourceView<'static>>) -> Self {
+                WorkerCreateSourceOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<WorkerCreateSourceOwnedView>
+        for ::buffa::OwnedView<WorkerCreateSourceView<'static>> {
+            fn from(wrapper: WorkerCreateSourceOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<::buffa::OwnedView<WorkerCreateSourceView<'static>>>
+        for WorkerCreateSourceOwnedView {
+            fn as_ref(&self) -> &::buffa::OwnedView<WorkerCreateSourceView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::WorkerCreateSource {
+            type View<'a> = WorkerCreateSourceView<'a>;
+            type ViewHandle = WorkerCreateSourceOwnedView;
         }
         /// Identifies the new Run and its recorded start facts.
         #[derive(Clone, Debug, Default)]
@@ -52772,6 +53394,12 @@ pub mod __buffa {
             pub seating_intent: ::core::option::Option<&'a [u8]>,
             /// Field 4: `team_name`
             pub team_name: ::core::option::Option<&'a str>,
+            /// Field 5: `worker_create`
+            pub worker_create: ::buffa::MessageFieldView<
+                super::super::__buffa::view::WorkerCreateSourceView<'a>,
+            >,
+            /// Field 6: `worker_create_command_id`
+            pub worker_create_command_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadPickerViewRequestView<'a> {
@@ -52842,6 +53470,40 @@ pub mod __buffa {
                         )?;
                         view.team_name = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.worker_create.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.worker_create = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::WorkerCreateSourceView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.worker_create_command_id = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -52875,6 +53537,18 @@ pub mod __buffa {
                     seating_command_id: self.seating_command_id.map(|s| s.to_string()),
                     seating_intent: self.seating_intent.map(|b| (b).to_vec()),
                     team_name: self.team_name.map(|s| s.to_string()),
+                    worker_create: match self.worker_create.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::WorkerCreateSource,
+                                ::buffa::Inline<super::super::WorkerCreateSource>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
+                    worker_create_command_id: self
+                        .worker_create_command_id
+                        .map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -52885,7 +53559,7 @@ pub mod __buffa {
         }
         impl<'a> ::buffa::ViewEncode<'a> for ReadPickerViewRequestView<'a> {
             #[allow(clippy::needless_borrow, clippy::let_and_return)]
-            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
                 #[allow(unused_imports)]
                 use ::buffa::Enumeration as _;
                 let mut size = 0u64;
@@ -52901,13 +53575,24 @@ pub mod __buffa {
                 if let Some(ref v) = self.team_name {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if self.worker_create.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.worker_create.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
+                if let Some(ref v) = self.worker_create_command_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
             #[allow(clippy::needless_borrow)]
             fn write_to(
                 &self,
-                _cache: &mut ::buffa::SizeCache,
+                __cache: &mut ::buffa::SizeCache,
                 buf: &mut impl ::buffa::EncodeSink,
             ) {
                 #[allow(unused_imports)]
@@ -52923,6 +53608,17 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.team_name {
                     ::buffa::types::put_string_field(4u32, v, buf);
+                }
+                if self.worker_create.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        5u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.worker_create.write_to(__cache, buf);
+                }
+                if let Some(ref v) = self.worker_create_command_id {
+                    ::buffa::types::put_string_field(6u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -53043,6 +53739,20 @@ pub mod __buffa {
             pub fn team_name(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().team_name
             }
+            /// Field 5: `worker_create`
+            #[must_use]
+            pub fn worker_create(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::WorkerCreateSourceView<'_>,
+            > {
+                &self.0.reborrow().worker_create
+            }
+            /// Field 6: `worker_create_command_id`
+            #[must_use]
+            pub fn worker_create_command_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().worker_create_command_id
+            }
         }
         impl ::core::convert::From<
             ::buffa::OwnedView<ReadPickerViewRequestView<'static>>,
@@ -53090,6 +53800,10 @@ pub mod __buffa {
             ///
             /// Field 3: `committed_seating_run_id`
             pub committed_seating_run_id: ::core::option::Option<&'a str>,
+            /// Field 4: `committed_worker_create`
+            pub committed_worker_create: ::buffa::MessageFieldView<
+                super::super::__buffa::view::StartRunResponseView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadPickerViewResponseView<'a> {
@@ -53162,6 +53876,31 @@ pub mod __buffa {
                             ::buffa::types::borrow_str(&mut cur)?,
                         );
                     }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.committed_worker_create.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.committed_worker_create = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::StartRunResponseView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
                     1u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -53228,6 +53967,18 @@ pub mod __buffa {
                     committed_seating_run_id: self
                         .committed_seating_run_id
                         .map(|s| s.to_string()),
+                    committed_worker_create: match self
+                        .committed_worker_create
+                        .as_option()
+                    {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::StartRunResponse,
+                                ::buffa::Inline<super::super::StartRunResponse>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -53261,6 +54012,14 @@ pub mod __buffa {
                 if let Some(ref v) = self.committed_seating_run_id {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if self.committed_worker_create.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.committed_worker_create.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -53290,6 +54049,14 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.committed_seating_run_id {
                     ::buffa::types::put_string_field(3u32, v, buf);
+                }
+                if self.committed_worker_create.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        4u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.committed_worker_create.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -53416,6 +54183,15 @@ pub mod __buffa {
             #[must_use]
             pub fn committed_seating_run_id(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().committed_seating_run_id
+            }
+            /// Field 4: `committed_worker_create`
+            #[must_use]
+            pub fn committed_worker_create(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::StartRunResponseView<'_>,
+            > {
+                &self.0.reborrow().committed_worker_create
             }
         }
         impl ::core::convert::From<
@@ -64014,6 +64790,10 @@ pub use self::__buffa::view::DeliveryAbandonmentNoticeOwnedView;
 pub use self::__buffa::view::StartRunRequestView;
 #[doc(inline)]
 pub use self::__buffa::view::StartRunRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::WorkerCreateSourceView;
+#[doc(inline)]
+pub use self::__buffa::view::WorkerCreateSourceOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::StartRunResponseView;
 #[doc(inline)]

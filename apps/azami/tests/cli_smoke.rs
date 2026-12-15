@@ -3845,6 +3845,240 @@ mod worker_connection {
         assert!(server.await.unwrap_err().is_cancelled());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn enrolled_team_create_uses_saved_origin() {
+        enrolled_team_create_fixture(ServerFixture::new("enrolled-team-create")).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL database supplied by CI"]
+    async fn postgres_enrolled_team_create_uses_saved_origin() {
+        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        enrolled_team_create_fixture(ServerFixture::with_database_url(
+            "postgres-enrolled-team-create",
+            Some(&url),
+        ))
+        .await;
+    }
+
+    #[cfg(unix)]
+    async fn enrolled_team_create_fixture(fixture: ServerFixture) {
+        use azami_client::{
+            ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationReport,
+        };
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+        use tracing_subscriber::prelude::*;
+        let sql = SqlExchanges::default();
+        let _subscriber =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(sql.clone()));
+
+        fixture.directory.write(
+            "formation.toml",
+            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+        );
+        let server = fixture.start().await;
+        let operator =
+            Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+        let grant = operator.grant_worker_pairing().await.unwrap();
+        let enrolled = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
+            .await
+            .unwrap();
+        let target = azami_config::CredentialTarget::new(
+            &fixture.origin,
+            azami_config::CredentialScope::Worker,
+        )
+        .unwrap();
+        azami_config::CredentialStore::new(
+            Some(fixture.directory.0.join("data/azami/credentials")),
+            azami_config::OsKeyring,
+        )
+        .save_enrollment(&target, Ok(enrolled.credential))
+        .unwrap();
+        azami_config::save_worker_origin(
+            &fixture.directory.0.join("xdg/azami/worker-origin"),
+            &fixture.origin,
+        )
+        .unwrap();
+        let worker_client = fixture.worker_client();
+        let worker = worker_client
+            .connect_observing_worker(report())
+            .await
+            .unwrap();
+        let _delivery = worker.subscribe_deliveries().await.unwrap();
+        worker
+            .report_observations(
+                1,
+                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                    panes: vec![ObservedPane {
+                        pane_id: "lead-pane".into(),
+                        label: Some("lead desk".into()),
+                        session: ObservedSession {
+                            session_id: r#"["fixture","claude","lead-session"]"#.into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })),
+            )
+            .await
+            .unwrap();
+
+        let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = socket_dir.path().join("herdr.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let herdr = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut stream = BufReader::new(stream);
+                    let mut request = String::new();
+                    stream.read_line(&mut request).await.unwrap();
+                    let reply = if request.contains("events.subscribe") {
+                        r#"{"id":"observations","result":{"type":"subscription_started"}}"#
+                    } else {
+                        assert!(request.contains("session.snapshot"), "{request}");
+                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}}]}}}"#
+                    };
+                    stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                    stream.get_mut().write_all(b"\n").await.unwrap();
+                    request.clear();
+                    let _ = stream.read_line(&mut request).await;
+                });
+            }
+        });
+        let invoke = |prefix: &[&str], name: &str, id: &str| {
+            let mut command = fixture.directory.azami();
+            command
+                .env_remove("AZAMI_SERVER_URL")
+                .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .env("HERDR_PANE_ID", "lead-pane")
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .args(prefix)
+                .args([
+                    "team",
+                    "create",
+                    name,
+                    "--formation",
+                    "formation.toml",
+                    "--seat",
+                    "lead=lead-member@lead desk",
+                    "--command-id",
+                    id,
+                ]);
+            tokio::task::spawn_blocking(move || command.output().unwrap())
+        };
+
+        sql.start("enrolled team create");
+        let created = invoke(&["--json"], "enrolled-team", "enrolled-start")
+            .await
+            .unwrap();
+        assert!(created.status.success(), "{created:?}");
+        if fixture.sqlite_fixture.is_none() {
+            let counts = sql.0.lock().unwrap();
+            let creation = counts.last().unwrap();
+            let statements = creation.entry.statements + creation.body.statements;
+            let transactions = creation.entry.commits + creation.body.commits;
+            assert!(
+                statements > 0,
+                "the PostgreSQL SQL trace must cover enrolled creation"
+            );
+            eprintln!(
+                "enrolled team create: {statements} statements, {transactions} commits, {} application SQL exchanges including transaction boundaries",
+                creation.entry.successful_exchanges() + creation.body.successful_exchanges(),
+            );
+        }
+        let replay = invoke(&["--json"], "enrolled-team", "enrolled-start")
+            .await
+            .unwrap();
+        assert!(replay.status.success(), "{replay:?}");
+        assert_eq!(created.stdout, replay.stdout);
+        for (language, expected) in [
+            (
+                "en",
+                "Team enrolled-team (run:enrolled-start) recorded with Command ID enrolled-start.",
+            ),
+            (
+                "ja",
+                "Team enrolled-team（run:enrolled-start）を Command ID enrolled-start で記録しました。",
+            ),
+        ] {
+            let display = invoke(&["--lang", language], "enrolled-team", "enrolled-start")
+                .await
+                .unwrap();
+            assert!(display.status.success(), "{display:?}");
+            let text = String::from_utf8(display.stdout).unwrap();
+            assert_eq!(text.trim(), expected);
+        }
+
+        let run = azami_client::start_run_id("enrolled-start");
+        let before = operator
+            .read_run_status(azami_client::ReadRunStatusRequest {
+                run_id: run.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            worker_client
+                .read_run_status(azami_client::ReadRunStatusRequest {
+                    run_id: run.clone(),
+                    ..Default::default()
+                })
+                .await
+                .is_err()
+        );
+        assert!(
+            worker_client
+                .rename_team(azami_client::RenameTeamRequest {
+                    team_id: run.clone(),
+                    name: "should-not-change".into(),
+                    command_id: "forbidden-rename".into(),
+                    ..Default::default()
+                })
+                .await
+                .is_err()
+        );
+        assert!(
+            worker_client
+                .revoke_worker(&enrolled.node_id)
+                .await
+                .is_err()
+        );
+        let denied_ledger_write = worker_client
+            .abandon_delivery_input(azami_client::AbandonDeliveryInputRequest {
+                run_id: run.clone(),
+                command_id: "forbidden-ledger-write".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(denied_ledger_write.code(), "client_authentication_failed");
+        let status = operator
+            .read_run_status(azami_client::ReadRunStatusRequest {
+                run_id: run,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(status.team_name.as_deref(), Some("enrolled-team"));
+        assert_eq!(status.seated_roles, 1);
+        assert_eq!(status.ledger_sequence, before.ledger_sequence);
+
+        let follow_on = invoke(&["--json"], "enrolled-follow-on", "enrolled-follow-on")
+            .await
+            .unwrap();
+        assert!(follow_on.status.success(), "{follow_on:?}");
+        let follow_on: serde_json::Value = serde_json::from_slice(&follow_on.stdout).unwrap();
+        assert_eq!(follow_on["actor"]["mode"], "member");
+        assert_eq!(follow_on["actor"]["member_id"], "lead-member");
+        herdr.abort();
+        server.abort();
+    }
+
     #[tokio::test]
     async fn operator_starts_seats_and_ends_a_run_using_observed_labels() {
         use azami_client::{

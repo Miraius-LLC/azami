@@ -39,6 +39,7 @@ use super::{delivery_receipt_error, now_ms};
 
 /// Keeps the active generation and its observation view together for each Node.
 pub struct WorkerConnections {
+    pub(crate) create_observations: tokio::sync::RwLock<()>,
     nodes: Mutex<HashMap<String, Node>>,
     input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
     recovery_checks: Mutex<HashMap<String, RecoveryCheck>>,
@@ -155,6 +156,7 @@ fn require_retirement_capability(connection: &Connection) -> Result<(), ConnectE
 impl WorkerConnections {
     pub(crate) fn new(lease_timeout: Duration) -> Self {
         Self {
+            create_observations: tokio::sync::RwLock::new(()),
             nodes: Mutex::default(),
             recovery_checks: Mutex::default(),
             #[cfg(test)]
@@ -1265,7 +1267,17 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        self.owner.disconnect(&self.node_id, &self.generation);
+        if let Ok(_guard) = self.owner.create_observations.try_write() {
+            self.owner.disconnect(&self.node_id, &self.generation);
+        } else {
+            let owner = Arc::clone(&self.owner);
+            let node = self.node_id.clone();
+            let generation = self.generation.clone();
+            tokio::spawn(async move {
+                let _guard = owner.create_observations.write().await;
+                owner.disconnect(&node, &generation);
+            });
+        }
     }
 }
 
