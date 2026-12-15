@@ -1948,7 +1948,7 @@ impl FromStr for SeatSelection {
         {
             return Err(invalid);
         }
-        if member.eq_ignore_ascii_case("self") || member.eq_ignore_ascii_case("coordinator") {
+        if azami_formation::is_reserved_member_id(member) {
             return Err(RESERVED_MEMBER_ID);
         }
         Ok(Self {

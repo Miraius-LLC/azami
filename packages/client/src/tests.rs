@@ -1024,6 +1024,18 @@ async fn classifies_only_known_run_rejections_as_actionable() {
 }
 
 #[test]
+fn reserved_member_id_is_an_unsafe_to_retry_usage_error() {
+    let rejection = super::RunRejection::from_rpc(&connectrpc::ConnectError::invalid_argument(
+        "reserved_member_id",
+    ))
+    .unwrap();
+    let error = ClientError::RunRejected(rejection);
+    assert_eq!(error.code(), "reserved_member_id");
+    assert_eq!(error.exit_code(), 2);
+    assert!(!error.retry_safe());
+}
+
+#[test]
 fn run_rejection_reads_recovery_from_a_known_seating_detail() {
     use super::{
         ClientError, RecoveryAction, RunRejection, SeatingIssue, SeatingIssueReason,

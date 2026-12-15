@@ -57,8 +57,6 @@ command table. Each goes through research, need reviews, design and reviews.
 
 ### Design and acceptance
 
-- [ ] Enforce reserved Member IDs (`self`, `coordinator`) at the server after
-  auditing historical IDs and older clients.
 - [ ] Design identity verification for retries from historical seats. Close
   when a retry after the source Team ends can prove its original actor.
 - [ ] Finish Stage B acceptance for

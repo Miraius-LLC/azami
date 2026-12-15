@@ -156,6 +156,15 @@ The CLI SHALL reject self and coordinator as new Member IDs regardless of case, 
 - **WHEN** initial seating assigns coordinator as a Member ID
 - **THEN** creation fails, without rejecting a Role merely named coordinator
 
+#### Scenario: Enforce reservations for older clients
+- **WHEN** a new seating write would introduce a Member ID equal to self or coordinator by ASCII case-insensitive comparison
+- **THEN** the server rejects the entire write with `reserved_member_id`, including fills for new Roles and Transfer successors
+- **AND** the CLI classifies the failure as exit 2 without automatic retry and points to the relevant command help
+
+#### Scenario: Preserve stored Member IDs
+- **WHEN** a read, an authorized exact retry, or an operation on an existing Member references a historical reserved ID
+- **THEN** the server retains the recorded Member identity and applies the existing authorization and replay rules
+
 #### Scenario: Explicit blank target
 
 - **WHEN** the caller explicitly supplies an empty or whitespace-only target
