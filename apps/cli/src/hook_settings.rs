@@ -826,7 +826,7 @@ mod tests {
         .unwrap_err();
         let report = failure.report();
         assert_eq!(report.code, "hook_install_failed");
-        assert_eq!(report.next_commands, ["azami hooks install"]);
+        assert_eq!(report.next_commands, ["azami hooks install --help"]);
         assert!(report.message.contains("Codex"));
         assert!(report.message.contains("line 2"));
         assert!(!report.message.contains("secret_fixture"));
@@ -1223,11 +1223,11 @@ exit 0
         assert_eq!(english.exit_code, 1);
         assert_eq!(
             english.message,
-            "The Claude Code hook is configured. The Codex hook could not be installed. Permission denied for Codex hooks.json. Check access to the settings file and its directory."
+            "The Claude Code settings were updated. Permission denied for Codex hooks.json. Check access to the settings file and its directory."
         );
         assert_eq!(
             failure.terminal_report(Language::Japanese).message,
-            "Claude Code のフックは設定済みです。Codex のフックはインストールできませんでした。 Codex hooks.json にアクセスする権限がありません。設定ファイルとディレクトリの権限を確認してください。"
+            "Claude Code の設定は更新済みです。 Codex hooks.json にアクセスする権限がありません。設定ファイルとディレクトリの権限を確認してください。"
         );
         assert!(std::fs::read_to_string(&claude).unwrap().contains(&command));
         assert!(!codex.exists());
@@ -1265,11 +1265,11 @@ exit 0
         assert_eq!(english.exit_code, 1);
         assert_eq!(
             english.message,
-            "The Claude Code receipt hook was removed. The Codex receipt hook could not be removed. Permission denied for Codex hooks.json. Check access to the settings file and its directory."
+            "The Claude Code settings were updated. Permission denied for Codex hooks.json. Check access to the settings file and its directory."
         );
         assert_eq!(
             failure.terminal_report(Language::Japanese).message,
-            "Claude Code の受領フックは削除されました。Codex の受領フックは削除できませんでした。 Codex hooks.json にアクセスする権限がありません。設定ファイルとディレクトリの権限を確認してください。"
+            "Claude Code の設定は更新済みです。 Codex hooks.json にアクセスする権限がありません。設定ファイルとディレクトリの権限を確認してください。"
         );
         assert_eq!(std::fs::read_to_string(&claude).unwrap(), "{}\n");
         assert!(std::fs::read_to_string(&codex).unwrap().contains(&command));
@@ -1283,5 +1283,43 @@ exit 0
         )
         .unwrap();
         assert_eq!(std::fs::read_to_string(&codex).unwrap(), "{}\n");
+    }
+
+    #[test]
+    fn edited_codex_settings_after_claude_update_give_one_action() {
+        let directory = tempfile::tempdir().unwrap();
+        let claude = directory.path().join("settings.json");
+        let codex = directory.path().join("hooks.json");
+        let failure = apply_to_files(
+            &claude,
+            &codex,
+            [Action::Install(LEGACY_COMMAND); 2],
+            None,
+            |path, change| {
+                if path == codex {
+                    std::fs::write(path, "{}\n").unwrap();
+                }
+                persist(path, change)
+            },
+        )
+        .unwrap_err();
+        let english = failure.report();
+        assert_eq!(english.code, "hook_settings_conflict");
+        assert_eq!(english.next_commands, ["azami hooks install --help"]);
+        assert_eq!(
+            english.message,
+            "The Claude Code settings were updated. Codex hooks.json changed during the edit. Review the current settings before retrying."
+        );
+        let japanese = failure.terminal_report(Language::Japanese);
+        assert_eq!(
+            japanese.message,
+            "Claude Code の設定は更新済みです。 編集中に Codex hooks.json が変わりました。再試行する前に現在の設定を確認してください。"
+        );
+        assert!(
+            std::fs::read_to_string(claude)
+                .unwrap()
+                .contains(LEGACY_COMMAND)
+        );
+        assert_eq!(std::fs::read_to_string(codex).unwrap(), "{}\n");
     }
 }
