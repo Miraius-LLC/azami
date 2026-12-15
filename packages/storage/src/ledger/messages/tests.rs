@@ -58,8 +58,29 @@ async fn seed_team_with_name(
     worker_id: u8,
     name: Option<TeamName>,
 ) -> [Seat; 2] {
+    seed_team_with_roles(
+        storage,
+        id,
+        owner,
+        node,
+        worker_id,
+        name,
+        ["lead", "worker"],
+    )
+    .await
+}
+
+async fn seed_team_with_roles<const N: usize>(
+    storage: &Storage,
+    id: &str,
+    owner: &str,
+    node: &str,
+    worker_id: u8,
+    name: Option<TeamName>,
+    roles: [&str; N],
+) -> [Seat; N] {
     let team = RunId(id.into());
-    let seats = ["lead", "worker"].map(|role| Seat {
+    let seats = roles.map(|role| Seat {
         placement: MemberPlacement {
             seat: ActiveMemberSeat {
                 run: team.clone(),
@@ -78,7 +99,7 @@ async fn seed_team_with_name(
         },
         digest: [worker_id + 64; 32],
     });
-    let RunTransition::Start(start) = v1::decode(
+    let RunTransition::Start(mut start) = v1::decode(
         include_str!("../../../tests/fixtures/ledger-v1.jsonl")
             .lines()
             .next()
@@ -87,6 +108,12 @@ async fn seed_team_with_name(
     .unwrap() else {
         unreachable!()
     };
+    start.definition.roles = seats
+        .iter()
+        .map(|seat| azami_formation::Role {
+            id: seat.placement.seat.role.clone(),
+        })
+        .collect();
     let operator = SeatingActor::Operator {
         operator_id: owner.into(),
     };
@@ -115,7 +142,7 @@ async fn seed_team_with_name(
                 operator_id: owner.into(),
                 communication_tag: None,
                 source_run: None,
-                seats: 2,
+                seats: N,
             },
         ),
         Some(&operator),
@@ -212,6 +239,7 @@ async fn contract(storage: Storage) {
     let _reader = storage.register_ledger_reader().await.unwrap();
     worker(&storage, "node-a", 1).await;
     worker(&storage, "node-b", 2).await;
+    same_team_members_exchange_messages(&storage).await;
     let [lead, member] = seed_team(&storage, "run:a", "owner", "node-a", 1).await;
     let [other, bystander] = seed_team(&storage, "run:b", "owner", "node-b", 2).await;
     let [foreign, _] = seed_team_with_name(
@@ -230,10 +258,6 @@ async fn contract(storage: Storage) {
         (
             &lead,
             MessageRoute::TeamCoordinator(RunId("run:missing".into())),
-        ),
-        (
-            &member,
-            MessageRoute::OwnMember(lead.placement.seat.member.clone()),
         ),
     ] {
         assert_eq!(
@@ -611,6 +635,16 @@ async fn contract(storage: Storage) {
         storage.read_message(closing.scope(), &committed.id).await,
         Err(MessageError::Source)
     ));
+    assert_eq!(
+        storage
+            .prepare_message(
+                closing.scope(),
+                MessageRoute::OwnMember(MemberId("worker".into())),
+                [0; 32]
+            )
+            .await,
+        Err(MessageError::Source)
+    );
     let before_revocation = existing_prepare(&storage, &lead, route, "No replacement").await;
     storage.revoke_worker_registration("node-b").await.unwrap();
     assert_eq!(
@@ -641,6 +675,59 @@ async fn contract(storage: Storage) {
             .body
             .is_none()
     );
+}
+
+async fn same_team_members_exchange_messages(storage: &Storage) {
+    let [lead, sender, recipient] = seed_team_with_roles(
+        storage,
+        "run:peer",
+        "owner",
+        "node-a",
+        1,
+        None,
+        ["lead", "worker", "peer"],
+    )
+    .await;
+    let notice = send(
+        storage,
+        &sender,
+        MessageRoute::OwnMember(recipient.placement.seat.member.clone()),
+        "Peer question",
+    )
+    .await;
+    assert_eq!(notice.recipient.member, recipient.placement.seat.member);
+    assert_eq!(
+        storage
+            .read_message(recipient.scope(), &notice.id)
+            .await
+            .unwrap()
+            .body
+            .as_deref(),
+        Some("Peer question")
+    );
+    assert!(matches!(
+        storage.read_message(lead.scope(), &notice.id).await,
+        Err(MessageError::NotFound)
+    ));
+    for member in [
+        sender.placement.seat.member.clone(),
+        MemberId("missing".into()),
+    ] {
+        assert_eq!(
+            storage
+                .prepare_message(sender.scope(), MessageRoute::OwnMember(member), [0; 32])
+                .await,
+            Err(MessageError::DestinationUnavailable)
+        );
+    }
+    let own = send(
+        storage,
+        &lead,
+        MessageRoute::OwnMember(lead.placement.seat.member.clone()),
+        "Coordinator note",
+    )
+    .await;
+    assert_eq!(own.recipient, own.source);
 }
 
 async fn swap(storage: &Storage, first: &Seat, second: &Seat, command: &str) -> [Seat; 2] {

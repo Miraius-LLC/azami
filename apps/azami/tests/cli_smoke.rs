@@ -5965,6 +5965,64 @@ mod worker_connection {
         assert!(start.status.success(), "{start:?}");
         let run = "run:member-cli";
         if addition == Addition::Messages {
+            let args = ["member", "list", "--team", run];
+            let output = invoke("review-pane", &args, None).await.unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let output: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                output,
+                serde_json::json!({
+                    "result": {"contexts": [{"team_id": run, "message_recipient_ids": ["leader"]}]}
+                })
+            );
+            let terminal = invoke_with_format("review-pane", &["--lang", "ja"], &args, None)
+                .await
+                .unwrap();
+            assert!(terminal.status.success(), "{terminal:?}");
+            assert_eq!(
+                String::from_utf8(terminal.stdout).unwrap(),
+                format!("メッセージの宛先に使える Member ID | {run}\nleader\n")
+            );
+            let foreign = invoke(
+                "review-pane",
+                &["member", "list", "--team", "run:other"],
+                None,
+            )
+            .await
+            .unwrap();
+            assert!(!foreign.status.success(), "{foreign:?}");
+            assert!(foreign.stdout.is_empty(), "{foreign:?}");
+            let missing = [
+                "message",
+                "write",
+                "member",
+                "--team",
+                run,
+                "--member",
+                "missing-peer",
+            ];
+            let next = format!("azami member list --team='{run}'");
+            let rejection = invoke("review-pane", &missing, Some("Fixture message"))
+                .await
+                .unwrap();
+            assert_eq!(rejection.status.code(), Some(5), "{rejection:?}");
+            assert!(rejection.stdout.is_empty(), "{rejection:?}");
+            let rejection: serde_json::Value = serde_json::from_slice(&rejection.stderr).unwrap();
+            assert_eq!(rejection["code"], "message_destination_unavailable");
+            assert_eq!(rejection["next_commands"], serde_json::json!([next]));
+            let rejection = invoke_with_format(
+                "review-pane",
+                &["--lang", "ja"],
+                &missing,
+                Some("Fixture message"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(rejection.status.code(), Some(5), "{rejection:?}");
+            let text = String::from_utf8(rejection.stderr).unwrap();
+            let next_line = format!("next: {next}");
+            assert_eq!(text.lines().filter(|line| *line == next_line).count(), 1);
+            assert!(!text.contains("missing-peer"), "{text}");
             let (language, language_flag, recorded_label, notice_label) =
                 if fixture.database_url.starts_with("postgres") {
                     (
@@ -6047,6 +6105,46 @@ mod worker_connection {
             .await
             .unwrap();
             assert!(started.status.success(), "{started:?}");
+            for (format, guidance, same_team) in [
+                (
+                    &["--json"][..],
+                    "Ask your own Team's coordinator to contact another Team.",
+                    "You can message seated Members of your own Team directly.",
+                ),
+                (
+                    &["--lang", "ja"][..],
+                    "別の Team への連絡は、自分の Team の司令塔に頼んでください。",
+                    "同じ Team の着席中の Member へは直接送れます。",
+                ),
+            ] {
+                let rejection = |target| async move {
+                    let output = invoke_with_format(
+                        "review-pane",
+                        format,
+                        &["message", "write", target, "--team", run],
+                        Some("Fixture message"),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(output.status.code(), Some(5), "{output:?}");
+                    assert!(output.stdout.is_empty(), "{output:?}");
+                    String::from_utf8(output.stderr).unwrap()
+                };
+                let hidden = rejection(target).await;
+                assert_eq!(hidden, rejection("run:missing-target").await);
+                let next = format!("azami message write coordinator --team='{run}'");
+                if format == ["--json"] {
+                    let diagnostic: serde_json::Value = serde_json::from_str(&hidden).unwrap();
+                    assert_eq!(diagnostic["code"], "message_destination_unavailable");
+                    assert_eq!(diagnostic["next_commands"], serde_json::json!([next]));
+                } else {
+                    assert!(hidden.lines().any(|line| line == format!("next: {next}")));
+                }
+                assert!(hidden.contains(guidance), "{hidden}");
+                assert!(hidden.contains(same_team), "{hidden}");
+                assert!(!hidden.contains("azami team list"), "{hidden}");
+                assert!(!hidden.contains("message-target"), "{hidden}");
+            }
             let sql = tracing::dispatcher::get_default(|dispatcher| {
                 dispatcher.downcast_ref::<SqlExchanges>().cloned()
             });
@@ -6218,6 +6316,10 @@ mod worker_connection {
                 assert!(text.contains(PRIVATE_TEXT), "{text}");
                 assert!(text.contains(run), "{text}");
                 assert!(rendered.contains(notice_label));
+                assert!(
+                    rendered.contains(&format!("{run} / leader")),
+                    "notice must identify the original sender"
+                );
                 println!(
                     "notice ({language_flag}): {}",
                     rendered

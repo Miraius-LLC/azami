@@ -127,19 +127,29 @@ pub(super) async fn run(
                         } else {
                             Destination::CoordinatorTeamId(target.into())
                         };
-                        (destination, "azami team list".to_owned())
+                        (
+                            destination,
+                            format!(
+                                "azami message write coordinator --team={}",
+                                quote_shell_word(&actor.run)
+                            ),
+                        )
                     }
                     None => {
                         return Err(message_failure(MessageCallError::InvalidInput, WRITE_HELP));
                     }
                 };
+                let team_address = matches!(
+                    destination,
+                    Destination::CoordinatorTeamId(_) | Destination::CoordinatorTeamName(_)
+                );
                 let prepared = call(Action::Prepare(Box::new(PrepareTeamMessage {
                     destination: Some(destination),
                     body_sha256: Sha256::digest(body.as_bytes()).to_vec(),
                     ..Default::default()
                 })))
                 .await
-                .map_err(|error| write_failure(error, &inspect, None))?;
+                .map_err(|error| write_failure(error, &inspect, team_address, None))?;
                 let WireResult::Prepared(prepared) = prepared else {
                     return Err(message_failure(
                         ClientError::ProtocolIncompatible.into(),
@@ -164,7 +174,7 @@ pub(super) async fn run(
                     ..Default::default()
                 })))
                 .await
-                .map_err(|error| write_failure(error, &inspect, Some(&recovery)))?;
+                .map_err(|error| write_failure(error, &inspect, team_address, Some(&recovery)))?;
                 let WireResult::Recorded(receipt) = result else {
                     return Err(message_failure(MessageCallError::Unknown, recovery));
                 };
@@ -228,7 +238,12 @@ fn lookup_command(team: &str, command: &str) -> String {
     )
 }
 
-fn write_failure(error: MessageCallError, inspect: &str, recovery: Option<&str>) -> Failure {
+fn write_failure(
+    error: MessageCallError,
+    inspect: &str,
+    team_address: bool,
+    recovery: Option<&str>,
+) -> Failure {
     use MessageCallError as Error;
     let error = match (error, recovery) {
         (Error::Source, Some(_)) => Error::Unknown,
@@ -241,7 +256,12 @@ fn write_failure(error: MessageCallError, inspect: &str, recovery: Option<&str>)
         Error::OutcomeUnavailable | Error::Rate { .. } | Error::Capacity => "",
         _ => WRITE_HELP,
     };
-    message_failure(error, next)
+    Failure::Message(MessageFailure {
+        team_address,
+        error,
+        next: next.into(),
+        lookup: false,
+    })
 }
 
 fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
@@ -262,6 +282,7 @@ fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
         error,
         next: next.into(),
         lookup: true,
+        team_address: false,
     })
 }
 
@@ -479,12 +500,17 @@ mod tests {
     #[test]
     fn losing_the_source_at_submit_keeps_the_original_lookup() {
         let lookup = lookup_command("run:fixture", "message-write-original");
-        let before = write_failure(MessageCallError::Source, "azami team list", None);
+        let before = write_failure(MessageCallError::Source, "azami team list", true, None);
         let before = before.report();
         assert_eq!(before.code, "message_source_seat_required");
         assert_eq!(before.next_commands, ["azami member show"]);
 
-        let after = write_failure(MessageCallError::Source, "azami team list", Some(&lookup));
+        let after = write_failure(
+            MessageCallError::Source,
+            "azami team list",
+            true,
+            Some(&lookup),
+        );
         let after = after.report();
         assert_eq!(after.code, "client_outcome_unknown");
         assert_eq!(after.exit_code, 9);

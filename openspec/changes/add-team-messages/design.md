@@ -25,7 +25,7 @@ receipts, and federation are outside this change.
 | --- | --- |
 | `azami message write coordinator` | Address the current coordinator of the sender's Team. |
 | `azami message write TEAM-NAME-OR-ID` | Address the current coordinator of an explicitly selected Team. A cross-Team sender must be a coordinator. |
-| `azami message write member --member MEMBER-ID` | Address a specific Member in the sender's Team. The sender must be that Team's coordinator. |
+| `azami message write member --member MEMBER-ID` | Address another seated Member in the sender's active Team. The coordinator can also address their own seat. |
 | `azami message read [MESSAGE-ID]` | Read the current Member's received Messages. An exact ID can also read a Message the current Member sent. |
 | `azami message write --team SOURCE-TEAM-ID --command-id ID` | Check an earlier write's outcome. This form accepts neither a destination nor a body. |
 
@@ -53,6 +53,11 @@ names. Their immutable IDs, available in the authorized `team list`, address
 them here without ambiguity. Help shows the ID form and recommends it when
 using a saved address. Immutable ID lookup applies the same authorization
 as name lookup. No new address book or name registry is needed.
+
+The seated `member list --team TEAM` requests an ID-only projection of the
+explicit active Team from the status read. The read checks the existing
+Member binding in its ledger snapshot. Recipient IDs come from the current
+bound occupants and follow the same self-address rule as Message writes.
 
 The Server resolves once to the source Team and Member, the destination Team
 and Member, the applicable roles, and placement epochs. A fresh submission
@@ -259,7 +264,9 @@ Message notice scanner discovers committed, never-reserved notices at startup
 and on Worker reconnection, then follows normal dispatch wakeups and periodic
 pending scans. Discovery includes registrations before any prior scan cursor
 and does not use the Task-specific reoffer predicate. Temporary Worker absence
-or capacity leaves an eligible notice pending until its deadline.
+or capacity leaves an eligible notice pending until its deadline. A full
+Worker notice slot reports capacity before input admission so the Server can
+reoffer that attempt on the same connection.
 
 Normal dispatch and recovery share the same conditional reservation under
 the serialized storage write. Recheck that there is no prior reservation,
@@ -278,11 +285,14 @@ cannot follow a successor or a role transfer back to an old occupant.
 A committed Message remains readable by eligible endpoints independently
 of the sender's later seat changes or notice outcome. The Worker verifies
 the local binding immediately before native input, using its existing
-Codex queue or Claude socket adapter. Render only an opaque reference
-and a command such as `azami message read MESSAGE-ID --team TEAM-ID`
+Codex queue or Claude socket adapter. Include the original sender’s Team and
+Member IDs from the Message record in the existing notice candidate query.
+Render the IDs and a command such as `azami message read MESSAGE-ID --team TEAM-ID`
 with the existing Delivery correlation frame. No body or user-entered label
-travels in any Worker-bound notice RPC. A notice asks the agent to read if
-appropriate.
+travels in any Worker-bound notice RPC. The notice gives one scoped command
+to read the Message, then tells the recipient when to continue, reply, and
+write a Task Result. The installed skills show how to read the inbox from a
+verified seat when an expected notice has not arrived.
 
 Use at most one native submission after admission. Recovery before
 admission keeps the same Delivery ID and existing generation fences.
@@ -336,8 +346,8 @@ leave automatic submission disabled once control returns to the caller.
 | --- | --- | ---: | --- | --- |
 | Missing or conflicting destination, invalid text, or body supplied to lookup | `invalid_arguments` | 2 | false | `azami message write --help`. Explain the supported input without echoing it. |
 | Recognized credential in the body | `ledger_contains_secret` | 2 | false | `azami message write --help`. Explain that the supplied text was rejected without quoting it. |
-| No verified source seat or several eligible source seats | `message_source_seat_required` | 6 | false | `azami member show`. Explain how to select a verified seat. |
-| Destination missing or unavailable to this caller | `message_destination_unavailable` | 5 | false | `azami team list` for authorized cross-Team discovery, `azami member list --team SOURCE-TEAM-ID` for own-Team Member discovery, or `azami member show` for an own-coordinator address. |
+| No verified active source seat or several eligible source seats | `message_source_seat_required` | 6 | false | `azami member show`. Explain how to select a verified seat. |
+| Destination missing, unseated, inactive or unavailable to this caller | `message_destination_unavailable` | 5 | false | Keep hidden targets opaque. Use `azami team list` for authorized cross-Team discovery and `azami member list --team SOURCE-TEAM-ID` to find peers. |
 | Authorized destination or name allocation changed | `message_destination_changed` | 5 | false | Use the same scoped inspection commands. Explain that the pinned write was rejected. |
 | Pinned command conflicts with recorded intent | `ledger_command_conflict` | 5 | false | Lookup for the original verified actor, without suggesting a new write. |
 | Write rate exceeded | `message_rate_limited` | 5 | false | Empty. Explain that nothing was sent and give the Server's retry-after interval for a new, deliberate action. |

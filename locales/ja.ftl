@@ -608,7 +608,8 @@ cli-command-team-abandon-input = 結果が不明な Delivery の入力を、リ�
 
 cli-command-member-show = Member を確認します。省略すると自分の席の一覧。coordinator は司令塔を指し、実行者を選びません。
 
-cli-command-member-list = 選んだ Team の、見る権限がある Member を一覧表示します。
+cli-command-member-list = Member を一覧表示します。着席した窓では --team で、その稼働中の Team のメッセージ宛先 ID を確認できます。
+cli-member-message-recipients = メッセージの宛先に使える Member ID
 
 cli-command-member-add = 空き Role に配席するか、--new-role で Role と席を作ります。Formation 由来と追加分の空き Role は team show で、窓の名前は pane list で確認してください。
 
@@ -793,11 +794,12 @@ cli-command-message = 確認済みの Member の席の間で、非公開のメ�
 cli-command-message-write = 最大 16 KiB の UTF-8 本文を標準入力から送るか、以前の書き込みを照合します。
 cli-command-message-read = 受信一覧か送受信した 1 件を読みます。サーバーが本文を削除した後も、出力は会話履歴や保存ファイルに残ることがあります。
 cli-example-message-write =
-    宛先は azami team list の team_name または team_id 列から選びます。
+    司令塔は、別 Team の司令塔への宛先を azami team list の team_name または team_id 列から選べます。
     位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。
     送信: cat message.txt | azami message write target --team source
     保存した宛先や、名前が coordinator または member の Team には Team ID を使います。cat message.txt | azami message write run:target --team run:source
-    同じ Team の Member に送信: cat reply.txt | azami message write member --team run:source --member MEMBER_ID
+    着席中の Member は、同じ稼働中の Team の別の着席 Member に送れます。cat reply.txt | azami message write member --team run:source --member MEMBER_ID
+    宛先の ID は azami member list --team run:source で確認できます。返信には azami message read に表示される送信元 ID を使えます。
     送信結果の照合: azami message write --team run:source --command-id COMMAND </dev/null
 cli-example-message-read =
     別 Team への返信は、左側に表示された送信元 Team ID を宛先に指定します。
@@ -822,9 +824,10 @@ cli-message-body-too-large = 本文が 16 KiB を超えています。UTF-8 本�
 cli-message-body-encoding = 本文が正しい UTF-8 ではありません。変換してから送信してください。
 cli-message-body-unreadable = 本文を読み取れませんでした。標準入力のファイルやパイプを確認してください。
 cli-message-secret = 資格情報の形式に一致する文字列があります。その部分を取り除いてから送信してください。
-cli-message-source-required = 確認済みの Member の席が 1 つ必要です。着席した窓で実行し、複数の席がある場合は Team を指定してください。
-cli-message-destination-unavailable = この送信者は宛先を利用できません。権限のある範囲で宛先を確認してください。
+cli-message-source-required = 稼働中の Team に確認済みの Member の席が必要です。着席した窓で実行し、複数の席がある場合は Team を指定してください。
+cli-message-destination-unavailable = 宛先が存在しない、未着席、または終了済みか権限外の Team にいる可能性があります。権限のある範囲で現在の宛先を確認してください。
 cli-message-destination-changed = 書き込み前に確定済みの宛先が変わりました。送信するか判断する前に、現在の宛先を確認してください。
+cli-message-team-address-advice = 別の Team への連絡は、自分の Team の司令塔に頼んでください。同じ Team の着席中の Member へは直接送れます。
 cli-message-conflict = Command ID が記録済みの送信内容と一致しません。元の結果を照合してください。
 cli-message-unknown = サーバーが記録したか確認できませんでした。再送するか判断する前に照合してください。
 cli-message-unavailable-outcome = 元の結果を確認できませんでした。すでに記録された可能性があります。再送するか決める前に、権限のある連絡手段で宛先に確認してください。
@@ -843,11 +846,13 @@ cli-message-recipient-can-read = 本文の保存期限内であれば、受信�
 cli-message-none = 受信したメッセージはありません。
 cli-message-expired = サーバーに保存された本文は期限切れです。
 cli-message-continue = 続きを読むには
+worker-team-message-sender = 送信元 { $team } / { $member }
 worker-team-message = { $run } の { $member } 宛てに非公開メッセージが届いています。
-    メッセージ { $message } は { $command } で読めます。
+    { $command }
+    読んだら、指示が変わらない限り今の作業を続けてください。返事は必要なときだけ Message で送り、Task の Result には仕事の結果を書いてください。
 cli-message-notice-pending = 宛先の窓への通知を待っています。
 cli-message-notice-capacity = 通知の待ち行列が満杯のため省略しました。
-cli-message-notice-expired = 通知の期限が切れました。
+cli-message-notice-expired = 通知の期限が切れました。受信者は本文の保存期限までメッセージを読めます。
 cli-message-notice-suppressed = 指定した席が現在の席と合わないため省略しました。
 cli-message-notice-deferred = Worker が通知を送れませんでした。
 cli-message-notice-received = Worker が窓への受け渡しを確認しました。

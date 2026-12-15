@@ -1383,6 +1383,7 @@ async fn write_member_contexts(
     language: Language,
 ) -> Result<(), Failure> {
     let mut binding = None;
+    let message_recipients_only = !operator && team.is_some() && target.is_none();
     let operator_read = match target {
         Some("self") => None,
         Some(_) => Some(OperatorRead::MemberShow),
@@ -1512,6 +1513,7 @@ async fn write_member_contexts(
                         actor.run.clone()
                     },
                     team_name,
+                    message_recipients_only,
                     ..Default::default()
                 })
                 .await
@@ -1530,6 +1532,31 @@ async fn write_member_contexts(
             return Err(classify(Failure::MemberConnection(
                 ClientError::ProtocolIncompatible,
             )));
+        }
+        if message_recipients_only {
+            let ids = &status.message_recipients.member_ids;
+            if json {
+                values.push(serde_json::json!({
+                    "team_id": actor.run,
+                    "message_recipient_ids": ids,
+                }));
+            } else {
+                writeln!(
+                    terminal,
+                    "{} | {}",
+                    azami_cli::team_messages::render(
+                        language,
+                        "cli-member-message-recipients",
+                        &[]
+                    ),
+                    actor.run.escape_debug()
+                )
+                .map_err(Failure::OutputFailed)?;
+                for id in ids {
+                    writeln!(terminal, "{}", id.escape_debug()).map_err(Failure::OutputFailed)?;
+                }
+            }
+            continue;
         }
         let own = (!operator).then_some(actor.as_member.as_str());
         let overview =

@@ -399,6 +399,7 @@ async fn destination(
             same_team,
             source.operator_id() == target.operator_id(),
             is_coordinator,
+            &actor.endpoint.member,
         )
     {
         return Err(MessageError::DestinationUnavailable);

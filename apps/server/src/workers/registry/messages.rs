@@ -70,6 +70,8 @@ impl DeliveryRecovery {
                 notice_attempt: offer.attempt,
                 message: Message {
                     message_id: offer.message_id,
+                    source_team_id: offer.source_team_id,
+                    source_member_id: offer.source_member_id,
                     ..Default::default()
                 }
                 .into(),
