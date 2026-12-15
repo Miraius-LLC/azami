@@ -1,15 +1,15 @@
 //! Localize clap metadata while keeping its command and argument definitions.
 
 use azami_i18n::{Catalog, Language};
-use clap::{Command, CommandFactory};
+use clap::Command;
 
-use crate::{Cli, catalog::cached_product_catalog};
+use crate::{catalog::cached_product_catalog, command_definition};
 
 pub(super) fn command(language: Language) -> Command {
     let Some(catalog) = cached_product_catalog(language) else {
-        return Cli::command();
+        return command_definition();
     };
-    let mut command = localize(Cli::command(), catalog, None);
+    let mut command = localize(command_definition(), catalog, None);
     command.build();
     command
 }

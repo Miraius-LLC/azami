@@ -22,27 +22,14 @@
 //! already presentation contexts. Check bare `inbox` in displayed guidance,
 //! excluding Fluent variables, Rust documentation prose, and direct log and
 //! panic messages. Rust literals passed indirectly to output remain candidates.
-//! Also inspect short and detailed help from a checkout-built executable with
-//! isolated configuration.
+//! The azami rendered_help integration test checks the executable's help using
+//! the same matching rules.
 use std::{collections::BTreeSet, fs, path::Path};
 use syn::visit::{self, Visit};
 
-const REMOVED: &[&str] = &[
-    "azami report",
-    "azami inbox",
-    "member current",
-    "team seat",
-    "run start",
-    "run status",
-    "run seat",
-    "run end",
-    "run panes",
-    "task reports",
-    "member self",
-    "member coordinator",
-    "task report",
-];
-const FLAGS: &[&str] = &["--run", "--as-member", "--as-team", "--vacate", "--reseat"];
+mod matching;
+
+use matching::{matches, rendered_line_forms, scan_presentation};
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -52,8 +39,6 @@ enum Error {
     Git,
     #[error("Invalid workspace version or source encoding")]
     Configuration,
-    #[error("Could not render checkout help: {0}")]
-    RenderedHelp(String),
     #[error("Could not parse Rust surface {path}: {error}")]
     Rust { path: String, error: syn::Error },
 }
@@ -130,70 +115,6 @@ fn included(path: &str, current_release: &str) -> bool {
             .any(|part| matches!(part, "tests" | "fixtures" | "tests.rs"))
 }
 
-fn words(text: &str) -> Vec<(usize, usize, &str)> {
-    let mut result = Vec::new();
-    let mut start = None;
-    for (offset, c) in text.char_indices() {
-        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
-            start.get_or_insert(offset);
-        } else if let Some(begin) = start.take() {
-            result.push((begin, offset, &text[begin..offset]));
-        }
-    }
-    if let Some(begin) = start {
-        result.push((begin, text.len(), &text[begin..]));
-    }
-    result
-}
-
-fn matches(text: &str, command_context: bool) -> BTreeSet<&'static str> {
-    let tokens = words(text);
-    let mut found = BTreeSet::new();
-    if text.contains("<RUN>") {
-        found.insert("<RUN>");
-    }
-    if text.trim() == "Run" || text.contains("\"Run\"") {
-        found.insert("Run");
-    }
-    for &flag in FLAGS {
-        if tokens.iter().any(|token| token.2 == flag) {
-            found.insert(flag);
-        }
-    }
-    let separated = |left: &(usize, usize, &str), right: &(usize, usize, &str)| {
-        text[left.1..right.0].chars().all(char::is_whitespace)
-    };
-    for &form in REMOVED {
-        let pattern: Vec<_> = form.split_whitespace().collect();
-        for (index, window) in tokens.windows(pattern.len()).enumerate() {
-            if window
-                .iter()
-                .map(|token| token.2)
-                .eq(pattern.iter().copied())
-                && window.windows(2).all(|pair| separated(&pair[0], &pair[1]))
-                && (form.starts_with("azami ")
-                    || command_context
-                    || (index > 0
-                        && tokens[index - 1].2 == "azami"
-                        && separated(&tokens[index - 1], &tokens[index])))
-            {
-                found.insert(form);
-            }
-        }
-    }
-    found
-}
-
-fn scan_presentation(text: &str, found: &mut BTreeSet<&'static str>) {
-    if !found.contains("azami inbox")
-        && words(text)
-            .iter()
-            .any(|&(start, _, token)| token == "inbox" && !text[..start].ends_with('$'))
-    {
-        found.insert("inbox");
-    }
-}
-
 fn scan_text(path: &str, text: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut fenced = false;
@@ -242,13 +163,11 @@ fn scan_text(path: &str, text: &str) -> Vec<Finding> {
             fenced = !fenced;
         }
         let context = !path.ends_with(".md") || fenced || line.trim_start().starts_with('|');
-        let mut found = matches(line, context);
-        if path.ends_with(".ftl") || path.starts_with("<rendered help ") {
-            scan_presentation(line, &mut found);
-            if words(line).iter().any(|token| token.2 == "Run") {
-                found.insert("Run");
-            }
-        }
+        let mut found = if path.ends_with(".ftl") || path.starts_with("<rendered help ") {
+            rendered_line_forms(line)
+        } else {
+            matches(line, context)
+        };
         if !context {
             for span in line.split('`').skip(1).step_by(2) {
                 found.extend(matches(span, true));
@@ -467,96 +386,8 @@ fn collect(root: &Path) -> Result<Vec<Finding>, Error> {
     Ok(findings.into_iter().collect())
 }
 
-/// Inspect presentation from the binary built from this checkout, including
-/// generated clap usage that does not appear as a source string.
-fn rendered_help(root: &Path) -> Result<Vec<Finding>, Error> {
-    let build = crate::git_environment::command("cargo")
-        .current_dir(root)
-        .args([
-            "build",
-            "--locked",
-            "-p",
-            "azami",
-            "--bin",
-            "azami",
-            "--message-format=json",
-        ])
-        .output()?;
-    if !build.status.success() {
-        return Err(Error::RenderedHelp(
-            String::from_utf8_lossy(&build.stderr).into_owned(),
-        ));
-    }
-    let executable = String::from_utf8_lossy(&build.stdout)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find_map(|message| {
-            (message["reason"] == "compiler-artifact" && message["target"]["name"] == "azami")
-                .then(|| message["executable"].as_str().map(str::to_owned))
-                .flatten()
-        })
-        .ok_or_else(|| Error::RenderedHelp("azami executable not found in cargo output".into()))?;
-    let isolated = tempfile::tempdir()?;
-    let mut found = Vec::new();
-    let objects: &[(&str, &[&str])] = &[
-        (
-            "team",
-            &["create", "show", "list", "close", "abandon-input"],
-        ),
-        ("member", &["show", "list", "add", "delete", "move"]),
-        (
-            "task",
-            &["create", "list", "write", "read", "wait", "close", "cancel"],
-        ),
-        ("pane", &["list"]),
-        ("skills", &["show", "install", "uninstall", "status"]),
-        ("server", &["start", "check-ready", "migrate"]),
-        ("worker", &["start", "pairing", "join", "recover", "revoke"]),
-        ("config", &["explain"]),
-        ("hooks", &["install", "uninstall"]),
-    ];
-    let mut paths = vec![vec![], vec!["help"]];
-    for &(object, verbs) in objects {
-        paths.push(vec![object]);
-        paths.extend(verbs.iter().map(|verb| vec![object, *verb]));
-    }
-    if cfg!(any(target_os = "linux", target_os = "macos")) {
-        paths
-            .extend(["install", "uninstall", "status", "restart"].map(|verb| vec!["worker", verb]));
-    }
-    for language in ["en", "ja"] {
-        for (args, flag) in paths
-            .iter()
-            .flat_map(|args| [(args.as_slice(), "-h"), (args.as_slice(), "--help")])
-            .chain([(&["help", "setup"][..], "")])
-        {
-            let path = format!("<rendered help {language} {} {flag}>", args.join(" "));
-            let output = std::process::Command::new(&executable)
-                .current_dir(isolated.path())
-                .env_clear()
-                .env("HOME", isolated.path())
-                .env("XDG_CONFIG_HOME", isolated.path())
-                .args(["--lang", language])
-                .args(args)
-                .args((!flag.is_empty()).then_some(flag))
-                .output()?;
-            if !output.status.success() {
-                return Err(Error::RenderedHelp(format!(
-                    "{path}: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                )));
-            }
-            found.extend(scan_text(&path, &String::from_utf8_lossy(&output.stdout)));
-        }
-    }
-    Ok(found)
-}
-
 pub fn check(root: &Path) -> bool {
-    match collect(root).and_then(|mut findings| {
-        findings.extend(rendered_help(root)?);
-        Ok(findings)
-    }) {
+    match collect(root) {
         Ok(findings) => {
             for finding in &findings {
                 eprintln!(
@@ -685,7 +516,7 @@ fn old_example() {}
         ] {
             assert!(matches(text, false).is_empty(), "{text}");
         }
-        for &form in REMOVED {
+        for &form in matching::REMOVED {
             assert!(matches(form, true).contains(form));
         }
         for text in [
