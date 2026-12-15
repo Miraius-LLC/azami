@@ -19,18 +19,17 @@ The [v0.0.3 roadmap](docs/roadmap/v0-0-3.md) holds the longer-term plan.
 [rename-run-to-team](openspec/changes/rename-run-to-team/design.md) owns the
 command table. Each goes through research, need reviews, design and reviews.
 
-- [ ] Ship, one at a time and in this order: team names (`team create NAME`,
-  `team rename`), cross-Team `message write/read`, `task create --title`, then
+- [ ] Ship the remaining changes one at a time in this order: cross-Team
+  `message write/read`, `task create --title`, then
   machine names (`worker join --name`, `worker rename`). Close when all are in daily use.
-- [ ] Build the Herdr plugin after the first three: the
+- [ ] Build the Herdr plugin after cross-Team messaging and Task titles: the
   [Formation picker](openspec/changes/add-herdr-formation-picker/proposal.md)
   and pane labels `TEAM|MEMBER|TITLE` for panes azami seated.
 
 ### Finish shipped changes
 
-- [ ] Archive the changes shipped since v0.0.2 (Stage 1, help, status rows,
-  cancellation, recovery, reader shutdown, seats, discovery, skills). Close
-  when each task list matches the code and real-agent checks are recorded.
+- [ ] Archive the remaining shipped changes. Close when their task lists match
+  the code and their real-agent checks are recorded.
 
 ### Compatibility cleanup
 
@@ -50,33 +49,28 @@ compatibility waits until azami matures. Do these in order
 
 ### Dependencies
 
-- [ ] Move credential storage from keyring 3.6 to 4.x without migrating stored
-  credentials; users enroll again after upgrading to v0.0.3. Close when
-  enrollment and restart pass on macOS and Linux and the upgrade guide
-  explains the new enrollment.
+- [ ] Verify the keyring 4 cutover. Close after the hosted macOS Keychain test
+  passes and the documented Worker enrollment and restart checks pass on
+  macOS and Linux.
 
 ### Error explanations
 
-- [ ] Finish Do 5–11 and 14–16 in the
+- [ ] Finish Do 6, 8 and 9 in the
   [consolidated decisions](docs/research/error-explanations-2026-12-15.md#do-in-order).
   Close when each refusal says what happened, why, and what to do next.
-- [ ] `worker pairing` names the rejected input: the Operator token read from
-  stdin, flagging `op://` references, instead of a generic Client or Worker
-  credential and a `worker join --help` hint.
-- [ ] `team list` and other seat-scoped reads from an unseated terminal say
-  the terminal is not a seated window and offer `--operator`, instead of
-  pointing at Worker and session binding.
 
 ### Database round trips
 
-- [ ] Batch `task wait` reads after the shared command entry. Close when the
-  batch meets the round-trip budget and retains authorization and idle backoff.
 - [ ] Pre-register and measure time per round trip and TLS reconnects, then try
   warm pools, keeping fences and commits. Close when results, decisions and
   adopted changes are on develop.
 
 ### Updates without manual work
 
+- [ ] Replace the server during normal work without anyone noticing
+  ([trial](docs/experiments/server/README.md)). Close when a replacement under
+  load completes with no failed command, no missing or duplicate effect and no
+  manual step, including over TLS, and the fallback build is verified.
 - [ ] Deliver automatic updates by default ([converge-local-installations](openspec/changes/converge-local-installations/tasks.md)
   stages 2–3). Close when a stable upgrade switches the live Worker, hooks
   and skills without user commands and passes acceptance with matching builds.
@@ -109,8 +103,6 @@ compatibility waits until azami matures. Do these in order
   meets its revisit conditions.
 - [ ] Complete the [Phase 1 acceptance Team](docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance)
   across three Nodes and two clients.
-- [ ] Stop `task wait` from rereading consumed history (review Do 6). Close
-  when a long Team wait reads each page once and keeps its idle backoff.
 - [ ] Run the two drafted slow-test trials in the shared queue (review Do 9).
   Close when both decisions are recorded in the experiment index.
 - [ ] Decide on `azami doctor` after Stage 2. Close when a need review

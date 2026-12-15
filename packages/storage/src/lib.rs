@@ -18,10 +18,12 @@ mod workers;
 
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
 pub use ledger::member_entry::{
-    MemberEntryQuery, MemberPlacement, MemberReadScope, MemberTaskSelection, MemberWriteAdmission,
-    MemberWriteOutcome, RecordedMemberCommand,
+    MemberEntryAuthorization, MemberEntryQuery, MemberPlacement, MemberReadScope,
+    MemberTaskSelection, MemberWriteAdmission, MemberWriteOutcome, RecordedMemberCommand,
 };
 pub use ledger::messages;
+pub use ledger::team_names::TeamRename;
+pub use ledger::write_secrets::contains_ledger_secret;
 pub use ledger::{
     ActiveMemberSeat, CancellationOffer, DeliveryRecoveryCandidate, DeliveryReoffer, LedgerActor,
     LedgerCommandResult, LedgerError, LedgerEvent, MessageNoticeOffer, NewLedgerEvent,
@@ -182,6 +184,7 @@ pub enum MigrationMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MigrationFailure {
     RequiresMigration,
+    FreshLedgerRequired,
     StartupTimeout,
     IncompatibleGeneration,
     InvalidMetadata,
@@ -196,6 +199,7 @@ impl MigrationFailure {
     pub const fn code(self) -> &'static str {
         match self {
             Self::RequiresMigration => "ledger_migration_required",
+            Self::FreshLedgerRequired => "ledger_fresh_required",
             Self::StartupTimeout => "ledger_migration_timeout",
             Self::IncompatibleGeneration => "ledger_generation_incompatible",
             Self::InvalidMetadata => "ledger_metadata_invalid",
@@ -210,6 +214,7 @@ impl MigrationFailure {
     pub const fn remediation(self) -> MigrationRemediation {
         match self {
             Self::RequiresMigration => MigrationRemediation::RunMigration,
+            Self::FreshLedgerRequired => MigrationRemediation::UseFreshLedger,
             Self::StartupTimeout => MigrationRemediation::RetryStartup,
             Self::IncompatibleGeneration => MigrationRemediation::UseCompatibleRelease,
             Self::InvalidMetadata | Self::InvalidHistory => MigrationRemediation::RecoverLedger,
@@ -224,6 +229,7 @@ impl MigrationFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MigrationRemediation {
     RunMigration,
+    UseFreshLedger,
     RetryStartup,
     UseCompatibleRelease,
     RecoverLedger,
@@ -236,6 +242,7 @@ impl std::fmt::Display for MigrationRemediation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::RunMigration => "Run the separate migration command before startup.",
+            Self::UseFreshLedger => "Start v0.0.3 with a fresh Ledger and keep the existing Ledger with its original release.",
             Self::RetryStartup => "Check database contention before retrying server startup.",
             Self::UseCompatibleRelease => "Use a server release compatible with this ledger.",
             Self::RecoverLedger => {

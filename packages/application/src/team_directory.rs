@@ -9,6 +9,7 @@ use azami_formation::Run;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeamDirectoryEntry {
     pub team_id: String,
+    pub team_name: Option<String>,
     pub coordinator_node_id: Option<String>,
 }
 
@@ -107,6 +108,7 @@ fn directory(
             }
             Some(TeamDirectoryEntry {
                 team_id: team.id().0.clone(),
+                team_name: team.name().map(|name| name.as_str().to_owned()),
                 coordinator_node_id,
             })
         })

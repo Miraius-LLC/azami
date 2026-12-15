@@ -394,6 +394,7 @@ fn terminal_join_cancels_while_enrollment_response_is_pending() {
         assert!(terminal.output().is_empty());
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(stderr.contains("may have completed"));
+        assert!(stderr.contains("Do not reuse the pairing input"));
         assert!(stderr.contains("worker revoke"));
         assert!(!stderr.contains("No enrollment was attempted"));
         assert!(!stderr.contains("fixture-pending-enrollment"));
@@ -455,4 +456,101 @@ fn terminal_join_handles_disappearing_terminal_without_enrollment() {
     );
     // The PTY no longer exists: restoration cannot be asserted or guaranteed.
     assert!(!root.path().join("data/azami/credentials").exists());
+}
+
+#[test]
+fn terminal_pairing_treats_suspend_as_hidden_input_cancellation() {
+    use rustix::process::{Pid, Signal, kill_process};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut terminal = Terminal::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let mut child = command(root.path(), "en")
+        .args(["worker", "pairing", &origin])
+        .stdin(terminal.slave.try_clone().unwrap())
+        .stdout(terminal.slave.try_clone().unwrap())
+        .spawn()
+        .unwrap();
+    terminal.wait_hidden(&mut child);
+    terminal.send(b"fixture-unfinished-operator-input");
+    // This disposable PTY has no controlling process group. Deliver the
+    // signal that the terminal would send on Ctrl+Z directly to the child.
+    let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+    kill_process(pid, Signal::TSTP).unwrap();
+
+    let output = finish(child);
+    terminal.assert_restored();
+    assert!(terminal.output().is_empty());
+    assert_eq!(output.status.code(), Some(130));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("No request was sent"));
+    assert!(!stderr.contains("fixture-unfinished-operator-input"));
+}
+
+#[tokio::test]
+async fn terminal_pairing_interrupted_after_request_explains_unseen_input() {
+    use rustix::process::{Pid, Signal, kill_process};
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::net::TcpListener;
+
+    for (language, fresh_input, expiry) in [
+        (
+            "en",
+            "run azami worker pairing again",
+            "Any unseen pairing input expires on the server.",
+        ),
+        (
+            "ja",
+            "azami worker pairing をもう一度実行",
+            "受け取っていないペアリング入力はサーバー側で期限切れ",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut terminal = Terminal::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut child = command(root.path(), language)
+            .args(["worker", "pairing", &origin])
+            .stdin(terminal.slave.try_clone().unwrap())
+            .stdout(terminal.slave.try_clone().unwrap())
+            .spawn()
+            .unwrap();
+        terminal.wait_hidden(&mut child);
+        terminal.send(b"fixture-pending-pairing-operator\n");
+
+        let request = tokio::time::timeout(Duration::from_secs(5), async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut request = BufReader::new(stream);
+            let mut line = String::new();
+            request.read_line(&mut line).await.unwrap();
+            (request, line.starts_with("POST /worker/pairing "))
+        })
+        .await;
+        let Ok((_held_response, is_pairing)) = request else {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the pairing request did not reach the fixture");
+        };
+        assert!(is_pairing);
+        terminal.assert_restored();
+        let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+        kill_process(pid, Signal::INT).unwrap();
+        let output = finish(child);
+
+        assert_eq!(output.status.code(), Some(130));
+        terminal.assert_restored();
+        assert!(terminal.output().is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("worker_pairing_interrupted"));
+        assert!(stderr.contains(fresh_input));
+        assert!(stderr.contains(expiry));
+        assert!(!stderr.contains("fixture-pending-pairing-operator"));
+    }
 }

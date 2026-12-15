@@ -805,7 +805,19 @@ async fn role_addition_stops_before_dispatch_on_an_old_server() {
         Router::new()
             .route(
                 HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-                post(|| async { handshake_response(1, 1, 1) }),
+                post(|| async {
+                    protobuf(&HandshakeResponse {
+                        peer: PeerCompatibility {
+                            minimum_supported_version: 1,
+                            version: 1,
+                            capabilities: vec![azami_protocol::PICKER_VIEW_CAPABILITY.into()],
+                            ..Default::default()
+                        }
+                        .into(),
+                        outcome: Some(Outcome::NegotiatedVersion(1)),
+                        ..Default::default()
+                    })
+                }),
             )
             .route(
                 FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
@@ -827,7 +839,7 @@ async fn role_addition_stops_before_dispatch_on_an_old_server() {
                 ..Default::default()
             })
             .await,
-        Err(ClientError::ProtocolIncompatible)
+        Err(ClientError::RoleAdditionUnsupported)
     );
     assert_eq!(
         client
@@ -836,7 +848,7 @@ async fn role_addition_stops_before_dispatch_on_an_old_server() {
                 ..Default::default()
             })
             .await,
-        Err(ClientError::ProtocolIncompatible)
+        Err(ClientError::RoleAdditionUnsupported)
     );
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }

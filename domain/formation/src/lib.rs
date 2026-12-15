@@ -8,6 +8,7 @@
 mod definition;
 pub mod message;
 mod run;
+mod team_name;
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,7 @@ pub use run::{
     RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingError,
     SeatingPlanError, TaskState, TransitionError,
 };
+pub use team_name::{TeamName, TeamNameError};
 
 /// Identifier of a formation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

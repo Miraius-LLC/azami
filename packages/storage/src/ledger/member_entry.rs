@@ -16,11 +16,24 @@ pub struct MemberPlacement {
     pub inferred_task: Option<MemberTaskSelection>,
 }
 
+type MemberEntryPredicate<'a> = dyn Fn(&Run, &MemberId, &RoleId) -> bool + Sync + 'a;
+
+/// Use operation authority to select from verified seats.
+#[derive(Clone, Copy)]
+pub enum MemberEntryAuthorization<'a> {
+    Require(&'a MemberEntryPredicate<'a>),
+    /// Prefer seats authorized for the whole batch. A uniquely identified
+    /// Team still admits the batch so it can report per-target rejections.
+    Prefer(&'a MemberEntryPredicate<'a>),
+}
+
 /// The acting seat selector and the limited ended-Team status exception.
 #[derive(Clone, Copy)]
 pub struct MemberEntryQuery<'a> {
     pub binding: &'a SeatBinding,
     pub team: Option<&'a RunId>,
+    pub team_name: Option<&'a azami_formation::TeamName>,
+    pub authorize: Option<MemberEntryAuthorization<'a>>,
     pub allow_ended_coordinator: bool,
     pub infer_task: bool,
 }
@@ -39,10 +52,36 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         confirm: impl FnOnce(Vec<MemberPlacement>) -> Result<T, LedgerError> + Send,
     ) -> Result<T, LedgerError> {
+        self.with_member_entry_presence(query, credential, false, |placements, _| {
+            confirm(placements)
+        })
+        .await
+    }
+
+    /// Check for other active seats only when an explicit Team has no match.
+    /// Both checks use the same verified binding and ledger writer fence.
+    ///
+    /// # Errors
+    /// Returns a storage, registration, or observation failure.
+    pub async fn with_member_entry_presence<T: Send>(
+        &self,
+        query: MemberEntryQuery<'_>,
+        credential: (&str, &[u8; 32]),
+        distinguish_unseated: bool,
+        confirm: impl FnOnce(Vec<MemberPlacement>, bool) -> Result<T, LedgerError> + Send,
+    ) -> Result<T, LedgerError> {
         let mut transaction = self.begin_ledger_write().await?;
-        let result = read_member_placements(&mut transaction, query, credential)
-            .await
-            .and_then(confirm);
+        let result = async {
+            let placements = read_member_placements(&mut transaction, query, credential).await?;
+            let unseated = distinguish_unseated
+                && (query.team.is_some() || query.team_name.is_some())
+                && placements.is_empty()
+                && read_discovery_seats(transaction.connection(), query.binding)
+                    .await?
+                    .is_empty();
+            confirm(placements, unseated)
+        }
+        .await;
         transaction.finish(result).await
     }
 }
@@ -54,44 +93,74 @@ pub(super) async fn read_member_placements(
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
     crate::workers::require_worker(transaction, &query.binding.node_id, origin, digest).await?;
     let mut placements = Vec::new();
-    visit_discovery_histories(transaction.connection(), query.team, |history| {
-        let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
-        let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-        for role in run.effective_roles() {
-            if run.is_ended()
-                && !(query.allow_ended_coordinator
-                    && run.has_late_delivery_receipts()
-                    && role.id == run.start_facts().definition.coordinator)
-            {
-                continue;
-            }
-            if let Some(member) = run.occupant(&role.id)
-                && run.seat_binding(member) == Some(query.binding)
-            {
-                let event_id = placement_event_id(history, member)
-                    .ok_or(LedgerError::InvalidEvent)?
-                    .to_owned();
-                placements.push(MemberPlacement {
-                    seat: ActiveMemberSeat {
-                        run: run.id().clone(),
-                        member: member.clone(),
-                        role: role.id.clone(),
-                    },
-                    event_id,
-                    ended: run.is_ended(),
-                    inferred_task: query.infer_task.then(|| {
-                        match run.unique_open_task_for(member) {
-                            Ok(Some(task)) => MemberTaskSelection::One(task.clone()),
-                            Ok(None) => MemberTaskSelection::None,
-                            Err(_) => MemberTaskSelection::Ambiguous,
+    let mut unpreferred = Vec::new();
+    visit_discovery_histories(
+        transaction.connection(),
+        query.team,
+        query.team_name,
+        |history| {
+            let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
+            let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+            for role in run.effective_roles() {
+                if run.is_ended()
+                    && !(query.allow_ended_coordinator
+                        && run.has_late_delivery_receipts()
+                        && role.id == run.start_facts().definition.coordinator)
+                {
+                    continue;
+                }
+                if let Some(member) = run.occupant(&role.id)
+                    && run.seat_binding(member) == Some(query.binding)
+                {
+                    let event_id = placement_event_id(history, member)
+                        .ok_or(LedgerError::InvalidEvent)?
+                        .to_owned();
+                    let selected = match query.authorize {
+                        Some(MemberEntryAuthorization::Require(authorize))
+                            if !authorize(&run, member, &role.id) =>
+                        {
+                            continue;
                         }
-                    }),
-                });
+                        Some(MemberEntryAuthorization::Prefer(authorize))
+                            if !authorize(&run, member, &role.id) =>
+                        {
+                            &mut unpreferred
+                        }
+                        _ => &mut placements,
+                    };
+                    selected.push(MemberPlacement {
+                        seat: ActiveMemberSeat {
+                            run: run.id().clone(),
+                            team_name: run.name().cloned(),
+                            member: member.clone(),
+                            role: role.id.clone(),
+                        },
+                        event_id,
+                        ended: run.is_ended(),
+                        inferred_task: query.infer_task.then(|| {
+                            match run.unique_open_task_for(member) {
+                                Ok(Some(task)) => MemberTaskSelection::One(task.clone()),
+                                Ok(None) => MemberTaskSelection::None,
+                                Err(_) => MemberTaskSelection::Ambiguous,
+                            }
+                        }),
+                    });
+                }
             }
-        }
-        Ok(())
-    })
+            Ok(())
+        },
+    )
     .await?;
+    if placements.is_empty()
+        || placements.first().is_some_and(|first| {
+            placements
+                .iter()
+                .chain(&unpreferred)
+                .all(|placement| placement.seat.run == first.seat.run)
+        })
+    {
+        placements.append(&mut unpreferred);
+    }
     placements
         .sort_by(|a, b| (&a.seat.run.0, &a.seat.member.0).cmp(&(&b.seat.run.0, &b.seat.member.0)));
     Ok(placements)
@@ -372,6 +441,7 @@ async fn committed_member_command(
     let placement = MemberPlacement {
         seat: ActiveMemberSeat {
             run: team,
+            team_name: projection.name().cloned(),
             member: member.clone(),
             role: role.clone(),
         },

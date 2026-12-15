@@ -265,6 +265,7 @@ fn parses_a_single_run_seating_intent_without_raw_observation_arguments() {
     let start = FormationCli::try_parse_from([
         "azami team",
         "create",
+        "test-team",
         "--formation",
         "team.toml",
         "--seat",

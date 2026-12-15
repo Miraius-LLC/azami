@@ -239,6 +239,13 @@ pub enum RunTransition {
         communication_tag: Option<String>,
         source_run: Option<RunId>,
         seats: usize,
+        name: Option<crate::TeamName>,
+    },
+    TeamRenamed {
+        operator_id: String,
+        previous: crate::TeamName,
+        name: crate::TeamName,
+        placement_event_id: Option<String>,
     },
     RolesAdded {
         roles: Vec<RoleId>,
@@ -376,6 +383,7 @@ impl RunTransition {
             Self::SeatingHandover { by, .. } => by.as_ref(),
             Self::Start(_)
             | Self::StartWithSeating { .. }
+            | Self::TeamRenamed { .. }
             | Self::RolesAdded { .. }
             | Self::SeatingPlanApplied { .. }
             | Self::End
@@ -440,6 +448,8 @@ pub enum TransitionError {
     InvalidSeatingBatch,
     #[error("The event belongs to another Run.")]
     WrongRun,
+    #[error("The Team rename does not match its recorded name or owner.")]
+    InvalidTeamRename,
     #[error("The Run has already started.")]
     AlreadyStarted,
     #[error("The Run has ended.")]
@@ -531,6 +541,7 @@ pub struct Run {
     start: RunStart,
     added_roles: Vec<Role>,
     operator_id: Option<String>,
+    name: Option<crate::TeamName>,
     communication_tag: Option<String>,
     ended: bool,
     member_roles: HashMap<MemberId, RoleId>,
@@ -557,6 +568,7 @@ impl Run {
             start,
             added_roles: Vec::new(),
             operator_id: None,
+            name: None,
             communication_tag: None,
             ended: false,
             member_roles: HashMap::new(),
@@ -593,6 +605,10 @@ impl Run {
 
     pub fn operator_id(&self) -> Option<&str> {
         self.operator_id.as_deref()
+    }
+
+    pub fn name(&self) -> Option<&crate::TeamName> {
+        self.name.as_ref()
     }
 
     /// Whether a recorded termination closed the Run.
@@ -653,10 +669,12 @@ impl Run {
             operator_id,
             communication_tag,
             seats,
+            name,
             ..
         } = &first.transition
         {
             run.operator_id = Some(operator_id.clone());
+            run.name = name.clone();
             run.communication_tag = communication_tag.clone();
             index = run.replay_seating_batch(events, index, *seats, true)?;
         }
@@ -761,6 +779,21 @@ impl Run {
         match transition {
             RunTransition::Start(_) | RunTransition::StartWithSeating { .. } => {
                 Err(TransitionError::AlreadyStarted)
+            }
+            RunTransition::TeamRenamed {
+                operator_id,
+                previous,
+                name,
+                ..
+            } => {
+                if self.operator_id() != Some(operator_id)
+                    || self.name() != Some(previous)
+                    || previous == name
+                {
+                    return Err(TransitionError::InvalidTeamRename);
+                }
+                self.name = Some(name.clone());
+                Ok(())
             }
             RunTransition::End => {
                 self.require_no_unresolved_input(None)?;

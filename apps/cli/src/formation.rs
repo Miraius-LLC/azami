@@ -186,13 +186,44 @@ fn write_run_result(
     writeln!(output, "{message}").map_err(Failure::OutputFailed)
 }
 
-fn render_run_message(
+pub(super) fn render_run_message(
     language: Language,
     key: &str,
     values: &[(&str, MessageValue<'_>)],
 ) -> Option<String> {
     let render = |language| cached_product_catalog(language)?.render(key, values).ok();
     render(language).or_else(|| render(Language::English))
+}
+
+/// Build a read-only Team command for the selected authority.
+pub fn team_inspection_command(run: &str, operator: bool) -> String {
+    let mut command = status_command(run);
+    if operator {
+        command.push_str(" --operator");
+    }
+    command
+}
+
+fn write_named_team_result(
+    mut output: impl Write,
+    team_id: &str,
+    team_name: &str,
+    command: &str,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    if json {
+        return write_json(output, &serde_json::json!({"result":{"team_id":team_id,"team_name":team_name,"command_id":command}}))
+            .map_err(Failure::OutputFailed);
+    }
+    let values = [
+        ("run", MessageValue::Text(team_id)),
+        ("name", MessageValue::Text(team_name)),
+        ("command", MessageValue::Text(command)),
+    ];
+    let message = render_run_message(language, "cli-named-team-recorded", &values)
+        .unwrap_or_else(|| format!("{team_name} ({team_id}) [{command}]"));
+    writeln!(output, "{message}").map_err(Failure::OutputFailed)
 }
 
 fn status_command(run: &str) -> String {
@@ -521,7 +552,12 @@ impl<'a> From<&'a DeliveryAbandonmentNotice> for DeliveryNoticeOutput<'a> {
 }
 
 impl DeliveryNoticeOutput<'_> {
-    fn write(&self, output: &mut impl Write, language: Language) -> Result<(), Failure> {
+    fn write_summary(
+        &self,
+        output: &mut impl Write,
+        language: Language,
+        key: &'static str,
+    ) -> Result<(), Failure> {
         let display_detail = self
             .detail
             .map(|detail| escape_terminal_text(detail, false));
@@ -534,9 +570,13 @@ impl DeliveryNoticeOutput<'_> {
                 MessageValue::Text(display_detail.as_deref().unwrap_or_default()),
             ),
         ];
-        let message = render_run_message(language, self.message_key, &values)
+        let message = render_run_message(language, key, &values)
             .unwrap_or_else(|| format!("{}: {}", self.delivery_id, self.reason_code));
-        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)
+    }
+
+    fn write(&self, output: &mut impl Write, language: Language) -> Result<(), Failure> {
+        self.write_summary(output, language, self.message_key)?;
         if let Some(guidance) = delivery_guidance(self.reason_code) {
             if let Some(message) = guidance.render(language) {
                 writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
@@ -666,9 +706,11 @@ impl RecoveryOutput<'_> {
         let message = render_run_message(language, "cli-delivery-recovery", &values)
             .unwrap_or_else(|| format!("{task}: {}", self.state));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
-        if let Some(guidance) =
-            delivery_guidance(reason_code).and_then(|guidance| guidance.render(language))
-        {
+        let guidance = match (self.state, reason_code) {
+            ("waiting", "checking_native_route") => delivery_guidance("no_eligible_native_route"),
+            (_, reason) => delivery_guidance(reason),
+        };
+        if let Some(guidance) = guidance.and_then(|guidance| guidance.render(language)) {
             writeln!(output, "{guidance}").map_err(Failure::OutputFailed)?;
         }
         Ok(())
@@ -721,16 +763,34 @@ async fn write_status(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
+    let team_name = member
+        .is_none()
+        .then(|| azami_formation::TeamName::parse(&run).ok())
+        .flatten()
+        .map(Into::into);
     let result = client
         .read_run_status(ReadRunStatusRequest {
-            run_id: run.clone(),
+            run_id: if team_name.is_some() {
+                String::new()
+            } else {
+                run
+            },
+            team_name,
             ..Default::default()
         })
         .await
-        .map_err(|error| Failure::RunStatus { error, command })?;
+        .map_err(|error| {
+            if error.code() == "team_name_not_found" {
+                Failure::TeamNameNotFound {
+                    operator: member.is_none(),
+                }
+            } else {
+                Failure::RunStatus { error, command }
+            }
+        })?;
     let origin = client.origin().to_string();
     let context = crate::run_member_status::Context {
-        run: &run,
+        run: &result.run_id.clone(),
         member: member.as_deref(),
         origin: &origin,
     };
@@ -772,6 +832,8 @@ fn render_status(
         recovery_details_in_task_list: bool,
         #[serde(rename = "team_id")]
         run_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        team_name: Option<String>,
         formation_id: String,
         ended: bool,
         seated_roles: u64,
@@ -811,6 +873,7 @@ fn render_status(
         uncertain_recoveries: result.uncertain_recoveries,
         recovery_details_in_task_list: result.recovery_details_in_inbox,
         run_id: result.run_id,
+        team_name: result.team_name,
         formation_id: result.formation_id,
         ended: result.ended,
         seated_roles: result.seated_roles,
@@ -862,6 +925,15 @@ fn render_status(
     let message = render_run_message(language, "cli-run-status", &values)
         .unwrap_or_else(|| status.run_id.clone());
     writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+    if let Some(name) = &status.team_name {
+        let label = render_run_message(
+            language,
+            "cli-team-name",
+            &[("name", MessageValue::Text(name))],
+        )
+        .unwrap_or_else(|| name.clone());
+        writeln!(output, "{label}").map_err(Failure::OutputFailed)?;
+    }
     if !status.added_role_ids.is_empty() {
         let roles = status
             .added_role_ids
@@ -892,14 +964,13 @@ fn render_status(
         .unwrap_or_else(|| format!("Vacant Roles: {roles}"));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
     }
-    for notice in [
-        status.latest_pending_delivery,
-        status.latest_delivery_deferral,
-        status.latest_delivery_abandonment,
-    ]
-    .into_iter()
-    .flatten()
-    {
+    if let Some(notice) = status.latest_pending_delivery {
+        notice.write(&mut output, language)?;
+    }
+    if let Some(notice) = status.latest_delivery_deferral {
+        notice.write_summary(&mut output, language, "cli-delivery-deferral-history")?;
+    }
+    if let Some(notice) = status.latest_delivery_abandonment {
         notice.write(&mut output, language)?;
     }
     if let Some(cancellation) = &status.latest_task_cancellation {
@@ -935,10 +1006,10 @@ fn render_status(
 /// Select the logical Member context that the Worker must verify.
 #[derive(Args, Clone, Debug, Serialize)]
 pub struct MemberArgs {
-    /// Select the Team by its ID.
+    /// Select the active Team by name or immutable ID.
     #[arg(
         long = "team",
-        value_name = "TEAM",
+        value_name = "NAME-OR-ID",
         default_value = "",
         hide_default_value = true
     )]
@@ -1023,7 +1094,7 @@ impl CreateTaskArgs {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<(), Failure> {
+    ) -> Result<RecordedWrite, Failure> {
         let id = self.command_id.unwrap_or_else(|| new_command_id("assign"));
         let next = self.actor.status_command();
         let result = client
@@ -1058,7 +1129,13 @@ pub fn write_task_create_result(
     next: &str,
     json: bool,
     language: Language,
-) -> Result<(), Failure> {
+) -> Result<RecordedWrite, Failure> {
+    let recorded = RecordedWrite {
+        summary_key: "cli-assigned",
+        recorded_id: result.assignment_id,
+        command_id,
+        inspect: next.into(),
+    };
     let deferral_reason = delivery_deferral_reason_code(result.delivery_deferral_reason.as_known());
     let (status, reason, key) = match result.delivery_status.as_known() {
         Some(TaskCreateDeliveryStatus::Queued) => ("queued", None, "cli-task-create-queued"),
@@ -1092,29 +1169,35 @@ pub fn write_task_create_result(
     let guidance =
         render_run_message(language, "cli-task-create-retry-guidance", &[]).unwrap_or_default();
     if json {
-        return write_json(
+        write_json(
             output,
             &SuccessReport {
                 result: serde_json::json!({
-                    "task_id": result.assignment_id,
-                    "command_id": command_id,
+                    "task_id": recorded.recorded_id,
+                    "command_id": recorded.command_id,
                     "delivery": { "status": status, "reason_code": reason, "message": message },
                     "next_commands": [next],
                     "guidance": guidance,
                 }),
             },
         )
-        .map_err(Failure::OutputFailed);
+        .map_err(Failure::OutputFailed)
+        .map_err(|failure| recorded.output_failure(failure))?;
+        return Ok(recorded);
     }
     write_recorded_command_result(
         &mut output,
         ("task_id", "cli-assigned"),
-        result.assignment_id,
-        command_id,
+        &recorded.recorded_id,
+        &recorded.command_id,
         false,
         language,
-    )?;
-    writeln!(output, "{message}\n{guidance}\nnext: {next}").map_err(Failure::OutputFailed)
+    )
+    .and_then(|()| {
+        writeln!(output, "{message}\n{guidance}\nnext: {next}").map_err(Failure::OutputFailed)
+    })
+    .map_err(|failure| recorded.output_failure(failure))?;
+    Ok(recorded)
 }
 
 #[derive(Clone, ValueEnum)]
@@ -1214,7 +1297,7 @@ impl ReportArgs {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<(), Failure> {
+    ) -> Result<RecordedWrite, Failure> {
         self.execute_with(
             async |request| {
                 client
@@ -1238,12 +1321,21 @@ impl ReportArgs {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<(), Failure> {
+    ) -> Result<RecordedWrite, Failure> {
         let body = read_report_input(input)?;
+        let bytes = body.len();
         let id = self.command_id.unwrap_or_else(|| new_command_id("report"));
         let (kind, kind_arg) = match self.kind {
             ReportType::Progress => (ReportKind::Progress, "progress"),
             ReportType::Result => (ReportKind::Result, "result"),
+        };
+        let retry_command = || {
+            format!(
+                "azami task write --team={} --task={} --kind={kind_arg} --command-id={}",
+                quote_shell_word(&self.actor.run),
+                quote_shell_word(&self.task),
+                quote_shell_word(&id)
+            )
         };
         let result = submit(SubmitReportRequest {
             command_id: id.clone(),
@@ -1254,18 +1346,19 @@ impl ReportArgs {
         })
         .await
         .map_err(|failure| match failure {
+            Failure::MemberConnection(error) if error.code() == "report_body_too_large" => {
+                Failure::ReportTooLarge {
+                    bytes,
+                    retry_command: retry_command(),
+                }
+            }
             Failure::MemberConnection(error)
                 if !id.trim().is_empty()
                     && (error.retry_safe() || error == ClientError::OutcomeUnknown) =>
             {
                 Failure::ReportRetry {
                     error,
-                    retry_command: format!(
-                        "azami task write --team={} --task={} --kind={kind_arg} --command-id={}",
-                        quote_shell_word(&self.actor.run),
-                        quote_shell_word(&self.task),
-                        quote_shell_word(&id)
-                    ),
+                    retry_command: retry_command(),
                 }
             }
             Failure::MemberConnection(error) => Failure::RunWrite {
@@ -1283,15 +1376,46 @@ impl ReportArgs {
             },
             failure => failure,
         })?;
-        write_recorded_command_result(
+        write_task_report_result(
             output,
-            ("report_id", "cli-reported"),
             result.report_id,
             id,
-            json,
-            language,
+            &self.actor.run,
+            &self.task,
+            (json, language),
         )
     }
+}
+
+/// Render an acknowledged Report and retain its inspection context.
+pub fn write_task_report_result(
+    output: impl Write,
+    report_id: String,
+    command_id: String,
+    team: &str,
+    task: &str,
+    (json, language): (bool, Language),
+) -> Result<RecordedWrite, Failure> {
+    let recorded = RecordedWrite {
+        summary_key: "cli-reported",
+        recorded_id: report_id,
+        command_id,
+        inspect: format!(
+            "azami task read {} --team={}",
+            quote_shell_word(task),
+            quote_shell_word(team)
+        ),
+    };
+    write_recorded_command_result(
+        output,
+        ("report_id", "cli-reported"),
+        &recorded.recorded_id,
+        &recorded.command_id,
+        json,
+        language,
+    )
+    .map_err(|failure| recorded.output_failure(failure))?;
+    Ok(recorded)
 }
 
 /// Accept a recorded result as the current coordinator.
@@ -1329,7 +1453,7 @@ impl CloseArgs {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<(), Failure> {
+    ) -> Result<RecordedWrite, Failure> {
         let id = self.command_id.unwrap_or_else(|| new_command_id("close"));
         let inspect = self.actor.status_command();
         let result = client
@@ -1340,15 +1464,23 @@ impl CloseArgs {
                 ..Default::default()
             })
             .await
-            .map_err(|error| task_completion_failure(error, "close", &id, inspect))?;
+            .map_err(|error| task_completion_failure(error, "close", &id, inspect.clone()))?;
+        let recorded = RecordedWrite {
+            summary_key: "cli-task-closed",
+            recorded_id: result.assignment_id,
+            command_id: id,
+            inspect,
+        };
         write_recorded_command_result(
             output,
             ("task_id", "cli-task-closed"),
-            result.assignment_id,
-            id,
+            &recorded.recorded_id,
+            &recorded.command_id,
             json,
             language,
         )
+        .map_err(|failure| recorded.output_failure(failure))?;
+        Ok(recorded)
     }
 }
 
@@ -1362,6 +1494,7 @@ fn task_completion_failure(
         TaskCompletionError::UnresolvedInput { delivery_id } => Failure::TaskInputUnresolved {
             delivery_id,
             inspect_command,
+            closing: subcommand == "close",
         },
         TaskCompletionError::Client(error) => Failure::RunWrite {
             error,
@@ -1381,10 +1514,10 @@ pub struct CancelArgs {
     /// Select the same target using a named option.
     #[arg(long = "task", value_name = "TASK")]
     task_option: Option<String>,
-    /// Select the Team by its ID.
+    /// Select the active Team by name or immutable ID.
     #[arg(
         long = "team",
-        value_name = "TEAM",
+        value_name = "NAME-OR-ID",
         default_value = "",
         hide_default_value = true
     )]
@@ -1438,45 +1571,73 @@ impl CancelArgs {
         mut output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<(), Failure> {
+    ) -> Result<RecordedWrite, Failure> {
         let inspect = self
             .member_actor()
             .map_or_else(|| status_command(&self.run), |actor| actor.status_command());
+        let operator_inspect = self.operator.then(|| {
+            format!(
+                "azami team show --operator --team={}",
+                quote_shell_word(&self.run)
+            )
+        });
         let id = self.command_id.unwrap_or_else(|| new_command_id("cancel"));
+        let team_name = self
+            .operator
+            .then(|| azami_formation::TeamName::parse(&self.run).ok())
+            .flatten()
+            .map(Into::into);
         let result = client
             .cancel_task(CancelAssignmentRequest {
                 command_id: id.clone(),
-                run_id: self.run,
+                run_id: if team_name.is_some() {
+                    String::new()
+                } else {
+                    self.run
+                },
+                team_name,
                 assignment_id: self.task,
                 reason: self.reason,
                 ..Default::default()
             })
             .await
-            .map_err(|error| task_completion_failure(error, "cancel", &id, inspect))?;
+            .map_err(|error| task_completion_failure(error, "cancel", &id, inspect.clone()))?;
+        let recorded = RecordedWrite {
+            summary_key: "cli-task-canceled",
+            recorded_id: result.assignment_id,
+            command_id: id,
+            inspect: operator_inspect.unwrap_or(inspect),
+        };
         if json {
-            return write_json(
+            write_json(
                 output,
                 &SuccessReport {
                     result: serde_json::json!({
-                        "task_id": result.assignment_id, "command_id": id,
+                        "task_id": recorded.recorded_id, "command_id": recorded.command_id,
                         "notice": result.notice.as_option().map(NoticeOutput::from)
                     }),
                 },
             )
-            .map_err(Failure::OutputFailed);
+            .map_err(Failure::OutputFailed)
+            .map_err(|failure| recorded.output_failure(failure))?;
+            return Ok(recorded);
         }
         write_recorded_command_result(
             &mut output,
             ("task_id", "cli-task-canceled"),
-            result.assignment_id,
-            id,
+            &recorded.recorded_id,
+            &recorded.command_id,
             false,
             language,
-        )?;
-        if let Some(notice) = result.notice.as_option() {
-            NoticeOutput::from(notice).write(&mut output, language)?;
-        }
-        Ok(())
+        )
+        .and_then(|()| {
+            if let Some(notice) = result.notice.as_option() {
+                NoticeOutput::from(notice).write(&mut output, language)?;
+            }
+            Ok(())
+        })
+        .map_err(|failure| recorded.output_failure(failure))?;
+        Ok(recorded)
     }
 }
 
@@ -1648,11 +1809,35 @@ fn report_kind_name(kind: Option<ReportKind>) -> &'static str {
     }
 }
 
-pub fn write_recorded_command_result(
-    mut output: impl Write,
-    (field, message_key): (&str, &str),
+/// Acknowledged Formation write retained until the executable publishes its result.
+#[derive(Debug)]
+pub struct RecordedWrite {
+    summary_key: &'static str,
     recorded_id: String,
     command_id: String,
+    inspect: String,
+}
+
+impl RecordedWrite {
+    pub fn output_failure(&self, failure: Failure) -> Failure {
+        match failure {
+            Failure::OutputFailed(error) => Failure::RecordedOutput {
+                summary_key: self.summary_key,
+                recorded_id: self.recorded_id.clone(),
+                command_id: self.command_id.clone(),
+                inspect: self.inspect.clone(),
+                error,
+            },
+            failure => failure,
+        }
+    }
+}
+
+fn write_recorded_command_result(
+    mut output: impl Write,
+    (field, message_key): (&str, &str),
+    recorded_id: &str,
+    command_id: &str,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -1669,8 +1854,8 @@ pub fn write_recorded_command_result(
         .map_err(Failure::OutputFailed);
     }
     let values = [
-        ("id", MessageValue::Text(&recorded_id)),
-        ("command", MessageValue::Text(&command_id)),
+        ("id", MessageValue::Text(recorded_id)),
+        ("command", MessageValue::Text(command_id)),
     ];
     let message = render_run_message(language, message_key, &values)
         .unwrap_or_else(|| format!("{recorded_id} ({command_id})"));
@@ -2006,13 +2191,18 @@ impl MemberAddArgs {
 
     /// Execute one add-only batch, looking up historical intent before labels.
     pub async fn execute(
-        self,
+        mut self,
         client: &Client,
         mut output: impl Write,
         json: bool,
         language: Language,
     ) -> Result<(), Failure> {
-        let intent = self.intent()?;
+        let mut intent = self.intent()?;
+        let team_name = self
+            .operator
+            .then(|| azami_formation::TeamName::parse(&self.actor.run).ok())
+            .flatten()
+            .map(Into::into);
         let creates_role = self.additions[0].creates_role;
         let id = self
             .command_id
@@ -2021,20 +2211,32 @@ impl MemberAddArgs {
         if id.trim().is_empty() || id.chars().any(char::is_control) {
             return Err(Failure::InvalidArguments);
         }
-        let failure = |error| run_write_failure(error, "member-add", &id, &self.actor.run);
+        let naming = team_name.is_some();
         let view = client
             .read_picker_view(ReadPickerViewRequest {
-                run_id: Some(self.actor.run.clone()),
+                run_id: (!naming).then(|| self.actor.run.clone()),
+                team_name,
                 seating_command_id: Some(id.clone()),
                 seating_intent: Some(intent.clone()),
                 ..Default::default()
             })
             .await
-            .map_err(failure)?;
+            .map_err(|error| {
+                if error.code() == "team_name_not_found" {
+                    Failure::TeamNameNotFound { operator: true }
+                } else {
+                    run_write_failure(error, "member-add", &id, &self.actor.run)
+                }
+            })?;
         let seating = view
             .seating
             .as_option()
             .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+        if naming {
+            self.actor.run.clone_from(&seating.run_id);
+            intent = self.intent()?;
+        }
+        let failure = |error| run_write_failure(error, "member-add", &id, &self.actor.run);
         let mut added = Vec::with_capacity(self.additions.len());
         if let Some(committed) = &view.committed_seating_run_id {
             if committed != &self.actor.run {
@@ -2307,11 +2509,11 @@ pub enum RunSubcommand {
     /// Inspect the current state of a Team.
     #[command(name = "show")]
     Status {
-        /// Select the Team by its ID.
-        #[arg(long = "team", value_name = "TEAM")]
+        /// Select the active Team by name or immutable ID.
+        #[arg(long = "team", value_name = "NAME-OR-ID")]
         run: Option<String>,
         /// Select the Team using its positional spelling.
-        #[arg(value_name = "TEAM")]
+        #[arg(value_name = "NAME-OR-ID")]
         team_positional: Option<String>,
         /// Select a Member context verified by the local Worker.
         #[arg(skip)]
@@ -2323,8 +2525,11 @@ pub enum RunSubcommand {
     /// Create a Team with its initial seating.
     #[command(name = "create")]
     Start {
-        /// Select the source Team for an explicit Member follow-on.
-        #[arg(long = "team", value_name = "TEAM", conflicts_with = "operator")]
+        /// A unique active name within the owning Operator's Teams.
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// Select the source Team by name or ID for a Member follow-on.
+        #[arg(long = "team", value_name = "NAME-OR-ID", conflicts_with = "operator")]
         run: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
@@ -2342,11 +2547,30 @@ pub enum RunSubcommand {
         #[arg(long)]
         command_id: Option<String>,
     },
+    /// Rename a Team by its immutable ID.
+    Rename {
+        /// Supply the immutable Team ID.
+        #[arg(long = "team", value_name = "TEAM-ID")]
+        run: Option<String>,
+        /// Supply the immutable Team ID.
+        #[arg(value_name = "TEAM-ID")]
+        team_positional: Option<String>,
+        #[arg(skip)]
+        as_member: Option<String>,
+        #[arg(long)]
+        operator: bool,
+        /// The new Team name.
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        /// Keep this Command ID for recovery.
+        #[arg(long)]
+        command_id: String,
+    },
     /// Internal atomic membership operation; exposed through Member verbs.
     #[command(skip)]
     Seat {
-        /// Select the Team by its ID.
-        #[arg(long = "team", value_name = "TEAM")]
+        /// Select the active Team by name or immutable ID.
+        #[arg(long = "team", value_name = "NAME-OR-ID")]
         run: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
@@ -2377,16 +2601,16 @@ pub enum RunSubcommand {
     /// Record an unknown Delivery input outcome after its lease and grace period expire.
     #[command(hide = true)]
     AbandonInput {
-        /// Select the Team by its ID.
+        /// Supply the immutable Team ID.
         #[arg(
             long = "team",
-            value_name = "TEAM",
+            value_name = "TEAM-ID",
             default_value = "",
             hide_default_value = true
         )]
         run: String,
-        /// Select the Team using its positional spelling.
-        #[arg(value_name = "TEAM")]
+        /// Supply the immutable Team ID as a positional argument.
+        #[arg(value_name = "TEAM-ID")]
         team_positional: Option<String>,
         /// Use Operator authority for this recovery action.
         #[arg(long, required = true)]
@@ -2409,11 +2633,11 @@ pub enum RunSubcommand {
     /// Close a Team that satisfies the lifecycle's closure conditions.
     #[command(name = "close")]
     End {
-        /// Select the Team by its ID.
-        #[arg(long = "team", value_name = "TEAM")]
+        /// Supply the immutable Team ID.
+        #[arg(long = "team", value_name = "TEAM-ID")]
         run: Option<String>,
-        /// Select the Team using its positional spelling.
-        #[arg(value_name = "TEAM")]
+        /// Supply the immutable Team ID as a positional argument.
+        #[arg(value_name = "TEAM-ID")]
         team_positional: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
@@ -2550,6 +2774,11 @@ impl RunSubcommand {
                 run,
                 team_positional,
                 ..
+            }
+            | Self::Rename {
+                run,
+                team_positional,
+                ..
             } => {
                 let mut value = run.take().unwrap_or_default();
                 normalize_target(&mut value, team_positional.take(), false)?;
@@ -2564,6 +2793,7 @@ impl RunSubcommand {
         }
         match self {
             Self::End { run: None, .. }
+            | Self::Rename { run: None, .. }
             | Self::Status {
                 run: None,
                 operator: true,
@@ -2591,6 +2821,11 @@ impl RunSubcommand {
                 operator,
                 as_member,
                 ..
+            }
+            | Self::Rename {
+                operator,
+                as_member,
+                ..
             } => {
                 *as_member = (!*operator).then(String::new);
             }
@@ -2605,7 +2840,8 @@ impl RunSubcommand {
             Self::Status { run, as_member, .. }
             | Self::Start { run, as_member, .. }
             | Self::Seat { run, as_member, .. }
-            | Self::End { run, as_member, .. } => as_member.as_ref().map(|member| MemberArgs {
+            | Self::End { run, as_member, .. }
+            | Self::Rename { run, as_member, .. } => as_member.as_ref().map(|member| MemberArgs {
                 run: run.clone().unwrap_or_default(),
                 as_member: member.clone(),
             }),
@@ -2618,13 +2854,45 @@ impl RunSubcommand {
             Self::Status { run, as_member, .. }
             | Self::Start { run, as_member, .. }
             | Self::Seat { run, as_member, .. }
-            | Self::End { run, as_member, .. } => {
+            | Self::End { run, as_member, .. }
+            | Self::Rename { run, as_member, .. } => {
                 *run = Some(actor.run.clone());
                 *as_member = Some(actor.as_member.clone());
             }
             Self::AbandonInput { .. } | Self::List(_) => {}
         }
     }
+    /// Validate a proposed Team name before opening a connection.
+    pub fn validate_proposed_name(&self) -> Result<(), Failure> {
+        let (name, subcommand) = match self {
+            Self::Start { name, .. } => (name, "start"),
+            Self::Rename { name, .. } => (name, "rename"),
+            _ => return Ok(()),
+        };
+        azami_formation::TeamName::parse(name)
+            .map(|_| ())
+            .map_err(|_| Failure::TeamNameInvalid { subcommand })
+    }
+
+    /// Identify a Team write whose target first needs read-only inspection.
+    pub fn unconfirmed_target(&self) -> Option<(&str, bool)> {
+        let (target, operator) = match self {
+            Self::Rename {
+                run: Some(run),
+                operator,
+                ..
+            }
+            | Self::End {
+                run: Some(run),
+                operator,
+                ..
+            } => (run, *operator),
+            Self::AbandonInput { run, operator, .. } => (run, *operator),
+            _ => return None,
+        };
+        (!target.starts_with("run:")).then_some((target, operator))
+    }
+
     /// Execute one lifecycle intent through the Operator's shared client.
     pub async fn execute(
         self,
@@ -2632,7 +2900,7 @@ impl RunSubcommand {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<(), Failure> {
+    ) -> Result<Option<RecordedWrite>, Failure> {
         let (run, command_id, message_key) = match self {
             Self::List(_) => return Err(Failure::InvalidArguments),
             Self::Status {
@@ -2647,13 +2915,15 @@ impl RunSubcommand {
                     json,
                     language,
                 )
-                .await;
+                .await
+                .map(|()| None);
             }
             Self::Status {
                 as_member: Some(_), ..
             } => return Err(Failure::InvalidArguments),
             Self::Start {
                 run,
+                name,
                 formation,
                 seats,
                 command_id,
@@ -2661,11 +2931,87 @@ impl RunSubcommand {
             } => {
                 let id = command_id.unwrap_or_else(|| new_command_id("start"));
                 let toml = std::fs::read_to_string(formation).map_err(Failure::FormationFile)?;
-                (
-                    start_run(client, &id, toml, seats, run).await?,
-                    id,
-                    "cli-run-started",
+                azami_formation::TeamName::parse(&name).map_err(|_| Failure::TeamNameInvalid {
+                    subcommand: "start",
+                })?;
+                let result = start_run(client, &id, toml, seats, run, name).await?;
+                let recorded = RecordedWrite {
+                    summary_key: "cli-run-started",
+                    inspect: format!(
+                        "azami team show --operator --team={}",
+                        quote_shell_word(&result.run_id)
+                    ),
+                    recorded_id: result.run_id,
+                    command_id: id,
+                };
+                write_named_team_result(
+                    output,
+                    &recorded.recorded_id,
+                    &result.team_name,
+                    &recorded.command_id,
+                    json,
+                    language,
                 )
+                .map_err(|error| recorded.output_failure(error))?;
+                return Ok(Some(recorded));
+            }
+            Self::Rename {
+                run,
+                name,
+                command_id,
+                operator,
+                ..
+            } => {
+                let run = run.ok_or(Failure::InvalidArguments)?;
+                azami_formation::TeamName::parse(&name).map_err(|_| Failure::TeamNameInvalid {
+                    subcommand: "rename",
+                })?;
+                let inspect = status_command(&run);
+                let result = client
+                    .rename_team(azami_client::RenameTeamRequest {
+                        team_id: run.clone(),
+                        command_id: command_id.clone(),
+                        name,
+                        ..Default::default()
+                    })
+                    .await
+                    .map_err(|error| {
+                        if !operator
+                            && matches!(
+                                error.code(),
+                                "run_ended"
+                                    | "seat_binding_changed"
+                                    | "run_actor_required"
+                                    | "client_member_credential_rejected"
+                            )
+                        {
+                            return Failure::TeamRenameAuthorityLost {
+                                inspect: team_inspection_command(&run, true),
+                            };
+                        }
+                        Failure::RunWrite {
+                            error,
+                            subcommand: "rename",
+                            inspect_command: Some(inspect),
+                            command_id: Some(command_id.clone()),
+                        }
+                    })?;
+                let recorded = RecordedWrite {
+                    summary_key: "cli-run-renamed",
+                    inspect: team_inspection_command(&result.team_id, operator),
+                    recorded_id: result.team_id,
+                    command_id,
+                };
+                write_named_team_result(
+                    output,
+                    &recorded.recorded_id,
+                    &result.team_name,
+                    &recorded.command_id,
+                    json,
+                    language,
+                )
+                .map_err(|error| recorded.output_failure(error))?;
+                return Ok(Some(recorded));
             }
             Self::Seat {
                 run,
@@ -2689,7 +3035,8 @@ impl RunSubcommand {
                         command_id,
                     }
                     .execute(client, output, json, language)
-                    .await;
+                    .await
+                    .map(|()| None);
                 }
                 let replay_lookup = command_id.is_some();
                 let id = command_id.unwrap_or_else(|| new_command_id("seat"));
@@ -2735,11 +3082,12 @@ impl RunSubcommand {
                 return write_recorded_command_result(
                     output,
                     ("delivery_id", "cli-delivery-input-abandoned"),
-                    result.delivery_id,
-                    id,
+                    &result.delivery_id,
+                    &id,
                     json,
                     language,
-                );
+                )
+                .map(|()| None);
             }
             Self::End {
                 run, command_id, ..
@@ -2752,7 +3100,7 @@ impl RunSubcommand {
                 )
             }
         };
-        write_run_result(output, &run, &command_id, json, language, message_key)
+        write_run_result(output, &run, &command_id, json, language, message_key).map(|()| None)
     }
 }
 
@@ -2865,7 +3213,8 @@ async fn start_run(
     formation_toml: String,
     seats: Vec<SeatSelection>,
     source_run_id: Option<String>,
-) -> Result<String, Failure> {
+    team_name: String,
+) -> Result<azami_client::StartRunResponse, Failure> {
     azami_formation::FormationDefinition::from_toml(&formation_toml)
         .map_err(Failure::InvalidFormation)?;
     let subcommand = "start";
@@ -2877,13 +3226,13 @@ async fn start_run(
     client
         .start_run(StartRunRequest {
             command_id: command_id.into(),
+            team_name,
             formation_toml,
             source_run_id: source_run_id.clone(),
             initial_seats,
             ..Default::default()
         })
         .await
-        .map(|reply| reply.run_id)
         .map_err(|error| {
             let new_run = start_run_id(command_id);
             let inspect_run = match (error.code(), source_run_id.as_deref()) {
@@ -2904,20 +3253,33 @@ async fn seat_run(
     replay_lookup: bool,
 ) -> Result<String, Failure> {
     let subcommand = "seat";
+    let team_name = azami_formation::TeamName::parse(&run).ok().map(Into::into);
+    let naming = team_name.is_some();
     let intent = seating_intent(&seats, &vacate, &reseat);
     let view = if replay_lookup {
         client
             .read_picker_view(ReadPickerViewRequest {
-                run_id: Some(run.clone()),
+                run_id: (!naming).then(|| run.clone()),
+                team_name,
                 seating_command_id: Some(command_id.into()),
                 seating_intent: Some(intent.clone()),
                 ..Default::default()
             })
             .await
-            .map_err(|error| run_write_failure(error, subcommand, command_id, &run))?
+            .map_err(|error| {
+                if error.code() == "team_name_not_found" {
+                    Failure::TeamNameNotFound { operator: true }
+                } else {
+                    run_write_failure(error, subcommand, command_id, &run)
+                }
+            })?
     } else {
         picker_view(client, subcommand, Some(run.clone())).await?
     };
+    let seating = view.seating.as_option().ok_or(Failure::OperatorConnection(
+        ClientError::ProtocolIncompatible,
+    ))?;
+    let run = if naming { seating.run_id.clone() } else { run };
     if let Some(committed_run) = view.committed_seating_run_id.as_deref() {
         if committed_run != run {
             return Err(Failure::OperatorConnection(
@@ -2926,9 +3288,6 @@ async fn seat_run(
         }
         return Ok(run);
     }
-    let seating = view.seating.as_option().ok_or(Failure::OperatorConnection(
-        ClientError::ProtocolIncompatible,
-    ))?;
     let occupant = |role: &str| {
         seating
             .seats
@@ -3004,17 +3363,28 @@ async fn picker_view(
     subcommand: &'static str,
     run_id: Option<String>,
 ) -> Result<ReadPickerViewResponse, Failure> {
+    let team_name = run_id
+        .as_deref()
+        .and_then(|run| azami_formation::TeamName::parse(run).ok())
+        .map(Into::into);
     client
         .read_picker_view(ReadPickerViewRequest {
-            run_id,
+            run_id: if team_name.is_some() { None } else { run_id },
+            team_name,
             ..Default::default()
         })
         .await
-        .map_err(|error| Failure::RunWrite {
-            error,
-            subcommand,
-            command_id: None,
-            inspect_command: None,
+        .map_err(|error| {
+            if error.code() == "team_name_not_found" {
+                Failure::TeamNameNotFound { operator: true }
+            } else {
+                Failure::RunWrite {
+                    error,
+                    subcommand,
+                    command_id: None,
+                    inspect_command: None,
+                }
+            }
         })
 }
 
@@ -3050,6 +3420,45 @@ pub fn read_report_input(mut input: impl Read) -> Result<String, Failure> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recorded_task_output_failure_points_to_team_status() {
+        use super::*;
+
+        struct BrokenOutput;
+        impl Write for BrokenOutput {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let inspect = "azami team show --team='run:fixture'";
+        for json in [false, true] {
+            let error = write_task_create_result(
+                BrokenOutput,
+                CreateAssignmentResponse {
+                    assignment_id: "task:recorded".into(),
+                    ..Default::default()
+                },
+                "create-1".into(),
+                inspect,
+                json,
+                Language::English,
+            )
+            .unwrap_err();
+            let report = error.report();
+            assert_eq!(
+                (report.code, report.exit_code, report.retry_safe),
+                ("output_failed", 74, false)
+            );
+            assert_eq!(report.next_commands, [inspect]);
+            assert!(report.message.contains("Recorded Task"));
+            assert!(report.message.contains("task:recorded"));
+            assert!(report.message.contains("create-1"));
+        }
+    }
+
     #[test]
     fn task_create_separates_recorded_work_from_delivery_evidence() {
         use super::*;
@@ -3947,6 +4356,87 @@ fn normalize_target(
 #[cfg(test)]
 mod legacy_status_compatibility {
     use super::*;
+    #[test]
+    fn team_show_labels_deferral_history_and_guides_current_waits() {
+        let response = azami_client::ReadRunStatusResponse {
+            run_id: "run:fixture".into(),
+            deferred_deliveries: 2,
+            latest_delivery_deferral: Some(DeliveryDeferralNotice {
+                delivery_id: "delivery:old".into(),
+                assignment_id: "task:fixture".into(),
+                reason: DeliveryDeferralReason::WorkerAtCapacity.into(),
+                ..Default::default()
+            })
+            .into(),
+            delivery_recovery: vec![azami_client::DeliveryRecoverySummary {
+                task_id: "task:fixture".into(),
+                root_delivery_id: "delivery:old".into(),
+                current_delivery_id: "delivery:current".into(),
+                attempt_count: 2,
+                state: "recovered".into(),
+                reason_code: "receipt_recorded".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let context = crate::run_member_status::Context {
+            run: "run:fixture",
+            member: None,
+            origin: "http://127.0.0.1:7420",
+        };
+        for (language, history, wait) in [
+            (Language::English, "Past deferral", "capacity returns"),
+            (Language::Japanese, "過去の延期記録", "空きができ"),
+        ] {
+            let mut recovered = Vec::new();
+            render_status(response.clone(), &context, &mut recovered, false, language).unwrap();
+            let recovered = String::from_utf8(recovered).unwrap();
+            assert!(recovered.contains(history), "{recovered}");
+            assert!(recovered.contains("delivery:old"), "{recovered}");
+            assert!(recovered.contains("delivery:current"), "{recovered}");
+            assert!(!recovered.contains(wait), "{recovered}");
+            let mut baseline = Vec::new();
+            DeliveryNoticeOutput::from(response.latest_delivery_deferral.as_option().unwrap())
+                .write(&mut baseline, language)
+                .unwrap();
+            println!(
+                "Before: {}",
+                String::from_utf8(baseline).unwrap().trim_end()
+            );
+            println!(
+                "After: {}",
+                recovered
+                    .lines()
+                    .find(|line| line.contains(history))
+                    .unwrap()
+            );
+
+            let mut waiting = response.clone();
+            waiting.waiting_recoveries = 1;
+            waiting.delivery_recovery[0].state = "waiting".into();
+            waiting.delivery_recovery[0].reason_code = "worker_at_capacity".into();
+            let mut output = Vec::new();
+            render_status(waiting, &context, &mut output, false, language).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.contains(history), "{output}");
+            assert_eq!(output.matches(wait).count(), 1, "{output}");
+        }
+
+        let mut json = Vec::new();
+        render_status(response, &context, &mut json, true, Language::English).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(report["result"]["deferred_deliveries"], 2);
+        assert_eq!(report["result"]["waiting_recoveries"], 0);
+        assert_eq!(
+            report["result"]["latest_delivery_deferral"]["reason_code"],
+            "worker_at_capacity"
+        );
+        assert_eq!(
+            report["result"]["delivery_recovery"][0]["state"],
+            "recovered"
+        );
+    }
+
     #[test]
     fn preserves_pre_change_json_fields() {
         let fixtures: Vec<serde_json::Value> =

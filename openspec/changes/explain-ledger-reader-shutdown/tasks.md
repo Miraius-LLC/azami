@@ -4,7 +4,7 @@
 
 - [x] 1.1 Carry typed expiry and other renewal failures with the last observed stage and bounded timing evidence. Exercise expiry during writer acquisition, COMMIT wait after a successful body, and ROLLBACK wait after a failed body using deterministic fixtures. Verify stage attribution, uncertainty about an unacknowledged COMMIT, an earlier database error, and slow renewal within budget.
 - [x] 1.2 Emit the initiating record before draining and preserve it through secondary drain or retirement failures. Verify terminal and JSON diagnostics, actual process exit 1, and normal signal shutdown in disposable fixtures.
-- [ ] 1.3 Verify the expiry fence, monotonic activation, and incompatible reader rejection on SQLite and disposable PostgreSQL. The CI test `postgres_reader_expiry_reports_writer_wait_and_preserves_codec_gate` exercises the PostgreSQL advisory lock and typed expiry with old and new readers registered together. Record the PostgreSQL result when the disposable CI service runs.
+- [x] 1.3 Verify the expiry fence, monotonic activation, and incompatible reader rejection on SQLite and disposable PostgreSQL. The CI test `postgres_reader_expiry_reports_writer_wait_and_preserves_codec_gate` exercises the PostgreSQL advisory lock and typed expiry with old and new readers registered together. See the verification record below.
 
 - [ ] 1.4 Build a disposable Azami image using the repository Dockerfile and run its exec-form entry point with an isolated database. Trigger the same fatal renewal path in a directly supervised Azami child and in the container. Compare the child's wait status with `docker wait` and the container's `die` event `exitCode` for the recorded container ID and time window. Verify exit 1 and the matching typed diagnostic. Record the image identity and all three observations.
 
@@ -31,3 +31,24 @@
 - `renewal_expiry_keeps_typed_exit_when_reader_retirement_fails` passed against a real Azami child process with a disposable SQLite file. A SQLite trigger rejected retirement after expiry. The original lease diagnostic and exit 1 survived, and the cleanup failure appeared separately in the structured log.
 - The Nextest PostgreSQL CI filter selected `postgres_reader_expiry_reports_writer_wait_and_preserves_codec_gate` as an ignored test. Its database execution remains pending in the disposable PostgreSQL CI job.
 - The follow-up `mise run check` exited 0. OpenSpec strict passed 46 items and Nextest passed 799 tests with 37 skipped.
+
+### Disposable PostgreSQL follow-up
+
+- At `fd5af6c6`, all 31 cases in the CI Nextest PostgreSQL selection passed in
+  14.017 seconds on disposable PostgreSQL 19.0. The passing tests include
+  `postgres_reader_expiry_reports_writer_wait_and_preserves_codec_gate`,
+  `postgres_reader_activates_only_versions_supported_by_live_readers` and
+  `postgres_retired_reader_stops_serving_and_cannot_be_renewed`.
+- The container exit comparison and in-container readiness probe still need
+  execution for tasks 1.4 and 2.1.
+
+## 4. Retry known transient renewal acquisition failures
+
+- [x] 4.1 Retry only classified acquisition failures within the confirmed lease, retain fatal failure guidance, and verify recovery and expiry on SQLite and PostgreSQL.
+
+Focused renewal verification passed 13 SQLite cases and 4 disposable
+PostgreSQL 19 cases. The SQLite CLI smoke test preserved exit 1 and the
+initiating diagnostic when retirement failed. A disposable PostgreSQL server
+run observed a writer lock timeout, kept the same process and reader
+registration, and passed readiness after renewal succeeded. The workspace
+check was left to integration.

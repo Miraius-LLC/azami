@@ -33,6 +33,7 @@ fn run_with_assignment(id: &str) -> (Run, RunPrincipal, RunPrincipal, TaskId) {
         .unwrap();
     let mut current = Run::replay(&[
         event(RunTransition::StartWithSeating {
+            name: None,
             start: RunStart {
                 definition: FormationDefinition::from_toml(DEFINITION).unwrap(),
                 definition_digest: "fixture-digest".into(),
@@ -290,6 +291,7 @@ fn an_ended_run_remains_readable_to_its_operator() {
     let seat = binding("one");
     let mut run = Run::replay(&[
         event(RunTransition::StartWithSeating {
+            name: None,
             start,
             operator_id: authority.operator_id,
             communication_tag: None,

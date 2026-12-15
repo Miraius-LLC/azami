@@ -116,10 +116,16 @@ either command.
 The handler forwards the trailing Delivery frame and observed session
 identifier to the local Worker. Ordinary prompts produce no report.
 A missing Worker or failed local acceptance lets the prompt proceed
-and may leave the Delivery outcome unknown. For an unacknowledged
-Codex submission, check the latest failure in
-`$CODEX_HOME/azami-hook-receipt-error.log` (defaulting to `~/.codex`).
-The record excludes prompt content and the correlation token. See
+and may leave the Delivery outcome unknown. The hook replaces a single
+private diagnostic for a framed submission that lacks acknowledgement,
+when its config directory is writable. For Claude Code, check
+`$CLAUDE_CONFIG_DIR/azami-hook-receipt-error.log` (defaulting to
+`~/.claude/azami-hook-receipt-error.log`). For Codex, check
+`$CODEX_HOME/azami-hook-receipt-error.log` (defaulting to
+`~/.codex/azami-hook-receipt-error.log`). Run `azami worker status`
+and inspect the Worker logs. A missing acknowledgement can accompany a
+saved Receipt. The diagnostic excludes the prompt, session ID and
+correlation token. See
 [Delivery and Report recovery](../adr/0004-delivery-and-state.md#updates-and-leases)
 for saving and resending accepted evidence.
 
@@ -230,13 +236,23 @@ tracks completion work.
 
 ## Herdr Formation picker
 
-The bundled Herdr plugin's planned picker starts a Formation Team from a
-definition and manages seating in a running Team. It presents pane activity
-from the server's Worker observation view and shows Role choices in Herdr.
-It applies the confirmed choices through the server's Team interface using
-the observation revisions of affected bindings. v0.0.2 uses the CLI for
-observing panes and applying Seating plans. See the
-[Herdr Formation picker design](../../openspec/changes/add-herdr-formation-picker/design.md).
+The [Herdr Formation picker design](../../openspec/changes/add-herdr-formation-picker/design.md)
+uses one centered popup. Picker prepares initial seating from the server's
+Worker observations. Teams and Settings show authorized Team data and
+effective public configuration. The checkout manifest is under
+`plugins/herdr/popup`. Named Team creation and the published installation
+procedure are pending.
+
+With the manifest linked in a development Herdr session, use
+`herdr plugin action invoke azami.open`. Tab and Shift+Tab switch views.
+Escape backs out of editing and review or closes the popup. An optional
+shortcut can bind the `azami.open` plugin action to any unused Herdr key.
+
+### Auto Title coexistence
+
+The picker leaves existing pane labels intact. To keep Auto Title's tab
+and workspace updates while suppressing its pane renames, configure
+`HERDR_AUTO_TITLE_PANES=false` in Auto Title's environment.
 
 ## Open questions
 
@@ -273,8 +289,12 @@ credentials, hooks, server, or Worker are configured.
 Use `/azami-member` or `/azami-coordinator` in Claude Code, or `$azami-member` or
 `$azami-coordinator` in Codex, explicitly after checking your assigned role. The
 skills request responses in your language; command names remain unchanged.
-An unseated agent must stop rather than search for Operator credentials. Reinvoke
-the role or reread `skills show` after losing context or conversation compaction.
+When the user explicitly delegates an Operator-authorized Team start, the
+coordinator runs `azami team create NAME --operator` with the Formation file and
+initial seats. Azami resolves its configured credential. If that credential is
+unavailable, give the Operator the complete command and ask them once to run it.
+Never look for, request, display or transfer credentials. Reinvoke the role or
+reread `skills show` after losing context or conversation compaction.
 
 Run `azami skills install` again to update unchanged owned files. Keep local edits
 by leaving them installed without updating; to update, move the edited directory

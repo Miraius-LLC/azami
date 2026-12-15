@@ -188,8 +188,8 @@ azami worker join "$origin"
 On terminal stdin, join prompts on standard error and hides the input.
 Paste the pairing input and press Enter. Pipes and redirected files still
 supply only the first line without a prompt. With `--json`, terminal input
-remains hidden and the prose prompt is suppressed. Pairing and revoke keep
-their existing Operator-token input behavior.
+remains hidden and the prose prompt is suppressed. The pairing and revoke
+commands also hide Operator tokens entered at a terminal.
 
 If this Worker is already enrolled, join asks before replacing its
 registration. Use `azami worker recover SERVER` to keep the current Node.
@@ -197,22 +197,23 @@ See [Worker enrollment replacement](conventions/cli.md#setup-and-remote-access)
 for unattended replacement and how to retire the previous Node.
 
 Ctrl+C, SIGTERM and SIGHUP also stop join while it waits for the server after
-Enter. At that point registration may have completed remotely even though no
-new credential was saved; follow the
-[interrupted enrollment guidance](conventions/cli.md#setup-and-remote-access)
-before retrying. Terminal restoration is best effort when the terminal has
+Enter. An interrupted join or an unknown result can leave a completed server
+registration without a saved credential. Follow the
+[enrollment recovery guidance](conventions/cli.md#setup-and-remote-access)
+before attempting another join. Terminal restoration is best effort when the terminal has
 disappeared and is impossible after SIGKILL.
 
-If join reports `worker_origin_save_failed`, follow
+If join reports `worker_credential_save_failed` or `worker_origin_save_failed`, follow
 [Worker enrollment recovery](conventions/cli.md#setup-and-remote-access).
 
 Start the Worker in the foreground. With a running Herdr session, use its
-socket so the Worker observes the intended panes. This example uses `jq`
-and the default Herdr session; add `--session NAME` to the Herdr command
-if you use a named session.
+socket so the Worker observes the intended panes. If you use several Herdr
+sessions, select the one containing the panes you want to seat. In this
+example, replace `main` with that session name. Omit `--session main` when
+you intend to use Herdr’s default session.
 
 ```sh
-herdr_socket=$(herdr status server --json | jq -er 'select(.running) | .socket') &&
+herdr_socket=$(herdr --session main status server --json | jq -er 'select(.running) | .socket') &&
   test -S "$herdr_socket" &&
   AZAMI_WORKER_PROVIDER_SOCKET="$herdr_socket" azami worker start
 ```
@@ -234,6 +235,12 @@ current work and press Ctrl+C in the foreground Worker terminal first;
 do not run a foreground Worker alongside the service. Keep the same user,
 HOME, XDG directories and enrollment. Keep the selected executable at a
 stable absolute path across logins.
+
+Keep using the selected `herdr_socket` for installation. When you run
+`azami worker install` from a Herdr pane and it selects the default socket
+implicitly, installation stops before registration if it cannot verify that
+pane. Use the session-specific socket command above and pass the result as
+`AZAMI_WORKER_PROVIDER_SOCKET`.
 
 ### macOS
 
@@ -272,7 +279,17 @@ Real Linux service acceptance is pending; the current checks use mock managers.
 ### Verify, stop and update either Worker service
 
 Require an installed, running Worker with the intended saved socket and
-running build. `azami worker status` distinguishes the selected executable
+running build. If `azami member show` cannot verify your pane, compare the
+Herdr socket shown by `azami worker status` with the socket returned by
+`herdr --session NAME status server --json` for the intended session. If the
+sockets differ, finish current work, run `azami worker uninstall`, then
+follow the install command above with the intended socket. Keep the same
+deployment configuration. For a foreground Worker, compare its launch
+settings and start it again with the intended socket if needed. If the
+sockets match, interact with the agent once so Herdr can observe its
+session. Then run `azami member show` again from the pane.
+
+`azami worker status` distinguishes the selected executable
 from the running version and prints log commands. Server connection remains
 `unknown` in status: inspect those logs and `azami --json pane list --operator` from the
 configured Operator terminal to confirm observations. Neither platform
@@ -426,7 +443,7 @@ id = "lead"
 [[roles]]
 id = "worker"
 TOML
-azami --json team create --operator --formation azami-preview/formation.toml \
+azami --json team create preview-review --operator --formation azami-preview/formation.toml \
   --seat 'lead=member-lead@review-pane' \
   --seat 'worker=assignee@work-pane' --command-id create-example-team-1
 ```
@@ -518,7 +535,7 @@ For script, JSON and Formation changes, follow the
 [coordinated upgrade](operations/upgrade-v0-0-3.md#4-install-the-coordinated-candidate).
 
 When all Tasks are closed or canceled, return to the Operator terminal
-and use the Team ID returned by team create to end the Team with
+and use the immutable Team ID returned by team create to end the Team with
 `azami team close --operator --team TEAM_ID --command-id close-example-1`. Stop the Worker and then the server with
 Ctrl+C in their terminals if using foreground mode. For a managed Worker,
 use `azami worker uninstall` to stop it and disable automatic startup. Unset `AZAMI_TOKEN` in the Operator shell when
@@ -588,3 +605,11 @@ old seat. After restart, observations are unavailable until received again.
 This overview requires server capability `formation.run-member-status`.
 Against an older 0.0.3-dev server, baseline status still succeeds and the
 overview is explicitly unavailable; an empty supported Run is different.
+
+### Team names
+
+A Team name has 1–63 lowercase ASCII letters or digits, with single hyphens
+between segments. It is unique among active Teams of the same Operator on the
+Server. Use a name or ID with `azami team show` or `--team` on seated commands.
+Use the immutable Team ID for `team rename`, `team close`, and
+`team abandon-input`. For a rename, supply `--name` and `--command-id`.

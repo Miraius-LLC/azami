@@ -1,0 +1,8 @@
+wait one empty: 6 entry + 9 body; BEGIN/statement/COMMIT = [3, 9, 3]
+wait one Result: 6 entry + 9 body; BEGIN/statement/COMMIT = [3, 9, 3]
+wait eight empty: 6 entry + 9 body; BEGIN/statement/COMMIT = [3, 9, 3]
+wait eight, last Result: 6 entry + 9 body; BEGIN/statement/COMMIT = [3, 9, 3]
+old wait one empty: 6 entry + 9 body; BEGIN/statement/COMMIT = [3, 9, 3]
+old wait one Result: 6 entry + 14 body; BEGIN/statement/COMMIT = [4, 12, 4]
+old wait eight empty: 6 entry + 37 body; BEGIN/statement/COMMIT = [10, 23, 10]
+old wait eight, last Result: 6 entry + 42 body; BEGIN/statement/COMMIT = [11, 26, 11]

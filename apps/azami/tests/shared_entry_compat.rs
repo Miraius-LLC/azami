@@ -312,6 +312,7 @@ async fn compare_real_processes(
         .expect("current fixture binding");
     let result = operator
         .start_run(StartRunRequest {
+            team_name: "fixture-one".into(),
             command_id: "entry-compat".into(),
             formation_toml:
                 "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
@@ -691,6 +692,76 @@ async fn start_worker(
     (worker, seats)
 }
 
+#[tokio::test]
+async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team() {
+    let binary = Path::new(CURRENT);
+    let mut fixture = Fixture::start_with_database(binary, false, None, true).await;
+    let herdr = start_fake_herdr(&fixture.socket);
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
+    register_worker(&fixture, &operator).await;
+    let (mut worker, mut seats) = start_worker(&fixture, binary, &operator).await;
+    seats.retain(|seat| seat.role_id == "lead");
+    operator
+        .start_run(StartRunRequest {
+            team_name: "entry-compat".into(),
+            command_id: "entry-compat".into(),
+            formation_toml:
+                "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
+                    .into(),
+            initial_seats: seats,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    for (command, help) in [
+        (&["team", "show"][..], "azami team show --help"),
+        (
+            &["member", "show", "coordinator"][..],
+            "azami member show --help",
+        ),
+        (&["member", "show", "self"][..], "azami member show"),
+    ] {
+        let args = [command, &["--team", "run:other-team"]].concat();
+        for (pane, unseated) in [(REVIEW_PANE, true), (PANE, false)] {
+            let (status, report) = fixture.invoke_from(binary, pane, &args, None, false).await;
+            assert_eq!(status.code(), Some(2), "{report}");
+            assert_eq!(report["code"], "member_selection_no_match");
+            let message = report["message"].as_str().unwrap();
+            let offer_operator = unseated && command.last() != Some(&"self");
+            assert_eq!(message.contains("--operator"), offer_operator, "{report}");
+            assert_eq!(
+                report["next_commands"][0],
+                if offer_operator {
+                    help
+                } else {
+                    "azami member show"
+                }
+            );
+            assert!(!message.contains(TEAM), "{report}");
+            let paths = trace.take();
+            assert!(
+                paths.contains(&"WorkerService/PrepareFormationEntry"),
+                "{paths:?}"
+            );
+            assert!(
+                !paths.contains(&"WorkerService/DiscoverMemberSeats"),
+                "{paths:?}"
+            );
+        }
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
 fn assert_route(trace: &RpcTrace, cli_new: bool, server_new: bool, legacy_body: &str) {
     let paths = trace.take();
     for (path, expected) in [
@@ -750,6 +821,7 @@ async fn exercise_matrix_case(
     register_worker(&fixture, &operator).await;
     let (mut worker_process, seats) = start_worker(&fixture, bins[worker], &operator).await;
     let team = operator.start_run(StartRunRequest {
+        team_name: "fixture-two".into(),
         command_id: "entry-compat".into(),
         formation_toml: "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
         initial_seats: seats,

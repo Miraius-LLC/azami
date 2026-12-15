@@ -448,12 +448,7 @@ async fn full_shared_pipe_or_stderr_lock_preserves_operational_failure_exit() {
         respond.send(()).unwrap();
         let cleaned = marker(&control, "transport-cleaned").await;
         marker(&control, "before-write").await;
-        let expected = Failure::Worker {
-            error: azami_client::ClientError::RemoteAuthenticationRejected,
-            retry_command: None,
-        }
-        .report()
-        .exit_code;
+        let expected = Failure::WorkerSavedCredentialRejected.report().exit_code;
         check_exit(&mut child, &control, cleaned, started, i32::from(expected)).await;
     }
 }
@@ -495,10 +490,7 @@ async fn draining_pipe_preserves_operational_failure_json() {
         serde_json::from_str::<serde_json::Value>(stderr.lines().next().unwrap()).unwrap()["event"],
         "build_identity"
     );
-    let failure = Failure::Worker {
-        error: azami_client::ClientError::RemoteAuthenticationRejected,
-        retry_command: None,
-    };
+    let failure = Failure::WorkerSavedCredentialRejected;
     let expected = serde_json::to_value(failure.report()).unwrap();
     let report: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
     assert_eq!(report, expected);
@@ -550,12 +542,7 @@ async fn managed_log_drop_spends_only_the_remaining_worker_output_budget() {
         "cleanup-to-return: {total:?}, managed drain started at {drain_start:?}"
     );
 
-    let expected = Failure::Worker {
-        error: azami_client::ClientError::RemoteAuthenticationRejected,
-        retry_command: None,
-    }
-    .report()
-    .exit_code;
+    let expected = Failure::WorkerSavedCredentialRejected.report().exit_code;
     assert_eq!(
         timeout(LIMIT, child.wait()).await.unwrap().unwrap().code(),
         Some(i32::from(expected))

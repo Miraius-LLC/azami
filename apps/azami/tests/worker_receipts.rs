@@ -8,7 +8,9 @@ use std::{
 };
 
 use azami_application::{InitialSeating, RunCommand, RunLifecycle, RunPrincipal, SeatingCommand};
-use azami_client::{Client, ClientError, ConnectedWorker, Credential, WorkerHandshake};
+use azami_client::{
+    Client, ClientError, ConnectedWorker, Credential, MemberBindingFailure, WorkerHandshake,
+};
 use azami_config::{CredentialScope, CredentialStore, CredentialTarget, OsKeyring};
 use azami_formation::{
     DeliveryId, FormationDefinition, MemberId, ReportId, ReportKind, RoleId, RunEvent, RunId,
@@ -532,7 +534,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
     let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
         .await
         .unwrap();
-    let run = RunId(format!("oversized-payload:{}", enrollment.node_id));
+    let run = RunId(format!("run:oversized-payload:{}", enrollment.node_id));
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     seed_receipt_run(&lifecycle, &run, &enrollment.node_id, DELIVERY).await;
@@ -782,7 +784,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         .unwrap();
     let node = enrollment.node_id;
     // PostgreSQL integration tests can share one Ledger.
-    let run = RunId(format!("running-worker-replacement:{node}"));
+    let run = RunId(format!("run:running-worker-replacement:{node}"));
     let command_id = |action| format!("{}:{action}", run.0);
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let _reader = storage.register_ledger_reader().await.unwrap();
@@ -977,7 +979,10 @@ async fn replacement_fixture_member(
     let preparation = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match exchange.prepare_member_credential(binding.clone()).await {
-                Err(ClientError::Unavailable) => {
+                Err(
+                    ClientError::Unavailable
+                    | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+                ) => {
                     // Subscription opens before the initial observation is recorded.
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
