@@ -850,7 +850,7 @@ worker-team-message = A private Team message is available for { $member } on { $
     After reading, continue your current task unless the Message changes it. Reply by Message only when needed. Use Task Results for work outcomes.
 cli-message-notice-pending = Waiting to notify the recipient.
 cli-message-notice-capacity = Skipped because the notice queue is full.
-cli-message-notice-expired = The notice expired. The recipient can still read the recorded Message until its body expires.
+cli-message-notice-expired = The notice expired.
 cli-message-notice-suppressed = Skipped because the selected seat is no longer current.
 cli-message-notice-deferred = The Worker could not submit the notice.
 cli-message-notice-received = The Worker confirmed handoff.

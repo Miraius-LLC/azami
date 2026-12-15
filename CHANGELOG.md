@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+- **Deliver Message bursts sooner**: A Worker can hold three pending private Message notices while it finishes the current delivery.
+
+- **Recover notices after a brief observation gap**: If the destination disappears just after reservation, the next Worker connection can recover the same private Message notice when the original seat returns.
+
 - **Identify private Message senders**: The notice shows the sending Team ID and Member ID before you open the Message.
 
 - **Clarify private Message notices**: Copy one read command, reply by Message when needed, and find recorded Messages even if their notices expire.

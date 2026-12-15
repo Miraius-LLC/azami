@@ -268,7 +268,9 @@ the serialized storage write. Recheck that there is no prior reservation,
 admission, input evidence or terminal disposition, and verify the current
 Worker connection generation before committing exactly one initial reservation
 for the original Delivery ID. Send the offer only after that reservation
-commits. If the reservation exists, use fenced reoffer for the same ID only
+commits. If the immediate observation check fails after commit, fail the
+Worker stream so the next generation can recover the same Delivery ID.
+If the reservation exists, use fenced reoffer for the same ID only
 when eligible and before admission. Expiry or invalidation of the pinned Team,
 role, seat or Node terminalizes the unadmitted notice as expired or suppressed,
 including when its Worker is offline. Terminal state is durable and releases
@@ -319,9 +321,8 @@ Messages or queue the rejected write. Show one capacity diagnostic without
 revealing storage use, the exhausted budget, or a guaranteed retry time.
 Quota state does not reveal recipient activity to unauthorized callers.
 Enforce the native backlog caps atomically with registration. At capacity, record the Message and a skipped notice.
-Give Message notices their own pending budget, keep ordinary Task offers
-ahead of them, and never let a full Message backlog occupy Task queue
-capacity. Reconciliation of admitted input can continue after the queue
+Give the Worker a FIFO of three pending Message notices. Keep ordinary Task
+offers ahead of this FIFO and keep their queue capacity separate. Reconciliation of admitted input can continue after the queue
 deadline without sending new input. Once dispatch records uncertainty, it
 releases the queue slot and keeps the durable input fence. Limits are
 initial release policy with no new configuration surface.
