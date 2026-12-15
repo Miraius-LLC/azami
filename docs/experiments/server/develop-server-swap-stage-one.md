@@ -17,6 +17,15 @@ status = "Stopped"
 reason = "Three local samples passed. The isolated TLS runner stopped before its workload because PostgreSQL Server executables were absent."
 revisit_when = "Provide PostgreSQL 19 in disposable storage and run the registered 67-operation HTTPS sample with zero failed operations, duplicate or missing effects, and manual recovery."
 anchor = "67-operation-qualification"
+
+[[trials]]
+date = "2026-12-15"
+topic = "server"
+trial_kind = "latency"
+title = "Run the isolated TLS Server replacement sample"
+status = "In progress"
+reason = "Repeat the registered 67-operation HTTPS sample once with disposable PostgreSQL over a private Unix socket forward."
+anchor = "isolated-tls-resume"
 +++
 
 # Stage 1 Server replacement recovery
@@ -335,3 +344,22 @@ isolated build with the fixture CA. Verification with the default
 client roots on the actual deployment remains separate.
 
 The sanitized setup diagnostic has SHA-256 `89b0d178447a43c37c99d8288494739b763598259411407aa3e0c63c2602e3e8`.
+
+<a id="isolated-tls-resume"></a>
+
+### Isolated TLS resumption
+
+Use the pinned Linux `549c63a0` baseline, `8470aff5` candidate and
+fixture binary from the stopped attempt. Use the same private veth
+route between Linux client and Server namespaces, TLS certificate and
+disposable client trust root. PostgreSQL 19.0 runs on the Apple Silicon
+host from the verified Homebrew Server tools, with SCRAM and a private
+Unix socket forwarded over SSH into the fixture's shared directory.
+PostgreSQL has no TCP listener. Verify `SELECT 1` through that socket
+before queueing the workload and again at admission. This placement
+adds a network leg to Ledger access and affects measured latency.
+
+Run one sample with the same 67 operations and 45-second sample cap.
+There is no control or rollback rerun. Keep the original stop record.
+Stop at an unsuccessful sample and retain its observed counts. Stop
+if preparation cannot reach the test within 30 minutes.
