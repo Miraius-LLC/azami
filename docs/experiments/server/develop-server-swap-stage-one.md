@@ -37,6 +37,15 @@ status = "Stopped"
 reason = "The first updated TLS sample still had four failed commands during the old Server drain."
 revisit_when = "Attribute the failure by RPC on the HTTP drain fixture, then rerun the registered HTTPS repeat series once the drain failure is fixed."
 anchor = "tls-seat-discovery-repeat"
+
+[[trials]]
+date = "2026-12-15"
+topic = "server"
+trial_kind = "latency"
+title = "Qualify Server replacement after ordering command drain"
+status = "In progress"
+reason = "Exercise the patched outgoing Server with one local HTTP and three isolated TLS replacements."
+anchor = "ordered-drain-qualification"
 +++
 
 # Stage 1 Server replacement recovery
@@ -498,3 +507,29 @@ seat cannot change a refusal from the old Server during its drain.
 
 Raw trace SHA-256
 `7c68591a3e58844968bfef9fb9f1d3776b9241c551e4cfecf9fe00c9f42efdbd`.
+
+<a id="ordered-drain-qualification"></a>
+
+### Ordered drain qualification
+
+Use candidate `8bef9923` for the outgoing and incoming processes.
+The same-revision replacement exercises the new gate on the outgoing
+Server. The production `549c63a0` process lacks that gate, so the first
+rollout is a separate compatibility boundary. Keep the fixed 67
+operation schedule, 45-second cap and PostgreSQL 19.0 SCRAM. At setup,
+supply the now-required synthetic Team name using the
+[fixture patch](develop-server-swap-named-fixture.patch) on top of the
+registered qualification fixture. Keep the same Task and Hook inputs.
+
+Run one loopback HTTP sample on the Apple Silicon host and, if it
+passes, three Linux TLS samples in the existing topology with a fresh
+forwarded database per sample. Use one work item in the shared queue at
+a time, no delay injection, and no developer or production credentials.
+Check `SELECT 1` before sending operations. Halt at the first failed
+sample. Require zero failures, duplicate effects, missing acknowledged
+effects and manual recovery. Record CLI response gaps and SIGTERM to
+old Server exit and new Worker snapshot separately. The deterministic
+HTTP regression covers requests arriving during the gate transition,
+independent of when a timed probe lands.
+
+Updated fixture SHA-256 is `9d18b8f081d6cafebd2bcaeb93d83194f396db4b6e68069060c24b87e038e2fa`.
