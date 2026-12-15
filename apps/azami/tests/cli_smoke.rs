@@ -6413,6 +6413,8 @@ mod worker_connection {
         let (preparation, preparation_before_worker) = tokio::sync::oneshot::channel();
         let replacing = Arc::new(AtomicBool::new(false));
         let proxy_replacing = Arc::clone(&replacing);
+        let miss_recovery = Arc::new(AtomicBool::new(false));
+        let proxy_miss_recovery = Arc::clone(&miss_recovery);
         enum ReportFault {
             LoseReply,
             ServerDeadline(tokio::sync::oneshot::Sender<()>),
@@ -6456,6 +6458,23 @@ mod worker_connection {
                 }
                 let mut body = vec![0; length];
                 frontend.read_exact(&mut body).await.unwrap();
+                if proxy_miss_recovery.load(Ordering::Acquire)
+                    && headers.starts_with("POST /azami.v1.WorkerService/PrepareFormationEntry ")
+                {
+                    let prepare: azami_client::formation_entry::PrepareFormationEntryRequest =
+                        connectrpc::codec::decode_proto(&body).unwrap();
+                    if prepare.reconcile_only {
+                        assert_eq!(prepare.command_id, "report-fixture");
+                        assert!(proxy_miss_recovery.swap(false, Ordering::AcqRel));
+                        let error = r#"{"code":"failed_precondition","message":"formation_outcome_unknown"}"#;
+                        let response = format!(
+                            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{error}",
+                            error.len()
+                        );
+                        frontend.write_all(response.as_bytes()).await.unwrap();
+                        continue;
+                    }
+                }
                 if reject_initial_preparation
                     && headers.starts_with("POST /azami.v1.WorkerService/PrepareFormationEntry ")
                 {
@@ -6626,7 +6645,7 @@ mod worker_connection {
         assert!(reported.status.success(), "{reported:?}");
         assert!(String::from_utf8_lossy(&reported.stdout).contains("report:report-fixture"));
 
-        // Lose the acknowledged reply and then exercise both ways a replay
+        // Lose the acknowledged reply and then exercise both ways a lookup
         // can reach its deadline. The fault order does not depend on Server timing.
         fixture.directory.write(
             "xdg/azami/config.toml",
@@ -6634,9 +6653,8 @@ mod worker_connection {
                 "version = 1\nserver_url = '{proxy_origin}'\n[client]\nunary_deadline_ms = 1500\n"
             ),
         );
-        let next = format!(
-            r#""next_commands":["azami task write --team='{run}' --task='task:assign-fixture' --kind=result --command-id='report-fixture'"]"#
-        );
+        let next =
+            format!(r#""next_commands":["azami task read 'task:assign-fixture' --team='{run}'"]"#);
         for server_deadline in [true, false] {
             let (observed, terminal_fault) = tokio::sync::oneshot::channel();
             report_faults.send(ReportFault::LoseReply).unwrap();
@@ -6657,18 +6675,33 @@ mod worker_connection {
                     output
                 }) => output.expect("Report recovery must use the original deadline"),
             };
-            assert_eq!(exhausted.status.code(), Some(7), "{exhausted:?}");
+            assert_eq!(exhausted.status.code(), Some(9), "{exhausted:?}");
             assert!(exhausted.stdout.is_empty(), "{exhausted:?}");
             let diagnostic = String::from_utf8(exhausted.stderr).unwrap();
             for field in [
-                r#""code":"client_deadline_exceeded""#,
-                r#""retry_safe":true"#,
+                r#""code":"client_outcome_unknown""#,
+                r#""retry_safe":false"#,
+                "report-fixture",
                 &next,
             ] {
                 assert!(diagnostic.contains(field), "{diagnostic}");
             }
             assert!(!diagnostic.contains("Review complete"), "{diagnostic}");
+            assert!(!diagnostic.contains("azami task write"), "{diagnostic}");
         }
+        miss_recovery.store(true, Ordering::Release);
+        report_faults.send(ReportFault::LoseReply).unwrap();
+        let missing = tokio::select! {
+            biased;
+            result = &mut proxy => panic!("Report proxy exited: {result:?}"),
+            output = invoke("review-pane", &report_args, Some("Review complete")) => output.unwrap(),
+        };
+        assert!(!miss_recovery.load(Ordering::Acquire));
+        assert_eq!(missing.status.code(), Some(9), "{missing:?}");
+        let diagnostic = String::from_utf8(missing.stderr).unwrap();
+        assert!(diagnostic.contains(&next), "{diagnostic}");
+        assert!(diagnostic.contains(r#""retry_safe":false"#), "{diagnostic}");
+        assert!(!diagnostic.contains("azami task write"), "{diagnostic}");
         proxy.abort();
         assert!(proxy.await.unwrap_err().is_cancelled());
         fixture.directory.write(

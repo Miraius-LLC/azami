@@ -28,6 +28,29 @@ struct RecoveryNotice {
 
 tokio::task_local! {
     static RECOVERY_NOTICE: Arc<RecoveryNotice>;
+    static INVOCATION_DEADLINE: Instant;
+}
+
+/// Share one absolute deadline across a Formation invocation and its fallback paths.
+pub async fn with_invocation_deadline<T>(
+    deadline: Instant,
+    invocation: impl std::future::Future<Output = T>,
+) -> T {
+    INVOCATION_DEADLINE.scope(deadline, invocation).await
+}
+
+/// Return the deadline selected at the invocation boundary, if any.
+#[must_use]
+pub fn invocation_deadline() -> Option<Instant> {
+    INVOCATION_DEADLINE.try_with(|deadline| *deadline).ok()
+}
+
+/// Bound one phase by both its normal budget and the original invocation deadline.
+///
+/// # Errors
+/// Returns a configuration error if the budget cannot be represented.
+pub fn deadline_within_invocation(budget: Duration) -> Result<Instant, ClientError> {
+    deadline_after(budget)
 }
 
 /// Observe prolonged Formation recovery for the duration of one asynchronous invocation.
@@ -129,15 +152,14 @@ impl Client {
             .await
             .map_err(|_| ClientError::DeadlineExceeded)?;
             match reply {
-                Err(error)
-                    if transient_connect_failure(&error)
-                        || self.classify_run_rpc_error(error.clone())
-                            == ClientError::Unavailable =>
-                {
+                Err(error) => match self.classify_formation_read_error(error.clone()) {
                     // Preparation cannot dispatch the caller's command. Its
                     // temporary infrastructure failures are safe to revisit.
-                    Err(ClientError::Unavailable)
-                }
+                    failure @ (ClientError::Unavailable | ClientError::LedgerReaderUnavailable) => {
+                        Err(failure)
+                    }
+                    _ => Ok(Err(error)),
+                },
                 reply => Ok(reply),
             }
         })
@@ -171,7 +193,7 @@ impl Client {
             Err(error) if error.message.as_deref() == Some("formation_outcome_unknown") => {
                 return Err(ClientError::OutcomeUnknown);
             }
-            Err(error) => return Err(self.classify_run_rpc_error(error)),
+            Err(error) => return Err(self.classify_formation_read_error(error)),
         };
         let (headers, scope, _) = reply.into_owned_parts();
         let proof = protected_header(&headers, FORMATION_PREPARATION_HEADER)?;
@@ -203,6 +225,14 @@ impl Client {
             scope,
             deadline,
         }))
+    }
+
+    pub(super) fn classify_formation_read_error(&self, error: ConnectError) -> ClientError {
+        if transient_connect_failure(&error) {
+            ClientError::Unavailable
+        } else {
+            self.classify_run_rpc_error(error)
+        }
     }
 }
 
@@ -270,6 +300,9 @@ impl PreparedFormationEntry {
             )
             .await;
             match result {
+                Ok(Err(error)) if ledger_reader_unavailable(&error) => {
+                    Err(ClientError::LedgerReaderUnavailable)
+                }
                 Ok(Err(error)) if transient_connect_failure(&error) => {
                     Err(ClientError::Unavailable)
                 }
@@ -297,9 +330,12 @@ impl PreparedFormationEntry {
             let failure = if write {
                 self.owner.classify_ledger_write_rpc_error(error, report)
             } else {
-                self.owner.classify_run_rpc_error(error)
+                self.owner.classify_formation_read_error(error)
             };
-            if write && !unsent && failure.retry_safe() {
+            if write
+                && !unsent
+                && (failure.retry_safe() || failure == ClientError::ServerErrorUnknown)
+            {
                 ClientError::OutcomeUnknown
             } else {
                 failure
@@ -389,7 +425,7 @@ impl PreparedReportReader {
                 return ClientError::Unavailable;
             }
             rejected_proof(&error, self.issuer.as_ref())
-                .unwrap_or_else(|| self.owner.classify_run_rpc_error(error))
+                .unwrap_or_else(|| self.owner.classify_formation_read_error(error))
         })?
         .into_owned()
         .result
@@ -492,6 +528,24 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn successive_phases_cannot_extend_the_original_invocation_deadline() {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        with_invocation_deadline(deadline, async {
+            assert_eq!(deadline_after(Duration::from_secs(30)).unwrap(), deadline);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(deadline_after(Duration::from_secs(10)).unwrap(), deadline);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let mut bearer = HeaderValue::from_static("Bearer fixture");
+            bearer.set_sensitive(true);
+            assert!(matches!(
+                call_options(&bearer, deadline_after(Duration::from_secs(10)).unwrap()),
+                Err(ClientError::DeadlineExceeded)
+            ));
+        })
+        .await;
     }
 
     #[tokio::test(start_paused = true)]
