@@ -170,7 +170,7 @@ async fn enroll(
         }
         let prompt = (!json).then(|| azami_cli::worker_join_prompt(language));
         let input = terminal_line(prompt.as_deref(), &mut cancellation).await?;
-        let pairing = super::validate_credential(input.as_str(), JOIN_HELP)?;
+        let pairing = super::validate_credential(input.as_bytes(), JOIN_HELP)?;
         tokio::select! {
             biased;
             () = cancellation.cancelled() => Err(Failure::WorkerEnrollmentInterrupted),
@@ -285,7 +285,7 @@ async fn terminal_line(
         writeln!(stderr, "{prompt}").map_err(|_| Failure::WorkerInputFailed)?;
         stderr.flush().map_err(|_| Failure::WorkerInputFailed)?;
     }
-    let mut bytes = Zeroizing::new([0u8; 4_097]);
+    let mut bytes = Zeroizing::new([0u8; super::MAX_WORKER_INPUT_BYTES + 1]);
     let read = async {
         loop {
             match rustix::io::read(&stdin, &mut bytes[..]) {

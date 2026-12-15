@@ -1102,9 +1102,14 @@ impl Client {
         })
     }
 
+    /// Check the Node ID syntax accepted by the Worker revocation endpoint.
+    pub fn is_worker_node_id(node_id: &str) -> bool {
+        !node_id.is_empty() && node_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+
     /// Revoke both the outstanding pairing and issued credential for this Node.
     pub async fn revoke_worker(&self, node_id: &str) -> Result<(), ClientError> {
-        if node_id.is_empty() || !node_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if !Self::is_worker_node_id(node_id) {
             return Err(ClientError::InvalidConfiguration);
         }
         let response = self
