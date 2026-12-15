@@ -1409,9 +1409,12 @@ async fn renewal_expiry_keeps_typed_exit_when_reader_retirement_fails() {
         event_position("ledger_reader_renewal_failed")
             < event_position("server_shutdown_cleanup_failed")
     );
+    let failure = &records[event_position("ledger_reader_renewal_failed")]["fields"];
+    assert_eq!(failure["code"], "ledger_reader_lease_expired");
+    assert_eq!(failure["reason"], "ledger_reader_lease_expired");
     assert_eq!(
-        records[event_position("ledger_reader_renewal_failed")]["fields"]["code"],
-        "ledger_reader_lease_expired"
+        failure["next_action"],
+        "Check database availability and writer contention, restart the server, then run azami server check-ready."
     );
     let stderr = String::from_utf8(output.stderr).unwrap();
     let report: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
