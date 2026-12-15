@@ -1039,7 +1039,7 @@ async fn end_run(
     request: EndRunRequest,
 ) -> ServiceResult<EndRunResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
-    let run = RunId(request.run_id);
+    let run = explicit_team_id(request.run_id)?;
     lifecycle
         .end(
             &RunCommand {
@@ -1065,11 +1065,12 @@ async fn abandon_delivery_input(
     request: AbandonDeliveryInputRequest,
 ) -> ServiceResult<AbandonDeliveryInputResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
+    let run = explicit_team_id(request.run_id)?;
     let delivery = DeliveryId(request.delivery_id);
     lifecycle
         .abandon_delivery_input(
             &RunCommand {
-                run: &RunId(request.run_id),
+                run: &run,
                 command_id: &request.command_id,
                 occurred_at: now()?,
             },
