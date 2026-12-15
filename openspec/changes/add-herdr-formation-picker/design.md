@@ -25,11 +25,12 @@ The source at Agent Room `9c45dcd63` was inspected without running it.
 
 ## Goals / Non-Goals
 
-Let an Operator create and inspect a named Team without leaving Herdr.
+Let a user create a named Team from an enrolled machine without leaving
+Herdr, and inspect the result within the existing read permissions.
 Guide its initial coordinator into the committed Team from both Picker and
 CLI. Keep one write path in the popup and reuse the existing authority and
 Ledger boundaries. Use matching CLI, Server and Worker builds. Existing-Team
-mutations, new authentication flows and title updates remain deferred.
+mutations through Picker, code authentication and title updates remain deferred.
 
 ## Decisions
 
@@ -38,8 +39,8 @@ mutations, new authentication flows and title updates remain deferred.
 Declare one manifest action with a centered terminal popup entrypoint.
 Herdr owns popup sizing, input delivery, closing and focus restoration.
 Read `HERDR_PLUGIN_CONTEXT_JSON` for the invoking workspace and pane.
-The popup has no seat of its own. Treat the context as a view hint and
-resolve authority through Azami credentials. Keep native observations
+The popup has no seat of its own. Use the context to select the underlying
+source pane for verification by the enrolled Worker. Keep native observations
 in the Worker. Follow [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md#cli-and-picker)
 and [ADR 0006](../../../docs/adr/0006-plugins.md).
 
@@ -83,38 +84,121 @@ preserve the Formation input, typed name and seating draft and focus the
 name field. A corrected draft requires fresh confirmation and a new
 Command ID. Unrelated updates leave valid selections alone.
 
-Use the existing explicitly selected Operator credential for creation.
-Show the active authority and make creation unavailable under a Member
-view. A missing credential gives setup guidance. The popup never
-switches authority after a failed operation or asks the agent for a
-token. Apply the shared configuration locks.
+### Authorize fresh creation through the enrolled Worker
 
-The UI lists the selected authority and effective origin. A Worker
-enrollment, a verified seat, a plugin invocation and a keystroke are
-insufficient to authorize creation. Herdr can open the popup through a
-programmatic action, and Azami cannot distinguish a person from an agent
-operating within the same OS user this way. Existing Operator authorization
-is evaluated at the Server. Its token stays in Azami's credential resolver
-and transport without appearing in prompts, arguments or the recovery file.
-On setup failure, keep the draft and give the applicable existing setup
-step on an authorized machine. No authority is upgraded by the popup.
+Pairing and joining already expresses the Operator's permission for the
+machine. An active durable Worker registration at the selected origin
+authorizes one kind of command: create a new Team and its initial seats.
+Existing registrations gain this behavior with the new build and need no
+new pairing, opt-in flag, create quota or extra confirmation. Retain the
+Picker's existing draft review and Confirm action. Apply the normal create
+syntax, input limits and Ledger conflict rules.
 
-Settings stays read-only in this stage. It can later host a code
-authorization flow that hands the same create client an explicit capability
-bound to the selected origin and owning Operator. A trusted, independently
-authenticated Operator surface must approve the displayed create intent
-before a credentialless popup can submit it. Scope an initial grant to one
-confirmed draft, including name, Formation and placements, and make it
-short-lived and redeemable once under the same create transaction. Its
-successful outcome must remain recoverable by the same authority and Command
-ID without redeeming a new grant or giving the popup a general Operator token.
-Issuance, exchange and recovery for that grant are a follow-on design.
+Picker uses the enrolled Worker to verify the invoking pane on its own
+Node. A current, uniquely observed shell pane can be the source when a
+person opens Picker from it. All seating targets still require current
+native agent sessions. A workspace launch must resolve a current source
+pane before creation is enabled. The source pane and selected coordinator
+can differ.
+
+With neither `--operator` nor a source `--team`, `azami team create NAME …`
+uses this path from a verified unseated agent pane. CLI requires the
+initial coordinator seat to be that exact pane and native session. Seat
+discovery must conclusively verify the unseated state. A stale, ambiguous
+or failed verification cannot select Worker create authority. A seated
+coordinator uses the existing same-Formation follow-on path, and an
+explicit source selects that path. An ordinary seated Member cannot gain
+create authority through a rejected Member request. An explicit
+`--operator` keeps the existing Operator path. Neither client tries
+another authority after a refusal.
+
+For an explicit Command ID with no authority selectors, first allow the
+authenticated Node and recorded source to reconcile an exact prior Worker
+create. This read cannot create anything. It runs before the CLI chooses
+the authority for a fresh write, since successful creation seats the
+originally unseated pane. A mismatched stored intent fails. A definitive
+absence leaves normal authority selection in place, and an unavailable
+lookup leaves the result uncertain. An explicit Operator or source Team
+never runs this Worker lookup.
+
+Use a create-specific Worker-authenticated path with the shared create
+validation and Ledger machinery. Derive ownership from the authenticated
+Node's enrollment, independently of all client-supplied fields. The current
+Server has one deployment Operator and only that Operator can issue Worker
+pairing (`apps/server/src/workers.rs:258–280`,
+`packages/application/src/authorization.rs:56–62`). Existing rows establish
+that owner without issuing new credentials. If storing an explicit owner on
+registrations, backfill it from that single-deployment invariant and record
+it at pairing for fresh rows. Never infer an owner when the stored
+deployment evidence is ambiguous. A non-enrolled shared credential, a
+pairing link before join, a revoked registration, a client-provided Node ID
+or a token for another origin cannot grant creation.
+
+No Worker principal becomes an Operator or a Member through this create.
+It cannot alter another Team, move or take an existing seat, issue or
+revoke Worker registrations, or perform Ledger administration. A Member
+seated by the command obtains ordinary seat-scoped authority independently
+through the existing verified Member flow. The new mode uses only a
+read of eligible same-owner placement targets and a read of the exact
+create outcome under the original authority. It grants no general Team
+list/detail, Task, report or Message access.
+
+An agent in the same OS account can invoke this path and intentionally
+create Teams. Herdr input and plugin context cannot establish human
+presence or identify the invoking process within that account. Audit the
+enrolled Node ID and verified source pane ID as a Worker-origin create,
+with the channel (Picker or CLI) for context. Treat the channel as an
+interface label, never as authority. Keep this attribution separate from
+the selected coordinator and from the owning Operator. Record it with the
+create result and project it into the existing authorized `team list`
+output and JSON without opening that directory to unseated Workers.
+Continue to show the immutable source IDs after a pane is renamed, closed
+or moved. Omit session IDs and credentials. The record identifies the
+observed window and machine, with no claim about the person or process.
+
+Settings stays read-only. A missing or revoked enrollment shows the
+existing pairing/join or recovery guidance on the effective origin.
+Working enrollments never prompt for another approval. Future Settings
+code authentication can cover Operator features that require separate
+authority and is unnecessary for this create path.
+
+### Seat vacant panes across the same Operator's machines
+
+Picker and CLI can choose current unoccupied panes on other enrolled Nodes
+owned by the same Operator. Picker may choose a remote coordinator. The
+unseated CLI path keeps its coordinator local and may seat other Roles
+remotely. Keep immutable Node and pane identifiers in the draft and use
+the existing explicit target lookup for duplicate labels. Limit the
+create-scoped inventory to eligible panes in the owner scope. Show enough
+information to choose a pane and diagnose freshness without disclosing the
+Team, Member or Task that occupies any unavailable pane.
+
+Inside the shared Ledger writer fence, recheck source registration and
+generation, source pane evidence, each target's owner, live generation and
+binding revision, and vacancy across all active Teams by Node and pane ID.
+A different session in an already seated window does not make it vacant.
+Check the CLI source's vacancy in this transaction as well. Serialize the
+check with create, add, move and any other seating writes. Commit the full
+Team, name, initial seats, source audit and notice atomically. Two creates
+racing for the same pane can produce only one winner in Worker create mode.
+A stale, occupied, revoked, foreign or ambiguous target rejects the entire
+draft. Refresh and correct the affected selection using the existing
+review, without revealing a foreign Team or Member. Existing authorized
+seating commands retain their current behavior.
+
+Cross-Node creation lets this OS account occupy another same-owner machine's
+ready vacant pane and can cause the first notice to reach that machine.
+This is part of the delegated authority. Current binding verification and
+atomic vacancy checks guard against accidental selection and races. There
+is no additional approval, remote key injection, or automatic movement of
+existing work.
 
 ### Keep one pending create record outside the popup
 
 Before dispatch, durably save one pending record in Azami's owner-only
-local state. Store the normalized server origin, original Operator identity
-and mode, Command ID and derived immutable Team ID. Require the complete
+local state. Store the normalized server origin, create authority, original
+enrolled Node and source pane, Command ID and derived immutable Team ID.
+Include the nonsecret binding preconditions required for replay. Require the complete
 credential-free create intent needed for exact replay, including the
 confirmed Formation snapshot, name, seats and binding preconditions.
 The record must reproduce the confirmed request even if the source TOML
@@ -128,10 +212,13 @@ that cannot be stored without secrets. Omit the secret values from guidance.
 This slot covers one create, with no queue, history or automatic sender.
 
 On reopening, read the record before enabling new creation. Re-establish
-the same Operator authority at the recorded server through the existing
-credential resolver and inspect the original immutable Team ID in the
-context of the original Command ID. Do not substitute the current name,
-server or actor. Empty reads, permission denials and network failures
+the same enrolled Node authority and origin through the existing credential
+resolver. Inspect the original immutable Team ID in the context of the
+original Command ID and source pane. The scoped lookup can return the
+recorded outcome without requiring the original pane still to be live
+or vacant. A new write still requires current evidence for that source.
+Do not substitute the current name, server or actor. Empty reads,
+permission denials and network failures
 leave the record pending. A Team's current name alone is insufficient to
 verify the outcome. Use the existing status read for inspection and the
 existing create receipt semantics for exact replay. If the status read
@@ -146,7 +233,11 @@ has been established. Retain it when the popup closes with outcome unknown.
 
 The server authorizes the caller and checks for an existing matching
 create result before applying current name reservation or binding checks.
-Only a new write checks both under the commit fence. In particular, a
+For Worker-origin replay, check that the enrolling owner and original
+Node authority still match before returning the result. Compare the
+original source and intent with the stored command. Only a new write
+checks current bindings and name availability under the commit fence.
+In particular, a
 delayed or lost reply after commit remains uncertain at the client.
 Disconnection, a changed observation or a reused name during the wait
 cannot return the popup to an editable draft. Only a definitive refusal
@@ -255,18 +346,37 @@ the actual source and ref before release. The qualified action is
 the launch path without a key. Verify that the released manifest
 declares that action.
 
-From a fresh Herdr session without the plugin, install Azami and the
-plugin, then use the [existing server and Operator setup](../../../docs/getting-started.md#start-a-local-server)
-and [Worker enrollment and startup](../../../docs/getting-started.md#enroll-and-start-a-worker).
+From a fresh Herdr session without the plugin, install Azami and the plugin.
+On an already enrolled machine, use that enrollment. Otherwise follow
+[Worker enrollment and startup](../../../docs/getting-started.md#enroll-and-start-a-worker)
+with an authorized Operator issuing the initial pairing link.
 Verify that the Worker sees a ready agent pane using the existing pane
 inventory. Provide the [minimal Formation TOML](../../../docs/formation-file.md#minimal-example)
-as the one-file starting point. Open the action without a key, select
-the configured Operator, choose the file, supply a name, seat the
+as the one-file starting point. Open the action without a key, verify
+the effective origin and enrolled machine, choose the file, supply a name, seat the
 coordinator, review and confirm. Verify the created name, ID and seat
 in Teams, then verify that the initial coordinator receives the notice and
 can run its first commands without Operator authority. Put the procedure
 and recovery for install, action launch or
 missing configuration in the shipped guide outside the popup.
+
+### Enroll once on the fresh v0.0.3 deployment
+
+Existing enrollment continues on the same admitted Ledger. The public
+v0.0.3 cutover starts a fresh Ledger under ADR 0013
+(`5cd27629:docs/adr/0013-fresh-ledger-release-cutover.md`).
+That Ledger has no registrations to authenticate the old Worker tokens,
+so the cutover requires a new pairing per machine. Importing old
+credential digests, copying tokens or accepting unbound old enrollments
+would extend the cutover's storage and credential scope. Keep the reset
+boundary and reduce hands-on work through the existing commands. On the
+Operator machine prepare one short-lived pairing link per required Node
+against the new origin. Stage joining and verifying the new origin and
+Node in one pass across the fleet. Keep old enrollments available at
+their old origin for rollback. Document the exact sequence and safe,
+per-machine transfer of each link. A fleet helper can be considered if
+the existing one-time procedure proves burdensome. It need not change
+the trust boundary or add a Team-create approval.
 
 ### Teams and Settings are read-only
 
@@ -279,7 +389,10 @@ missing configuration in the shipped guide outside the popup.
   does not grant detail authority. Preserve the selected ID across refresh
   and keep context changes subject to the existing cursor contract.
   Use the selected Operator or independently verified invoking Member
-  authority. Ordinary Members gain no directory access.
+  authority. Ordinary Members gain no directory access. With only
+  Worker-create authority, keep the confirmation and scoped create outcome
+  visible and explain how the newly seated coordinator can open Team detail
+  or directory under ordinary Member authority.
 - **Settings** reads the effective public endpoint, display language,
   authority mode and settings sources through the shared configuration
   resolver used by `config explain`. Show where to correct them and omit
@@ -305,7 +418,7 @@ credential material.
 | --- | --- |
 | Fill vacancies, move or remove Members, or close an existing Team | Daily popup use shows repeated trips to the CLI for these actions. Use the existing authority and stale-plan checks, with explicit review of affected work. |
 | Coordinator follow-on creation | Operators report that initial creation through the popup is working but coordinators repeatedly need it. Verify the invoking pane's current seat before enabling the action. |
-| Settings edits and code authentication | Initial connection through the existing setup repeatedly blocks adoption. Define issuance, exchange, persistence and recovery before adding the write. |
+| Settings edits and code authentication | Operator-only operations need a setup flow on an untrusted machine. Worker-authorized Team create already uses pairing and join. |
 | Automatic pane names and Task-title display | Team and pane labels in the popup prove insufficient in daily use. Establish how to preserve manual labels and prevent two writers before changing stored labels. |
 | Formation file discovery and live refresh | Explicit file selection or manual refresh causes repeated selection or freshness problems in normal use. |
 

@@ -3,7 +3,7 @@
 ## Why
 
 Starting a Team from Herdr requires matching Formation Roles to ready agent
-panes. A keyboard-driven popup lets the Operator review the whole initial
+panes. A keyboard-driven popup lets the user review the whole initial
 seating before submitting it and inspect the resulting Team in the same place.
 Once the Team exists, the initial coordinator needs its identity, roster and
 first step without asking the person who created it.
@@ -15,6 +15,11 @@ first step without asking the person who created it.
   atomic creation with the initial seats. Teams lists authorized active
   Teams by name and inspects one selected Team. Settings shows effective
   public settings and where to fix them.
+- Let an already paired and joined Worker authorize a fresh Team from
+  Picker or an unseated coordinator's `team create NAME` invocation.
+  Keep ownership with the enrolling Operator, allow vacant panes on
+  that Operator's enrolled machines, and record the creating Node and
+  pane for authorized `team list` readers.
 - Register one coordinator notice as part of shared Team creation whenever
   the create seats a coordinator, including `azami team create`. Deliver
   through the same native Delivery machinery used for private Message
@@ -28,8 +33,9 @@ first step without asking the person who created it.
 - Reuse the shared client, authorized Team reads, `ReadPickerView` and
   the shared localization and configuration APIs. The server continues to
   own authority, binding verification and committed outcomes.
-- Defer changes to existing Teams, Settings edits and code authentication,
-  and automatic pane naming.
+- Keep Settings read-only. Code authentication for other Operator
+  operations, existing-Team mutations in Picker, and automatic pane naming
+  remain deferred.
 
 ## Dependencies
 
