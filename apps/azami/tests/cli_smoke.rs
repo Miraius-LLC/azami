@@ -3302,17 +3302,18 @@ mod worker_connection {
         fn check(&self) {
             let counts = self.0.lock().unwrap();
             let budgets = [
-                ("task create", 32, 9),
-                ("task write", 27, 9),
-                ("task read", 20, 9),
-                ("task list", 19, 8),
-                ("member show", 19, 8),
-                ("team show", 19, 8),
+                ("task create", 19, 2),
+                ("task write", 14, 2),
+                ("task read", 12, 4),
+                ("task list", 9, 3),
+                ("member show", 9, 3),
+                ("team show", 9, 3),
                 ("team show --operator", 1, 1),
-                ("task wait", 20, 9),
+                ("task wait", 12, 4),
             ];
             assert_eq!(counts.len(), budgets.len());
-            for (count, (command, statements, commits)) in counts.iter().zip(budgets) {
+            let mut actual = Vec::with_capacity(budgets.len());
+            for (count, (command, _, _)) in counts.iter().zip(budgets) {
                 assert_eq!(count.command, command);
                 let entry = count.entry.successful_exchanges();
                 let body = count.body.successful_exchanges();
@@ -3322,9 +3323,9 @@ mod worker_connection {
                     "{command}: {entry} entry + {body} body; BEGIN/statement/COMMIT = [{actual_commits}, {actual_statements}, {actual_commits}]"
                 );
                 assert_eq!(entry + body, actual_statements + 2 * actual_commits);
-                assert_eq!(actual_statements, statements, "{command} statements");
-                assert_eq!(actual_commits, commits, "{command} commits");
+                actual.push((count.command.as_str(), actual_statements, actual_commits));
             }
+            assert_eq!(actual, budgets);
         }
     }
 
@@ -4744,7 +4745,7 @@ mod worker_connection {
                 let mut body = vec![0; length];
                 frontend.read_exact(&mut body).await.unwrap();
                 if reject_initial_preparation
-                    && headers.starts_with("POST /azami.v1.WorkerService/PrepareMemberCredential ")
+                    && headers.starts_with("POST /azami.v1.WorkerService/PrepareFormationEntry ")
                 {
                     reject_initial_preparation = false;
                     frontend.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
@@ -4758,7 +4759,7 @@ mod worker_connection {
                     continue;
                 }
                 let is_report =
-                    headers.starts_with("POST /azami.v1.FormationService/SubmitReport ");
+                    headers.starts_with("POST /azami.v1.WorkerService/ExecuteFormationEntry ");
                 if is_report {
                     match pending_faults.try_recv() {
                         Ok(fault) => {
@@ -4808,7 +4809,7 @@ mod worker_connection {
                 } else {
                     if committed.is_none()
                         && headers
-                            .starts_with("POST /azami.v1.WorkerService/PrepareMemberCredential ")
+                            .starts_with("POST /azami.v1.WorkerService/PrepareFormationEntry ")
                         && let Some(preparation) = preparation.take()
                     {
                         let status = response.split(|byte| *byte == b'\n').next().unwrap();

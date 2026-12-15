@@ -38,7 +38,8 @@ pub use failure::{Failure, FailureReport, ServiceFailure};
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand,
     TaskReportsArgs, end_run, list_member_panes, list_panes, member_client, operator_client,
-    write_member_status, write_run_end_result, write_run_status,
+    write_member_status, write_prepared_member_status, write_recorded_command_result,
+    write_run_end_result, write_run_status, write_task_reports,
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};

@@ -16,9 +16,9 @@ use azami_client::{
     DeliveryPendingNotice, DeliveryReceipt, EndRunRequest, InboxEntryKind,
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, ObservationFreshness, PickerSeat,
     ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
-    ReceiptSource, ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate,
-    SeatingChange, StartRunRequest, SubmitReportRequest, SubmitReportResponse, TaskCompletionError,
-    start_run_id,
+    ReadRunStatusResponse, ReceiptSource, ReceiptStage, ReportKind, SeatAdd, SeatReseat,
+    SeatTarget, SeatVacate, SeatingChange, StartRunRequest, SubmitReportRequest,
+    SubmitReportResponse, TaskCompletionError, start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
@@ -634,6 +634,23 @@ async fn write_status(
     render_status(result, &context, output, json, language)
 }
 
+/// Render the authorized current Member view returned with shared admission.
+pub fn write_prepared_member_status(
+    origin: &str,
+    actor: &MemberArgs,
+    result: ReadRunStatusResponse,
+    output: impl Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let context = crate::run_member_status::Context {
+        run: &actor.run,
+        member: Some(&actor.as_member),
+        origin,
+    };
+    render_status(result, &context, output, json, language)
+}
+
 fn render_status(
     result: azami_client::ReadRunStatusResponse,
     context: &crate::run_member_status::Context<'_>,
@@ -862,6 +879,21 @@ pub struct CreateTaskArgs {
 }
 
 impl CreateTaskArgs {
+    /// Normalize a typed create request and pin its Command ID before admission.
+    pub fn prepare_request(&mut self) -> CreateAssignmentRequest {
+        let id = self
+            .command_id
+            .get_or_insert_with(|| new_command_id("assign"));
+        CreateAssignmentRequest {
+            command_id: id.clone(),
+            run_id: self.actor.run.clone(),
+            member_id: self.member.clone(),
+            summary: self.summary.clone(),
+            editable_paths: self.touching.clone(),
+            acceptance_criteria: self.acceptance.clone(),
+            ..Default::default()
+        }
+    }
     pub(crate) fn normalize_target(&mut self) -> Result<(), Failure> {
         normalize_target(&mut self.member, self.member_option.take(), true)
     }
@@ -939,6 +971,27 @@ pub struct ReportArgs {
 }
 
 impl ReportArgs {
+    /// Normalize Report input while retaining whether the caller chose the ID.
+    pub fn prepare_request(&mut self, body: String) -> (SubmitReportRequest, bool) {
+        let supplied = self.command_id.is_some();
+        let id = self
+            .command_id
+            .get_or_insert_with(|| new_command_id("report"));
+        let kind = match self.kind {
+            ReportType::Progress => ReportKind::Progress,
+            ReportType::Result => ReportKind::Result,
+        };
+        (
+            SubmitReportRequest {
+                command_id: id.clone(),
+                assignment_id: self.task.clone(),
+                kind: kind.into(),
+                body,
+                ..Default::default()
+            },
+            supplied,
+        )
+    }
     /// Preserve an explicitly replayable report when seat discovery fails before stdin is read.
     pub fn selection_failure(&self, failure: Failure) -> Failure {
         if let Failure::SelectedActor { mode, error } = failure {
@@ -1281,6 +1334,16 @@ pub struct TaskReportsArgs {
 }
 
 impl TaskReportsArgs {
+    /// Build the same request used for an ordinary authorized Report page.
+    pub fn prepare_request(&self) -> ListAssignmentReportsRequest {
+        ListAssignmentReportsRequest {
+            assignment_id: self.task.clone(),
+            run_id: self.actor.run.clone(),
+            page_token: self.page_token.clone(),
+            page_size: self.page_size,
+            ..Default::default()
+        }
+    }
     pub(crate) fn normalize_target(&mut self) -> Result<(), Failure> {
         normalize_target(&mut self.task, self.task_option.take(), false)
     }
@@ -1318,7 +1381,7 @@ impl TaskReportsArgs {
     }
 }
 
-fn write_task_reports(
+pub fn write_task_reports(
     mut output: impl Write,
     page: ListAssignmentReportsResponse,
     json: bool,
@@ -1419,7 +1482,7 @@ fn report_kind_name(kind: Option<ReportKind>) -> &'static str {
     }
 }
 
-fn write_recorded_command_result(
+pub fn write_recorded_command_result(
     mut output: impl Write,
     (field, message_key): (&str, &str),
     recorded_id: String,
@@ -1458,10 +1521,14 @@ pub struct InboxArgs {
 }
 
 impl InboxArgs {
+    /// The exclusive sequence scope for the requested inbox view.
+    pub fn after_sequence(&self) -> u64 {
+        self.after
+    }
     pub async fn execute(
         self,
         client: &Client,
-        mut output: impl Write,
+        output: impl Write,
         json: bool,
         language: Language,
     ) -> Result<(), Failure> {
@@ -1479,6 +1546,16 @@ impl InboxArgs {
             })
             .await
             .map_err(|error| Failure::InboxRead { error, command })?;
+        Self::render_page(page, output, json, language)
+    }
+
+    /// Render the same inbox representation regardless of the entry route.
+    pub fn render_page(
+        page: azami_client::ReadInboxResponse,
+        mut output: impl Write,
+        json: bool,
+        language: Language,
+    ) -> Result<(), Failure> {
         if json {
             let entries = page.entries.iter().map(|entry| {
                 let receipts = entry
