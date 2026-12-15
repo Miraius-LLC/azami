@@ -24,6 +24,7 @@ pub async fn write(
     json: bool,
     actor: serde_json::Value,
 ) -> Result<(), Failure> {
+    let restart = args.first_page_command();
     let result = client
         .list_active_teams(azami_client::ListActiveTeamsRequest {
             machine_id: args.machine,
@@ -32,7 +33,13 @@ pub async fn write(
             ..Default::default()
         })
         .await
-        .map_err(Failure::OperatorConnection)?;
+        .map_err(|error| {
+            if error.code() == "invalid_team_directory_cursor" {
+                Failure::TeamDirectoryCursor { restart }
+            } else {
+                Failure::OperatorConnection(error)
+            }
+        })?;
     if json {
         #[derive(Serialize)]
         struct Row<'a> {
@@ -105,4 +112,40 @@ pub async fn write(
         .map_err(Failure::OutputFailed)?;
     }
     Ok(())
+}
+
+impl ListArgs {
+    fn first_page_command(&self) -> String {
+        let mut command = format!("azami team list --page-size={}", self.page_size);
+        if let Some(machine) = &self.machine {
+            command.push_str(" --machine=");
+            command.push_str(&crate::quote_shell_word(machine));
+        }
+        if self.operator {
+            command.push_str(" --operator");
+        }
+        command
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn team_directory_recovery_preserves_filters_and_authority() {
+    let failure = Failure::TeamDirectoryCursor {
+        restart: ListArgs {
+            machine: Some("fixture:machine".into()),
+            operator: true,
+            page_size: 3,
+            page_token: "private-token".into(),
+        }
+        .first_page_command(),
+    };
+    let report = failure.report();
+    assert_eq!(report.code, "invalid_team_directory_cursor");
+    assert_eq!(
+        report.next_commands,
+        ["azami team list --page-size=3 --machine='fixture:machine' --operator"]
+    );
+    assert!(report.message.contains("--page-token"));
+    assert!(!report.message.contains("private-token"));
 }

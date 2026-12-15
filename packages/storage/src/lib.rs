@@ -18,10 +18,11 @@ mod workers;
 
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
 pub use ledger::member_entry::{
-    MemberEntryQuery, MemberPlacement, MemberReadScope, MemberTaskSelection, MemberWriteAdmission,
-    MemberWriteOutcome, RecordedMemberCommand,
+    MemberEntryAuthorization, MemberEntryQuery, MemberPlacement, MemberReadScope,
+    MemberTaskSelection, MemberWriteAdmission, MemberWriteOutcome, RecordedMemberCommand,
 };
 pub use ledger::team_names::TeamRename;
+pub use ledger::write_secrets::contains_ledger_secret;
 pub use ledger::{
     ActiveMemberSeat, CancellationOffer, DeliveryRecoveryCandidate, DeliveryReoffer, LedgerActor,
     LedgerCommandResult, LedgerError, LedgerEvent, NewLedgerEvent,

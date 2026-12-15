@@ -69,8 +69,15 @@ cli-error-hook-install-failed = Could not safely update the Claude Code or Codex
 cli-error-hook-install-partial = The Claude Code hook is configured. The Codex hook could not be installed.
 cli-error-hook-uninstall-failed = Could not safely remove the Azami receipt hooks.
 cli-error-hook-uninstall-partial = The Claude Code receipt hook was removed. The Codex receipt hook could not be removed.
+cli-error-hook-json = { $provider } is not valid JSON (line { $line }, column { $column }). Fix the settings, then repeat the hooks command.
+cli-error-hook-structure = { $provider } has an invalid or ambiguous hook configuration. Inspect its hook entries before retrying.
+cli-error-hook-permission = Permission denied for { $provider }. Check access to the settings file and its directory.
+cli-error-hook-read = Could not read { $provider }. Check that the settings path is a readable regular file.
+cli-error-hook-write = Could not write { $provider }. Check the settings directory before retrying.
+cli-error-hook-locked = Another process holds the lock for { $provider }. Wait for the other edit to finish before retrying.
+cli-error-hook-changed = { $provider } changed during the edit. Review the current settings before retrying.
 cli-error-hook-settings-conflict = The hook settings changed or another writer is updating them. Retry after the other update finishes.
-cli-error-hook-settings-conflict-partial = The Claude Code settings were updated. The Codex settings changed or another writer is updating them. Retry after the other update finishes.
+cli-error-hook-settings-conflict-partial = The Claude Code settings were updated.
 cli-warning-unverified-legacy-receipt-hook = An unverified legacy receipt hook was kept in { $path }. If it belongs to Azami, run the command with the original Azami executable or review the hook before removing it manually.
 cli-error-report-input = The Report body on standard input is empty or contains only whitespace. Supply nonempty UTF-8 text.
 cli-error-report-input-unreadable = Could not read the Report body from standard input. Check that the input file or pipe is readable, then submit the Report again.
@@ -238,17 +245,29 @@ cli-service-readiness-ready = Server ready. This check confirmed a current Ledge
 cli-service-connection-log-evidence = Check the Worker logs for worker_connection_lost and worker_reconnected. Match events to the same process and incident.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-worker-credential-store = Use an owner-only Worker credential file and directory, or enroll this Worker again.
+cli-error-worker-credential-save-failed = The server enrolled Node { $node_id }, but this machine could not save its new Worker credential. The pairing input has been used. Fix the local credential store and have an Operator revoke that Node with their token on standard input before issuing fresh pairing input.
+cli-error-worker-enrollment-origin-save-failed = The server enrolled Node { $node_id } and its Worker credential was saved, but this machine could not save its server origin. Fix the Worker configuration directory and use the recovery command for the same server.
 cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami worker recover with the same server.
 cli-error-worker-receipt-socket-path-too-long = The Worker receipt socket path exceeds the Unix socket limit: { $path }. Use a shorter XDG_RUNTIME_DIR or unset it to use the default.
 cli-error-output-failed = The result could not be written. Check the output destination and inspect the command's effects before retrying.
+cli-error-recorded-output = Result output failed. Use the command below to inspect the recorded change.
+cli-error-invalid-team-directory-cursor = This Team page token is invalid for the current selection or filters. Repeat the same team list command without --page-token to start from the first page.
+cli-error-report-body-too-large = The Report exceeds the 64 KiB limit. Shorten the text before submitting with the same Command ID.
+cli-error-report-body-size = The Report is { $bytes } bytes. The limit is 64 KiB. Shorten the text before submitting with the same Command ID.
+cli-error-ledger-invalid-command = The Ledger rejected this Command as invalid. Check the command arguments and input before submitting again.
+cli-error-ledger-invalid-event = The Ledger rejected an invalid Event. Inspect the current Team state and report the failure to the Operator before retrying.
 cli-error-check-failed = The check finished with a failing result.
 cli-error-timeout = Work timed out.
 cli-error-resource-exhausted = Work stopped because resources were exhausted.
 cli-error-invalid-configuration = The client settings are invalid.
 cli-error-missing-formation-server-origin = Set server_url to the Formation server origin.
 cli-error-member-preparation-timeout = Verifying the Member seat timed out before the binding could be confirmed. Check the local Herdr session and Worker connection, then run azami member show.
-cli-member-no-pane = Member seat verification stopped before observation because no Herdr pane context is available. Use azami member show from your seated agent pane.
+cli-member-no-pane = This terminal has no Herdr pane context for a Member seat, so verification stopped before observation. Use the command from your seated agent pane.
+cli-read-unseated-operator = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator from a terminal configured with the Operator credential.
+cli-read-unseated-operator-team = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator and an explicit Team from a terminal configured with the Operator credential.
+cli-read-unseated-operator-member = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator, an explicit Team, and a Member other than self from a terminal configured with the Operator credential.
 cli-member-observation-unavailable = Member seat verification stopped at observation because no usable pane and agent session observation is available. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then interact with the agent in that pane once and run azami member show.
+cli-member-observation-missing = The selected Herdr observation could not verify this pane. Compare the socket shown by azami worker status with the socket of the session containing this pane.
 cli-member-binding-changed = Member seat verification stopped because the observed binding changed during the check. Interact with the agent in that pane once, then run azami member show to verify your seat.
 cli-member-preparation-expired = Member credential exchange stopped because the verified preparation expired. Use azami member show to check your seat before issuing the command again.
 cli-member-prepare-rpc-timeout = The client could not confirm the Member credential preparation response before the deadline. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then run azami member show.
@@ -265,6 +284,7 @@ cli-error-client-worker-pairing-expired = The Worker pairing input expired. Ask 
 cli-error-client-worker-pairing-revoked = The Worker pairing input was revoked. Ask an Operator for a new input.
 cli-error-client-worker-pairing-scope-mismatch = The pairing input must be issued for a Worker.
 cli-error-client-protocol-incompatible = The server and client could not negotiate a compatible protocol. Compare their versions and update through the original installation channel. Upgrade the Homebrew formula, replace the release archive, or rebuild from a compatible source tag.
+cli-error-client-role-addition-unsupported = The connected Azami server does not support adding Roles (formation.role-addition). No seating request was sent. Ask the Operator to update the server to a version that supports Role addition, then run the original command again. The command below shows the local CLI version.
 cli-error-client-server-error-unknown = The server returned an unrecognized failure.
 cli-error-client-member-credential-rejected = The Member seat could not be verified. Check the Worker connection and session binding, then run azami member show again.
 
@@ -319,6 +339,7 @@ cli-error-service-activation-uncertain = The Worker replacement could not be con
 cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
 
 cli-error-service-provider-unavailable = The selected Herdr socket is unavailable or did not answer as Herdr. Start Herdr at that path before installing.
+cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the default Herdr socket could not verify the current pane. Find the socket of the Herdr session containing this pane, then run azami worker install with AZAMI_WORKER_PROVIDER_SOCKET set to that path.
 
 cli-command-worker-install = Start the enrolled Worker at login in this user session.
 
@@ -372,6 +393,9 @@ cli-repair-equals = If the intended value begins with a hyphen, use equals synta
 cli-repair-candidate = Did you mean { $candidate }?
 cli-repair-local-credential = No local Operator credential is configured. A Member seat does not supply Operator credentials. Ask the Operator to perform this operation from a terminal with their configured credentials; use configuration help to inspect local setup. Do not copy credentials into the agent conversation.
 cli-repair-remote-credential = The server rejected the supplied credential. Ask the Operator to verify its enrollment and permissions using their configured terminal.
+cli-worker-pairing-operator-rejected = The server rejected the Operator token supplied on standard input. Check that it is the Operator token for this server, then supply it on standard input.
+cli-worker-pairing-operator-reference = The Operator token supplied on standard input was not sent. You passed a 1Password reference without resolving it. Resolve it and supply the token value on standard input.
+cli-worker-pairing-operator-invalid = The Operator token supplied on standard input has an invalid format and was not sent. Check the token and supply it on standard input.
 cli-repair-missing-command = A required command or argument is missing. See the command help.
 
 cli-repair-allowed-values = Allowed values: { $values }.
@@ -389,11 +413,22 @@ cli-pairing-input = Pairing input
 cli-pairing-next = On the Worker machine: { $command }
     When prompted, paste only the pairing input.
 cli-join-prompt = Paste the pairing input and press Enter (input is hidden):
+cli-pairing-operator-prompt = Paste the Operator token and press Enter (input is hidden):
+cli-operator-token-input-cancelled = Operator token entry was cancelled. No request was sent.
+cli-operator-token-input-failed = Could not read the Operator token with echo disabled or restore the terminal. No request was sent. Check your terminal settings, then use hidden terminal input or redirect standard input from a private token file.
+cli-error-worker-pairing-interrupted = Pairing was interrupted while awaiting confirmation from the server. { -worker-pairing-recovery }
+cli-error-worker-pairing-outcome-unknown = The server did not confirm the result of Worker pairing. { -worker-pairing-recovery }
+-worker-pairing-recovery = The server may have issued a pairing input. If none was displayed, run azami worker pairing again to get a fresh one. Any unseen pairing input expires on the server.
 
 cli-error-worker-input-cancelled = Worker pairing input was cancelled. No enrollment was attempted.
 cli-error-worker-input-failed = Could not read hidden Worker pairing input or restore terminal settings. Check the terminal before retrying; no enrollment was attempted.
 
-cli-error-worker-enrollment-interrupted = Worker enrollment was interrupted and may have completed on the server. No new credential was saved. Verify any previously saved credential with azami worker recover SERVER; that does not confirm this attempt. If still unresolved, ask the Operator to use azami worker revoke SERVER NODE for the Node from the pairing output before issuing fresh pairing input.
+cli-error-worker-enrollment-interrupted = The wait for Worker enrollment was interrupted. { -worker-enrollment-recovery }
+cli-error-worker-enrollment-outcome-unknown = The server did not confirm the result of Worker enrollment. { -worker-enrollment-recovery }
+-worker-enrollment-recovery = Enrollment may have completed on the server. No new credential was saved. Do not reuse the pairing input. Verify any previously saved credential with azami worker recover SERVER. This only checks that saved credential. Before attempting enrollment again, ask the Operator to revoke the Node ID from the pairing output with azami worker revoke SERVER NODE, then issue fresh pairing input.
+cli-error-worker-revocation-interrupted = The wait for Worker revocation was interrupted. { -worker-revocation-recovery }
+cli-error-worker-revocation-outcome-unknown = The server did not confirm the result of Worker revocation. { -worker-revocation-recovery }
+-worker-revocation-recovery = The server may have revoked the Node. Verify the original server and Node ID, then run azami worker revoke again with that same server and Node ID. Revoking the same Node twice is safe.
 
 cli-heading-advanced = Advanced
 cli-command-pane = Inspect observed panes.
@@ -420,6 +455,8 @@ cli-service-linux-login = Starts with the user manager; existing linger can allo
 cli-error-task-wait-timeout = No matching report was observed before the deadline.
 cli-error-task-wait-interrupted = Task report waiting was interrupted.
 cli-task-wait-progress = progress (not completion)
+cli-task-wait-remove-rejected = Remove the failed Task and use the next command to wait for the remaining Tasks.
+cli-task-wait-last-rejected = The only requested Task failed. Select a readable Task before waiting again.
 cli-task-wait-result = result
 cli-command-skills = Manage bundled agent skills.
 cli-command-skills-install = Install or update both role skills.
@@ -457,6 +494,7 @@ cli-skills-retained = Retained files (not loaded as skills; inspect before manua
 cli-skills-cross-device = Skills at { $path } are on a different filesystem from HOME backups. Cross-filesystem installation is unsupported; files were preserved. Use azami skills show.
 
 cli-error-member-selection-no-match = No active seat matches. Use azami member show to check your seats. If retrying, confirm the original Team ID in the record and keep that Team on retry.
+cli-error-member-pane-unseated = This pane has no active Member seat. Open a seated pane to act as a Member.
 cli-error-member-selection-ambiguous = Several seats match. Use azami member show and choose the intended Team explicitly with --team.
 
 cli-member-added = Added { $count } Members.
@@ -724,4 +762,80 @@ cli-error-team-target-id-required = The write was not submitted. Inspect the Tea
 cli-error-team-rename-authority-lost = The original coordinator placement is no longer authorized. Ask the owning Operator to run the inspection in their own terminal.
 cli-error-team-rename-unknown = The outcome of Command ID { $command } is unconfirmed. Use its original Team ID, Command ID, actor mode, and new name to reconcile. The current Team name alone does not confirm this command committed.
 cli-team-name = Team name: { $name }
+cli-run-renamed = Team { $run } renamed (command { $command }).
 cli-named-team-recorded = Team { $name } ({ $run }) recorded with Command ID { $command }.
+worker-delivery-input-refused = The Worker stopped before submitting input at { $stage } ({ $reason }). Check Delivery evidence with { $command } before taking further action.
+worker-delivery-admission-unconfirmed = Do not resend. Check { $command }. Input permission was not confirmed at { $stage } ({ $reason }).
+worker-delivery-outcome-recorded = Do not resend. Check { $command }. This Delivery already has a recorded outcome.
+worker-delivery-payload-too-large = The message exceeds Codex’s input size limit. Check { $command } and run { $worker } on the destination machine.
+worker-delivery-input-stage = { $stage ->
+    [bind_session] session binding
+    [begin_input] input admission
+   *[before_input] the final native check
+}
+worker-delivery-input-reason = { $reason ->
+    [delivery_deadline_expired] the Delivery deadline elapsed
+    [deadline_expired] the native input deadline elapsed
+    [client_outcome_unknown] no conclusive Server reply
+    [ledger_command_conflict] an earlier binding may have been recorded
+    [delivery_input_already_admitted] a previous attempt already obtained permission
+    [session_mismatch] the observed session no longer matches the pinned recipient
+    [rejected_before_input] the native route rejected the attempt before sending
+    [unavailable] the native route became unavailable
+   *[other] { $reason }
+}
+
+herdr-picker-tab-picker = Picker
+herdr-picker-tab-teams = Teams
+herdr-picker-tab-settings = Settings
+herdr-picker-tabs-help = Tab / Shift+Tab switch tabs  ·  Esc close
+herdr-picker-draft-help = F file  N name  ↑↓ pane  ←→ role  Enter review  R refresh  Tab tabs  Esc close
+herdr-picker-edit-help = Enter apply  ·  Esc cancel
+herdr-picker-review-help = ↑↓ seats  ·  Esc back  ·  Tab switch tabs
+herdr-picker-teams-help = ↑↓ select  Enter detail  R refresh  M more  Tab tabs  Esc close
+herdr-picker-file = Formation TOML
+herdr-picker-name = Team name
+herdr-picker-team-id = Team ID
+herdr-picker-roles = Roles
+herdr-picker-workspace = Workspace
+herdr-picker-coordinator = coordinator
+herdr-picker-ready = Ready
+herdr-picker-identity-pending = Identity pending
+herdr-picker-stale = Stale
+herdr-picker-unavailable = Unavailable
+herdr-picker-unassigned = Unassigned
+herdr-picker-observed = Observed
+herdr-picker-vacant = Vacant
+herdr-picker-no-panes = No pane observations to display. Check the Worker connection, then press R.
+herdr-picker-pending-help = Interact with the agent in this pane once, then press R.
+herdr-picker-stale-help = Check the Worker connection for this pane, then press R.
+herdr-picker-unavailable-help = Check the Worker and agent in this pane, then press R.
+herdr-picker-connect = No Operator connection. Check Settings and the Azami Operator setup, then reopen.
+herdr-picker-incompatible = The server does not support this read. Use matching Azami builds, then press R.
+herdr-picker-denied = This Operator cannot read the selected data. Check the configured account before retrying.
+herdr-picker-read-error = The server did not return this view. Check the connection, then press R.
+herdr-picker-changed = A selected binding changed. Unchanged choices were kept. Review the seating again.
+herdr-picker-file-error = Cannot load a valid Formation TOML. Press F and check the file and its Role definitions.
+herdr-picker-required = A Formation TOML and Team name are required. Use F and N.
+herdr-picker-conflict = A Role or pane is selected more than once. Change the conflicting choices.
+herdr-picker-coordinator-required = The coordinator seat is empty. Assign its Role to a ready pane.
+herdr-picker-review = Review initial seating
+herdr-picker-create-later = Team creation is unavailable in this build.
+herdr-picker-secret = Remove the credential from the Team name or Formation, then review again.
+herdr-picker-recovery = Pending Team creation
+herdr-picker-recovery-later = Keep this record. Resume with the original server and Operator when named creation is available.
+herdr-picker-state-error = Cannot read private recovery state. Check permissions on the Azami state directory, then reopen.
+herdr-picker-save-error = Cannot save pending creation. Check Azami state permissions or reopen to inspect the existing record.
+herdr-picker-empty-teams = No active Teams in this directory.
+herdr-picker-teams-unavailable = Team directory unavailable.
+herdr-picker-settings-readonly = Effective settings · read only
+herdr-picker-settings-error = Cannot read settings. Check the local Azami config, then reopen.
+herdr-picker-endpoint = Server
+herdr-picker-endpoint-help = Set server_url in Azami's user configuration or set AZAMI_SERVER_URL, then reopen.
+herdr-picker-source = Server source
+herdr-picker-language = Language
+herdr-picker-authority = Authority
+herdr-picker-operator = Operator
+herdr-picker-operator-missing = Operator setup needed
+herdr-picker-keyless = Open without a binding: herdr plugin action invoke azami.open
+herdr-picker-binding = To add a shortcut, bind azami.open to an unused key in Herdr.

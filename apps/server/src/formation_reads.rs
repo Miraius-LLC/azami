@@ -101,7 +101,7 @@ fn sequence(value: i64) -> Result<u64, ConnectError> {
     u64::try_from(value).map_err(|_| ConnectError::internal("Invalid ledger sequence"))
 }
 
-fn read_error(error: ReadRunError) -> ConnectError {
+pub(super) fn read_error(error: ReadRunError) -> ConnectError {
     match error {
         ReadRunError::NotFound => ConnectError::not_found("Run not found"),
         ReadRunError::TeamNameNotFound => ConnectError::failed_precondition("team_name_not_found"),
@@ -477,10 +477,18 @@ pub(super) async fn list_reports_with_entry(
         .read_task_reports_with_entry(principal, &id, &task, after, entry)
         .await
         .map_err(read_error)?;
-    let limit = if request.page_size == 0 {
+    Response::ok(report_page(task, page, request.page_size)?)
+}
+
+pub(super) fn report_page(
+    task: TaskId,
+    page: azami_application::TaskReportPage,
+    page_size: u32,
+) -> Result<ListAssignmentReportsResponse, ConnectError> {
+    let limit = if page_size == 0 {
         page.entries.len()
     } else {
-        request.page_size as usize
+        page_size as usize
     };
     let has_more = page.next_after.is_some() || page.entries.len() > limit;
     let reports = page
@@ -514,7 +522,7 @@ pub(super) async fn list_reports_with_entry(
     } else {
         String::new()
     };
-    Response::ok(ListAssignmentReportsResponse {
+    Ok(ListAssignmentReportsResponse {
         reports,
         next_page_token,
         ..ListAssignmentReportsResponse::default()
@@ -602,9 +610,36 @@ enum DirectoryInputError {
 
 impl DirectoryInputError {
     fn rpc_error(self) -> ConnectError {
-        // Reuse the shared invalid-arguments classification (exit 2, no retry).
-        ConnectError::invalid_argument("invalid_arguments")
+        ConnectError::invalid_argument(match self {
+            Self::InvalidRequest => "invalid_arguments",
+            Self::InvalidCursor => "invalid_team_directory_cursor",
+        })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn team_directory_distinguishes_an_invalid_cursor_from_an_invalid_filter() {
+    let invalid_filter = DirectoryInputError::InvalidRequest.rpc_error();
+    let invalid_cursor = directory_page(
+        azami_application::TeamDirectory {
+            context: vec![],
+            entries: vec![],
+        },
+        &azami_protocol::azami::v1::ListActiveTeamsRequest {
+            page_token: "malformed".into(),
+            ..Default::default()
+        },
+        50,
+    )
+    .expect_err("reject the unrelated token");
+    assert_eq!(invalid_filter.code, connectrpc::ErrorCode::InvalidArgument);
+    assert_eq!(invalid_cursor.code, invalid_filter.code);
+    assert_eq!(invalid_filter.message.as_deref(), Some("invalid_arguments"));
+    assert_eq!(
+        invalid_cursor.message.as_deref(),
+        Some("invalid_team_directory_cursor")
+    );
 }
 
 async fn list_active_teams(
