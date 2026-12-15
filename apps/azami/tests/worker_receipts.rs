@@ -8,7 +8,9 @@ use std::{
 };
 
 use azami_application::{InitialSeating, RunCommand, RunLifecycle, RunPrincipal, SeatingCommand};
-use azami_client::{Client, ClientError, ConnectedWorker, Credential, WorkerHandshake};
+use azami_client::{
+    Client, ClientError, ConnectedWorker, Credential, MemberBindingFailure, WorkerHandshake,
+};
 use azami_config::{CredentialScope, CredentialStore, CredentialTarget, OsKeyring};
 use azami_formation::{
     DeliveryId, FormationDefinition, MemberId, ReportId, ReportKind, RoleId, RunEvent, RunId,
@@ -977,7 +979,10 @@ async fn replacement_fixture_member(
     let preparation = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match exchange.prepare_member_credential(binding.clone()).await {
-                Err(ClientError::Unavailable) => {
+                Err(
+                    ClientError::Unavailable
+                    | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable),
+                ) => {
                     // Subscription opens before the initial observation is recorded.
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }

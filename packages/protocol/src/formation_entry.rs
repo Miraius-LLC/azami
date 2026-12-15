@@ -195,6 +195,22 @@ fn hash_field(digest: &mut Sha256, bytes: &[u8]) {
     digest.update(bytes);
 }
 
+/// The fixed number of distinct page visits accepted by a v1 wait batch.
+pub const WAIT_BATCH_SIZE: usize = 8;
+
+/// Bound a batch response below the unary transport limit.
+pub const WAIT_BATCH_RESPONSE_BYTES: u32 = 1024 * 1024;
+
+/// Upper bound for the encoded visit, including its repeated-field framing.
+pub fn wait_visit_size(visit: &impl buffa::Message) -> u32 {
+    visit
+        .compute_size(&mut buffa::SizeCache::new())
+        .saturating_add(6)
+}
+
+/// Negotiated support for the fixed v1 wait batch.
+pub const WAIT_BATCH_CAPABILITY: &str = "formation.wait-batch-v1";
+
 #[cfg(test)]
 mod tests {
     use super::*;

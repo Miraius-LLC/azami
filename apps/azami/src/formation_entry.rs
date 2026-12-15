@@ -194,7 +194,7 @@ pub(super) async fn dispatch_single_task(
     language: Language,
 ) -> Result<bool, Failure> {
     let mut output = Vec::new();
-    let selected = match command {
+    let (selected, recorded) = match command {
         Command::Task(TaskCommand::Create(args)) => {
             let reconcile_only = args.has_explicit_command_id() && args.actor.run.is_empty();
             let mut request = args.prepare_request();
@@ -248,7 +248,7 @@ pub(super) async fn dispatch_single_task(
             let WireResult::CreatedTask(result) = outcome else {
                 return Err(incompatible());
             };
-            azami_cli::write_task_create_result(
+            let recorded = azami_cli::write_task_create_result(
                 &mut output,
                 *result,
                 id,
@@ -258,14 +258,16 @@ pub(super) async fn dispatch_single_task(
                 ),
                 json,
                 language,
-            )?;
-            selected
+            )
+            .map_err(|failure| failure.for_member(&selected))?;
+            (selected, Some(recorded))
         }
         Command::Task(TaskCommand::Write(args)) => {
             let configuration = MemberConfiguration::capture()?;
             let settings = configuration.resolve()?;
             // Read stdin once, keeping the original bytes for confirmed legacy fallback.
             let body = azami_cli::read_report_input(io::stdin().lock())?;
+            let bytes = body.len();
             let (mut request, supplied) = args.prepare_request(body);
             let kind = request.kind.as_known().ok_or(Failure::InvalidArguments)?;
             let reconcile_only = supplied && request.assignment_id.is_empty();
@@ -286,12 +288,13 @@ pub(super) async fn dispatch_single_task(
             let [target] = prepared.scope.target_ids.as_slice() else {
                 return Err(incompatible());
             };
-            request.assignment_id.clone_from(target);
+            let target = target.clone();
+            request.assignment_id.clone_from(&target);
             let id = request.command_id.clone();
             let retry = format!(
                 "azami task write --team={} --task={} --kind={} --command-id={}",
                 azami_cli::quote_shell_word(&selected.run),
-                azami_cli::quote_shell_word(target),
+                azami_cli::quote_shell_word(&target),
                 if kind == azami_client::ReportKind::Result {
                     "result"
                 } else {
@@ -310,6 +313,10 @@ pub(super) async fn dispatch_single_task(
             .await
             .map_err(|error| {
                 let failure = match error {
+                    error if error.code() == "report_body_too_large" => Failure::ReportTooLarge {
+                        bytes,
+                        retry_command: retry,
+                    },
                     ClientError::OutcomeUnknown
                     | ClientError::DeadlineExceeded
                     | ClientError::Unavailable => Failure::ReportRetry {
@@ -331,15 +338,16 @@ pub(super) async fn dispatch_single_task(
             let WireResult::WrittenTask(result) = outcome else {
                 return Err(incompatible());
             };
-            azami_cli::write_recorded_command_result(
+            let recorded = azami_cli::write_task_report_result(
                 &mut output,
-                ("report_id", "cli-reported"),
                 result.report_id,
                 id,
-                json,
-                language,
-            )?;
-            selected
+                &selected.run,
+                &target,
+                (json, language),
+            )
+            .map_err(|failure| failure.for_member(&selected))?;
+            (selected, Some(recorded))
         }
         Command::Task(TaskCommand::Reports(args)) => {
             let mut request = args.prepare_request();
@@ -389,20 +397,43 @@ pub(super) async fn dispatch_single_task(
                 return Err(incompatible());
             };
             azami_cli::write_task_reports(&mut output, *result, json, language)?;
-            selected
+            (selected, None)
         }
         _ => return Ok(false),
     };
-    let mut stdout = io::stdout().lock();
+    publish_single_task_result(
+        io::stdout().lock(),
+        &output,
+        &selected,
+        recorded.as_ref(),
+        json,
+    )?;
+    Ok(true)
+}
+
+fn publish_single_task_result(
+    mut stdout: impl Write,
+    output: &[u8],
+    selected: &MemberArgs,
+    recorded: Option<&azami_cli::RecordedWrite>,
+    json: bool,
+) -> Result<(), Failure> {
+    let output_failure = |error| {
+        let failure = Failure::OutputFailed(error);
+        match recorded {
+            Some(recorded) => recorded.output_failure(failure).for_member(selected),
+            None => failure,
+        }
+    };
     if json {
-        let mut result: serde_json::Value = serde_json::from_slice(&output)
-            .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
+        let mut result: serde_json::Value = serde_json::from_slice(output)
+            .map_err(|error| output_failure(io::Error::other(error)))?;
         result["actor"] = serde_json::json!({
             "mode": "member",
             "team_id": selected.run,
             "member_id": selected.as_member,
         });
-        write_json(&mut stdout, &result).map_err(Failure::OutputFailed)?;
+        write_json(&mut stdout, &result).map_err(output_failure)
     } else {
         writeln!(
             stdout,
@@ -410,10 +441,79 @@ pub(super) async fn dispatch_single_task(
             selected.as_member.escape_debug(),
             selected.run.escape_debug()
         )
-        .map_err(Failure::OutputFailed)?;
-        stdout.write_all(&output).map_err(Failure::OutputFailed)?;
+        .map_err(&output_failure)?;
+        stdout.write_all(output).map_err(output_failure)
     }
-    Ok(true)
+}
+
+#[cfg(test)]
+#[test]
+fn shared_task_writes_keep_inspection_context_when_stdout_fails() {
+    struct ClosedOutput;
+    impl Write for ClosedOutput {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let actor = MemberArgs {
+        run: "run:fixture".into(),
+        as_member: "member-1".into(),
+    };
+    for json in [false, true] {
+        let mut report = Vec::new();
+        let written = azami_cli::write_task_report_result(
+            &mut report,
+            "report:fixture".into(),
+            "report-command".into(),
+            &actor.run,
+            "task:fixture",
+            (json, Language::English),
+        )
+        .unwrap();
+        let mut created_output = Vec::new();
+        let created = azami_cli::write_task_create_result(
+            &mut created_output,
+            azami_client::CreateAssignmentResponse {
+                assignment_id: "task:fixture".into(),
+                ..Default::default()
+            },
+            "create-command".into(),
+            "azami team show --team='run:fixture'",
+            json,
+            Language::English,
+        )
+        .unwrap();
+        for (output, recorded, id, next) in [
+            (
+                report,
+                written,
+                "report-command",
+                "azami task read 'task:fixture' --team='run:fixture'",
+            ),
+            (
+                created_output,
+                created,
+                "create-command",
+                "azami team show --team='run:fixture'",
+            ),
+        ] {
+            let failure =
+                publish_single_task_result(ClosedOutput, &output, &actor, Some(&recorded), json)
+                    .unwrap_err();
+            let report = failure.report();
+            assert_eq!(
+                (report.code, report.exit_code, report.retry_safe),
+                ("output_failed", 74, false)
+            );
+            assert_eq!(report.next_commands, [next]);
+            assert_eq!(report.actor.unwrap()["member_id"], "member-1");
+            assert!(report.message.contains(id));
+        }
+    }
 }
 
 pub(super) enum ContextViews {
@@ -526,6 +626,14 @@ pub(super) async fn wait_reader(
         return Err(Failure::MemberConnection(
             ClientError::MemberCredentialRejected,
         ));
+    }
+    if !prepared
+        .scope
+        .capabilities
+        .iter()
+        .any(|capability| capability == azami_client::formation_entry::WAIT_BATCH_CAPABILITY)
+    {
+        return Err(incompatible());
     }
     let reader = prepared
         .open_report_reader(expected_placement)

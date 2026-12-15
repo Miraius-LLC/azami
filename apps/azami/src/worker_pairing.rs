@@ -1,30 +1,119 @@
-//! Terminal input policy for Worker join. Operator input stays in main.
+//! Worker registration commands with cancellable hidden terminal input.
 
 use std::{
     fs::{self, File, OpenOptions},
+    future::Future,
     io::{self, IsTerminal as _, Write as _},
-    os::unix::fs::OpenOptionsExt as _,
     path::Path,
 };
 
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt as _;
+
 use azami_cli::{EnrollmentImpact, Failure, Language, WorkerRegistrationStatus};
-use azami_client::{Client, Credential};
+use azami_client::{Client, ClientError, Credential, WorkerPairing};
 use azami_config::{
     CredentialScope, CredentialStore, CredentialTarget, load_worker_origin, save_worker_origin,
 };
 
 const JOIN_HELP: &str = "azami worker join --help";
+const PAIRING_HELP: &str = "azami worker pairing --help";
+const REVOKE_HELP: &str = "azami worker revoke --help";
+
+pub(crate) async fn grant_pairing(
+    origin: &str,
+    deadline_ms: u64,
+    language: Language,
+) -> Result<WorkerPairing, Failure> {
+    let mut input =
+        CredentialInput::new().map_err(|error| operator_input_error(error, PAIRING_HELP))?;
+    let prompt = azami_cli::worker_pairing_operator_prompt(language);
+    let token = input
+        .credential(Some(&prompt), PAIRING_HELP)
+        .await
+        .map_err(|error| operator_input_error(error, PAIRING_HELP))?;
+    input
+        .request(
+            request_pairing(origin, deadline_ms, token),
+            Failure::WorkerPairingInterrupted,
+        )
+        .await
+}
+
+pub(crate) async fn revoke(
+    origin: &str,
+    node: &str,
+    deadline_ms: u64,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let mut input =
+        CredentialInput::new().map_err(|error| operator_input_error(error, REVOKE_HELP))?;
+    let prompt = (!json).then(|| azami_cli::worker_pairing_operator_prompt(language));
+    let token = input
+        .credential(prompt.as_deref(), REVOKE_HELP)
+        .await
+        .map_err(|error| operator_input_error(error, REVOKE_HELP))?;
+    let client = Client::new(origin, deadline_ms, Credential::Client(token))
+        .map_err(super::worker_failure)?;
+    if !Client::is_worker_node_id(node) {
+        return Err(Failure::InvalidWorkerNodeId);
+    }
+    input
+        .request(
+            async {
+                client
+                    .revoke_worker(node)
+                    .await
+                    .map_err(|error| match error {
+                        ClientError::OutcomeUnknown => Failure::WorkerRevocationOutcomeUnknown,
+                        other => super::worker_failure(other),
+                    })
+            },
+            Failure::WorkerRevocationInterrupted,
+        )
+        .await
+}
+
+fn operator_input_error(error: Failure, next_command: &'static str) -> Failure {
+    match error {
+        Failure::WorkerInputCancelled => Failure::OperatorTokenInputCancelled { next_command },
+        Failure::WorkerInputFailed => Failure::OperatorTokenInputFailed { next_command },
+        other => other,
+    }
+}
+
+async fn request_pairing(
+    origin: &str,
+    deadline_ms: u64,
+    token: secrecy::SecretString,
+) -> Result<WorkerPairing, Failure> {
+    use secrecy::ExposeSecret as _;
+
+    let reference = token.expose_secret().starts_with("op://");
+    let client = Client::new(origin, deadline_ms, Credential::Client(token))
+        .map_err(super::worker_failure)?;
+    client
+        .grant_worker_pairing()
+        .await
+        .map_err(|error| match error {
+            ClientError::RemoteAuthenticationRejected => Failure::PairingOperatorTokenRejected,
+            ClientError::AuthenticationFailed => Failure::PairingOperatorTokenInvalid { reference },
+            ClientError::OutcomeUnknown => Failure::WorkerPairingOutcomeUnknown,
+            other => super::worker_failure(other),
+        })
+}
 
 pub(crate) fn lock_enrollment(origin_path: &Path) -> Result<File, Failure> {
     let directory = origin_path.parent().ok_or(Failure::WorkerCredentialStore)?;
     fs::create_dir_all(directory).map_err(|_| Failure::WorkerCredentialStore)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    options
         .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    let file = options
         .open(directory.join("worker-enrollment.lock"))
         .map_err(|_| Failure::WorkerCredentialStore)?;
     if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
@@ -115,8 +204,24 @@ pub(crate) async fn join(
     .await?;
     store
         .save_enrollment(&target, Ok(issued.credential))
-        .map_err(|_| Failure::WorkerCredentialStore)?;
-    save_worker_origin(origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)?;
+        .map_err(|_| Failure::WorkerEnrollmentCredentialSaveFailed {
+            node_id: issued.node_id.clone(),
+            revoke_command: format!(
+                "azami worker revoke {} {}",
+                azami_cli::quote_shell_word(&origin),
+                azami_cli::quote_shell_word(&issued.node_id),
+            ),
+        })?;
+    save_worker_origin(origin_path, &origin).map_err(|error| {
+        Failure::WorkerEnrollmentOriginSaveFailed {
+            node_id: issued.node_id.clone(),
+            recover_command: format!(
+                "azami worker recover {}",
+                azami_cli::quote_shell_word(&origin)
+            ),
+            error,
+        }
+    })?;
     WorkerRegistrationStatus::Enrolled
         .write(
             io::stdout().lock(),
@@ -145,45 +250,87 @@ async fn enroll(
     language: Language,
     confirmation: Option<&[EnrollmentImpact]>,
 ) -> Result<azami_client::WorkerEnrollment, Failure> {
-    if !io::stdin().is_terminal() {
-        return azami_client::Client::enroll_worker(
-            origin,
-            deadline_ms,
-            super::input_credential(JOIN_HELP)?,
-        )
-        .await
-        .map_err(super::worker_failure);
-    }
+    let mut input = CredentialInput::new()?;
     #[cfg(unix)]
-    {
-        // Tokio signal handlers remain installed for the process lifetime.
-        // Keep their receivers alive through input and the enrollment request.
-        let mut cancellation = Cancellation::new()?;
-        if let Some(previous) = confirmation {
-            let prompt = azami_cli::replacement_prompt(language, previous);
-            let answer = terminal_line(Some(&prompt), &mut cancellation).await?;
-            if answer.as_str() != "yes" {
-                return Err(Failure::WorkerReplacementRequired {
-                    previous: previous.to_vec(),
-                });
-            }
-        }
-        let prompt = (!json).then(|| azami_cli::worker_join_prompt(language));
-        let input = terminal_line(prompt.as_deref(), &mut cancellation).await?;
-        let pairing = super::validate_credential(input.as_str(), JOIN_HELP)?;
-        tokio::select! {
-            biased;
-            () = cancellation.cancelled() => Err(Failure::WorkerEnrollmentInterrupted),
-            result = azami_client::Client::enroll_worker(origin, deadline_ms, pairing) => {
-                result.map_err(super::worker_failure)
-            }
+    if let (Some(previous), CredentialInput::Terminal(cancellation)) = (confirmation, &mut input) {
+        let prompt = azami_cli::replacement_prompt(language, previous);
+        let answer = terminal_line(Some(&prompt), cancellation).await?;
+        if answer.as_str() != "yes" {
+            return Err(Failure::WorkerReplacementRequired {
+                previous: previous.to_vec(),
+            });
         }
     }
     #[cfg(not(unix))]
-    {
-        let _ = (json, language);
-        // Never fall back to visible input on an unsupported terminal platform.
+    let _ = confirmation;
+    let prompt = (!json).then(|| azami_cli::worker_join_prompt(language));
+    let pairing = input.credential(prompt.as_deref(), JOIN_HELP).await?;
+    input
+        .request(
+            async {
+                Client::enroll_worker(origin, deadline_ms, pairing)
+                    .await
+                    .map_err(|error| match error {
+                        ClientError::OutcomeUnknown => Failure::WorkerEnrollmentOutcomeUnknown,
+                        other => super::worker_failure(other),
+                    })
+            },
+            Failure::WorkerEnrollmentInterrupted,
+        )
+        .await
+}
+
+enum CredentialInput {
+    Redirected,
+    #[cfg(unix)]
+    Terminal(Cancellation),
+}
+
+impl CredentialInput {
+    fn new() -> Result<Self, Failure> {
+        if !io::stdin().is_terminal() {
+            return Ok(Self::Redirected);
+        }
+        #[cfg(unix)]
+        return Cancellation::new().map(Self::Terminal);
+        #[cfg(not(unix))]
         Err(Failure::WorkerInputFailed)
+    }
+
+    async fn credential(
+        &mut self,
+        prompt: Option<&str>,
+        help: &'static str,
+    ) -> Result<secrecy::SecretString, Failure> {
+        #[cfg(not(unix))]
+        let _ = prompt;
+        match self {
+            Self::Redirected => super::read_credential(io::stdin().lock(), help),
+            #[cfg(unix)]
+            Self::Terminal(cancellation) => {
+                let input = terminal_line(prompt, cancellation).await?;
+                super::validate_credential(input.as_str(), help)
+            }
+        }
+    }
+
+    async fn request<T>(
+        &mut self,
+        request: impl Future<Output = Result<T, Failure>>,
+        interrupted: Failure,
+    ) -> Result<T, Failure> {
+        // Keep the signal receivers alive through the request as well as input.
+        #[cfg(unix)]
+        if let Self::Terminal(cancellation) = self {
+            return tokio::select! {
+                biased;
+                () = cancellation.cancelled() => Err(interrupted),
+                result = request => result,
+            };
+        }
+        #[cfg(not(unix))]
+        let _ = interrupted;
+        request.await
     }
 }
 
@@ -193,6 +340,7 @@ struct Cancellation {
     terminate: tokio::signal::unix::Signal,
     hangup: tokio::signal::unix::Signal,
     quit: tokio::signal::unix::Signal,
+    suspend: tokio::signal::unix::Signal,
 }
 
 #[cfg(unix)]
@@ -204,6 +352,9 @@ impl Cancellation {
             terminate: signal(SignalKind::terminate()).map_err(|_| Failure::WorkerInputFailed)?,
             hangup: signal(SignalKind::hangup()).map_err(|_| Failure::WorkerInputFailed)?,
             quit: signal(SignalKind::quit()).map_err(|_| Failure::WorkerInputFailed)?,
+            // Suspending with echo disabled would leave the shell terminal hidden.
+            suspend: signal(SignalKind::from_raw(rustix::process::Signal::TSTP.as_raw()))
+                .map_err(|_| Failure::WorkerInputFailed)?,
         })
     }
 
@@ -214,6 +365,7 @@ impl Cancellation {
             _ = self.terminate.recv() => {},
             _ = self.hangup.recv() => {},
             _ = self.quit.recv() => {},
+            _ = self.suspend.recv() => {},
         }
     }
 }

@@ -21,3 +21,9 @@
 
 - [x] 4.1 Recheck the 15-case coverage table against canonical commands in all three output modes using parser-only or disposable read-only fixtures; verify case 9 remains unchanged, page-size zero remains valid, and cases 13–14 belong to their prerequisite proposals and no live Run mutation occurs.
 - [x] 4.2 Run strict OpenSpec validation, git diff --check and the required workspace check for the implementation; record actual failures/skips and review the diff for changes outside diagnostic scope.
+
+## 5. Pairing input and unseated reads
+
+- [x] 5.1 Add localized guidance for definitive rejection of a standard-input pairing token and for seat-dependent reads without a seat. Retain public classifications and actor boundaries.
+- [x] 5.2 Verify rejected plain tokens and references, terminal and JSON guidance, and command-specific Operator alternatives without touching live credentials or seats.
+- [x] 5.3 Verify hidden terminal input and restoration after completion and interruption, and check the required selectors for Operator read guidance.

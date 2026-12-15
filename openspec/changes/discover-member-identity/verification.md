@@ -65,3 +65,18 @@ check was not rerun for this documentation/test clarification; its earlier
 result above belongs to the prior implementation. PostgreSQL remains
 unexecuted and task 1.2 is unchecked with that outstanding verification named.
 No deployed service, real provider session or user configuration was used.
+
+## Disposable PostgreSQL follow-up
+
+At `fd5af6c6`, the CI Nextest PostgreSQL selection matched all 31 expected
+ignored cases and all 31 passed in 14.017 seconds on disposable PostgreSQL
+19.0. This included `postgres_member_discovery_is_complete_scoped_and_read_only`,
+which exercises the same storage contract as SQLite and checks discovery
+exchange across isolated schemas. This supplies the missing execution evidence
+for task 1.2. Current CLI diagnostic and real seated workflow acceptance
+remain open.
+
+The first PostgreSQL pass ran all 31 cases. The wrong-password fixture failed
+because the temporary server accepted passwords through trust authentication.
+A fresh disposable cluster with SCRAM password authentication on loopback
+passed the same full selection with unchanged tests.
