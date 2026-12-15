@@ -242,7 +242,66 @@ fn pairing_rejects_json_and_redirected_stdout_before_reading_operator_input() {
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
         assert!(terminal.output().is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("needs terminal standard output"));
+        assert!(stderr.contains("azami worker pairing --help"));
+        if json {
+            let report: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+            assert_eq!(report["code"], "invalid_arguments");
+            assert_eq!(report["exit_code"], 2);
+            assert_eq!(report["retry_safe"], false);
+            assert_eq!(report["next_commands"][0], "azami worker pairing --help");
+        }
     }
+}
+
+#[test]
+fn revoke_distinguishes_local_input_problems_before_contacting_the_server() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let private = "private-fixture";
+    for (node, input, message) in [
+        (private, Vec::new(), "only hexadecimal digits"),
+        (
+            "a01b",
+            private.repeat(350).into_bytes(),
+            "exceeds the 4 KiB limit",
+        ),
+        (
+            "a01b",
+            [private.as_bytes(), &[0xff]].concat(),
+            "is not valid UTF-8",
+        ),
+    ] {
+        let mut child = command(root.path(), "ja")
+            .args(["--json", "worker", "revoke", &origin, node])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut writer = child.stdin.take().unwrap();
+        if !input.is_empty() {
+            writer.write_all(&input).unwrap();
+            drop(writer);
+        }
+        // Keep stdin open for a malformed Node ID. Validation must not read it.
+        let output = finish(child);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(message), "{stderr}");
+        assert!(!stderr.contains(private));
+        let report: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+        assert_eq!(report["code"], "invalid_arguments");
+        assert_eq!(report["exit_code"], 2);
+        assert_eq!(report["retry_safe"], false);
+        assert_eq!(report["next_commands"][0], "azami worker revoke --help");
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]
