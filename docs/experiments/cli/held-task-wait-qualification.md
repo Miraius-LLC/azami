@@ -85,3 +85,30 @@ The [summary](held-task-wait-qualification-fixture/summarize.ts) uses the
 CPU uses milliseconds per wall second with the median paired A/B
 difference and a limit of the greater of 10 percent of baseline median
 CPU and A/A spread. Latency uses the nearest-rank p95 with ten pairs.
+
+### Candidate size
+
+The candidate has 374 added and 127 removed product Rust lines against
+`1b0e5177` (net 247), excluding tests and generated bindings. The
+second pacing fix contributes 15 additions and 13 removals to the
+original candidate on that basis. The review retained the following
+responsibilities for the timed candidate:
+
+| Product area | Added / removed | Reason |
+| --- | ---: | --- |
+| CLI executable | 158 / 91 | Share the verified-reader setup and retry path across metadata and exact body reads, switch between held and paced sweeps, and preserve the overall deadline. |
+| CLI report state and output | 58 / 4 | Preserve the matched Report's predecessor and unconsumed cursor and render the body or the exact follow-up command. |
+| CLI help | 1 / 1 | Explain inline report bodies at the registered command. |
+| Server Formation entry | 102 / 22 | Subscribe before the authorized read, reuse phase and observation checks on recheck, and release immediately at quiescing. |
+| Server Worker registry | 20 / 1 | Bound held requests and retain only active Team signal receivers. |
+| Server report write | 7 / 2 | Signal both write entry points after the application commit succeeds. |
+| Server report read | 8 / 1 | Reuse validated page positions and limit the requested retained body page. |
+| Application reads | 8 / 2 | Apply the page limit before fetching retained bodies under existing authority. |
+| Client report reader | 8 / 2 | Share invocation and unary deadlines and fall back when the configured unary budget is too short. |
+| Protocol helpers | 4 / 1 | Share the 16-Task limit, five-second bound and encoded response accounting. |
+
+The candidate already reuses the existing wait proof, body RPC, drain
+watch and poll fallback. A separate body selector would repeat the
+match rules. Removing reader renewal, continuation or typed failure
+handling would change observable behavior. No additional product
+change was introduced in the qualification branch.
