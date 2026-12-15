@@ -157,7 +157,85 @@ second. Treat the byte rate separately from bytes per completed replay.
 
 ## Results
 
-Pending.
+The primary traces, per-loop summary, fixture build identities and
+original SHA-256 values are in the
+[evidence directory](fixtures/idle-history/evidence/).
+
+| Cohort | Logged SQL/s | Returned wire rows/s | DB ingress MiB/s | Fixture process CPU ms/s |
+| --- | ---: | ---: | ---: | ---: |
+| Server only, 11,700 Events | 0.92 | 0.28 | <0.001 | 0.13 |
+| Three Workers, zero historical registrations | 25.53 | 6.19 | 0.001 | 3.01 |
+| Three Workers, terminal registrations | 59.04 | 442,432 | 141.65 | 560.05 |
+| Three Workers and one held Task wait | 61.80 | 461,530 | 147.77 | 583.94 |
+| Three Workers, 23,400 Events | 45.03 | 654,911 | 210.08 | 852.27 |
+| Three Workers, before batch 25 | 59.66 | 449,450 | 143.90 | 562.58 |
+| Three Workers, 64 terminal registrations each | 82.01 | 709,179 | 228.57 | 902.84 |
+
+Breakdown of the steady three-Worker case with 11,700 Events and terminal
+registrations. The per-loop byte column measures the Event DataRows
+only. The aggregate table includes all PostgreSQL traffic.
+
+| Loop | Logged SQL/s | Returned SQL rows/s | History replays/s | Event DataRow MiB/s | Loop CPU ms/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Deferred Delivery | 40.05 | 401,628 | 34.32 | 128.59 | 501.74 |
+| Task cancellation | 6.72 | 40,293 | 3.44 | 12.90 | 50.80 |
+| Ordinary fenced reoffer | 5.78 | 2.89 | 0 | 0 | 0.40 |
+| Worker Message notice scan | 2.83 | 0 | 0 | 0 | 0.17 |
+| Server Message sweep | 0.25 | 0.06 | 0 | 0 | 0.01 |
+| Reader renewal | 0.50 | 0.17 | 0 | 0 | 0.03 |
+| Heartbeat handler | 0 at handler boundary | 0 | 0 | 0 | 0.33 |
+| Unattributed SQL | 2.92 | 2.92 | 0 | 0 | — |
+
+Deferred recovery and cancellation explain 141.49 MiB/s of the relay's
+141.65 MiB/s and about 553 ms/s of loop CPU. The measured worker traffic
+is of the same order as the operator's whole-Server ingress, roughly
+95.6 MiB/s. The zero-registration control leaves the same size of Team
+history and Worker count without the large replay load.
+
+The held Task wait made seven full-history reads in 36 seconds. Its
+SQL was outside the probe's labeled Server span, but these are the only
+unattributed Event reads and correspond one-for-one with the seven
+completed held RPCs. The wait-only increment is 21 logged statements,
+about 2,275 Event rows/s, 0.73 MiB/s and 3.93 ms/s in the outer RPC CPU
+counter. The three Worker scans still dominate that cohort. Variation
+in the Worker scan cadence also contributes to the difference between
+the two aggregate rows.
+
+At 23,400 Events, one history grew from 3,928,236 to 7,871,136 DataRow
+bytes, a 2.00-fold increase. Deferred CPU per replay was approximately
+14.6 → 30.3 ms. The sustained replay rate fell from 34.3 to 25.4/s,
+so total ingress increased 1.48-fold and process CPU 1.52-fold.
+These are two serial cohorts on a shared machine, with matched Event
+shape and registration count.
+
+The before-batch-25 run reproduced the same mechanism. Deferred and
+cancellation replay account for 131.31 and 12.49 MiB/s, respectively.
+The Worker scan and candidate-reader source is identical across the
+two pins. The new read snapshots affect foreground status entry.
+
+### Foreground latency
+
+Ten serial calls per operation followed the idle observation in these
+cases. The held reader was stopped before its foreground calls. Entries
+are median / max in ms, followed by the number of calls at or above
+400 ms in parentheses.
+
+| Cohort | Team status | Task list |
+| --- | ---: | ---: |
+| Three Workers, zero historical registrations | 58 / 61 (0) | 54 / 56 (0) |
+| Three Workers, terminal registrations | 68 / 583 (1) | 65 / 755 (2) |
+| Three Workers, 23,400 Events | 741 / 1,297 (8) | 650 / 1,378 (9) |
+| Three Workers, before batch 25 | 66 / 511 (2) | 62 / 412 (1) |
+| Three Workers, 64 terminal registrations each | 474 / 571 (6) | 283 / 988 (2) |
+
+History replay reproduced the production-scale 0.4–0.6 second tail at
+11,700 Events. Its median in this fixture remained below 0.1 seconds.
+The double-history screen shifted the median as well. The denser
+11,700-Event screen put the Team status median at 474 ms with
+228.57 MiB/s of database ingress, more than twice the supplied
+production ingress. These comparisons isolate a contention source
+while leaving the contribution of other production traffic, pane
+activity and runtime placement unmeasured.
 
 ## Decision
 
@@ -199,3 +277,8 @@ behavior. The proposed changes preserve the current cursor policy.
 
 Use the same fixtures to compare a bounded replay reduction and verify
 eligibility of late or previously unresolved Deliveries.
+
+Both instrumented release builds, seven final PostgreSQL cohorts,
+Markdown links, shell syntax, generated indexes, and evidence SHA-256
+checks passed. The first invalid seed is retained as a stopped attempt.
+The workspace-wide check was outside this research run.

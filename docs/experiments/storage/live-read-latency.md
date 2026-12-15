@@ -224,11 +224,25 @@ does not establish the source of delay on the live deployment.
 The application RPC/Server interval dominates the observed live reads.
 CPU scheduling and local Herdr can contribute to slow samples, and the
 TLS connector has a measurable cost. The API-only artificial delay
-does not reproduce the gap. A distinct database link at a tens-of-ms
-RTT is sufficient to account for delays of the measured magnitude.
-The VM-to-database RTT and production Server processing remain
-unmeasured, so these results do not assign the live residual to a
-specific network route, VM configuration, or database.
+does not reproduce the gap. A database link with tens of milliseconds
+of injected latency can produce the measured magnitude in the lab.
+The deployment follow-up changes the interpretation of that sensitivity
+test.
+
+### Deployment follow-up
+
+The deployment operator measured 1.2 ms median to open a TCP connection
+from the Server to its database, including roughly 0.75 ms of shell
+overhead. The measurement covers connection setup. Warm SQL query
+RTT was outside its scope. These timings provide evidence against
+treating the laboratory's 17.8–44.3 ms database-link cells as representative
+of production network delay. The injection results remain valid as a
+sensitivity test.
+
+The same observation found roughly 112 GiB of ingress over 20 minutes
+and sustained Server CPU even without foreground reads. Ingress by
+connection was unavailable. The [idle history experiment](idle-history-reads.md)
+tests whether repeated Ledger history reads explain those counters.
 
 Ranked candidates for separate measurement. Line ranges estimate
 product Rust changes, excluding tests and wire generation. The
