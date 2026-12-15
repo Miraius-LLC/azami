@@ -24,10 +24,13 @@ line numbers from that candidate, while other paths use `db96359f`.
    establish a current schema round trip before deleting the frozen one.
    This is five paths, 1,129 text lines and 31,462 fixture bytes, including
    three binary fixtures. It removes three release-specific test cases.
-   `packages/protocol/src/lib.rs` overlaps and its historical reference can
-   be reconciled in the follow-up. No wall-clock savings were measured.
-2. **After shared entry.** Retire the frozen Ledger fixtures with their
-   module registration, then remove the previous-CLI opt-in case and its
+   Reconcile the references in `packages/protocol/src/lib.rs` and the
+   retained Ledger fixture README, including its checksum. No wall-clock
+   savings were measured.
+2. **After shared entry.** Meet the
+   [Ledger fixture removal gate](#ledger-fixture-removal-gate) before
+   retiring the frozen Ledger fixtures and their module registration.
+   Then remove the previous-CLI opt-in case and its
    ignored-test registration. The Ledger group is seven affected paths,
    about 643 existing lines including the module registration and reference,
    and 175,734 fixture bytes. Remove only the mixed invocation and its arms
@@ -49,8 +52,8 @@ line numbers from that candidate, while other paths use `db96359f`.
 
 | Item and source | Implementation and coverage |
 | --- | --- |
-| Frozen protocol contracts in `packages/protocol/tests/release_contract.rs:6,42,80`. Inputs in `packages/protocol/tests/fixtures/v0.0.2/create.bin`, `created.bin`, `report.bin` (whole binary files), and `formation.proto:1–999`. | Remove the three old-wire assertions and inputs. Keep the current schema, reserved field numbers, current encoding exercises, and `packages/protocol/tests/generated.rs:15–34`. Update the release-fixture reference in **Shared** `packages/protocol/src/lib.rs:9–10` after integration. |
-| Frozen Ledger contracts in `packages/storage/src/ledger/release_contract.rs:14,133`. Inputs in `packages/storage/tests/fixtures/v0.0.2/README.md:1–191`, `SHA256SUMS:1–8`, `capture.patch:1–152`, `events.jsonl:1–34`, and `ledger.sql:1–35`. **Shared** `packages/storage/src/ledger.rs:16,5463` references and registers the tests. | Remove the two release-only checks and fixtures together. Preserve current SQLite and PostgreSQL replay, migrations, receipt range and idempotence coverage in `packages/storage/tests/ledger.rs`. Refer historical descriptions to their original revision, including `docs/research/reserved-member-ids.md:34` if a live path would otherwise go stale. |
+| Frozen protocol contracts in `packages/protocol/tests/release_contract.rs:6,42,80`. Inputs in `packages/protocol/tests/fixtures/v0.0.2/create.bin`, `created.bin`, `report.bin` (whole binary files), and `formation.proto:1–999`. | Remove the three old-wire assertions and inputs. Keep the current schema, reserved field numbers, current encoding exercises, and `packages/protocol/tests/generated.rs:15–34`. Update the release-fixture reference in **Shared** `packages/protocol/src/lib.rs:9–10` in the early change. |
+| Frozen Ledger contracts in `packages/storage/src/ledger/release_contract.rs:14,133`. Inputs in `packages/storage/tests/fixtures/v0.0.2/README.md:1–191`, `SHA256SUMS:1–8`, `capture.patch:1–152`, `events.jsonl:1–34`, and `ledger.sql:1–35`. **Shared** `packages/storage/src/ledger.rs:16,5463` references and registers the tests. | Meet the Ledger fixture removal gate before removing the two release-specific checks and fixtures together. Preserve current SQLite and PostgreSQL replay, migrations, receipt range and idempotence coverage in `packages/storage/tests/ledger.rs`. Refer historical descriptions to their original revision, including `docs/research/reserved-member-ids.md:34` if a live path would otherwise go stale. |
 | Pre-Stage-B binary case in **Shared** `apps/azami/tests/cli_smoke.rs:3791–3802,3885–3889,4107–4124,4671,6392` and **Shared** `xtask/src/main.rs:271`. | Remove the opt-in invocation, environment lookup, old-binary-only helper/branches and its exception. Preserve the same-build Role addition, current CLI output and authorized report assertions. `docs/reviews/stage-b-seated-team-acceptance.md:45–49,74` remains historical evidence. |
 | Successful empty compatibility handshake in `packages/protocol/tests/worker_connection.rs:36–46`. **Shared** `apps/azami/tests/cli_smoke.rs:3221,3256–3261` includes a no-observation case. | Remove a standalone assertion only if it exists solely to validate old release interoperation. Keep current minimal/no-provider capability decoding, no-observation behavior where supported, and malformed or absent required capability rejection. This small test can stay with the peer change so its replacement is visible. |
 | Frozen pre-overview JSON in `apps/cli/tests/fixtures/run-status-legacy.json:1` and `README.md:3–12` in the same directory, exercised by **Shared** `apps/cli/src/formation.rs:3855–3970`. | The fixture is synthetic pre-overview output, not a tagged v0.0.2 binary. Retire the old-peer expectation after moving its field-shape checks to a current response with non-null deferral, abandonment and late-receipt values. Keep exact JSON coverage of current fields, historical opaque IDs on a retained development Ledger, and ordinary Member scope. |
@@ -133,6 +136,24 @@ distinguish every old peer. Message catalogs `locales/en.ftl:266` and
   currently shipped entry points.
 
 ## Implementation verification
+
+### Ledger fixture removal gate
+
+Before deleting the stored fixtures or their tests, record a
+coverage mapping from each behavior below to an exact surviving or
+replacement test and its passing result. Add missing checks while the
+frozen tests are still present. Use only development Ledger formats that
+the candidate explicitly approves for reuse.
+
+| Existing coverage | Required evidence before removal |
+| --- | --- |
+| `release_contract.rs:14` and the populated-field audit in the fixture README | Decode retained versions with populated optional fields and assert their values. Cover source timestamps, attribution and receipt evidence, prior/current generations, admission IDs and follow-on metadata where the retained formats use them. Compare the behavior to the populated samples before deletion. |
+| `release_contract.rs:133` and its stored command ranges and report content | Open an approved development Ledger, replay its history and retry the same Command IDs with the original actor and intent. Verify the saved responses and report body, unchanged Event count, and refusal of changed actor or intent. Cover both SQLite and PostgreSQL through the retained or replacement tests. |
+
+Keep the coverage mapping with the removal change. The public cutover
+still starts with a fresh Ledger.
+
+### Checks for each slice
 
 After every slice, check the diff and references, and run the focused
 current protocol, CLI/client/server or storage assertions for the touched
