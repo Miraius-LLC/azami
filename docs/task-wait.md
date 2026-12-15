@@ -87,7 +87,8 @@ Argument failures before observation starts may have no cursor. Inspect the
 error code and next commands before resuming; a cursor does not repair a denied
 seat. `--after` suppresses consumed progress only, never a stored Result.
 
-Idle sweeps back off to five seconds across the requested Tasks.
+Eligible held sweeps use up to five seconds from the first request.
+Short reads back off to five seconds across the requested Tasks.
 Continuation pages stay immediate. A negotiated read channel is reused
 while valid. Transient preparation and transport failures retry within the original deadline;
 reconnection renegotiates the channel. An expired cached credential is renewed

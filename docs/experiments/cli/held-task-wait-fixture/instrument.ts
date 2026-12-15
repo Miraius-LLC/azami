@@ -9,6 +9,7 @@ function replace(path: string, before: string, after: string) {
 
 const server = "apps/server/src/workers/formation_entry.rs";
 const candidate = process.argv.includes("--candidate");
+const fixedHold = process.argv.includes("--fixed-hold");
 replace(server, "                Ok(WireResult::WrittenTask(Box::new(response.body)))",
   '                tracing::trace!(target: "hot_wait_probe", boundary = "commit");\n                Ok(WireResult::WrittenTask(Box::new(response.body)))');
 replace(server, "        let mut result = WaitReportBatch::default();", [
@@ -25,7 +26,7 @@ const gate = [
   '            if let Ok(gate) = std::env::var("AZAMI_HELD_GATE") {',
   '                static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);',
   '                let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;',
-  '                if call == ' + (candidate ? '4' : '7') + ' {',
+  '                if call == ' + (fixedHold ? '2' : candidate ? '4' : '7') + ' {',
   '                    tracing::trace!(target: "hot_wait_probe", boundary = "before_read");',
   '                    while !std::path::Path::new(&gate).exists() {',
   '                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;',
