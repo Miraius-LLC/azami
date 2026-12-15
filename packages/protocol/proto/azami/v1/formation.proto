@@ -102,6 +102,7 @@ message PrepareTeamMessage {
     bool own_coordinator = 1;
     string coordinator_team_id = 2;
     string own_member_id = 3;
+    string coordinator_team_name = 5;
   }
   bytes body_sha256 = 4 [debug_redact = true];
 }

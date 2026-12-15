@@ -11,9 +11,9 @@ use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerWriteTx, NewLedgerEvent, Run, RunEvent,
     RunId, RunTransition, SCHEMA_VERSION, Storage, append, database_time_ms,
     member_entry::placement_event_id, read_run_events_through, record_command_range,
-    recorded_range, require_active, write_secrets,
+    recorded_range, require_active, team_names::active_team_by_name, write_secrets,
 };
-use azami_formation::{MemberId, SeatBinding};
+use azami_formation::{MemberId, SeatBinding, TeamName};
 
 const PREPARE_MS: i64 = 120_000;
 const BODY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -139,7 +139,27 @@ struct Intent {
     source: MessagePlacement,
     recipient: MessagePlacement,
     route: MessageRoute,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<PinnedName>,
     digest: [u8; 32],
+}
+
+#[derive(Serialize, Deserialize)]
+struct PinnedName {
+    name: TeamName,
+    allocation_event_id: String,
+}
+
+/// A requested destination before it is pinned inside the ledger writer fence.
+pub enum MessageDestination {
+    Route(MessageRoute),
+    TeamName(TeamName),
+}
+
+impl From<MessageRoute> for MessageDestination {
+    fn from(route: MessageRoute) -> Self {
+        Self::Route(route)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -270,6 +290,12 @@ async fn load_team(
     team: &RunId,
 ) -> Result<Option<(Run, Vec<super::LedgerEvent>)>, MessageError> {
     let rows = read_run_events_through(tx.connection(), team, i64::MAX).await?;
+    replay_team(rows)
+}
+
+fn replay_team(
+    rows: Vec<super::LedgerEvent>,
+) -> Result<Option<(Run, Vec<super::LedgerEvent>)>, MessageError> {
     if rows.is_empty() {
         return Ok(None);
     }
@@ -279,6 +305,21 @@ async fn load_team(
         .collect::<Vec<_>>();
     let run = Run::replay(&events).map_err(|_| MessageError::Storage)?;
     Ok(Some((run, rows)))
+}
+
+async fn named_team(
+    tx: &mut LedgerWriteTx,
+    source: &Run,
+    name: &TeamName,
+) -> Result<Option<(String, Run, Vec<super::LedgerEvent>)>, MessageError> {
+    let Some(operator) = source.operator_id() else {
+        return Ok(None);
+    };
+    let Some((allocation, rows)) = active_team_by_name(tx.connection(), operator, name).await?
+    else {
+        return Ok(None);
+    };
+    Ok(replay_team(rows)?.map(|(team, rows)| (allocation, team, rows)))
 }
 
 fn placement(
@@ -333,6 +374,7 @@ async fn destination(
     history: &[super::LedgerEvent],
     actor: &MessagePlacement,
     route: &MessageRoute,
+    named: Option<(&Run, &[super::LedgerEvent])>,
 ) -> Result<(MessagePlacement, SeatBinding), MessageError> {
     let target_team = route.team(source.id());
     let same_team = target_team == source.id();
@@ -340,7 +382,7 @@ async fn destination(
     if !same_team && (!is_coordinator || source.operator_id().is_none()) {
         return Err(MessageError::DestinationUnavailable);
     }
-    let other = if same_team {
+    let other = if same_team || named.is_some() {
         None
     } else {
         Some(
@@ -349,9 +391,9 @@ async fn destination(
                 .ok_or(MessageError::DestinationUnavailable)?,
         )
     };
-    let (target, history) = other
-        .as_ref()
-        .map_or((source, history), |(team, rows)| (team, rows.as_slice()));
+    let (target, history) = named
+        .or_else(|| other.as_ref().map(|(team, rows)| (team, rows.as_slice())))
+        .unwrap_or((source, history));
     if target.is_ended()
         || !route.allows(
             same_team,
@@ -424,13 +466,29 @@ impl Storage {
     pub async fn prepare_message(
         &self,
         scope: MessageScope<'_>,
-        route: MessageRoute,
+        address: impl Into<MessageDestination> + Send,
         body_sha256: [u8; 32],
     ) -> Result<MessagePreparation, MessageError> {
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
             let (team, history, actor) = source(&mut tx, scope).await?;
-            let (recipient, _) = destination(&mut tx, &team, &history, &actor, &route).await?;
+            let (route, name, target) = match address.into() {
+                MessageDestination::Route(route) => (route, None, None),
+                MessageDestination::TeamName(name) => {
+                    let (allocation_event_id, target, rows) = named_team(&mut tx, &team, &name)
+                        .await?
+                        .ok_or(MessageError::DestinationUnavailable)?;
+                    (
+                        MessageRoute::TeamCoordinator(target.id().clone()),
+                        Some(PinnedName { name, allocation_event_id }),
+                        Some((target, rows)),
+                    )
+                }
+            };
+            let (recipient, _) = destination(
+                &mut tx, &team, &history, &actor, &route,
+                target.as_ref().map(|(team, rows)| (team, rows.as_slice())),
+            ).await?;
             let full = query!(tx, |conn| {
                 sqlx::query_scalar::<_, bool>(
                     "SELECT EXISTS (SELECT 1 FROM azami_message_preparations LIMIT 1 OFFSET 4095)
@@ -442,7 +500,7 @@ impl Storage {
             getrandom::fill(&mut random).map_err(|_| MessageError::Storage)?;
             let command_id = format!("message-write-{}", hex::encode(random));
             let deadline_ms = database_time_ms(&mut tx).await? + PREPARE_MS;
-            let intent = Intent { source: actor.clone(), recipient, route, digest: intent_digest(&command_id, body_sha256) };
+            let intent = Intent { source: actor.clone(), recipient, route, name, digest: intent_digest(&command_id, body_sha256) };
             let encoded = encode(&intent)?;
             execute!(tx, |conn| {
                 sqlx::query("INSERT INTO azami_message_preparations (command_id, source_team, source_member, deadline_ms, intent) VALUES ($1, $2, $3, $4, $5)")
@@ -504,8 +562,28 @@ impl Storage {
             }
             message_savepoint(&mut tx, "SAVEPOINT message_submission").await?;
             let pending = async {
-                let (recipient, binding) =
-                    destination(&mut tx, &team, &history, &actor, &intent.route).await?;
+                let target = if let Some(pinned) = &intent.name {
+                    let (allocation, target, rows) = named_team(&mut tx, &team, &pinned.name)
+                        .await?
+                        .ok_or(MessageError::DestinationChanged)?;
+                    if allocation != pinned.allocation_event_id
+                        || target.id() != &intent.recipient.endpoint.team
+                    {
+                        return Err(MessageError::DestinationChanged);
+                    }
+                    Some((target, rows))
+                } else {
+                    None
+                };
+                let (recipient, binding) = destination(
+                    &mut tx,
+                    &team,
+                    &history,
+                    &actor,
+                    &intent.route,
+                    target.as_ref().map(|(team, rows)| (team, rows.as_slice())),
+                )
+                .await?;
                 if recipient != intent.recipient {
                     return Err(MessageError::DestinationChanged);
                 }

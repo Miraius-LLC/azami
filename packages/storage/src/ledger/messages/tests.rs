@@ -47,6 +47,17 @@ async fn seed_team(
     node: &str,
     worker_id: u8,
 ) -> [Seat; 2] {
+    seed_team_with_name(storage, id, owner, node, worker_id, None).await
+}
+
+async fn seed_team_with_name(
+    storage: &Storage,
+    id: &str,
+    owner: &str,
+    node: &str,
+    worker_id: u8,
+    name: Option<TeamName>,
+) -> [Seat; 2] {
     let team = RunId(id.into());
     let seats = ["lead", "worker"].map(|role| Seat {
         placement: MemberPlacement {
@@ -54,6 +65,7 @@ async fn seed_team(
                 run: team.clone(),
                 member: MemberId(role.into()),
                 role: RoleId(role.into()),
+                team_name: name.clone(),
             },
             event_id: format!("{id}-{role}"),
             ended: false,
@@ -98,6 +110,7 @@ async fn seed_team(
         &entry(
             &start_id,
             RunTransition::StartWithSeating {
+                name,
                 start,
                 operator_id: owner.into(),
                 communication_tag: None,
@@ -201,7 +214,15 @@ async fn contract(storage: Storage) {
     worker(&storage, "node-b", 2).await;
     let [lead, member] = seed_team(&storage, "run:a", "owner", "node-a", 1).await;
     let [other, bystander] = seed_team(&storage, "run:b", "owner", "node-b", 2).await;
-    let [foreign, _] = seed_team(&storage, "run:foreign", "different-owner", "node-b", 2).await;
+    let [foreign, _] = seed_team_with_name(
+        &storage,
+        "run:foreign",
+        "different-owner",
+        "node-b",
+        2,
+        Some(TeamName::parse("foreign").unwrap()),
+    )
+    .await;
 
     for (sender, route) in [
         (&member, MessageRoute::TeamCoordinator(other.team())),
@@ -218,6 +239,18 @@ async fn contract(storage: Storage) {
         assert_eq!(
             storage
                 .prepare_message(sender.scope(), route, [0; 32])
+                .await,
+            Err(MessageError::DestinationUnavailable)
+        );
+    }
+    for address in ["foreign", "missing"] {
+        assert_eq!(
+            storage
+                .prepare_message(
+                    lead.scope(),
+                    MessageDestination::TeamName(TeamName::parse(address).unwrap()),
+                    [0; 32],
+                )
                 .await,
             Err(MessageError::DestinationUnavailable)
         );
@@ -1013,6 +1046,7 @@ async fn sweep_full_batch(storage: &Storage, lead: &Seat, route: MessageRoute) {
             },
             source: source.clone(),
             route: route.clone(),
+            name: None,
             digest: intent_digest(&command, Sha256::digest(body).into()),
         };
         let event = NewLedgerEvent {
@@ -1140,4 +1174,201 @@ async fn pending_sweep(tx: &mut LedgerWriteTx) -> i64 {
             .fetch_one(conn)
     })
     .unwrap()
+}
+
+#[tokio::test]
+async fn sqlite_message_name_upgrade() {
+    sqlite_message_upgrade_from(8).await;
+}
+
+#[tokio::test]
+async fn sqlite_message_legacy_upgrade() {
+    sqlite_message_upgrade_from(7).await;
+}
+
+async fn sqlite_message_upgrade_from(prefix: i64) {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = Storage::connect(&format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("ledger.sqlite").display(),
+    ))
+    .await
+    .unwrap();
+    message_name_upgrade(storage, prefix, 8).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_message_name_upgrade() {
+    postgres_message_upgrade_from(
+        4,
+        "CREATE SCHEMA azami_message_after_names",
+        "azami_message_after_names",
+        "DROP SCHEMA azami_message_after_names CASCADE",
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_message_legacy_upgrade() {
+    postgres_message_upgrade_from(
+        3,
+        "CREATE SCHEMA azami_message_before_names",
+        "azami_message_before_names",
+        "DROP SCHEMA azami_message_before_names CASCADE",
+    )
+    .await;
+}
+
+async fn postgres_message_upgrade_from(
+    prefix: i64,
+    create: &'static str,
+    schema: &str,
+    drop: &'static str,
+) {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let control = Storage::connect(&url).await.unwrap();
+    let Pool::Postgres(control) = &control.pool else {
+        unreachable!()
+    };
+    sqlx::query(create).execute(control).await.unwrap();
+    let options = url
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", schema)]);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Disposable migration test schema."
+    )]
+    let pool = sqlx::PgPool::connect_with(options).await.unwrap();
+    message_name_upgrade(Storage::from_pool(Pool::Postgres(pool)), prefix, 4).await;
+    sqlx::query(drop).execute(control).await.unwrap();
+}
+
+async fn message_name_upgrade(storage: Storage, through: i64, naming: i64) {
+    use sqlx::migrate::Migrator;
+
+    let shipped = match &storage.pool {
+        Pool::Sqlite(_) => &crate::sqlite::MIGRATIONS,
+        Pool::Postgres(_) => &crate::postgres::MIGRATIONS,
+    };
+    let prefix = Migrator {
+        migrations: shipped
+            .iter()
+            .take_while(|migration| migration.version <= through)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..Migrator::DEFAULT
+    };
+    match &storage.pool {
+        Pool::Sqlite(pool) => crate::sqlite::migrate_with(pool, &prefix, None)
+            .await
+            .unwrap(),
+        Pool::Postgres(pool) => crate::postgres::migrate_with(pool, &prefix, None)
+            .await
+            .unwrap(),
+    }
+
+    worker(&storage, "node-upgrade", 1).await;
+    let [lead, _] = seed_team(&storage, "run:legacy-team", "owner", "node-upgrade", 1).await;
+    let before = storage.read_run_events(&lead.team()).await.unwrap();
+
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let mut tx = storage.begin_ledger_read().await.unwrap();
+    let applied = query!(&mut tx, |conn| {
+        sqlx::query_as::<_, (i64, Vec<u8>)>(
+            "SELECT version, checksum FROM _sqlx_migrations WHERE success ORDER BY version",
+        )
+        .fetch_all(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    assert_eq!(applied.len(), shipped.iter().count());
+    let name_index = usize::try_from(naming - 1).unwrap();
+    assert_eq!(applied[name_index].0, naming);
+    assert_eq!(applied[name_index + 1].0, naming + 1);
+    assert_eq!(applied[name_index + 2].0, naming + 2);
+    for ((version, checksum), migration) in applied.iter().zip(shipped.iter()) {
+        assert_eq!(*version, migration.version);
+        assert_eq!(checksum.as_slice(), migration.checksum.as_ref());
+    }
+    assert_eq!(storage.read_run_events(&lead.team()).await.unwrap(), before);
+    let current = replay_team(before).unwrap().unwrap().0;
+    assert!(current.name().is_none());
+    assert!(!current.is_ended());
+
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let name = TeamName::parse("named-team").unwrap();
+    let [target, _] = seed_team_with_name(
+        &storage,
+        "run:named-team",
+        "owner",
+        "node-upgrade",
+        1,
+        Some(name.clone()),
+    )
+    .await;
+    let address = || MessageDestination::TeamName(name.clone());
+    const BODY: &str = "Message from the retained Team";
+    let prepare = || {
+        storage.prepare_message(
+            lead.scope(),
+            address(),
+            Sha256::digest(BODY.as_bytes()).into(),
+        )
+    };
+    let old = prepare().await.unwrap();
+    let actor = SeatingActor::Operator {
+        operator_id: "owner".into(),
+    };
+    let temporary = TeamName::parse("temporary-name").unwrap();
+    for (command_id, next) in [("use-temporary-name", &temporary), ("reuse-name", &name)] {
+        storage
+            .rename_team(
+                crate::TeamRename {
+                    run: &target.team(),
+                    command_id,
+                    occurred_at: 2,
+                    name: next,
+                    actor: &actor,
+                    member: None,
+                },
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        storage
+            .submit_message(lead.scope(), &old.command_id, BODY)
+            .await,
+        Err(MessageError::DestinationChanged)
+    );
+    let prepared = prepare().await.unwrap();
+    assert_eq!(prepared.recipient.team, target.team());
+    let receipt = storage
+        .submit_message(lead.scope(), &prepared.command_id, BODY)
+        .await
+        .unwrap()
+        .receipt;
+    let incoming = storage
+        .read_message(target.scope(), &receipt.id)
+        .await
+        .unwrap();
+    assert_eq!(incoming.body.as_deref(), Some(BODY));
+
+    let reply = send(
+        &storage,
+        &target,
+        MessageRoute::TeamCoordinator(incoming.receipt.source.team),
+        "Reply to the retained Team by ID",
+    )
+    .await;
+    let received = storage.read_message(lead.scope(), &reply.id).await.unwrap();
+    assert_eq!(
+        received.body.as_deref(),
+        Some("Reply to the retained Team by ID")
+    );
 }

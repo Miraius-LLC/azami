@@ -17,10 +17,10 @@ pub enum MessageCommand {
 
 #[derive(Args)]
 pub struct MessageWriteArgs {
-    /// Choose coordinator, an immutable Team ID, or member with --member.
+    /// Choose a Team name or ID, coordinator, or member with --member.
     #[arg(value_name = "DESTINATION", required_unless_present = "command_id")]
     pub destination: Option<String>,
-    /// Choose the acting Team with an immutable ID.
+    /// Choose the acting Team by name or ID.
     #[arg(long, value_name = "TEAM")]
     pub team: Option<String>,
     /// Select a recipient Member in your own Team.
@@ -36,7 +36,7 @@ pub struct MessageReadArgs {
     /// Read one immutable Message ID.
     #[arg(value_name = "MESSAGE")]
     pub message: Option<String>,
-    /// Choose the acting Team with an immutable ID.
+    /// Choose the acting Team by name or ID.
     #[arg(long, value_name = "TEAM")]
     pub team: Option<String>,
     /// Continue the same inbox traversal.
@@ -54,7 +54,7 @@ impl MessageCommand {
                 let valid = match args.destination.as_deref() {
                     Some("coordinator") => args.member.is_none(),
                     Some("member") => args.member.as_deref().is_some_and(identifier),
-                    Some(team) => args.member.is_none() && team_id(team),
+                    Some(team) => args.member.is_none() && team_selector(team),
                     None => args.command_id.as_deref().is_some_and(identifier),
                 };
                 if !valid {
@@ -67,7 +67,7 @@ impl MessageCommand {
             }
             Self::Read(args) => (args.team.as_deref(), "azami message read --help"),
         };
-        if team.is_some_and(|team| !team_id(team)) {
+        if team.is_some_and(|team| !team_selector(team)) {
             return Err(message_failure(MessageCallError::InvalidInput, next));
         }
         Ok(())
@@ -78,8 +78,8 @@ fn identifier(value: &str) -> bool {
     !value.trim().is_empty() && !value.chars().any(char::is_control)
 }
 
-fn team_id(value: &str) -> bool {
-    value.strip_prefix("run:").is_some_and(identifier)
+fn team_selector(value: &str) -> bool {
+    crate::TeamName::parse(value).is_ok() || value.strip_prefix("run:").is_some_and(identifier)
 }
 
 /// A failure and its operation-specific recovery target.
@@ -210,6 +210,7 @@ mod tests {
             &["message", "write", "coordinator"][..],
             &["message", "write", "member", "--member", "test"][..],
             &["message", "write", "run:target"][..],
+            &["message", "write", "named-team", "--team", "source"][..],
             &[
                 "message",
                 "write",
@@ -231,7 +232,7 @@ mod tests {
         }
         for args in [
             &["message", "write", "member"][..],
-            &["message", "write", "named-team"][..],
+            &["message", "write", "Invalid-Team"][..],
             &["message", "write", "coordinator", "--operator"][..],
             &[
                 "message",
