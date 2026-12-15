@@ -591,9 +591,10 @@ cli-command-team = Manage a Team.
 
 cli-command-team-create = Create a named Team with initial seating.
 cli-example-team-create =
-    If the user asks you to start a Team with Operator authority, run the command yourself. Azami uses its configured Operator credentials.
-    Example: azami team create example --operator --formation formation.toml --seat lead=lead@lead
-    Use the intended Team name, Formation file and all required seats. If Azami cannot use the credential here, give the Operator the complete command once. Never look for, request, display or transfer credentials.
+    To start a Team, run this from a ready agent pane with no seat on an enrolled Worker. Enrollment supplies access.
+    Example: azami team create example --formation formation.toml --seat lead=lead@lead
+    Seat the Formation's coordinator in the pane running the command, using its unique label. Repeat --seat for other Roles.
+    Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Choose a name unique among the Operator's active Teams.
 
 cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member.
 

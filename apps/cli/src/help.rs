@@ -272,12 +272,11 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
 mod tests {
     use super::*;
     #[test]
-    fn team_create_help_shows_the_delegated_operator_command() {
-        let example =
-            "azami team create example --operator --formation formation.toml --seat lead=lead@lead";
+    fn team_create_help_shows_enrolled_worker_creation_first() {
+        let example = "azami team create example --formation formation.toml --seat lead=lead@lead";
         for (language, direction) in [
-            (Language::English, "run the command yourself"),
-            (Language::Japanese, "自分で実行してください"),
+            (Language::English, "ready agent pane with no seat"),
+            (Language::Japanese, "まだ席のないエージェントの窓"),
         ] {
             let cli = command(language);
             let help = cli
@@ -287,6 +286,10 @@ mod tests {
                 .to_string();
             assert!(help.contains(direction), "{help}");
             assert!(help.contains(example), "{help}");
+            assert!(
+                !help.contains("azami team create example --operator"),
+                "{help}"
+            );
             cli.try_get_matches_from(example.split_whitespace())
                 .unwrap();
         }
