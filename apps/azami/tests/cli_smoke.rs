@@ -2107,7 +2107,11 @@ impl ServerConfigFixture {
     }
 
     fn azami(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
+        self.azami_at(std::path::Path::new(env!("CARGO_BIN_EXE_azami")))
+    }
+
+    fn azami_at(&self, executable: &std::path::Path) -> Command {
+        let mut command = Command::new(executable);
         command
             .env_clear()
             .current_dir(&self.0)
@@ -3692,7 +3696,12 @@ mod worker_connection {
     #[cfg(unix)]
     #[tokio::test]
     async fn coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
-        member_report_contract(ServerFixture::new("member-commands"), Addition::Vacant).await;
+        member_report_contract(
+            ServerFixture::new("member-commands"),
+            Addition::Vacant,
+            None,
+        )
+        .await;
     }
 
     #[cfg(unix)]
@@ -3708,6 +3717,7 @@ mod worker_connection {
         member_report_contract(
             ServerFixture::with_database_url("postgres-member-commands", Some(&database_url)),
             Addition::Vacant,
+            None,
         )
         .await;
     }
@@ -3715,13 +3725,57 @@ mod worker_connection {
     #[cfg(unix)]
     #[tokio::test]
     async fn member_add_rejects_legacy_intent_without_duplicate_members() {
-        member_report_contract(ServerFixture::new("legacy-member-add"), Addition::Legacy).await;
+        member_report_contract(
+            ServerFixture::new("legacy-member-add"),
+            Addition::Legacy,
+            None,
+        )
+        .await;
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn coordinator_creates_four_roles_while_work_is_active() {
-        member_report_contract(ServerFixture::new("stage-b-member-add"), Addition::New).await;
+        member_report_contract(
+            ServerFixture::new("stage-b-member-add"),
+            Addition::New,
+            None,
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+    async fn postgres_coordinator_retries_stage_b_role_additions() {
+        let database_url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_STAGE_B_URL")
+            .expect("CI must supply a separate Stage B database");
+        member_report_contract(
+            ServerFixture::with_database_url("postgres-stage-b-roles", Some(&database_url)),
+            Addition::New,
+            None,
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires a pre-Stage-B executable in AZAMI_TEST_STAGE_B_PREVIOUS_CLI"]
+    async fn previous_cli_reads_team_after_stage_b_role_additions() {
+        let executable = std::env::var_os("AZAMI_TEST_STAGE_B_PREVIOUS_CLI")
+            .expect("supply the pre-Stage-B CLI built from the revision in the review record");
+        let executable = std::path::Path::new(&executable);
+        assert!(executable.is_absolute() && executable.is_file());
+        let fixture = ServerFixture::new("stage-b-previous-cli");
+        let help = fixture
+            .directory
+            .azami_at(executable)
+            .args(["--lang", "en", "member", "add", "--help"])
+            .output()
+            .unwrap();
+        assert!(help.status.success(), "{help:?}");
+        assert!(!String::from_utf8_lossy(&help.stdout).contains("--new-role"));
+        member_report_contract(fixture, Addition::New, Some(executable)).await;
     }
 
     #[cfg(unix)]
@@ -3799,7 +3853,11 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    async fn member_report_contract(fixture: ServerFixture, addition: Addition) {
+    async fn member_report_contract(
+        fixture: ServerFixture,
+        addition: Addition,
+        previous_cli: Option<&std::path::Path>,
+    ) {
         use std::{
             collections::VecDeque,
             io::Write as _,
@@ -4013,6 +4071,20 @@ mod worker_connection {
                 .args(args);
             tokio::task::spawn_blocking(move || command.output().unwrap())
         };
+        let read_from_previous_cli =
+            async |executable: &std::path::Path, pane: &str, args: &[&str]| {
+                let mut command = fixture.directory.azami_at(executable);
+                command
+                    .env("HERDR_PANE_ID", pane)
+                    .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                    .arg("--json")
+                    .args(args);
+                let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+                    .await
+                    .unwrap();
+                assert!(output.status.success(), "{args:?}: {output:?}");
+                serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+            };
         let start = invoke(
             "lead-pane",
             &[
@@ -4468,6 +4540,34 @@ mod worker_connection {
                 after_add["result"]["added_role_ids"],
                 serde_json::json!(["helper-1", "helper-2", "helper-3", "helper-4"])
             );
+            if let Some(executable) = previous_cli {
+                let status = read_from_previous_cli(
+                    executable,
+                    "lead-pane",
+                    &["team", "show", "--team", run],
+                )
+                .await;
+                let [context] = status["result"]["contexts"].as_array().unwrap().as_slice() else {
+                    panic!("expected the selected Team only: {status}");
+                };
+                assert_eq!(context["actor"]["team_id"], run);
+                assert_eq!(context["actor"]["member_id"], "leader");
+                assert_eq!(context["result"]["seated_roles"], 6);
+                let members = context["result"]["member_overview"]["members"]
+                    .as_array()
+                    .unwrap();
+                assert_eq!(members.len(), 6);
+                for added in added_json["result"]["added"].as_array().unwrap() {
+                    assert!(
+                        members.iter().any(|member| {
+                            member["role_id"] == added["role_id"]
+                                && member["member_id"] == added["member_id"]
+                                && member["seat"]["pane_id"] == added["pane_id"]
+                        }),
+                        "previous CLI omitted allocation {added}: {status}"
+                    );
+                }
+            }
             let other_mode = [
                 "member",
                 "add",
@@ -6109,6 +6209,39 @@ mod worker_connection {
                     && String::from_utf8_lossy(&read.stdout).contains("New seat verified"),
                 "{read:?}"
             );
+            if let Some(executable) = previous_cli {
+                let listed = read_from_previous_cli(
+                    executable,
+                    "work-a-pane",
+                    &["task", "list", "--team", run],
+                )
+                .await;
+                let [context] = listed["result"]["contexts"].as_array().unwrap().as_slice() else {
+                    panic!("expected the added Member's context only: {listed}");
+                };
+                assert_eq!(context["actor"]["team_id"], run);
+                assert_eq!(context["actor"]["member_id"], member);
+                let entries = context["result"]["entries"].as_array().unwrap();
+                assert_eq!(
+                    entries
+                        .iter()
+                        .filter(|entry| entry["task_id"] == task)
+                        .count(),
+                    1
+                );
+                let report = read_from_previous_cli(
+                    executable,
+                    "lead-pane",
+                    &["task", "read", task, "--team", run],
+                )
+                .await;
+                let [result] = report["result"]["reports"].as_array().unwrap().as_slice() else {
+                    panic!("expected one Result for the new Member's Task: {report}");
+                };
+                assert_eq!(result["member_id"], member);
+                assert_eq!(result["kind"], "result");
+                assert_eq!(result["body"], "New seat verified");
+            }
             let closed = invoke_seated("lead-pane", &["task", "close", task, "--team", run])
                 .await
                 .unwrap();

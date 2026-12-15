@@ -66,6 +66,7 @@
     - [Latency survey A](research/latency-survey-a.md) and [B](research/latency-survey-b.md)
     - [CI and test speed A](research/ci-and-test-speed-a.md) and [B](research/ci-and-test-speed-b.md)
 - [reviews/](reviews/) records implementation and fixture verification.
+  - [Stage B acceptance for seated Team commands](reviews/stage-b-seated-team-acceptance.md)
   - [Seats after restarting the host — research only](reviews/seat-restoration-fixture.md)
   - [Clearing an agent conversation while keeping its Azami seat](reviews/seat-continuity-after-clear.md)
 - [experiments/](experiments/README.md) holds experiment plans, measurement conditions, and results.
