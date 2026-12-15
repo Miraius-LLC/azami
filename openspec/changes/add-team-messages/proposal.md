@@ -15,7 +15,8 @@ the original Task's scope and works when a native notice cannot be delivered.
   verified native routes. Keep the inbox readable independently of the
   notification outcome.
 - Define address resolution, write reconciliation by Command ID, private
-  body retention, and sender, recipient, and notification limits. Treat
+  body retention and storage budgets, and sender, recipient, and notification
+  limits. Treat
   delivery evidence and human or agent attention as separate facts.
 
 ## Capabilities

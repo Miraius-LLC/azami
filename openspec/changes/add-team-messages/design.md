@@ -30,15 +30,20 @@ receipts, and federation are outside this change.
 | `azami message write --team SOURCE-TEAM-ID --command-id ID` | Check an earlier write's outcome. This form accepts neither a destination nor a body. |
 
 A fresh write reads UTF-8 text only from stdin. Help shows a pipeline or
-file redirection and explains the limit. The fresh write allocates a
-Command ID before dispatch. The read accepts the standard page options for
-inbox reads. Both verbs support `--team NAME-OR-ID` to select the **acting**
+file redirection and explains the limit. The Server issues the fresh write's
+Command ID as part of preparing its pinned destination. The read accepts
+the standard page options for inbox reads. Both verbs support `--team NAME-OR-ID` to select the **acting**
 seat and `--json` for output. Omission uses the single verified active Team
 for the caller. If the caller has several verified Teams, require an explicit
 source before testing the destination or the requested send permission.
 Never resolve an acting seat from the destination. The verbs use Member
 authentication only. `--member` on a fresh write selects the recipient.
-Reject extra or conflicting selectors before dispatch.
+Reject extra or conflicting selectors before dispatch. For an explicit
+`--command-id`, reject a positional destination, `--member`, and a supplied
+redirected or piped body. Lookup accepts terminal stdin or the OS null
+device. Reject pipe and file input without reading from it, including a
+pipe whose producer has yet to write. Show `</dev/null` in shell guidance
+so automated callers can use the lookup regardless of inherited stdin.
 
 Reuse the Team naming design in `openspec/changes/name-teams/design.md`
 (`name-teams` at `c1cd5e39`). A name is an exact active address within the
@@ -51,8 +56,13 @@ as name lookup. No new address book or name registry is needed.
 
 The Server resolves once to the source Team and Member, the destination Team
 and Member, the applicable roles, and placement epochs. A fresh submission
-carries that pinned intent. If the caller used a name, the Server also checks
-that the name still denotes the same Team at commit. A verified source seat
+carries that pinned intent. If the caller used a name, pin its allocation
+Event ID from the active-name projection alongside the Team ID. Populate
+that projection field on creation and every rename, including a rename
+back to a previous name. Inside the shared naming fence compare both the
+Team ID and allocation Event ID. A release, reassignment, or return to the
+same Team invalidates the pinned name. An immutable Team ID address needs
+only the endpoint and authority checks. A verified source seat
 and durable recipient seat can exist while the recipient's native route is
 offline. Native route liveness is unnecessary for a durable write. An absent,
 vacant, revoked, closed, or unauthorized destination fails with the same
@@ -84,9 +94,8 @@ Use the same authority fences as seating, naming, and Team closure. Follow
 the established ordering between Worker revocation, binding and Team
 fences. Within that ordering, take the affected Team fences in stable
 Team-ID order (one fence when they match), then the bounded quota keys in
-stable order. Recheck the
-source credential, recorded ownership, recipient identity and applicable
-roles, and original placement epochs inside the write transaction.
+stable order. Recheck the source credential, recorded ownership, recipient
+identity, applicable roles, and placement epochs inside the transaction.
 Epochs must distinguish movement away and back. Include the content write,
 metadata, quota charge, receipt, inbox entry, and notice disposition in the
 same commit. The dispatch path opens only after commit. This also keeps the
@@ -104,22 +113,56 @@ An unentitled caller sees the same failure as a caller without a visible
 outcome. A Command ID is global to the Server and cannot claim a second
 outcome across verbs.
 
-If the CLI cannot prove the result, it supplies the exact scoped
-`message write --team SOURCE-TEAM-ID --command-id ID` command. That form
-uses a read-only receipt lookup by original source and Command ID. It does
-not consume stdin, resolve a destination, or fall through to submission.
-An absent visible receipt cannot prove non-commit while a request is in
-flight or authorization is unavailable. Continue to report unknown and
-offer the same lookup. A definitively rejected write can be submitted
-anew after acting on its diagnostic. This recovery form needs no local
-outbox, body copy, or address that could have been reassigned.
+Use a bounded preparation record in the storage adapter when resolving
+the destination. It contains the minted Command ID, original source
+scope, pinned destination and intent digest, and a Server deadline two
+minutes after preparation. It contains no body. Return the ID to the CLI
+before it submits the body. Submission requires that exact open record
+and cannot create or reopen one. A committed write consumes the
+preparation in the same transaction as its receipt. The minting path
+must never intentionally reuse an ID.
+
+Reuse bounded Server maintenance to seal expired preparations as
+`not_recorded`. Run the sweep on startup and at least every 30 seconds
+while the Server is healthy. Scan by earliest deadline. Seal and submit take the same per-command fence in the
+storage transaction. Inside the fence a submission checks the deadline
+and prepared state, and sealing tests for a committed receipt before
+recording terminal non-commit. A submission that holds the fence across
+the deadline may commit first. A sealed or removed preparation can never
+accept a delayed submission, even if the clock moves backward or the
+Server restarts. A definitive refusal can seal its preparation under
+that same fence. Retain sealed records for 24 hours after sealing. Cap
+unconsumed and sealed records together at 4,096 per Server and 64 per
+source Member. On exhaustion, reject before issuing a Command ID and
+direct the caller to wait for maintenance. Reserve no body capacity
+during preparation.
+
+If submission becomes uncertain, show this command:
+
+```sh
+azami message write --team SOURCE-TEAM-ID --command-id ID </dev/null
+```
+
+This form only looks up the authorized status. It checks authority, the
+preparation, and any receipt in one read snapshot. Report
+`recorded` from a matching receipt, `pending` from a still-open
+preparation, or `not_recorded` from a sealed preparation. Absence alone,
+including after terminal-record cleanup, is never proof of non-commit.
+For a missing or out-of-scope outcome return one unavailable result.
+On `not_recorded` or an unavailable outcome, stop automatic
+recovery and give no command to resend or resolve a destination again.
+An unavailable outcome must make clear that a previous commit remains
+possible. This path needs no local outbox or retained body.
 
 ### Private inbox and attention
 
 Read using the original Member endpoint and current verified seat authority.
-Check the active Team, stable Member identity, and current binding before
-returning a page or single body. A reseat of the same verified original
-Member may use the inbox. A successor gets their own inbox, even on the
+Read the active Team, stable Member identity, current binding, Node
+revocation state, and requested body from one consistent snapshot. Use the
+existing authority fences for relevant state outside that snapshot. Refuse
+if a seat or Node invalidation wins before the read is authorized and
+materialized. Page tokens establish a traversal position only. A reseat of
+the same verified original Member may use the inbox. A successor gets their own inbox, even on the
 same pane. The owner credential and Worker credential have no body-read
 route. A revoked seat cannot use a previously issued page token to read.
 Keep read authorization independent of native adapter availability or an
@@ -139,9 +182,11 @@ normal string encoding. Apart from authorized read output, omit submitted
 text from instrumentation, errors, command arguments and diagnostics,
 including unknown-outcome guidance. Reuse the ledger credential detector
 on the body before persisting it to private content storage. Apply the
-30-day boundary at read time and reuse bounded content cleanup. Keep
-deduplication metadata without the body after expiry. No body digest is
-public.
+30-day boundary at read time and reuse bounded content cleanup. The expiry
+applies to the Server-managed body only. Help for `message read` explains
+that authorized output can remain in tool transcripts, agent conversation
+histories, or saved files after Server expiry. Keep deduplication metadata
+without the body after expiry. No body digest is public.
 
 ### Notice admission and load
 
@@ -171,15 +216,23 @@ recorded. This change uses verified native routes only.
 | Limit | Initial policy |
 | --- | --- |
 | Body | 16 KiB UTF-8, nonblank. Enforce at stdin and Server ingress before buffering beyond the bound. |
+| Stored bodies | At most 1 GiB per Server and 64 MiB per recipient Team and Member. Count persisted UTF-8 bytes, including expired bodies until deletion. These are logical body limits, independent of database overhead. |
 | Accepted writes | Up to 20 per sender and 60 per recipient in a rolling minute per Server, using immutable Team and Member keys and Server time. |
 | Read pages | 20 by default, 50 maximum, scoped to one authenticated inbox. |
 | Native notice backlog | At most eight notices awaiting a native attempt per recipient and 256 per Server, with a five-minute queue deadline for unadmitted notices. |
 
 Quotas count only new committed writes and are shared across Nodes.
 Check and charge them atomically against the Server clock, using bounded
-indexes or counters. Quota state does not reveal recipient activity to
-unauthorized callers. Enforce the native backlog caps atomically with
-registration. At capacity, record the Message and a skipped notice.
+indexes or counters. Charge body bytes in the same transaction as the
+Message and release them in the deletion transaction. The Server budget
+limits aggregate retention independently of the send rate. The recipient
+budget keeps one inbox from consuming the deployment budget. When either
+budget is full, reject the new write without a Message or a notice. Keep
+existing bodies until their normal expiry and cleanup. Do not evict earlier
+Messages or queue the rejected write. Show one capacity diagnostic without
+revealing storage use, the exhausted budget, or a guaranteed retry time.
+Quota state does not reveal recipient activity to unauthorized callers.
+Enforce the native backlog caps atomically with registration. At capacity, record the Message and a skipped notice.
 Give Message notices their own pending budget, keep ordinary Task offers
 ahead of them, and never let a full Message backlog occupy Task queue
 capacity. Reconciliation of admitted input can continue after the queue
@@ -193,14 +246,31 @@ Typed failures drive the code, exit status, retry safety, and scoped next
 commands. Terminal prose is localized in English and Japanese. JSON prose
 is English. Echo only verified identifiers required for recovery.
 
-| Situation | Guidance |
-| --- | --- |
-| Missing or conflicting address, invalid text, or a recognized credential | Say the write was rejected and why. Show `azami message write --help` for the supported form. Omit the submitted body and any secret match. |
-| No eligible or one of several verified seats | Explain that one current seat is required. Show `azami member self` or the authorized source Team choices and how to select one. |
-| Destination unavailable or changed | Explain that the write records nothing. Offer `azami team list` to a verified coordinator choosing a Team, `azami member list --team SOURCE-TEAM-ID` to a coordinator choosing a same-Team Member, or `azami member self` for an own-coordinator address. |
-| Throttled | Confirm no commit, show a retry-after interval computed from the applicable bounds, and direct the caller to repeat the intended write after the interval. |
-| Write result unknown | Show the Command ID and the scoped receipt lookup. Do not claim the request was rejected. |
-| Notice skipped, pending, or uncertain | Confirm the Message ID was recorded and describe the known notice state without claiming the recipient saw it. The recipient can use `message read`. |
+In this table, **lookup** is the exact command with the original source
+Team ID and Command ID. An empty command list ends automatic recovery.
+A retry-safe lookup repeats only the lookup. All write failures below
+leave automatic submission disabled once control returns to the caller.
+
+| Situation | Code | Exit | `retry_safe` | `next_commands` and guidance |
+| --- | --- | ---: | --- | --- |
+| Missing or conflicting destination, invalid text, or body supplied to lookup | `invalid_arguments` | 2 | false | `azami message write --help`. Explain the supported input without echoing it. |
+| Recognized credential in the body | `ledger_contains_secret` | 2 | false | `azami message write --help`. Explain that the supplied text was rejected without quoting it. |
+| No verified source seat or several eligible source seats | `message_source_seat_required` | 6 | false | `azami member show`. Explain how to select a verified seat. |
+| Destination missing or unavailable to this caller | `message_destination_unavailable` | 5 | false | `azami team list` for authorized cross-Team discovery, `azami member list --team SOURCE-TEAM-ID` for own-Team Member discovery, or `azami member show` for an own-coordinator address. |
+| Authorized destination or name allocation changed | `message_destination_changed` | 5 | false | Use the same scoped inspection commands. Explain that the pinned write was rejected. |
+| Pinned command conflicts with recorded intent | `ledger_command_conflict` | 5 | false | Lookup for the original verified actor, without suggesting a new write. |
+| Write rate exceeded | `message_rate_limited` | 5 | false | Empty. Explain that nothing was sent and give the Server's retry-after interval for a new, deliberate action. |
+| Stored body or preparation budget exhausted | `message_capacity_exhausted` | 5 | false | Empty. Explain that nothing was sent and that maintenance can free capacity. |
+| Write reply lost and outcome unknown | `client_outcome_unknown` | 9 | false | Lookup. Explain that sending again may duplicate the Message. |
+| Lookup sees an open preparation | `message_outcome_pending` | 9 | true | Lookup. Explain that the write is unsettled and give the remaining time to the preparation deadline if known. |
+| Lookup temporarily cannot reach the Server or times out | `client_unavailable` or `client_deadline_exceeded` | 8 or 7 | true | Lookup. Explain the transport failure without implying a write outcome. |
+| Lookup confirms a sealed, uncommitted write | `message_not_recorded` | 5 | false | Empty. Explain that the original attempt ended without recording a Message. |
+| Lookup cannot verify the original outcome | `message_outcome_unavailable` | 9 | false | Empty. Explain that the outcome cannot be verified and do not imply non-commit. |
+| Exact read missing or not visible | `message_not_found` | 5 | false | `azami message read --team SOURCE-TEAM-ID` for the verified reader's inbox. |
+
+A recorded write succeeds even when its notice is skipped, pending, or
+uncertain. Return the Message ID and the known notice state. The recipient
+can use `message read` independently of notice evidence.
 
 Use the fresh v0.0.3 ledger with matching CLI, Server, and Worker. Land
 `name-teams` before enabling name addresses. Update the storage
@@ -216,7 +286,8 @@ and Worker boundaries. This change specifies a new use of those contracts.
 - Endpoint-scoped privacy means a successor cannot recover private messages
   from a predecessor. A new sender can explicitly address the newly
   authorized occupant when appropriate.
-- Read-only reconciliation leaves some writes unknown until a receipt is
-  visible. It avoids another submission based on a mutable name or seat.
+- Recovery can only prove an uncommitted attempt while its terminal record
+  is retained and visible to the original actor. An unavailable result
+  ends recovery without authorizing a new submission.
 - Rate and retention limits bound body and notice load. The ledger keeps
   compact command metadata so an expired body cannot make an old send new.

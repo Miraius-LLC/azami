@@ -8,29 +8,37 @@
   a closed Team, and the two route words used as Team names.
 - [ ] 1.2 Add the versioned Message fact, private content, atomic inbox entry
   and command result. Test SQLite and PostgreSQL rollback and concurrent
-  writes. Use deterministic barriers for name reuse, seat changes away and
-  back, Team closure and Node revocation at the write fence.
+  writes. Use deterministic barriers for name reuse by another Team and by
+  the original Team, seat changes away and back, Team closure, and Node
+  revocation at the write fence.
 - [ ] 1.3 Enforce body validation, retention and atomic sender and recipient
-  limits. Use a controlled clock to test the rate window, exact expiry, and
-  cleanup. Test oversize and recognized credentials through direct Server
+  limits and both stored-body budgets. Race concurrent writes for the last
+  capacity and check that rejection leaves no Message or notice. Use a
+  controlled clock to test the rate window, exact expiry, and capacity
+  restored by deletion. Test oversize and recognized credentials through direct Server
   and CLI entry points, including absence of submitted text in diagnostics.
 - [ ] 1.4 Implement scoped receipt lookup and pinned command submission.
-  Test losing a response after commit, an in-flight write with an absent
-  receipt, a changed intent, a different caller or seat, and a renamed
-  or reassigned destination. Assert that the original receipt survives
-  body expiry and that reconciliation never writes.
+  Test response loss after commit, submission that never arrives, and a
+  rollback whose failure response is lost. Use a controlled clock and fence
+  contention to test pending, sealed non-commit, commit before sealing, a
+  late submission after sealing or cleanup, Server restart, and missing or
+  foreign outcomes. Test changed intent, source seat changes, preparation
+  caps, and receipt survival after body expiry. Assert that lookup is read-only
+  and never offers a resend for an unknown or terminal outcome.
 
 ## 2. Read and command surface
 
 - [ ] 2.1 Implement the endpoint-scoped inbox and exact read. Test stable
   pagination under concurrent inserts, page token misuse, private reads
   after role transfer, authorized same-Member reseating, expired content,
-  and retrieval when no native notice is available.
+  and retrieval when no native notice is available. Race both inbox and
+  exact reads with seat or Node revocation before the authorization snapshot.
 - [ ] 2.2 Wire the two verbs, help, completion, and bilingual typed failures.
   Update the command and failure conventions. Verify body-free write output,
-  safe terminal rendering and JSON, explicit targeting, ambiguous seat
-  rejection, and that each diagnostic's next command parses in its
-  intended mode.
+  safe terminal rendering and JSON, help for transcript retention, explicit
+  targeting, ambiguous seat rejection, and rejection of a destination or body
+  in lookup mode. Check code, exit, retry safety, and that every supplied
+  next command parses in its intended mode.
 
 ## 3. Optional native notice
 
