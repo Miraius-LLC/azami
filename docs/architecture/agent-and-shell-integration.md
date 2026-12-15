@@ -205,7 +205,9 @@ default private socket directory, owned by that user. The Worker selects the
 one eligible socket in the foreground process group. Claude may share that
 group with MCP or language server processes. Those processes can come and go
 as long as the same verified Claude session remains the sole socket candidate.
-Zero eligible sockets and multiple eligible sockets are deferred separately.
+Missing and multiple sockets have distinct deferral reasons. A socket with
+invalid ownership or permissions also defers delivery, even if a separate
+socket passes those checks.
 
 Setting `XDG_RUNTIME_DIR` on Claude Code can move its socket outside that
 directory on macOS. Pass a custom Worker runtime directory to the
