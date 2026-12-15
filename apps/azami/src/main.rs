@@ -525,11 +525,16 @@ fn formation_invocation_deadline(
     ) {
         return Ok(None);
     }
-    let (local, environment) = capture_config_environment(|xdg, home| {
+    // The command's entry point owns configuration diagnostics. In particular,
+    // Member commands check the local pane before reporting configuration errors.
+    let Ok((local, environment)) = capture_config_environment(|xdg, home| {
         LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(formation_configuration_failure)
-    })?;
-    let settings = resolve(local.inputs(), &environment, &Invocation::default())
-        .map_err(formation_configuration_failure)?;
+    }) else {
+        return Ok(None);
+    };
+    let Ok(settings) = resolve(local.inputs(), &environment, &Invocation::default()) else {
+        return Ok(None);
+    };
     let budget = if matches!(
         command,
         Command::Task(TaskCommand::Write(_))
