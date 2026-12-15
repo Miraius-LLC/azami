@@ -71,3 +71,19 @@ stopped at the idle cost gate. The candidate is available for inspection.
 Keep this change out of develop pending a candidate that satisfies the
 idle count and completes the registered qualification. The remaining
 unchecked scenarios are open.
+
+## Verification evidence
+
+- Nextest for the six touched crates passed 663 tests with 27 skipped.
+  The first Cargo test run failed on the new closed-Team test's error
+  classification and two Worker service tests. The closed-Team test now
+  asserts the existing `run_actor_required` and exit 6 refusal. Both
+  service tests also passed in the isolated Nextest run, and their focused
+  tests passed on the base. The pending wait replacement and unadvanced
+  Progress cursor tests passed.
+- The disposable PostgreSQL Report CLI and fixed round-trip budget
+  fixtures passed. Clippy, formatting, command surface with rendered
+  English and Japanese help, tracked docs, and strict OpenSpec passed.
+- The full workspace check, deployment TLS, the sustained latency tail
+  comparison and the full capacity and pool-occupancy matrix were
+  not run.
