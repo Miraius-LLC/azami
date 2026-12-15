@@ -61,7 +61,9 @@ command table. Each goes through research, need reviews, design and reviews.
   older-CLI read checks and one native-provider delivery to an added Role.
 - [ ] Complete [guide-seated-agents](openspec/changes/guide-seated-agents/tasks.md)
   with fresh Codex and Claude Code acceptance for delivery and offline role
-  guidance. See the [closeout review](docs/reviews/guide-seated-agents.md).
+  guidance. Close after recording live help use and completing the second
+  distinct Task and post-compaction checks in 5.01. See the
+  [closeout review](docs/reviews/guide-seated-agents.md).
 - [ ] Decide whether a slow database COMMIT should stop the server. Shutdown
   reasons are now visible; close when need reviews decide on lease renewal.
 - [ ] Automate the [help discovery trial](docs/experiments/cli/help-discovery-trial.md)

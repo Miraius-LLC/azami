@@ -16,7 +16,8 @@ commands. Ask the Member to check scope and acceptance before working,
 describe automatic receipt handling, and explain stdin results, Progress
 for blockers, and escalation to the coordinator when reporting is
 unavailable. Use the same scoped report command with `--kind progress`
-for Progress. Point to `next_commands` and recorded state on write failure.
+for Progress. Point to the next command shown in the error and to recorded
+state on write failure.
 
 Keep one ready-to-use command with the original Team and Task, using the
 existing shell quoting. The Member skill and getting-started guide own
@@ -68,7 +69,8 @@ Pass requires all three cases in each representative set without coaching, inven
 ## Closeout
 
 Use the existing install-agent-skills provider acceptance work for the
-shared release exercise. Keep delivery-only, display-only and installed
-results separate. The release exercise still needs fresh providers,
-distinct Task identities and compaction evidence. See the
+shared release exercise. Record live use of the shipped help in each
+provider outside the delivery-only condition. Keep delivery-only,
+display-only and installed results separate. The release exercise still
+needs fresh providers, distinct Task identities and compaction evidence. See the
 [closeout review](../../../docs/reviews/guide-seated-agents.md).

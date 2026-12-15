@@ -19,7 +19,7 @@ a recipient still needs when given only the delivered Task.
 | 4.2 | Already met | The two role bodies have language guidance. The asset tests check the 350–550 word and 90-line limits and parse examples with the current clap definitions. [Skill tests](../../apps/cli/src/skills/tests.rs), [Bundled roles](../architecture/agent-and-shell-integration.md#bundled-role-skills) |
 | 4.3 | No longer needed as a separate stage | The footer points to the same CLI's built-in role display. A binary supporting only the footer was a proposed rollout step. [Help renderer](../../apps/cli/src/help.rs), [Skills display](../../apps/cli/src/skills.rs) |
 | 4.4 | Still needed | Run display-only with no installed Azami skills, explicitly reading the displayed role. Check actual results, blocker progress, and reporting failure. |
-| 5.0 | Still needed | Run the representative release exercise once per provider, splitting English and Japanese. Record ordinary Receipt evidence for both providers. |
+| 5.0 | Still needed | Run the representative release exercise once per provider, splitting English and Japanese. Record ordinary Receipt evidence and live use of the shipped help for both providers. Keep the help check separate from the delivery-only condition. |
 | 5.01 | Still needed | Record delivery-only, display-only and installed-mode results separately, including fresh IDs for a second Task and compaction. Reuse the existing install-agent-skills acceptance plan. [Skills acceptance](../../openspec/changes/install-agent-skills/tasks.md) |
 | 5.1 | Still needed, addressed in this review | Review the guidance diff and run the focused and workspace checks. Actual checks appear below. |
 | 5.2 | Still needed at closeout | Run strict OpenSpec and diff checks on the candidate and reconcile the recorded provider evidence before archiving. |
@@ -33,15 +33,21 @@ result to carry forward from the untracked copy.
 
 ## Verification
 
-The six-line header adds 51 English words or 181 Japanese characters
-including indentation. The rendering tests verify the original Message
-body separately. The existing queue limit covers the complete rendered
-payload.
+The rendering tests check the six-line header and verify the original
+Message body separately. The Codex queue limit applies to the complete
+rendered payload, including the guidance and Delivery frame. The
+additional guidance leaves fewer bytes available for the request body
+at the same limit. A request that is already near the limit may now be
+deferred as too large. [Codex queue size check](../../apps/worker/src/delivery.rs#L979)
 
-The shared-slot macOS run passed 48 Delivery tests, 14 skills unit tests,
+The initial shared-slot macOS run passed 48 Delivery tests, 14 skills unit tests,
 and three executable skills tests. `mise run check` exited 0. Nextest
 passed 869 tests and skipped 39. Strict OpenSpec validation passed all
 54 items after shortening the requirement flagged by the first focused
 validation. `git diff --check` passed. The known Linux SHA failure was
 outside this macOS run. Fresh-provider and compaction trials remain
 unexecuted.
+
+The review follow-up passed the bilingual rendering test and the seated
+SQLite CLI smoke test in the shared slot. The corresponding PostgreSQL
+smoke test was ignored. Strict validation of this OpenSpec change passed.

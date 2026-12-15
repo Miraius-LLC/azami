@@ -25,7 +25,7 @@
 
 ## 5. Integration verification
 
-- [ ] 5.0 Before release, run the shipping configuration with one new Codex set and one new Claude Code set, assigning Japanese to one and English to the other. In each set verify success with actual findings (no example body), blocker progress, unavailable-report escalation and ordinary receipt evidence; record the assignment and outcomes without expanding to every stage/language combination.
+- [ ] 5.0 Before release, run the shipping configuration with one new Codex set and one new Claude Code set, assigning Japanese to one and English to the other. In each set verify success with actual findings, blocker progress, unavailable-report escalation, and ordinary Receipt evidence. Record how each provider uses the shipped `azami --help` to find scope discovery, reporting, and the local role guides. Run the help check outside the delivery-only condition and record its result separately.
 
 - [ ] 5.01 Keep delivery-only, display-only and installed-mode records separate. Verify second-Task scope/identity refresh and post-compaction behavior, with new delivery alone or explicit skills show rereading as appropriate. Record unavailable compaction as unexecuted; installed-mode success is not delivery-only evidence.
 
