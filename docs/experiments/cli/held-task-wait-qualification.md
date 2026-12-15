@@ -51,11 +51,73 @@ not adopt on incomplete qualification.
 
 ## Conditions
 
-Pending. See fixture, input and traces above.
+Live CLI children and a Server fixture used disposable loopback HTTP and
+PostgreSQL 19.0. The host is a shared arm64 macOS development machine
+with 18 logical CPUs and 64 GiB memory. The fixture used Cargo test
+profile, synthetic verified panes and fresh databases per sample. It
+had no quiet reservation. The numeric journals record actual load,
+toolchain version and executable hashes. The concurrent fixture uses
+the same pinned source revisions with [additional test-only telemetry](held-task-wait-qualification-fixture/extend.ts).
 
 ## Results
 
-Pending.
+### Idle resource gate
+
+| Tasks | Base batch RPCs | Candidate batch RPCs | Base SQL exchanges | Candidate SQL exchanges |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 7 | 3 | 39 | 23 |
+| 8 | 4 | 3 | 27 | 23 |
+| 9 | 8 | 3 | 43 | 23 |
+| 12 | 8 | 3 | 43 | 23 |
+
+Each row is one successful A/B pair at a 15-second CLI deadline. All
+four were within the preregistered limits. The candidate used one
+reader preparation and requested a five-second hold on all three
+observed batches.
+
+### Unrelated Progress
+
+Ten A/A and ten alternating A/B pairs completed, each with 40 writes.
+Median fixture CPU was 92.3 to 91.5 ms per wall second. The median
+paired change was −0.6 ms per wall second and the 95th percentile
+absolute A/A difference was 7.2 ms per wall second. The median change
+was within both A/A spread and the 10 percent boundary. Descriptive
+p95 was 97.0 versus 108.7 ms per wall second. The high candidate
+observation did not recur near that value in another pair.
+
+### 32 concurrent waits and shutdown
+
+Three completed A/A and three completed A/B pairs per cohort,
+plus a warm-up on each revision. In the 32-wait cohort, all waiters
+received the expected Result, and the candidate returned its body in
+each wait. Both revisions had 32 batch reads and 480 SQL exchanges
+through the initial snapshots. PostgreSQL showed ten connections,
+zero active queries and zero sessions idle in a transaction when
+probed after those snapshots. A concurrent Report write took a
+median of 34.2 to 31.3 ms (observed maxima 43.5 and 31.8 ms).
+
+After SIGTERM with 32 readers and no Report yet, signal-to-serve-return
+medians were 3.8 and 3.5 ms (observed maxima 18.6 and 15.5 ms). The
+median paired change was −0.3 ms, against a 1.0 ms absolute A/A
+difference at p95. The candidate had 32 reserved holds at the
+signal. Both revisions completed below the unchanged two-second
+drain budget. On restart all 32 readers received the committed Result.
+
+### Commit-to-body latency
+
+The registered five-cohort comparison is running.
+
+### Original data
+
+| Journal | SHA-256 |
+| --- | --- |
+| [Idle cost](held-task-wait-qualification-fixture/idle.txt) | `7ef131a9f279bd51fda150c60d41fd38d66e8f0ec6f8b63aeff0a245abc9149b` |
+| [CPU pairs](held-task-wait-qualification-fixture/cpu.txt) | `d23a5640a4a28d7c0d4f589427b9db6a84b2884970504fa90a952401b2c0f649` |
+| [32 waits and drain](held-task-wait-qualification-fixture/concurrent.txt) | `24d3589272192edc9c094b16ed78a7cd21c2a0553bfd0b5ec95c97aaa2a2d872` |
+
+The CPU runner was stopped after the last CPU pair to run the
+concurrent fixture and is preserved with its first latency warm-up.
+The separately started latency runner owns the measured latency pairs.
 
 ## Decision
 
