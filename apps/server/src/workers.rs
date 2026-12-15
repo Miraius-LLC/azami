@@ -76,6 +76,8 @@ struct RequestOrigin(String);
 pub(crate) enum MemberAuthFailure {
     Rejected,
     Unavailable,
+    LedgerReadFailed,
+    HistoryUnreadable,
     RunEnded,
 }
 
@@ -86,6 +88,8 @@ impl MemberAuthFailure {
             Self::Unavailable => {
                 ConnectError::unavailable("Member authorization state unavailable")
             }
+            Self::LedgerReadFailed => ConnectError::internal("ledger_read"),
+            Self::HistoryUnreadable => ConnectError::internal("ledger_history_unreadable"),
             Self::RunEnded => {
                 ConnectError::unauthenticated("run_ended").with_detail(ErrorDetail::from_message(
                     "azami.v1.MemberRunEnded",
@@ -95,10 +99,11 @@ impl MemberAuthFailure {
         }
     }
 
-    pub(crate) fn status(self) -> StatusCode {
+    pub(crate) fn status(&self) -> StatusCode {
         match self {
             Self::Rejected | Self::RunEnded => StatusCode::UNAUTHORIZED,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::LedgerReadFailed | Self::HistoryUnreadable => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 }
@@ -414,7 +419,16 @@ impl WorkerTransport {
             .lifecycle
             .load_run(&run_id)
             .await
-            .map_err(|_| MemberAuthFailure::Unavailable)?
+            .map_err(|error| match error {
+                azami_application::LoadRunError::Ledger(LedgerError::Read) => {
+                    MemberAuthFailure::LedgerReadFailed
+                }
+                azami_application::LoadRunError::InvalidHistory(_)
+                | azami_application::LoadRunError::Ledger(
+                    LedgerError::InvalidEvent | LedgerError::UnsupportedSchemaVersion(_),
+                ) => MemberAuthFailure::HistoryUnreadable,
+                _ => MemberAuthFailure::Unavailable,
+            })?
             .ok_or(MemberAuthFailure::Rejected)?;
         let seat =
             MemberBinding::occupant_binding(&run, &member).ok_or(MemberAuthFailure::Rejected)?;

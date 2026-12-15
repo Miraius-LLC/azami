@@ -490,6 +490,18 @@ cli-error-team-not-found = Team が見つかりません。Team ID とサーバ�
 cli-error-team-actor-required = この Team の操作を許可された資格情報を使用してください。
 
 cli-error-team-ended = この Team はすでに終了しています。
+cli-error-ledger-read = サーバーが Team の台帳を読み取れませんでした。Operator にサーバーの準備状態とストレージへの接続を確認してもらってください。
+cli-error-ledger-history-unreadable = サーバーが記録済みの履歴から Team を復元できませんでした。再実行の前に、Operator に準備状態とサーバーログを確認してもらってください。
+cli-error-ledger-reader-not-ready = サーバーの台帳 reader が準備できていません。Operator に準備状態を確認してもらい、準備が整うまで待ってください。
+cli-error-target-member-not-seated = 対象に利用できる席がありません。Team の状態を確かめてから対象を選び直してください。
+cli-error-target-seat-unavailable = 選んだ窓に利用できる席がありません。利用できる窓を確認してから対象を選び直してください。
+cli-error-target-observation-stale = 対象の窓の観測が古くなっています。Worker が観測を更新してから、選び直して確定してください。
+cli-error-target-selection-changed = 観測した後に対象の窓かセッションが変わりました。Team の状態を確かめて対象を選び直してください。
+cli-error-worker-retirement-unsupported = サーバーまたは現在の Worker は、安全に配送を終了できるか確認する機能に対応していません。入れ替えの前に Worker の状態を確認してください。
+cli-error-worker-retirement-stale = 終了の要求が、現在の Worker の接続または受付の一時停止と一致しません。入れ替えの前に Worker の状態を確認してください。
+cli-error-worker-retirement-pending = Receipt 待ちなど、結果が確定していない配送がサーバーに残っています。入れ替えの前に Worker の状態を確認してください。
+cli-worker-retirement-not-paused = 入れ替えは受付の一時停止を確認する前に止まりました。
+cli-worker-retirement-released = 受付の一時停止を解除し、現在の配送プロセスが受付を続けています。
 
 cli-error-team-has-open-tasks = Team を終了する前に、未完了の Task に対処してください。
 
@@ -698,7 +710,7 @@ cli-hook-settings-current = { $path } の受領フックは設定済みです。
 
 cli-service-admission-awaiting-child = 配送受付は閉じています。ホストが配送プロセスを待っています。
 cli-service-admission-connecting = 配送受付は閉じています。配送プロセスがサーバーに接続しています。
-cli-service-admission-server-unavailable = 配送受付は閉じています。配送プロセスがサーバー接続を確立または維持できませんでした。下の Worker ログを確認してください。
+cli-service-admission-server-unavailable = サーバーとの接続を待っています。Worker が再接続するまで配送受付を一時停止しています。
 cli-service-admission-server-incompatible = 配送受付は閉じています。配送プロセスとサーバーで配送または観測の対応が一致しません。双方のバージョンと下の Worker ログを確認してください。
 cli-service-admission-preparing-observations = 配送受付は閉じています。配送プロセスがペインの初回観測を準備しています。
 cli-service-admission-observation-failed = 配送受付は閉じています。ペインの初回観測の準備に失敗しました。Herdr の稼働状況と下の Worker ログを確認してください。

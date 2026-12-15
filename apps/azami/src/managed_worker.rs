@@ -14,6 +14,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use azami_cli::WorkerRetirementReason;
 use azami_client::{Client, ClientError};
 use azami_config::WorkerTiming;
 use azami_plugin::WorkerHost;
@@ -67,6 +68,11 @@ pub(crate) enum Error {
     Timeout,
     #[error("managed Worker replacement was refused")]
     Refused,
+    #[error("managed Worker retirement was refused")]
+    RetirementRefused {
+        reason: WorkerRetirementReason,
+        released: bool,
+    },
     #[error("delivery child reported a different server origin")]
     ChildOriginMismatch,
     #[error("delivery child is busy or lacks a safe reservation fence")]
@@ -130,10 +136,14 @@ enum FromChild {
     Prepared {
         transition: String,
         ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refusal: Option<WorkerRetirementReason>,
     },
     Retired {
         transition: String,
         outcome: RetirementOutcome,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refusal: Option<WorkerRetirementReason>,
     },
     Receipt {
         attempt: u64,
@@ -354,6 +364,10 @@ enum InstallResult {
     Busy,
     TargetChanged,
     ChildUnavailable,
+    RetirementRefused {
+        reason: WorkerRetirementReason,
+        released: bool,
+    },
 }
 
 async fn recv<T: DeserializeOwned>(
@@ -551,6 +565,9 @@ pub(crate) async fn install(
             InstallResult::Busy => Err(Error::Busy),
             InstallResult::TargetChanged => Err(Error::TargetChanged),
             InstallResult::ChildUnavailable => Err(Error::Refused),
+            InstallResult::RetirementRefused { reason, released } => {
+                Err(Error::RetirementRefused { reason, released })
+            }
         }
     })
     .await
@@ -975,7 +992,7 @@ impl Activation<'_> {
 
 async fn finish_retirement(
     transition: &str,
-    outcome: RetirementOutcome,
+    (outcome, refusal): (RetirementOutcome, Option<WorkerRetirementReason>),
     child: &mut Option<DeliveryChild>,
     recovery: &mut Option<Recovery>,
     context: &Activation<'_>,
@@ -1000,7 +1017,12 @@ async fn finish_retirement(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             current.admission.record(AdmissionState::Open);
             status.recovery_pending = false;
-            return Ok(InstallResult::Busy);
+            return Ok(refusal.map_or(InstallResult::Busy, |reason| {
+                InstallResult::RetirementRefused {
+                    reason,
+                    released: true,
+                }
+            }));
         }
         RetirementOutcome::Retired => {}
     }
@@ -1117,14 +1139,19 @@ async fn activate(
             generation: identity.generation.clone(),
         })
         .await?;
-    let prepared = tokio::select! {
+    let (prepared, refusal) = tokio::select! {
         biased;
         () = stopping(&context.stop) => return Err(Error::Stopping),
         () = installer_gone(installer) => return Err(Error::InstallerDisconnected),
         result = wait_prepared(current, &transition) => result?,
     };
     if !prepared {
-        return Ok(InstallResult::Busy);
+        return Ok(refusal.map_or(InstallResult::Busy, |reason| {
+            InstallResult::RetirementRefused {
+                reason,
+                released: false,
+            }
+        }));
     }
     if intake_fault.load(Ordering::Acquire) || fingerprint(&plan.executable)? != request.target {
         // The controlled preparation expires without Commit.
@@ -1173,19 +1200,35 @@ async fn activate(
     let FromChild::Retired {
         transition: id,
         outcome,
+        refusal,
     } = current.link.next(EXIT_BUDGET).await?
     else {
         return Err(Error::Protocol);
     };
-    finish_retirement(&id, outcome, child, recovery, context, Some(image)).await
+    finish_retirement(
+        &id,
+        (outcome, refusal),
+        child,
+        recovery,
+        context,
+        Some(image),
+    )
+    .await
 }
 
-async fn wait_prepared(child: &mut DeliveryChild, transition: &str) -> Result<bool, Error> {
+async fn wait_prepared(
+    child: &mut DeliveryChild,
+    transition: &str,
+) -> Result<(bool, Option<WorkerRetirementReason>), Error> {
     timeout(DRAIN_BUDGET, async {
         loop {
             match child.link.incoming.recv().await {
-                Some(FromChild::Prepared { transition: id, ok }) if id == transition => {
-                    return Ok(ok);
+                Some(FromChild::Prepared {
+                    transition: id,
+                    ok,
+                    refusal,
+                }) if id == transition => {
+                    return Ok((ok, refusal));
                 }
                 // A cancelled installation can still have a Prepared reply in flight.
                 Some(FromChild::Prepared { .. } | FromChild::Receipt { .. }) => {}
@@ -1374,8 +1417,8 @@ async fn serve_host(
             } => {
                 if let Some(current) = child.as_mut() {
                     match message {
-                        Some(FromChild::Retired { transition, outcome }) => {
-                            if let Err(error) = finish_retirement(&transition, outcome, child, &mut recovery, activation, None).await {
+                        Some(FromChild::Retired { transition, outcome, refusal }) => {
+                            if let Err(error) = finish_retirement(&transition, (outcome, refusal), child, &mut recovery, activation, None).await {
                                 emit(Priority::Important, format_args!("Managed Worker retirement could not be verified: {error}"));
                             }
                         }
@@ -1572,11 +1615,15 @@ async fn child_bridge(
                         prepared, commit: wait_commit, committed: Arc::clone(&committed), retired };
                     // Dropping a previous sender aborts an uncommitted preparation.
                     drop(pending_commit.take());
+                    let mut refusal = None;
                     let ok = if retirements.try_send(request).is_ok() {
                         match tokio::time::timeout_at(expires, wait_prepared).await {
                             Ok(Ok(Ok(()))) => true,
                             Ok(Ok(Err(error))) => {
-                                emit(Priority::Important, format_args!("Managed Worker delivery pause was refused: {error}"));
+                                if let ClientError::WorkerRetirement(reason) = error {
+                                    refusal = Some(reason.into());
+                                }
+                                emit(Priority::Routine, format_args!("Managed Worker delivery pause did not complete: {error}"));
                                 false
                             }
                             _ => false,
@@ -1587,9 +1634,10 @@ async fn child_bridge(
                     if ok {
                         pending_commit = Some((transition.clone(), commit, wait_retired, committed));
                     }
-                    link.send(&FromChild::Prepared { transition, ok }).await?;
+                    link.send(&FromChild::Prepared { transition, ok, refusal }).await?;
                 }
                 Some(ToChild::Commit { transition }) => {
+                    let mut refusal = None;
                     let outcome = if let Some((expected, commit, retired, committed)) = pending_commit.take()
                         && expected == transition
                     {
@@ -1598,7 +1646,10 @@ async fn child_bridge(
                         match timeout(EXIT_BUDGET, retired).await {
                             Ok(Ok(Ok(()))) => RetirementOutcome::Retired,
                             Ok(Ok(Err(error))) => {
-                                emit(Priority::Important, format_args!("Managed Worker delivery retirement was refused: {error}"));
+                                if let ClientError::WorkerRetirement(reason) = error {
+                                    refusal = Some(reason.into());
+                                }
+                                emit(Priority::Routine, format_args!("Managed Worker released the delivery pause: {error}"));
                                 RetirementOutcome::Released
                             }
                             _ => RetirementOutcome::Unknown,
@@ -1607,7 +1658,7 @@ async fn child_bridge(
                         RetirementOutcome::Unknown
                     };
                     let exited = matches!(outcome, RetirementOutcome::Retired);
-                    link.send(&FromChild::Retired { transition, outcome }).await?;
+                    link.send(&FromChild::Retired { transition, outcome, refusal }).await?;
                     if exited {
                         return Ok(());
                     }

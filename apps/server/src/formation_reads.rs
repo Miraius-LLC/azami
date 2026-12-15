@@ -101,6 +101,17 @@ fn sequence(value: i64) -> Result<u64, ConnectError> {
     u64::try_from(value).map_err(|_| ConnectError::internal("Invalid ledger sequence"))
 }
 
+pub(crate) fn ledger_read_diagnostic(error: &LoadRunError) -> Option<ConnectError> {
+    match error {
+        LoadRunError::Ledger(LedgerError::Read) => Some(ConnectError::internal("ledger_read")),
+        LoadRunError::InvalidHistory(_)
+        | LoadRunError::Ledger(
+            LedgerError::InvalidEvent | LedgerError::UnsupportedSchemaVersion(_),
+        ) => Some(ConnectError::internal("ledger_history_unreadable")),
+        _ => None,
+    }
+}
+
 fn read_error(error: ReadRunError) -> ConnectError {
     match error {
         ReadRunError::NotFound => ConnectError::not_found("Run not found"),
@@ -117,7 +128,8 @@ fn read_error(error: ReadRunError) -> ConnectError {
         ReadRunError::Load(LoadRunError::Ledger(LedgerError::SeatBindingChanged)) => {
             ConnectError::permission_denied("Member binding is no longer current")
         }
-        ReadRunError::Load(_) => ConnectError::internal("Could not read the Run ledger"),
+        ReadRunError::Load(error) => ledger_read_diagnostic(&error)
+            .unwrap_or_else(|| ConnectError::internal("Could not read the Run ledger")),
     }
 }
 
@@ -751,5 +763,46 @@ mod directory_tests {
         assert!(directory_page(snapshot("owner-a"), &request, 2).is_err());
         request.page_token = "invalid".into();
         assert!(directory_page(snapshot("owner-a"), &request, 2).is_err());
+    }
+}
+
+#[cfg(test)]
+mod read_diagnostics_tests {
+    use super::*;
+
+    #[test]
+    fn read_diagnostics_distinguish_history_io_and_verified_ended_team() {
+        use connectrpc::ErrorCode;
+        for (error, status, code) in [
+            (
+                LoadRunError::Ledger(LedgerError::Read),
+                ErrorCode::Internal,
+                "ledger_read",
+            ),
+            (
+                LoadRunError::InvalidHistory(azami_formation::ReplayError::MissingStart),
+                ErrorCode::Internal,
+                "ledger_history_unreadable",
+            ),
+            (
+                LoadRunError::Ledger(LedgerError::UnsupportedSchemaVersion(1234)),
+                ErrorCode::Internal,
+                "ledger_history_unreadable",
+            ),
+            (
+                LoadRunError::Authorization(RunAuthorizationError::RunEnded),
+                ErrorCode::FailedPrecondition,
+                "run_ended",
+            ),
+        ] {
+            let rpc = read_error(ReadRunError::Load(error));
+            assert_eq!(rpc.code, status);
+            assert_eq!(rpc.message.as_deref(), Some(code));
+        }
+        let denied = read_error(ReadRunError::Load(LoadRunError::Authorization(
+            RunAuthorizationError::Denied,
+        )));
+        assert_eq!(denied.code, ErrorCode::PermissionDenied);
+        assert_ne!(denied.message.as_deref(), Some("run_ended"));
     }
 }

@@ -2124,7 +2124,18 @@ impl MemberAddArgs {
         if id.trim().is_empty() || id.chars().any(char::is_control) {
             return Err(Failure::InvalidArguments);
         }
-        let failure = |error| run_write_failure(error, "member-add", &id, &self.actor.run);
+        let failure = |error| {
+            let mut inspect = self.actor.status_command();
+            if self.operator {
+                inspect.push_str(" --operator");
+            }
+            Failure::RunWrite {
+                error,
+                subcommand: "member-add",
+                command_id: Some(id.clone()),
+                inspect_command: Some(inspect),
+            }
+        };
         let view = client
             .read_picker_view(ReadPickerViewRequest {
                 run_id: Some(self.actor.run.clone()),
@@ -2316,6 +2327,7 @@ impl SeatSelection {
         let target = target_by_label(view, &self.label).map_err(|error| match error {
             TargetSelectionError::Invalid => Failure::InvalidSeatingSelection { subcommand },
             TargetSelectionError::IdentityPending => Failure::SeatingIdentityPending { subcommand },
+            TargetSelectionError::Stale => Failure::SeatingObservationStale { subcommand },
         })?;
         let session_id = target
             .session_id
@@ -2818,10 +2830,9 @@ impl RunSubcommand {
                         client,
                         &id,
                         run.ok_or(Failure::InvalidArguments)?,
-                        seats,
-                        vacate,
-                        reseat,
+                        (seats, vacate, reseat),
                         replay_lookup,
+                        as_member.is_none(),
                     )
                     .await?,
                     id,
@@ -3006,6 +3017,20 @@ async fn start_run(
         .await
         .map(|reply| reply.run_id)
         .map_err(|error| {
+            if matches!(
+                error.code(),
+                "target_seat_unavailable" | "target_observation_stale" | "target_selection_changed"
+            ) {
+                let inspect = source_run_id
+                    .as_deref()
+                    .map_or_else(|| "azami pane list --operator".to_owned(), status_command);
+                return Failure::RunWrite {
+                    error,
+                    subcommand,
+                    command_id: Some(command_id.to_owned()),
+                    inspect_command: Some(inspect),
+                };
+            }
             let new_run = start_run_id(command_id);
             let inspect_run = match (error.code(), source_run_id.as_deref()) {
                 ("source_formation_mismatch", Some(source)) => source,
@@ -3019,12 +3044,23 @@ async fn seat_run(
     client: &Client,
     command_id: &str,
     run: String,
-    seats: Vec<SeatSelection>,
-    vacate: Vec<String>,
-    reseat: Vec<ReseatSelection>,
+    (seats, vacate, reseat): (Vec<SeatSelection>, Vec<String>, Vec<ReseatSelection>),
     replay_lookup: bool,
+    operator: bool,
 ) -> Result<String, Failure> {
     let subcommand = "seat";
+    let failure = |error| {
+        let mut inspect = status_command(&run);
+        if operator {
+            inspect.push_str(" --operator");
+        }
+        Failure::RunWrite {
+            error,
+            subcommand,
+            command_id: Some(command_id.to_owned()),
+            inspect_command: Some(inspect),
+        }
+    };
     let intent = seating_intent(&seats, &vacate, &reseat);
     let view = if replay_lookup {
         client
@@ -3035,7 +3071,7 @@ async fn seat_run(
                 ..Default::default()
             })
             .await
-            .map_err(|error| run_write_failure(error, subcommand, command_id, &run))?
+            .map_err(failure)?
     } else {
         picker_view(client, subcommand, Some(run.clone())).await?
     };
@@ -3094,7 +3130,7 @@ async fn seat_run(
         })
         .await
         .map(|reply| reply.run_id)
-        .map_err(|error| run_write_failure(error, subcommand, command_id, &run))
+        .map_err(failure)
 }
 
 fn seating_intent(
@@ -3718,7 +3754,7 @@ mod tests {
         let selection: SeatSelection = "reviewer=member@Codex".parse().unwrap();
         assert!(matches!(
             selection.clone().resolve(&view, "seat"),
-            Err(Failure::InvalidSeatingSelection { .. })
+            Err(Failure::SeatingObservationStale { .. })
         ));
         view.panes.push(observation);
         assert!(matches!(

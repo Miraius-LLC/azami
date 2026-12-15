@@ -96,6 +96,9 @@ pub enum Failure {
     InvalidSeatingSelection {
         subcommand: &'static str,
     },
+    SeatingObservationStale {
+        subcommand: &'static str,
+    },
     SeatingIdentityPending {
         subcommand: &'static str,
     },
@@ -502,6 +505,12 @@ impl Failure {
                 formation_write_help(subcommand),
                 2,
             ),
+            Self::SeatingObservationStale { subcommand } => (
+                "target_observation_stale",
+                false,
+                formation_write_help(subcommand),
+                5,
+            ),
             Self::SeatingIdentityPending { subcommand } => (
                 "seat_identity_pending",
                 false,
@@ -755,6 +764,10 @@ impl Failure {
                     | "delivery_input_lease_active"
                     | "delivery_input_unresolved"
                     | "assignment_already_closed"
+                    | "target_member_not_seated"
+                    | "target_seat_unavailable"
+                    | "target_observation_stale"
+                    | "target_selection_changed"
             ) =>
             {
                 client_classification(*error, None, |_| command)
@@ -1038,6 +1051,16 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if let Self::Service(ServiceFailure::ActivationRetirementRefused { released, .. }) = self {
+            let stage_key = if *released {
+                "cli-worker-retirement-released"
+            } else {
+                "cli-worker-retirement-not-paused"
+            };
+            let stage = product_message(language, stage_key).unwrap_or_default();
+            let cause = product_message(language, &message_key_for_code(code)).unwrap_or_default();
+            return format!("{stage} {cause}");
+        }
         if let Self::ReportTooLarge { bytes, .. } = self {
             let bytes = bytes.to_string();
             return crate::formation::render_run_message(
@@ -1205,6 +1228,18 @@ fn client_classification<'a>(
     retry_command: Option<&'a str>,
     guidance: impl FnOnce(RecoveryAction) -> &'a str,
 ) -> (&'static str, bool, &'a str, u8) {
+    let command = match error.code() {
+        "ledger_read" | "ledger_history_unreadable" | "ledger_reader_not_ready" => {
+            Some("azami server check-ready")
+        }
+        "worker_retirement_pending"
+        | "worker_retirement_stale"
+        | "worker_retirement_unsupported" => Some("azami worker status"),
+        _ => None,
+    };
+    if let Some(command) = command {
+        return (error.code(), false, command, error.exit_code());
+    }
     let action = error.next_action();
     if action == RecoveryAction::RetrySameOperation
         && let Some(command) = retry_command.filter(|command| !command.trim().is_empty())
@@ -1405,6 +1440,11 @@ pub enum ServiceFailure {
     ActivationTargetChanged,
     #[error("Worker activation could not be confirmed")]
     ActivationUncertain,
+    #[error("Worker retirement was refused")]
+    ActivationRetirementRefused {
+        reason: WorkerRetirementReason,
+        released: bool,
+    },
     #[error("service operation failed")]
     OperationFailed,
     #[error("a foreground Worker is already running")]
@@ -1426,9 +1466,34 @@ impl ServiceFailure {
             Self::ActivationBusy => "service_activation_busy",
             Self::ActivationTargetChanged => "service_activation_target_changed",
             Self::ActivationUncertain => "service_activation_uncertain",
+            Self::ActivationRetirementRefused { reason, .. } => match reason {
+                WorkerRetirementReason::Unsupported => "worker_retirement_unsupported",
+                WorkerRetirementReason::Stale => "worker_retirement_stale",
+                WorkerRetirementReason::PendingEvidence => "worker_retirement_pending",
+            },
             Self::OperationFailed => "service_operation_failed",
             Self::ForegroundWorker => "service_foreground_worker",
             Self::ProviderUnavailable => "service_provider_unavailable",
+        }
+    }
+}
+
+/// Allowlisted retirement refusals that can cross the managed Worker boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerRetirementReason {
+    Unsupported,
+    Stale,
+    PendingEvidence,
+}
+
+impl From<azami_client::WorkerRetirementRefusal> for WorkerRetirementReason {
+    fn from(reason: azami_client::WorkerRetirementRefusal) -> Self {
+        use azami_client::WorkerRetirementRefusal;
+        match reason {
+            WorkerRetirementRefusal::Unsupported => Self::Unsupported,
+            WorkerRetirementRefusal::Stale => Self::Stale,
+            WorkerRetirementRefusal::PendingEvidence => Self::PendingEvidence,
         }
     }
 }

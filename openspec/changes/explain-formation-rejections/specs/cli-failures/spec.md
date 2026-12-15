@@ -27,3 +27,31 @@ When a compatible server handshake omits the required Role addition capability, 
 
 - **WHEN** Role creation requires `formation.role-addition` and the negotiated peer does not advertise it
 - **THEN** the CLI explains the server upgrade and the client sends no picker or seating request
+
+### Requirement: Classify Team read failures
+
+Team reads SHALL distinguish ledger I/O failure, unreadable history, and an unavailable server ledger reader from authorization failure. An ended Team diagnostic SHALL require verified authority. Diagnostics SHALL omit raw storage errors.
+
+#### Scenario: A Team read cannot proceed
+
+- **WHEN** a read encounters an unavailable reader or unreadable history
+- **THEN** the CLI reports the specific cause and guides the caller to inspect server readiness
+
+### Requirement: Explain target seating refusals
+
+After coordinator or Operator authority is verified, target seating failures SHALL distinguish a missing usable seat, stale observation and changed selection. Identity pending SHALL retain its existing recovery advice.
+
+#### Scenario: Task assignee has no usable seat
+
+- **WHEN** the verified coordinator assigns a Task and the current assignment target has no usable seat
+- **THEN** the CLI identifies the target seating problem and shows a read-only Team inspection command
+
+### Requirement: Explain Worker retirement refusals
+
+A definitive Worker retirement refusal SHALL identify the failing retirement stage or unfinished Delivery evidence. Transient connection loss SHALL remain eligible for existing reconnect behavior. The CLI SHALL direct the caller to inspect Worker status when replacement could not proceed safely.
+
+#### Scenario: An unresolved Delivery blocks retirement
+
+- **WHEN** the server declines to seal a paused generation because Delivery evidence is unresolved
+- **THEN** the Worker preserves the refusal and reports the last confirmed replacement stage
+- **AND** the caller is directed to inspect Worker status

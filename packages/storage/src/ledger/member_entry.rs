@@ -230,7 +230,7 @@ async fn checked_member_read_history(
     }
     let rows = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
     let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
-    let projection = Run::replay(&events).map_err(|_| LedgerError::SeatBindingChanged)?;
+    let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
     if projection.is_ended() != scope.placement.ended
         || projection.occupant(&seat.role) != Some(&seat.member)
         || projection.seat_binding(&seat.member) != Some(scope.binding)

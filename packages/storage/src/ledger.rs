@@ -2954,13 +2954,17 @@ async fn project_command(
             {
                 return Err(LedgerError::RunActorRequired);
             }
-            if task_delivery
-                && let RunTransition::IssueTask { task, .. } = &first.event.transition
-                && projection.seat_binding(&task.member).is_none()
+            if task_delivery && let RunTransition::IssueTask { by, task } = &first.event.transition
             {
-                return Err(LedgerError::DeliveryTransition(
-                    TransitionError::MemberNotSeated,
-                ));
+                if projection.occupant(&projection.start_facts().definition.coordinator) != Some(by)
+                {
+                    return Err(LedgerError::RunActorRequired);
+                }
+                if projection.seat_binding(&task.member).is_none() {
+                    return Err(LedgerError::DeliveryTransition(
+                        TransitionError::MemberNotSeated,
+                    ));
+                }
             }
             apply_single(projection, first)
         }

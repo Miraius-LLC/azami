@@ -490,6 +490,18 @@ cli-error-team-not-found = The Team does not exist. Verify the Team ID and serve
 cli-error-team-actor-required = Use a credential authorized for this Team operation.
 
 cli-error-team-ended = The Team has already ended.
+cli-error-ledger-read = The server could not read the Team ledger. Ask the Operator to check server readiness and the storage connection.
+cli-error-ledger-history-unreadable = The server could not reconstruct the Team from its recorded history. Ask the Operator to check readiness and the server logs before trying again.
+cli-error-ledger-reader-not-ready = The server has no current ledger reader. Ask the Operator to check readiness and wait for a ready server.
+cli-error-target-member-not-seated = The target has no usable seat. Check the Team before selecting a target again.
+cli-error-target-seat-unavailable = The selected window has no usable seat. Refresh the available windows before choosing a target.
+cli-error-target-observation-stale = The target's window observation is stale. Wait for the Worker to refresh it before confirming a new selection.
+cli-error-target-selection-changed = The selected window or session changed after it was observed. Refresh the Team and select the target again.
+cli-error-worker-retirement-unsupported = The server or Worker generation cannot confirm safe retirement. Inspect Worker status before attempting replacement.
+cli-error-worker-retirement-stale = The retirement request no longer matches the current Worker generation or pause. Inspect Worker status before attempting replacement.
+cli-error-worker-retirement-pending = The server still has unresolved Delivery evidence, such as a pending Receipt. Inspect Worker status before attempting replacement.
+cli-worker-retirement-not-paused = The old delivery child was not confirmed paused.
+cli-worker-retirement-released = The pause was released. The old delivery child is still serving.
 
 cli-error-team-has-open-tasks = Resolve the Team's open Tasks before ending it.
 
@@ -698,7 +710,7 @@ cli-hook-settings-current = The receipt hook is already configured in { $path }.
 
 cli-service-admission-awaiting-child = Delivery is closed. The host is waiting for the delivery child.
 cli-service-admission-connecting = Delivery is closed. The child is connecting to the server.
-cli-service-admission-server-unavailable = Delivery is closed. The child could not establish or retain a server connection. Check the Worker logs below.
+cli-service-admission-server-unavailable = Waiting for the server connection. Delivery stays paused while the Worker reconnects.
 cli-service-admission-server-incompatible = Delivery is closed. The child and server could not agree on delivery or observation support. Check their versions and the Worker logs below.
 cli-service-admission-preparing-observations = Delivery is closed. The child is preparing the initial pane observations.
 cli-service-admission-observation-failed = Delivery is closed. Initial pane observation setup failed. Check Herdr availability and the Worker logs below.
