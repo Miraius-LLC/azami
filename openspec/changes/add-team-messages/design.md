@@ -87,10 +87,11 @@ for the original source and recipient, scoped intent (including placements,
 route and protected body digest), acceptance time and expiry. Use its
 command and sequence indexes for reconciliation and its recipient index
 for inbox reads. The private bytes live in `azami_message_bodies` at the
-same sequence. Its expiry column indexes cleanup and is copied from the
-authoritative expiry in `azami_messages`. Store the metadata, bytes,
-ledger Event, command result and notice disposition atomically. Only the
-dedicated read can retrieve the private body.
+same sequence. Its expiry column is a copy of the authoritative expiry in
+`azami_messages`. Cleanup follows the Message expiry even if that copy
+differs. Store the metadata, bytes, ledger Event, command result and
+notice disposition atomically. Only the dedicated read can retrieve the
+private body.
 
 #### Migration and restore handoff
 
@@ -129,6 +130,14 @@ actual restore admission by deleting `azami_message_preparations` without
 touching committed receipts. Do both in the admission transaction after
 verification, before serving reads or writes. Ordinary restarts leave open
 preparations intact. The startup guard owns this integration.
+
+Actual restore admission must also fence Message notices from the backup
+before dispatch resumes. Even a notice recorded as pending or unreserved
+in the backup may have reached native input after the cutoff. Suppress
+restored notices that could otherwise start a new native attempt and keep
+already admitted or uncertain input fenced for evidence-only reconciliation.
+Preserve terminal notice dispositions and the private inbox. Ordinary
+restart and notices created after restore use normal dispatch.
 
 Use the same authority fences as seating, naming, and Team closure. Follow
 the established ordering between Worker revocation, binding and Team
