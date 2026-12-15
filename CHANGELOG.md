@@ -16,6 +16,7 @@
 - **Inspect Member work in Team status**: Show each Member's Task, latest report, cancellation and pane observation with receipt age. Activity is evidence, not a stalled-work verdict; older JSON and servers remain readable.
 - **Use coordinator seats for Team operations**: Coordinators create, show and close Teams and fill several vacant Roles atomically with `member add`, without Operator credentials. New Role creation remains planned.
 - **Infer and discover Member seats**: `member show` lists verified active seats; omitted selectors resolve only to one verified seat, pinned through execution and recovery.
+- **Reserve Member selector names on the server**: Reject new Member IDs `self` and `coordinator` regardless of case. Historical seats and authorized retries of committed commands remain usable.
 - **Notify Members of cancelled Tasks**: Cancelling a Task delivers a durable notice to the assigned Member through the native route.
 - **Diagnose missing Receipts**: Give hook intake failures cause priority in Worker diagnostics so they survive routine log pressure, and document closing a Task with a Result after the Operator records unknown input.
 - **Recover deferred Deliveries**: When evidence proves a deferred Delivery was never submitted, azami schedules a successor for the same Task and shows the recovery state in status.

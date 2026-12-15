@@ -79,3 +79,28 @@ seats, and an uncommitted old-client request introducing a reserved ID.
 The existing seating RPC and error output already carry validation failures
 (apps/server/src/run_commands.rs:694–697,891–911). These cases can be examined
 without a new command.
+
+## Server enforcement audit
+
+Rechecked at `16343da`. Formation validates Role IDs and the coordinator
+Role reference (`domain/formation/src/definition.rs:114`); Member IDs come
+from the seating request. A Role named `self` or `coordinator` is valid.
+The v0.0.2 parser passes nonblank Member IDs through unchanged
+(`v0.0.2:apps/cli/src/formation.rs:1275–1314`). Its server decodes Add and
+Transfer without a reservation check
+(`v0.0.2:apps/server/src/run_commands.rs:655–697`). This also applies to
+direct callers of those RPCs. The checked-in releases are examples and
+cannot establish what was stored on any deployment.
+
+Check new Add members and Transfer successors in the existing writer
+transaction after authorization and committed-command lookup, before
+testing the target observation or writing any Event. This covers initial
+seating and both existing-Role and new-Role adds. Keep readers, Event
+decoders and replay unchanged. Existing Member IDs remain valid for
+removal, movement, transfer out and authorized work. Authorized
+matching command retries keep the recorded result and altered requests
+under the same Command ID still conflict. Use Team status or the
+authorized Member list to see exact historical IDs. The lowercase
+`member show` aliases retain their selector meanings. Resolve `self` once
+to the verified caller's literal ID, including when that ID is
+`coordinator` and their Role is not the coordinator Role.

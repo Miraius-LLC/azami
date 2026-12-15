@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use azami_formation::{
     Run, RunEvent, RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingError,
-    SeatingPlanError,
+    SeatingPlanError, is_reserved_member_id,
 };
 
 use super::{LedgerError, LedgerEvent, LedgerWriteTx, NewLedgerEvent, read_run_events_through, v1};
@@ -173,6 +173,19 @@ pub(super) async fn validate_seating(
             }
         }
         _ => return Err(LedgerError::InvalidCommand),
+    }
+    // This is a new-write precondition. Recorded seats and exact retries
+    // retain their original IDs, including when moving or vacating them.
+    if entries.iter().any(|entry| match &entry.event.transition {
+        RunTransition::ChangeSeat(
+            SeatingChange::Add { member, .. }
+            | SeatingChange::Transfer {
+                successor: member, ..
+            },
+        ) => is_reserved_member_id(&member.0),
+        _ => false,
+    }) {
+        return Err(LedgerError::ReservedMemberId);
     }
     for entry in entries {
         if let RunTransition::ChangeSeat(change) = &entry.event.transition

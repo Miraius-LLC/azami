@@ -250,6 +250,7 @@ pub enum LedgerError {
     ReaderLeaseExpired,
     InvalidEvent,
     InvalidCommand,
+    ReservedMemberId,
     CommandConflict,
     SeatingPlanStale { current_revision: Vec<usize> },
     InvalidSeatingPlan(SeatingPlanError),
@@ -280,6 +281,7 @@ impl LedgerError {
             Self::ReaderLeaseExpired => "ledger_reader_lease_expired",
             Self::InvalidEvent => "ledger_invalid_event",
             Self::InvalidCommand => "ledger_invalid_command",
+            Self::ReservedMemberId => "reserved_member_id",
             Self::CommandConflict => "ledger_command_conflict",
             Self::SeatingPlanStale { .. } => "seating_plan_stale",
             Self::InvalidSeatingPlan(error) => error.reason.code(),
@@ -340,6 +342,9 @@ impl std::fmt::Display for LedgerError {
             Self::ReaderLeaseExpired => f.write_str("The server's ledger reader lease expired."),
             Self::InvalidEvent => f.write_str("Invalid lifecycle event in the ledger."),
             Self::InvalidCommand => f.write_str("Invalid lifecycle command."),
+            Self::ReservedMemberId => {
+                f.write_str("Choose a Member ID other than self or coordinator.")
+            }
             Self::CommandConflict => {
                 f.write_str("The command ID already identifies different or ambiguous work.")
             }
@@ -3711,7 +3716,7 @@ mod core_contract {
         };
         let run = RunId("ledger-core".into());
         let role = RoleId("worker".into());
-        let member = MemberId("lead-member".into());
+        let member = MemberId("SeLf".into());
         let actor = SeatingActor::Operator {
             operator_id: "operator".into(),
         };
@@ -3733,7 +3738,10 @@ mod core_contract {
                 session_id: "session".into(),
             },
         });
-        let vacate = SeatingChange::Vacate { role, member };
+        let vacate = SeatingChange::Vacate {
+            role: role.clone(),
+            member: member.clone(),
+        };
         let event = |event_id: &str, command: &str, transition| NewLedgerEvent {
             event_id: event_id.into(),
             occurred_at: 1,
@@ -3804,16 +3812,64 @@ mod core_contract {
         }
         writer.finish(Ok(())).await.unwrap();
 
-        let started = storage
-            .append_seating_command(&start, &actor, None, |_| true)
-            .await
-            .unwrap();
-        assert_eq!(started.sequences.len(), 3);
         assert_eq!(
             storage
-                .append_seating_command(&start, &actor, None, |_| panic!("retry must replay"))
+                .append_seating_command(&start, &actor, None, |_| true)
                 .await,
-            Ok(started.clone())
+            Err(LedgerError::ReservedMemberId)
+        );
+        assert!(storage.read_run_events(&run).await.unwrap().is_empty());
+
+        // Persist the batch as an older server would have written it, below
+        // new-write validation. Both engines exercise the real replay path.
+        let mut writer = storage.begin_ledger_write().await.unwrap();
+        let mut sequences = Vec::new();
+        for entry in &start {
+            sequences.push(
+                append(writer.connection(), entry, Some(&actor), None, None)
+                    .await
+                    .unwrap(),
+            );
+        }
+        record_command_range(writer.connection(), "start", &run, &sequences)
+            .await
+            .unwrap();
+        writer.finish(Ok(())).await.unwrap();
+
+        let started = storage
+            .append_seating_command(&start, &actor, None, |_| panic!("retry must replay"))
+            .await
+            .unwrap();
+        assert_eq!(started.sequences, sequences);
+        let historical = storage.read_run_events(&run).await.unwrap();
+        let replay = Run::replay(
+            &historical
+                .into_iter()
+                .map(|row| row.entry.event)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert_eq!(replay, started.projection);
+        assert_eq!(replay.occupant(&role), Some(&member));
+        assert_eq!(
+            replay.occupant(&RoleId("lead".into())),
+            Some(&MemberId("coordinator".into()))
+        );
+
+        let mut changed = start.clone();
+        let RunTransition::ChangeSeat(SeatingChange::Add { member, .. }) =
+            &mut changed[2].event.transition
+        else {
+            unreachable!("fixture seats its second Member");
+        };
+        *member = MemberId("replacement-member".into());
+        assert_eq!(
+            storage
+                .append_seating_command(&changed, &actor, None, |_| panic!(
+                    "conflict must not write"
+                ))
+                .await,
+            Err(LedgerError::CommandConflict)
         );
         let revision = started
             .projection
@@ -3913,7 +3969,11 @@ mod core_contract {
                 .enumerate()
                 .map(|(i, role)| SeatingChange::Add {
                     role: role.clone(),
-                    member: MemberId(format!("member-{id}-{i}")),
+                    member: MemberId(if id == "reserved" && i == 1 {
+                        "CoOrDiNaToR".into()
+                    } else {
+                        format!("member-{id}-{i}")
+                    }),
                     binding: SeatBinding {
                         node_id: "node".into(),
                         pane_id: format!("pane-{id}-{i}"),
@@ -3990,6 +4050,19 @@ mod core_contract {
             old_reader(storage).await,
             Err(LedgerError::ReaderIncompatible)
         ));
+        let (reserved, reserved_changes) = batch("reserved", 2);
+        assert_eq!(
+            storage
+                .append_role_add_command(
+                    &reserved,
+                    &coordinator,
+                    &before.seating_revision(&reserved_changes),
+                    |_| panic!("reserved batch must not confirm a target"),
+                    confirm_actor
+                )
+                .await,
+            Err(LedgerError::ReservedMemberId),
+        );
         assert_eq!(storage.read_run_events(run).await.unwrap(), initial);
         let (old_collision, _) = batch("vacate", 1);
         assert_eq!(
@@ -4252,6 +4325,39 @@ mod core_contract {
         };
         let (stale, stale_changes) = batch("stale", 1);
         let stale_revision = after_race.seating_revision(&stale_changes);
+        let mut reserved = transfer.clone();
+        let SeatingChange::Transfer {
+            successor: reserved_successor,
+            ..
+        } = &mut reserved
+        else {
+            unreachable!("fixture transfers the coordinator seat");
+        };
+        *reserved_successor = MemberId("SELF".into());
+        let before_transfer = storage.read_run_events(run).await.unwrap();
+        assert_eq!(
+            storage
+                .append_seating_command(
+                    &[
+                        event(
+                            "reserved-transfer-header",
+                            "reserved-transfer",
+                            RunTransition::SeatingPlanApplied { entries: 1 }
+                        ),
+                        event(
+                            "reserved-transfer-seat",
+                            "reserved-transfer",
+                            RunTransition::ChangeSeat(reserved)
+                        ),
+                    ],
+                    owner,
+                    Some(&transfer_revision),
+                    |_| panic!("reserved transfer must not confirm a target"),
+                )
+                .await,
+            Err(LedgerError::ReservedMemberId),
+        );
+        assert_eq!(storage.read_run_events(run).await.unwrap(), before_transfer);
         storage
             .append_seating_command(
                 &[

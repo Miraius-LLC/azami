@@ -413,4 +413,9 @@ do not rewrite user bodies or regenerate an uncertain operation with a new ID. H
 review. The organize-cli-by-noun mapping is a historical predecessor, not a second
 current source of truth; this design's Stage 1 table alone governs implementation.
 
-New CLI seating rejects reserved Member IDs case-insensitively. Enforcing the same rule at the server boundary for legacy clients is follow-up work, including checking replay of existing IDs.
+New seating rejects reserved Member IDs case-insensitively at the CLI and
+server. The server checks newly introduced Members in the writer
+transaction after committed-command lookup. Historical Events, existing
+Member references, and matching authorized retries retain their recorded
+identities. The [reserved ID audit](../../../docs/research/reserved-member-ids.md)
+describes the older client and server paths.
