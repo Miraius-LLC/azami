@@ -96,7 +96,7 @@ private body.
 #### Migration and restore handoff
 
 Land the Team-name migrations (PostgreSQL 0004, SQLite 0008) before the
-Message migrations (PostgreSQL 0005, SQLite 0009). A disposable database
+Message migrations (PostgreSQL 0005 and 0006, SQLite 0009 and 0010). A disposable database
 created with only the Message branch has skipped the Team-name migration.
 Recreate it from the integrated branch. Once the branches are combined,
 exercise an explicit upgrade on each backend starting from the exact
@@ -108,17 +108,18 @@ For the integration fixture, follow the partial `Migrator` and
 migration entries through PostgreSQL 0004 or SQLite 0008 to initialize the
 empty database, save a Team name, then run the full explicit migrator.
 Compare the applied version and checksum prefix before and after, and
-assert that the only new migration is the corresponding Message version.
+assert that only the Message tables and the separate notice migration were added.
 Read the original name and run a Message write and exact read using the
 same fixture.
 
 In the startup guard's versioned logical snapshot, cover all rows and
-columns of `azami_messages` and `azami_message_bodies` on both backends.
+columns of `azami_messages`, `azami_message_bodies`, and
+`azami_message_notices` on both backends.
 Bind them to the same cutoff and locked pre-write recheck as the Event
 and command result. Verify that retained body rows have the matching
 recorded expiry and that Messages whose expiry was after the backup cutoff
 have a body. Omit row values from evidence. Test a restore that loses or
-changes either table's rows while preserving the ledger Events and command
+changes any of these rows while preserving the ledger Events and command
 results. Refuse it. An expired Message may already lack its body in the
 captured source. The restore still has to match that captured state.
 
