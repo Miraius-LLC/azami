@@ -230,7 +230,11 @@ impl DeliveryRecovery {
         }
         let (cursor, candidates) = self
             .storage
-            .deferred_delivery_candidates(&self.node, self.deferred.cursor)
+            .deferred_delivery_candidates(
+                &self.node,
+                self.deferred.cursor,
+                &mut self.unreadable_teams,
+            )
             .await
             .map_err(recovery_error)?;
         self.deferred.cursor = cursor;

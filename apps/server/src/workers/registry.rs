@@ -12,7 +12,7 @@ use std::{
 };
 
 use azami_application::{DeliveryCommand, DeliveryReceiptError, RunLifecycle};
-use azami_formation::{DeliveryDeferralReason, DeliveryId, SeatBinding};
+use azami_formation::{DeliveryDeferralReason, DeliveryId, RunId, SeatBinding};
 use azami_protocol::{
     WORKER_DELIVERY_INPUT_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
     WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
@@ -348,6 +348,7 @@ impl WorkerConnections {
             gate_retry: None,
             candidates: VecDeque::new(),
             scanned_through: 0,
+            unreadable_teams: HashSet::new(),
             next_scan: Instant::now(),
             in_flight: None,
             deferred: DeferredRecovery::default(),
@@ -1053,6 +1054,7 @@ struct DeliveryRecovery {
     gate_retry: Option<Duration>,
     candidates: VecDeque<DeliveryReoffer>,
     scanned_through: i64,
+    unreadable_teams: HashSet<RunId>,
     next_scan: Instant,
     in_flight: Option<InFlightReoffer>,
     deferred: DeferredRecovery,
@@ -1084,7 +1086,12 @@ impl DeliveryRecovery {
             if Instant::now() >= self.next_scan {
                 let (through, candidates) = self
                     .storage
-                    .pending_delivery_reoffers(&self.node, &self.generation, self.scanned_through)
+                    .pending_delivery_reoffers(
+                        &self.node,
+                        &self.generation,
+                        self.scanned_through,
+                        &mut self.unreadable_teams,
+                    )
                     .await
                     .map_err(recovery_error)?;
                 self.scanned_through = through;
