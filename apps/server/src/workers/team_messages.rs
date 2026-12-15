@@ -66,20 +66,18 @@ impl WorkerTransport {
             confirm_live: &confirm,
         };
         let consume = || {
-            self.formation_preparations
-                .lock()
-                .expect("Formation preparation mutex")
-                .consume(token, proof, std::time::Instant::now())
+            self.consume_entry_proof(proof, token)
                 .map_err(|_| LedgerError::SeatBindingChanged)
         };
         let result = match command {
             Command::ReadMessage(request) => {
                 proof.check_payload(Intent::MessageRead(&request))?;
-                let result = self
-                    .read_message_action(scope, request.action.ok_or_else(invalid_input)?)
-                    .await?;
+                let result = match request.action {
+                    Some(action) => self.read_message_action(scope, action).await,
+                    None => Err(invalid_input()),
+                };
                 consume().map_err(|error| message_error(error.into()))?;
-                result
+                result?
             }
             Command::SubmitMessage(request) => {
                 if request.body.len() > MESSAGE_BODY_LIMIT {

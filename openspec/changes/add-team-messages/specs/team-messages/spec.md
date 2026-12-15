@@ -84,6 +84,11 @@ closure with submission so a delayed submission cannot reopen a preparation.
 - **AND** preparation SHALL bind the read intent without returning a body or receipt
 - **AND** execution SHALL authorize the read in its storage snapshot and SHALL NOT submit a Message
 
+#### Scenario: An authorized Message read finds no result
+
+- **WHEN** Execute matches a one-shot prepared read or lookup and the read returns an error
+- **THEN** Execute SHALL check the proof's expiry and consume it before returning that error
+
 #### Scenario: Send through shared Formation entry
 
 - **WHEN** an uninterrupted authorized caller sends a Message
