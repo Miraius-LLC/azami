@@ -10,6 +10,21 @@ Preserve the failure envelope and authority boundaries while making repair disco
 
 ## Decisions
 
+### Pairing input and unseated reads
+
+The pairing CLI already knows the source of the Operator token. Keep the
+existing remote-rejection classification when the server rejects it.
+When local token format validation stops the request, distinguish an
+unresolved 1Password reference using its prefix. Report that the token
+was not sent. Never retain the supplied value in a diagnostic and point
+both failures to pairing help.
+
+Distinguish a missing local pane context or a verified empty current-seat
+set from a Worker or session verification failure. Reads with an Operator
+form can direct an authorized Operator to use that form explicitly.
+Member-only reads direct the caller to a seated pane. Preserve opaque
+errors for unverified or unmatched bindings and never change the actor.
+
 ### Typed safe details, not raw clap output
 
 Retain clap error kind and safe context before mapping to the existing failure classification. Build a typed diagnostic from canonical command metadata and bounded, allowlisted shapes. Never print raw clap error text, argv values, arbitrary remote text or a reconstructed invocation. Canonical option names are safe; unknown tokens are identified using one-based argv positions excluding the executable. Missing options need no position. Use only suggestions already supplied by clap, filtered to canonical command/option names; do not implement a search, edit-distance calculation or alternative ranking. When clap has no safe suggestion, omit it and give help.

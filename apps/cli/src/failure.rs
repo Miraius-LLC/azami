@@ -32,6 +32,17 @@ pub enum Failure {
         inspect: String,
     },
     MemberSelection(#[from] crate::member_selection::SelectionError),
+    #[error("This terminal has no verified Member seat for the read.")]
+    UnseatedRead {
+        missing_pane: bool,
+        operator_command: &'static str,
+    },
+    #[error("The server rejected the Operator token supplied on standard input.")]
+    PairingOperatorTokenRejected,
+    #[error("The Operator token supplied on standard input could not be sent.")]
+    PairingOperatorTokenInvalid {
+        reference: bool,
+    },
     SelectedMember {
         run: String,
         member: String,
@@ -337,6 +348,22 @@ impl Failure {
         self.terminal_report(Language::English)
     }
 
+    /// Offer explicit Operator guidance for an absent seat on a supported read.
+    #[must_use]
+    pub fn for_operator_read(self, operator_command: &'static str) -> Self {
+        let missing_pane = match self {
+            Self::MemberConnection(ClientError::MemberBinding(
+                MemberBindingFailure::NoPaneContext,
+            )) => true,
+            Self::MemberSelection(crate::member_selection::SelectionError::NoMatch) => false,
+            other => return other,
+        };
+        Self::UnseatedRead {
+            missing_pane,
+            operator_command,
+        }
+    }
+
     /// Localize terminal prose without changing the machine-readable classification.
     pub fn terminal_report(&self, language: Language) -> FailureReport<'_> {
         if let Self::SelectedMember { run, member, error } = self {
@@ -377,6 +404,25 @@ impl Failure {
             ),
             Self::TaskSelection(error) => (error.code(), false, "azami task list", 2),
             Self::MemberSelection(error) => (error.code(), false, "azami member show", 2),
+            Self::UnseatedRead {
+                missing_pane: true,
+                operator_command,
+            } => (
+                "client_member_credential_rejected",
+                false,
+                *operator_command,
+                15,
+            ),
+            Self::UnseatedRead {
+                missing_pane: false,
+                operator_command,
+            } => ("member_selection_no_match", false, *operator_command, 2),
+            Self::PairingOperatorTokenRejected | Self::PairingOperatorTokenInvalid { .. } => (
+                "client_authentication_failed",
+                false,
+                "azami worker pairing --help",
+                12,
+            ),
             Self::ExplicitTeamSeatUnavailable { inspect } => {
                 ("member_selection_no_match", false, inspect.as_str(), 2)
             }
@@ -774,6 +820,14 @@ impl Failure {
                 Self::MissingOperatorCredential => Some(crate::Diagnostic::credential(
                     crate::DiagnosticReason::MissingLocalCredential,
                 )),
+                Self::UnseatedRead {
+                    missing_pane: true, ..
+                } => Some(crate::Diagnostic::credential(
+                    crate::DiagnosticReason::MemberPaneContextMissing,
+                )),
+                Self::PairingOperatorTokenRejected => Some(crate::Diagnostic::credential(
+                    crate::DiagnosticReason::RemoteCredentialRejected,
+                )),
                 _ if self.remote_credential_rejected() => Some(crate::Diagnostic::credential(
                     crate::DiagnosticReason::RemoteCredentialRejected,
                 )),
@@ -841,6 +895,14 @@ impl Failure {
         }
         match self {
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
+            Self::PairingOperatorTokenRejected => "cli-worker-pairing-operator-rejected".to_owned(),
+            Self::PairingOperatorTokenInvalid { reference: true } => {
+                "cli-worker-pairing-operator-reference".to_owned()
+            }
+            Self::PairingOperatorTokenInvalid { reference: false } => {
+                "cli-worker-pairing-operator-invalid".to_owned()
+            }
+            Self::UnseatedRead { .. } => "cli-read-unseated-operator".to_owned(),
             Self::InvalidTaskCommandId => "cli-error-invalid-task-command-id".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::LedgerUnavailable { cause, .. } => {
