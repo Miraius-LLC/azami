@@ -425,22 +425,17 @@ async fn verify_macos_foreground(
         return Err(Rejection::ForegroundEmpty);
     }
     let mut candidate = None;
-    let mut missing = Rejection::SocketMissing;
     for agent in processes.into_iter().filter(|process| process.pid != 0) {
         let path = match private_macos_socket_path(root, agent.pid, uid) {
             Ok(path) => path,
             Err(Rejection::SocketMissing) => continue,
-            Err(Rejection::SocketPermissions) => {
-                missing = Rejection::SocketPermissions;
-                continue;
-            }
             Err(error) => return Err(error),
         };
         if candidate.replace((agent, path)).is_some() {
             return Err(Rejection::ForegroundMultiple);
         }
     }
-    let (agent, path) = candidate.ok_or(missing)?;
+    let (agent, path) = candidate.ok_or(Rejection::SocketMissing)?;
     let generation = macos_process_identity(agent.pid, &agent.name, uid)?;
     Ok(VerifiedMacosForeground {
         agent,
@@ -670,7 +665,7 @@ mod tests {
     async fn macos_socket_accepts_a_unique_session_among_seven_other_processes() {
         for change_helpers in [false, true] {
             assert!(
-                macos_foreground_fixture(1, change_helpers, "native-session")
+                macos_foreground_fixture(&[0o600], change_helpers, "native-session")
                     .await
                     .is_ok()
             );
@@ -680,12 +675,15 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn macos_socket_distinguishes_missing_and_multiple_candidates() {
-        for (count, reason) in [
-            (0, NativeRouteRejection::SocketMissing),
-            (2, NativeRouteRejection::ForegroundMultiple),
+        for (modes, reason) in [
+            (&[][..], NativeRouteRejection::SocketMissing),
+            (
+                &[0o600, 0o600][..],
+                NativeRouteRejection::ForegroundMultiple,
+            ),
         ] {
             assert_eq!(
-                macos_foreground_fixture(count, false, "native-session").await,
+                macos_foreground_fixture(modes, false, "native-session").await,
                 Err(reason)
             );
         }
@@ -693,16 +691,25 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
+    async fn macos_socket_rejects_invalid_permissions_alongside_a_valid_candidate() {
+        assert_eq!(
+            macos_foreground_fixture(&[0o600, 0o660], false, "native-session").await,
+            Err(NativeRouteRejection::SocketPermissions)
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
     async fn macos_socket_rejects_a_stale_herdr_session_before_input() {
         assert_eq!(
-            macos_foreground_fixture(1, false, "replacement-session").await,
+            macos_foreground_fixture(&[0o600], false, "replacement-session").await,
             Err(NativeRouteRejection::AgentSessionMismatch)
         );
     }
 
     #[cfg(target_os = "macos")]
     async fn macos_foreground_fixture(
-        socket_count: usize,
+        socket_modes: &[u32],
         change_helpers: bool,
         registered_session: &str,
     ) -> Result<NativeSocket, NativeRouteRejection> {
@@ -725,11 +732,11 @@ mod tests {
         let extra_pid = pid + 1;
         let sockets = [pid, extra_pid]
             .into_iter()
-            .take(socket_count)
-            .map(|id| {
+            .zip(socket_modes.iter().copied())
+            .map(|(id, mode)| {
                 let path = root.join(format!("{id}.sock"));
                 let listener = UnixListener::bind(&path).unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
                 listener
             })
             .collect::<Vec<_>>();
