@@ -93,7 +93,7 @@
 
 ## 4. Integrated verification
 
-- [ ] Move Message read and explicit Command ID lookup to shared Formation
+- [x] Move Message read and explicit Command ID lookup to shared Formation
   entry. Verify one connection and two RPCs, seat revocation, recovery
   across replacement, and no writes during lookup.
 - [ ] Follow-up: move new Message sends to shared entry and remove the

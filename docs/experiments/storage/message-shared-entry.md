@@ -4,10 +4,19 @@ date = "2026-12-16"
 topic = "storage"
 trial_kind = "latency"
 title = "Measure shared Formation entry for Message commands"
-status = "On hold"
-reason = "The command-path comparison is preregistered and awaits the candidate."
-revisit_when = "Run the paired CLI comparison on the disposable matched-build fixture once the shared Message entry is available."
+status = "Adopted"
+reason = "All three reads used one connection and two RPCs instead of three and six. Only the lookup timing improvement cleared the baseline A/A spread."
 anchor = "results"
+
+[[trials]]
+date = "2026-12-16"
+topic = "storage"
+trial_kind = "latency"
+title = "Start the initial Message shared-entry database fixture"
+status = "Stopped"
+reason = "A client-only PostgreSQL installation and an unrelocated Server bottle both failed before the disposable cluster started. No timed sample ran."
+revisit_when = "Retry with a working relocated PostgreSQL 19 Server and compatible client on the same loopback fixture."
+anchor = "stopped-fixture"
 +++
 
 # Message command latency through shared Formation entry
@@ -49,18 +58,88 @@ if they move to shared entry.
 ## Conditions
 
 Target entry point is `apps/azami/src/team_messages.rs:22`.
-Candidate and machine conditions will be recorded at execution.
+The paired run compared the baseline archive `3ca66512` with candidate
+`1a31d73c`. Both used optimized Rust 1.100.1 builds, macOS 27.3 on an
+18-logical-CPU arm64 shared host, and PostgreSQL 19.0 over loopback.
+Each fixture ran its own Server and Worker, using a synthetic Herdr
+provider and an isolated CLI HOME. Each had two seats and one Message.
+One-minute host load was 45.33 before and 41.44 after the run. The
+shared resource queue admitted the run without waiting. No quiet window
+was used. Treat the latency figures as machine-dependent.
+
+The baseline binary's SHA-256 was
+`449df3fb16cdcbc38034ce6cd661b03b3f4e519d47a5298b00e5d53713fbdfc2`.
+The candidate binary's SHA-256 was
+`48a661e51ffd2d3b305721ae560265eaa10224b84bd19a927211dbd6fde8d220`.
+The synthetic body is defined by `MESSAGE_BODY` in the
+[test fixture](../../../apps/azami/tests/shared_entry_compat.rs). Its
+SHA-256 is
+`1c18bada83f246904ee78bb5d64695afecbf8a4313605f21a437ac9606c94031`.
+
+### Stopped fixture
+
+The first PostgreSQL launch used an installation that supplied `initdb`
+but had no adjacent `postgres` binary. A second attempt used an
+unrelocated bottle and failed dynamic library loading. No timed samples
+were attempted in either run. A relocated 19.0 Server and the compatible
+client on PATH resolved both failures.
+
+### Reproduce the comparison
+
+Provide a PostgreSQL 19 server bin directory through `AZAMI_TEST_PG_BIN`
+and a compatible `psql` on PATH. Use the shared resource queue for the
+build and trial. The [runner](fixtures/message-shared-entry/postgres.sh)
+owns and stops its temporary loopback cluster and both databases. The
+test uses the baseline archive's compilation and the candidate test's
+matching release binary. The timer includes the CLI process and fixture
+JSON decoding. The proxy counts HTTP connections carrying RPCs and
+counts the handshake as an RPC.
+
+```sh
+mkdir -p target/message-baseline-src target/message-baseline-bin
+git archive 3ca66512 | tar -x -C target/message-baseline-src
+baseline_target="$PWD/target"
+run-heavy-check -- sh -c '
+    cd target/message-baseline-src
+    CARGO_TARGET_DIR="$1" cargo build --locked --release -p azami &&
+        cp "$1/release/azami" "$1/message-baseline-bin/azami"
+' baseline "$baseline_target"
+AZAMI_TEST_MESSAGE_BASELINE="$PWD/target/message-baseline-bin/azami" \
+    run-heavy-check -- sh docs/experiments/storage/fixtures/message-shared-entry/postgres.sh \
+        cargo test --locked --release -p azami --test shared_entry_compat \
+        postgres_message_reads_and_lookup_use_shared_entry -- --ignored --nocapture
+```
 
 ## Results
 
-Not measured. See the [prior latency trial](live-read-latency.md#results)
-for the earlier measurement, which is separate from this comparison.
+There were 18 warm-ups, 72 A/A samples and 72 A/B samples. All exited
+successfully. Every baseline invocation used three successful
+connections and six RPCs. Every candidate invocation used one
+connection and two RPCs. The fixture checked the same endpoints and
+synthetic body and compared lookup notice state within each pair.
+
+| Command | Baseline median / p95 (ms) | Candidate median / p95 (ms) | Paired median saved (ms) | Max absolute A/A pair difference (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Inbox | 14.86 / 15.95 | 10.72 / 11.67 | 3.87 | 4.19 |
+| Exact Message ID | 14.59 / 15.59 | 11.23 / 12.69 | 3.66 | 4.19 |
+| Command ID lookup | 14.97 / 16.59 | 11.20 / 12.33 | 3.95 | 2.45 |
+
+There are 12 pairs per form. The p95 is the sample maximum and is
+descriptive. The [raw samples](fixtures/message-shared-entry/samples.csv)
+and their [checksums](fixtures/message-shared-entry/SHA256SUMS) retain
+each exit and measurement. The trial stopped both Servers and Workers
+and stopped and removed the temporary PostgreSQL cluster.
 
 ## Decision
 
-Pending the candidate and comparison. Keep publishable raw counts, elapsed
-samples and their SHA-256 with the result.
+Use shared entry for the three measured forms. Each meets the connection
+and RPC target. Only lookup crossed the observed A/A spread. The inbox
+and exact-read samples moved in the same direction, with timing
+inconclusive against that gate. The comparison does not measure fresh
+sends, native notice latency or the cost of scanning larger Team histories.
 
 ## Revisit conditions
 
-Repeat the same fixture and pairing when both command routes are available.
+Preregister a separate comparison for fresh sends. Repeat the paired
+read trial with the same commands and a larger fixture before attributing
+history-dependent latency to client transport.

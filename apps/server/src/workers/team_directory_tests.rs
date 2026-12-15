@@ -339,12 +339,16 @@ async fn team_directory_foreign_teams_do_not_change_page_counts_or_tokens() {
 #[tokio::test]
 async fn message_lookup_distinguishes_missing_submission_and_discarded_replies() {
     use azami_protocol::{
-        MESSAGE_MEMBER_AUTHORIZATION,
+        FORMATION_PREPARATION_HEADER, MESSAGE_MEMBER_AUTHORIZATION,
         azami::v1::{
-            LookupTeamMessage, PrepareTeamMessage, SubmitTeamMessage, TeamMessageRequest,
-            TeamMessageResponse, prepare_team_message::Destination, team_message_request::Action,
+            ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, LookupTeamMessage,
+            PrepareFormationEntryRequest, PrepareTeamMessage, SubmitTeamMessage,
+            TeamMessageRequest, TeamMessageResponse, execute_formation_entry_request::Command,
+            execute_formation_entry_response::Result as EntryResult,
+            prepare_team_message::Destination, team_message_request::Action,
             team_message_response::Result as Outcome,
         },
+        formation_entry::Intent,
     };
     use sha2::{Digest as _, Sha256};
 
@@ -427,11 +431,57 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
     let refusal: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
     assert_eq!(refusal["code"], "failed_precondition");
     assert_eq!(refusal["message"], "message_outcome_unavailable");
-    let response = send(Action::Read(Box::default()))
+    assert_eq!(
+        send(Action::Read(Box::default())).await.status(),
+        reqwest::StatusCode::BAD_REQUEST
+    );
+    let read = TeamMessageRequest {
+        action: Some(Action::Read(Box::default())),
+        ..Default::default()
+    };
+    let intent = Intent::MessageRead(&read);
+    let preparation = fixture
+        .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+        .body(
+            encode_proto(&PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: "a".into(),
+                pane_id: "a".into(),
+                session_id: "a".into(),
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
         .await
+        .unwrap()
         .error_for_status()
         .unwrap();
-    let page: TeamMessageResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
+    let response = fixture
+        .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+        .header(
+            FORMATION_PREPARATION_HEADER,
+            preparation.headers()[FORMATION_PREPARATION_HEADER].clone(),
+        )
+        .body(
+            encode_proto(&ExecuteFormationEntryRequest {
+                command: Some(Command::ReadMessage(Box::new(read))),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let execute: ExecuteFormationEntryResponse =
+        decode_proto(&response.bytes().await.unwrap()).unwrap();
+    let Some(EntryResult::Message(page)) = execute.result else {
+        panic!("expected a shared Message response");
+    };
     let Some(Outcome::Page(page)) = page.result else {
         panic!("expected the original mailbox");
     };
