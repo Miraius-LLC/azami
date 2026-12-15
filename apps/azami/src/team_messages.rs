@@ -198,6 +198,9 @@ pub(super) async fn run(
 
 fn message_seat_failure(error: Failure) -> Failure {
     match error {
+        Failure::MemberConnection(ClientError::MemberBinding(
+            azami_client::MemberBindingFailure::ObservationUnavailable,
+        )) => error,
         Failure::MemberConnection(
             ClientError::MemberBinding(_) | ClientError::MemberCredentialRejected,
         )

@@ -37,7 +37,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{RwLock, watch};
 use tokio::time::{Instant, timeout};
 use tracing::Instrument as _;
 
@@ -203,23 +203,55 @@ fn authenticated_api(router: Router, hashes: TokenHashes) -> Router {
     router.layer(middleware::from_fn_with_state(hashes, authorize))
 }
 
-async fn require_current_reader(
-    State(reader): State<Arc<LedgerReaderLease>>,
+#[derive(Clone)]
+struct ApiAdmission {
+    reader: Arc<LedgerReaderLease>,
+    phase: watch::Receiver<ServerPhase>,
+    active: Arc<RwLock<()>>,
+}
+
+fn api_unavailable() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        axum::Json(serde_json::json!({
+            "code": "unavailable",
+            "message": azami_protocol::LEDGER_READER_UNAVAILABLE,
+        })),
+    )
+        .into_response()
+}
+
+async fn admit_api(
+    State(admission): State<ApiAdmission>,
     request: Request,
     next: Next,
 ) -> Response {
-    if !reader.is_current() {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            axum::Json(serde_json::json!({
-                "code": "unavailable",
-                "message": azami_protocol::LEDGER_READER_UNAVAILABLE,
-            })),
-        )
-            .into_response();
-    }
     use azami_protocol::azami::v1 as wire;
+
     let procedure = request.uri().path();
+    // These handlers still authenticate the Worker and verify its generation.
+    let worker_maintenance = [
+        wire::WORKER_SERVICE_WORKER_HEARTBEAT_SPEC.procedure,
+        wire::WORKER_SERVICE_REPORT_OBSERVATIONS_SPEC.procedure,
+        wire::WORKER_SERVICE_RECORD_DELIVERY_RECEIPT_SPEC.procedure,
+        wire::WORKER_SERVICE_REPORT_DELIVERY_DEFERRAL_SPEC.procedure,
+        wire::WORKER_SERVICE_REPORT_DELIVERY_RECOVERY_SPEC.procedure,
+    ]
+    .contains(&procedure);
+    let _admitted = if worker_maintenance {
+        None
+    } else {
+        let Ok(guard) = admission.active.try_read() else {
+            return api_unavailable();
+        };
+        Some(guard)
+    };
+    let phase = *admission.phase.borrow();
+    if !admission.reader.is_current()
+        || !(phase == ServerPhase::Ready || phase == ServerPhase::Quiescing && worker_maintenance)
+    {
+        return api_unavailable();
+    }
     let command_entry = [
         wire::HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
         wire::WORKER_SERVICE_DISCOVER_MEMBER_SEATS_SPEC.procedure,
@@ -234,6 +266,18 @@ async fn require_current_reader(
         worker_heartbeat = procedure == wire::WORKER_SERVICE_WORKER_HEARTBEAT_SPEC.procedure
     );
     next.run(request).instrument(span).await
+}
+
+fn quiesce_api<'a>(
+    phase: &'a watch::Sender<ServerPhase>,
+    active: &'a RwLock<()>,
+    deadline: Instant,
+) -> impl Future<Output = ()> + 'a {
+    phase.send_replace(ServerPhase::Quiescing);
+    async move {
+        let _ = tokio::time::timeout_at(deadline, active.write()).await;
+        phase.send_replace(ServerPhase::Draining);
+    }
 }
 
 async fn renew_ledger_reader(reader: &LedgerReaderLease) -> io::Result<()> {
@@ -297,6 +341,7 @@ const STARTING_PHASE: &str = "starting";
 enum ServerPhase {
     Starting,
     Ready,
+    Quiescing,
     Draining,
 }
 
@@ -351,7 +396,10 @@ where
                     let unavailable_reason = || {
                         if !reader_is_current() {
                             Some(ReadinessReason::LeaseExpired)
-                        } else if *phase.borrow() == ServerPhase::Draining {
+                        } else if matches!(
+                            *phase.borrow(),
+                            ServerPhase::Quiescing | ServerPhase::Draining
+                        ) {
                             Some(ReadinessReason::Draining)
                         } else {
                             None
@@ -659,6 +707,7 @@ async fn serve_inner(
         ),
         config.token_hashes,
     );
+    let active_api = Arc::new(RwLock::new(()));
     let api_service = api(config.token_hashes)
         .merge(reads)
         .merge(Arc::clone(&workers).router(tls.is_some()))
@@ -671,8 +720,12 @@ async fn serve_inner(
             tls.is_some(),
         ))
         .layer(middleware::from_fn_with_state(
-            reader.clone(),
-            require_current_reader,
+            ApiAdmission {
+                reader: Arc::clone(&reader),
+                phase: phase.subscribe(),
+                active: Arc::clone(&active_api),
+            },
+            admit_api,
         ))
         .layer(axum::Extension(lifecycle))
         .layer(axum::Extension(workers))
@@ -719,8 +772,9 @@ async fn serve_inner(
             }
         };
 
-        phase.send_replace(ServerPhase::Draining);
         let drain_started = Instant::now();
+        let deadline = drain_started + REQUEST_DRAIN;
+        let quiesced = quiesce_api(&phase, &active_api, deadline);
         tracing::info!(
             event = "server_drain_started",
             api_connections = api_handle.connection_count(),
@@ -728,9 +782,16 @@ async fn serve_inner(
             grace_ms = REQUEST_DRAIN.as_millis(),
             "Server draining"
         );
-        api_handle.graceful_shutdown(Some(REQUEST_DRAIN));
-        probe_handle.graceful_shutdown(Some(REQUEST_DRAIN));
         let drain = timeout(SHUTDOWN_BUDGET, async {
+            // Keep accepting connections while the outer gate rejects new
+            // commands. Already admitted unary handlers keep their Worker.
+            tokio::select! {
+                () = quiesced => {},
+                result = &mut api_server => return result,
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            api_handle.graceful_shutdown(Some(remaining));
+            probe_handle.graceful_shutdown(Some(remaining));
             let timed = |listener, result: io::Result<()>| {
                 tracing::info!(
                     event = "server_listener_drained",
@@ -743,6 +804,7 @@ async fn serve_inner(
             tokio::try_join!(async { timed("api", api_server.await) }, async {
                 timed("health", probe_server.await)
             },)
+            .map(|_| ())
         });
         let drained = tokio::select! {
             result = drain => result,
@@ -1056,12 +1118,17 @@ mod tests {
             .await
             .unwrap();
         let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
+        let (_phase, phase) = watch::channel(ServerPhase::Ready);
         let procedure = FORMATION_SERVICE_READ_RUN_STATUS_SPEC.procedure;
         let router = Router::new()
             .route(procedure, axum::routing::post(|| async { StatusCode::OK }))
             .layer(middleware::from_fn_with_state(
-                Arc::clone(&reader),
-                require_current_reader,
+                ApiAdmission {
+                    reader: Arc::clone(&reader),
+                    phase,
+                    active: Arc::new(RwLock::new(())),
+                },
+                admit_api,
             ));
         let (base, task) = start_router(router).await;
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -1078,6 +1145,87 @@ mod tests {
                 .to_json()
         );
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn drain_refuses_new_commands_before_releasing_the_worker() {
+        use azami_protocol::azami::v1 as wire;
+        use tokio::sync::Notify;
+
+        let storage = migrate_at_startup(SecretString::from("sqlite://:memory:"))
+            .await
+            .unwrap();
+        let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
+        let (phase, view) = watch::channel(ServerPhase::Ready);
+        let active = Arc::new(RwLock::new(()));
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let procedure = wire::WORKER_SERVICE_EXECUTE_FORMATION_ENTRY_SPEC.procedure;
+        let heartbeat = wire::WORKER_SERVICE_WORKER_HEARTBEAT_SPEC.procedure;
+        let observe = wire::WORKER_SERVICE_REPORT_OBSERVATIONS_SPEC.procedure;
+        let receipt = wire::WORKER_SERVICE_RECORD_DELIVERY_RECEIPT_SPEC.procedure;
+        let subscribe = wire::WORKER_SERVICE_SUBSCRIBE_DELIVERIES_SPEC.procedure;
+        let router = Router::new()
+            .route(
+                procedure,
+                axum::routing::post({
+                    let entered = Arc::clone(&entered);
+                    let release = Arc::clone(&release);
+                    let phase = view.clone();
+                    move || async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        assert!(*phase.borrow() == ServerPhase::Quiescing);
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(heartbeat, axum::routing::post(|| async { StatusCode::OK }))
+            .route(observe, axum::routing::post(|| async { StatusCode::OK }))
+            .route(receipt, axum::routing::post(|| async { StatusCode::OK }))
+            .route(subscribe, axum::routing::post(|| async { StatusCode::OK }))
+            .layer(middleware::from_fn_with_state(
+                ApiAdmission {
+                    reader,
+                    phase: view.clone(),
+                    active: Arc::clone(&active),
+                },
+                admit_api,
+            ));
+        let (base, server) = start_router(router).await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let old = tokio::spawn(client.post(format!("{base}{procedure}")).send());
+        entered.notified().await;
+        let deadline = Instant::now() + REQUEST_DRAIN;
+        let quiesced = quiesce_api(&phase, &active, deadline);
+        let new_requests = async {
+            for path in [procedure, subscribe] {
+                let response = client.post(format!("{base}{path}")).send().await.unwrap();
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(
+                    response.bytes().await.unwrap(),
+                    connectrpc::ConnectError::unavailable(
+                        azami_protocol::LEDGER_READER_UNAVAILABLE
+                    )
+                    .to_json()
+                );
+            }
+            for path in [heartbeat, observe, receipt] {
+                let response = client.post(format!("{base}{path}")).send().await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+            }
+            assert!(*view.borrow() == ServerPhase::Quiescing);
+            release.notify_one();
+            assert_eq!(old.await.unwrap().unwrap().status(), StatusCode::OK);
+        };
+        tokio::join!(quiesced, new_requests);
+        assert!(*view.borrow() == ServerPhase::Draining);
+        assert!(Instant::now() < deadline);
+        server.abort();
     }
 
     #[tokio::test]

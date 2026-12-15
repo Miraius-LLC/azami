@@ -1503,37 +1503,29 @@ impl Client {
         binding: DiscoverMemberSeatsRequest,
     ) -> Result<DiscoverMemberSeatsResponse, ClientError> {
         let deadline = deadline_after(self.unary_budget)?;
-        timeout_at(deadline, async {
-            let channel = self.member_channel(MEMBER_IDENTITY_CAPABILITY).await?;
-            let response = retry_unavailable(deadline, async |_| {
-                channel
-                    .member_credential_unary(async |client, options| {
-                        client
-                            .discover_member_seats_with_options(binding.clone(), options)
-                            .await
-                    })
-                    .await
-                    .map_err(|error| match error {
-                        ClientError::MemberBinding(
-                            MemberBindingFailure::ObservationUnavailable,
-                        ) => ClientError::Unavailable,
-                        other => other,
-                    })
-            })
-            .await?;
-            let (_, result, _) = response.into_owned_parts();
-            if result.connection_generation.is_empty()
-                || result.binding_revision.is_empty()
-                || result.seats.iter().any(|seat| {
-                    seat.run_id.is_empty() || seat.member_id.is_empty() || seat.role.is_empty()
+        let channel = timeout_at(deadline, self.member_channel(MEMBER_IDENTITY_CAPABILITY))
+            .await
+            .map_err(|_| ClientError::DeadlineExceeded)??;
+        let response = retry_unavailable(deadline, async |_| {
+            channel
+                .member_credential_unary(async |client, options| {
+                    client
+                        .discover_member_seats_with_options(binding.clone(), options)
+                        .await
                 })
-            {
-                return Err(ClientError::ProtocolIncompatible);
-            }
-            Ok(result)
+                .await
         })
-        .await
-        .map_err(|_| ClientError::DeadlineExceeded)?
+        .await?;
+        let (_, result, _) = response.into_owned_parts();
+        if result.connection_generation.is_empty()
+            || result.binding_revision.is_empty()
+            || result.seats.iter().any(|seat| {
+                seat.run_id.is_empty() || seat.member_id.is_empty() || seat.role.is_empty()
+            })
+        {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(result)
     }
 
     /// Negotiate Member credential exchange without opening a Worker generation.
@@ -2501,25 +2493,29 @@ async fn retry_unavailable_with_backoff<T>(
     max_delay: Duration,
     mut attempt: impl AsyncFnMut(Instant) -> Result<T, ClientError>,
 ) -> Result<T, ClientError> {
-    let mut reader_gated = false;
+    let mut deadline_failure = ClientError::DeadlineExceeded;
     loop {
         if Instant::now() >= deadline {
-            return Err(if reader_gated {
-                ClientError::LedgerReaderDeadlineExceeded
-            } else {
-                ClientError::DeadlineExceeded
-            });
+            return Err(deadline_failure);
         }
         match attempt(deadline).await {
-            Err(error @ (ClientError::Unavailable | ClientError::LedgerReaderUnavailable)) => {
-                reader_gated |= error == ClientError::LedgerReaderUnavailable;
+            Err(
+                error @ (ClientError::Unavailable
+                | ClientError::LedgerReaderUnavailable
+                | ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable)),
+            ) => {
+                match error {
+                    ClientError::LedgerReaderUnavailable => {
+                        deadline_failure = ClientError::LedgerReaderDeadlineExceeded;
+                    }
+                    ClientError::MemberBinding(_) => deadline_failure = error,
+                    _ => {}
+                }
                 let pause = delay.min(deadline.saturating_duration_since(Instant::now()));
                 sleep(pause).await;
                 delay = (delay * 2).min(max_delay);
             }
-            Err(ClientError::DeadlineExceeded) if reader_gated => {
-                return Err(ClientError::LedgerReaderDeadlineExceeded);
-            }
+            Err(ClientError::DeadlineExceeded) => return Err(deadline_failure),
             result => return result,
         }
     }
@@ -2635,6 +2631,32 @@ fn worker_rpc_error(error: ConnectError) -> ClientError {
             .unwrap_or(ClientError::Unavailable),
         _ => ClientError::ServerErrorUnknown,
     }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn member_observation_wait_preserves_the_reason_at_the_invocation_deadline() {
+    let deadline = Instant::now() + Duration::from_millis(300);
+    let waiting = ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable);
+    let result = timeout_at(
+        deadline,
+        retry_unavailable(deadline, async |_| Err::<(), _>(waiting)),
+    )
+    .await;
+    assert_eq!(result.unwrap(), Err(waiting));
+    assert_eq!(Instant::now(), deadline);
+
+    let denial = ClientError::MemberCredentialRejected;
+    assert_eq!(
+        retry_unavailable(Instant::now() + Duration::from_secs(1), async |_| Err::<
+            (),
+            _,
+        >(
+            denial
+        ))
+        .await,
+        Err(denial)
+    );
 }
 
 #[cfg(test)]

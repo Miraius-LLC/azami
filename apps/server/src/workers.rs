@@ -867,16 +867,13 @@ impl WorkerService for WorkerTransport {
             pane_id: request.pane_id,
             session_id: request.session_id,
         };
-        let observation = self.formation_observation(&binding)?;
+        let initial = self.formation_observation(&binding)?;
         let (origin, digest) = request_credential(&ctx)?;
+        let mut observed = None;
         let seats = self
             .lifecycle
             .discover_member_seats(&binding, origin, &digest, || {
-                if observation.as_ref().is_some_and(|original| {
-                    discovery_revision(&self.connections, &binding).as_ref() != Some(original)
-                }) {
-                    return Err(LedgerError::SeatBindingChanged);
-                }
+                observed = Some(self.formation_observation(&binding));
                 Ok(())
             })
             .await
@@ -889,17 +886,17 @@ impl WorkerService for WorkerTransport {
                 }
                 _ => registry_unavailable(),
             })?;
-        let Some((generation, revision)) = observation else {
-            // An authenticated Worker with an active seat may be between
-            // generations. Never expose that as a rejection of its credential.
-            // A known mismatch still wins if an observation arrived meanwhile.
-            self.formation_observation(&binding)?;
+        let current = observed.expect("the Ledger checked the observation")?;
+        let Some((generation, revision)) = current else {
             return Err(if seats.is_empty() {
                 member_binding_rejected()
             } else {
                 ConnectError::unavailable(MEMBER_OBSERVATION_UNAVAILABLE)
             });
         };
+        if initial.is_some_and(|original| original != (generation.clone(), revision.clone())) {
+            return Err(ConnectError::permission_denied(MEMBER_OBSERVATION_CHANGED));
+        }
         Ok(Response::new(DiscoverMemberSeatsResponse {
             seats: seats
                 .into_iter()
