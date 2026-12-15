@@ -53,6 +53,12 @@ confirmed draft. The initial seats and Team creation SHALL commit as one command
 - **WHEN** the Operator exits the draft before confirming a create request
 - **THEN** Picker discards it and the server receives no write
 
+#### Scenario: Name conflict preserves the draft
+
+- **WHEN** the server definitively refuses creation before commit because the name is occupied
+- **THEN** Picker preserves the Formation input, name and seat choices and focuses the name field
+- **AND** a corrected name requires another explicit confirmation and a new Command ID
+
 ### Requirement: Use the shared observations and reject stale placements
 
 Picker SHALL use the shared client's `ReadPickerView` for pane observations.
@@ -67,23 +73,36 @@ The Worker SHALL own native observation I/O.
 
 #### Scenario: A selected binding changes
 
-- **WHEN** a selected binding becomes stale or changes before submission completes
+- **WHEN** the server finds a selected binding stale or changed while validating a new create before commit
 - **THEN** the server rejects the whole draft
 - **AND** Picker refreshes the view and requests another review and confirmation
 - **AND** an unrelated observation change leaves valid choices intact
 
 ### Requirement: Recover creation under the original authority
 
-Picker SHALL preserve the confirmed intent, original Command ID, Team ID and
-actor after a possible submission. It SHALL wait for inspection before offering
-a safe manual retry and SHALL keep authority unchanged.
+Before dispatch, Picker SHALL save one protected recovery record outside the
+popup, scoped to the server and original Operator, with the immutable Team ID
+and Command ID. It MAY save exact confirmed intent for safe replay. It SHALL
+save no credentials and SHALL resolve pending recovery before a new create.
 
-#### Scenario: Create response is lost
+#### Scenario: Stop when recovery cannot be saved
 
-- **WHEN** the create outcome is uncertain
-- **THEN** Picker shows the IDs and offers read-only inspection of the original Team under the original authority
-- **AND** it does not submit a new create during recovery
-- **AND** a retry under the existing idempotency contract uses the original input and returns a saved result if one exists
+- **WHEN** the pending record cannot be written safely or its slot contains an unresolved create
+- **THEN** Picker does not send a new create request and explains how to proceed
+
+#### Scenario: Reopen after a create response is lost
+
+- **WHEN** the popup closes with an uncertain create outcome and reopens
+- **THEN** Picker first inspects the original Team and command under the recorded server and Operator authority
+- **AND** an empty read, refusal to read, or failed read leaves the outcome uncertain
+- **AND** Picker blocks a new create and offers a manual retry only after inspection and with the exact original intent, authority and IDs
+
+#### Scenario: A committed response is delayed while observations or name ownership change
+
+- **WHEN** a create commits but its response is delayed or lost, and a binding changes or another Team later takes the original name
+- **THEN** Picker keeps the outcome pending until it can establish the result
+- **AND** the server returns a matching committed result before rechecking live bindings or name availability
+- **AND** only a definitive pre-commit refusal can return the operation to an editable draft
 
 #### Scenario: The Operator credential or permission is unavailable
 
@@ -118,7 +137,20 @@ local configuration or Herdr.
 
 - **WHEN** the user reads setup guidance
 - **THEN** it explains how to choose an unused binding and omits `prefix+f` and `prefix+a` as recommended bindings
-- **AND** Auto Title guidance shows `HERDR_AUTO_TITLE_PANES=false` without changing the environment or a pane label
+- **AND** separate optional coexistence guidance describes `HERDR_AUTO_TITLE_PANES=false` without changing the environment or a pane label
+
+### Requirement: Document one first-install path through Team creation
+
+The release SHALL document the verified Herdr version, install source and
+command, keyless open action, existing Operator and Worker setup, and a
+sample Formation file in one procedure available outside the popup.
+
+#### Scenario: Create the first Team from an uninstalled environment
+
+- **WHEN** a user follows the published procedure in a fresh environment with no plugin or custom binding
+- **THEN** they can install the plugin, open it without a keybinding and confirm a named Team with an initial seat
+- **AND** Teams shows the resulting Team and seat
+- **AND** the procedure offers recovery for installation, launch and configuration without requiring changes to Auto Title
 
 ### Requirement: Keep typed data and localized diagnostics at the UI boundary
 

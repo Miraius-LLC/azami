@@ -13,8 +13,11 @@ seating before submitting it and inspect the resulting Team in the same place.
   atomic creation with the initial seats. Teams lists authorized active
   Teams by name and inspects one selected Team. Settings shows effective
   public settings and where to fix them.
-- Launch through one Herdr action. The user chooses the key. Document
-  coexistence with Auto Title through `HERDR_AUTO_TITLE_PANES=false`.
+- Publish one first-install path through keyless launch and the first
+  Team. Users can choose a launch key. Document Auto Title coexistence
+  separately.
+- Record one pending create before dispatch and inspect it under the
+  original authority after a popup closes or the outcome is uncertain.
 - Reuse the shared client, authorized Team reads, `ReadPickerView` and
   the shared localization and configuration APIs. The server continues to
   own authority, binding verification and committed outcomes.
