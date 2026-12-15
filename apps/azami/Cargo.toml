@@ -44,10 +44,11 @@ unicode-width = "0.2"
 rustix = { version = "1", features = ["fs", "net", "process", "termios"] }
 
 [target.'cfg(unix)'.dev-dependencies]
-rustix = { version = "1", features = ["pipe", "pty", "process"] }
+rustix = { version = "1", features = ["event", "pipe", "pty", "process"] }
 
 [dev-dependencies]
 clap.workspace = true
+connectrpc = { version = "0.10", default-features = false }
 serde_json = "1"
 tokio = { workspace = true, features = ["test-util"] }
 azami-application.workspace = true

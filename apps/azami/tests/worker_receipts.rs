@@ -60,7 +60,7 @@ async fn receipt_replay_survives_compatible_replacement() {
 
 #[tokio::test]
 async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
-    use azami_client::WorkerRetirementAction;
+    use azami_client::{WorkerRetirementAction, WorkerRetirementRefusal};
 
     let root = tempfile::tempdir().unwrap();
     let listeners = ServerListeners::reserve();
@@ -134,7 +134,9 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
         worker
             .retire_delivery_generation("activation", WorkerRetirementAction::Seal)
             .await,
-        Err(ClientError::Unavailable),
+        Err(ClientError::WorkerRetirement(
+            WorkerRetirementRefusal::PendingEvidence
+        )),
         "the open Task's pending reservation must still block retirement"
     );
 
@@ -550,7 +552,8 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
         azami_worker::native_input::runtime_catalog(azami_cli::Language::English).unwrap();
     let (stop, stopped) = oneshot::channel();
     let (handled, mut handled_offers) = tokio::sync::mpsc::unbounded_channel();
-    let worker = azami_worker::run_connection_with_worker_and_receipts(
+    // Keep the reconnect state out of the shared test future's stack.
+    let worker = Box::pin(azami_worker::run_connection_with_worker_and_receipts(
         &client,
         timing,
         Some(Box::new(ReplacementFixtureHost)),
@@ -571,7 +574,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             Ok(())
         },
         async || std::future::pending().await,
-    );
+    ));
     let exercise = async {
         let binding = MemberCredentialBinding {
             run_id: run.0.clone(),
@@ -2074,7 +2077,7 @@ async fn wait_for_disconnect(worker: &ConnectedWorker) {
         loop {
             match worker.heartbeat().await {
                 Ok(()) => tokio::task::yield_now().await,
-                Err(ClientError::Unavailable) => return,
+                Err(error) if error.code() == "worker_delivery_connection_expired" => return,
                 Err(error) => panic!("unexpected disconnect outcome: {error}"),
             }
         }

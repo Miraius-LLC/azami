@@ -7,6 +7,8 @@ mod observation;
 mod worker;
 
 #[cfg(unix)]
+pub use observation::prompt_opening_pane;
+#[cfg(unix)]
 pub use worker::HerdrWorkerProvider;
 
 use azami_plugin::{DEFAULT_PRIORITY, HookRegistry, Plugin};

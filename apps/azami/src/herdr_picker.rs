@@ -1,6 +1,6 @@
 //! Terminal application launched by the Herdr plugin manifest.
 
-mod recovery;
+mod create;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -14,18 +14,17 @@ use std::{
 
 use azami_cli::{Failure, Language, LocalConfig, operator_client, product_catalog};
 use azami_client::{
-    ActiveTeam, Client, ListActiveTeamsRequest, ObservationFreshness, ReadPickerViewRequest,
-    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, SeatingIssueReason,
+    ActiveTeam, Client, ListActiveTeamsRequest, ObservationFreshness, ReadPickerViewResponse,
+    ReadRunStatusRequest, ReadRunStatusResponse, SeatingIssueReason,
 };
 use azami_config::{CLIENT_TOKEN_ENV, CredentialStore, Invocation, PublicValue, resolve};
 use azami_formation::FormationDefinition;
 use azami_i18n::Catalog;
+use create::{Enrolled, Outcome};
 use crossterm::event::KeyCode;
-use recovery::{Intent, Operator, Pending, Slot};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
 struct Binding {
     node: String,
     pane: String,
@@ -33,48 +32,24 @@ struct Binding {
     revision: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 struct Placement {
     role: String,
     member: String,
     binding: Binding,
 }
 
-impl Intent {
-    fn complete(&self) -> bool {
-        let roles: HashSet<_> = self
-            .formation
-            .roles
-            .iter()
-            .map(|role| role.id.0.as_str())
-            .collect();
-        let mut used_roles = HashSet::new();
-        let mut members = HashSet::new();
-        let mut panes = HashSet::new();
-        !self.name.trim().is_empty()
-            && self
-                .seats
-                .iter()
-                .any(|seat| seat.role == self.formation.coordinator.0)
-            && self.seats.iter().all(|seat| {
-                roles.contains(seat.role.as_str())
-                    && used_roles.insert(&seat.role)
-                    && !seat.member.is_empty()
-                    && !azami_formation::is_reserved_member_id(&seat.member)
-                    && members.insert(&seat.member)
-                    && !seat.binding.node.is_empty()
-                    && !seat.binding.pane.is_empty()
-                    && !seat.binding.session.is_empty()
-                    && !seat.binding.revision.is_empty()
-                    && panes.insert((&seat.binding.node, &seat.binding.pane))
-            })
-    }
+#[derive(Debug)]
+struct Intent {
+    formation: FormationDefinition,
+    name: String,
+    seats: Vec<Placement>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum DraftError {
     Inputs,
+    Name,
     Conflict,
     Coordinator,
 }
@@ -98,6 +73,7 @@ struct Pane {
 #[derive(Default)]
 struct Draft {
     path: String,
+    source: String,
     name: String,
     formation: Option<FormationDefinition>,
     placements: Vec<(Binding, usize)>,
@@ -116,6 +92,7 @@ impl Draft {
             self.placements.clear();
         }
         self.formation = Some(formation);
+        self.source = source;
         true
     }
 
@@ -162,10 +139,11 @@ impl Draft {
 
     fn review(&self) -> Result<Intent, DraftError> {
         let formation = self.formation.as_ref().ok_or(DraftError::Inputs)?;
-        let name = self.name.trim();
+        let name = &self.name;
         if name.is_empty() {
             return Err(DraftError::Inputs);
         }
+        azami_formation::TeamName::parse(name).map_err(|_| DraftError::Name)?;
         let mut roles = HashSet::new();
         let mut panes = HashSet::new();
         let mut seats = Vec::new();
@@ -193,7 +171,7 @@ impl Draft {
         });
         Ok(Intent {
             formation: formation.clone(),
-            name: name.into(),
+            name: name.clone(),
             seats,
         })
     }
@@ -353,86 +331,92 @@ impl Teams {
     }
 }
 
-enum Recovery {
-    Empty,
-    Pending(Box<Pending>),
-    Unreadable,
-}
-
 struct Popup {
+    language: Language,
     tab: Tab,
     draft: Draft,
     edit: Option<Editing>,
     review: Option<Intent>,
-    review_top: usize,
     panes: Vec<Pane>,
     teams: Teams,
     settings: Result<Settings, Failure>,
     client: Option<Client>,
     message: Option<&'static str>,
-    recovery: Recovery,
-    slot: Option<Slot>,
+    pane_message: Option<&'static str>,
+    source_pane: Option<String>,
+    enrolled: Option<Enrolled>,
+    outcome: Option<Outcome>,
     workspace: Option<String>,
     directory: Option<PathBuf>,
 }
 
 impl Popup {
-    fn start(
-        slot: Option<Slot>,
-        settings: Result<Settings, Failure>,
-        client: Option<Client>,
-    ) -> Self {
-        let recovery = match slot.as_ref().map(Slot::load) {
-            Some(Ok(Some(pending))) => Recovery::Pending(Box::new(pending)),
-            Some(Ok(None)) => Recovery::Empty,
-            _ => Recovery::Unreadable,
-        };
+    fn start(settings: Result<Settings, Failure>, client: Option<Client>) -> Self {
         Self {
+            language: Language::English,
             tab: Tab::Picker,
             draft: Draft::default(),
             edit: None,
             review: None,
-            review_top: 0,
             panes: Vec::new(),
             teams: Teams::new(),
             settings,
             client,
             message: None,
-            recovery,
-            slot,
+            pane_message: None,
+            source_pane: None,
+            enrolled: None,
+            outcome: None,
             workspace: None,
             directory: None,
         }
     }
 
     async fn read_panes(&mut self) {
-        let Some(client) = &self.client else {
-            self.message = Some("herdr-picker-connect");
+        self.pane_message = None;
+        let Some(pane) = self.source_pane.clone() else {
+            self.pane_message = Some("herdr-picker-create-window");
             return;
         };
-        match client
-            .read_picker_view(ReadPickerViewRequest::default())
-            .await
-        {
+        let Ok(enrolled) = Enrolled::connect(pane).await else {
+            self.pane_message = Some("herdr-picker-create-connect");
+            self.enrolled = None;
+            self.clear_panes();
+            return;
+        };
+        let result = enrolled.panes().await;
+        self.enrolled = Some(enrolled);
+        match result {
             Ok(view) => {
                 self.panes = observations(view);
                 if self.draft.reconcile(&self.panes) {
                     self.review = None;
                     self.message = Some("herdr-picker-changed");
                 }
+                if self.enrolled.as_ref().is_some_and(|enrolled| {
+                    !self
+                        .panes
+                        .iter()
+                        .filter_map(|pane| pane.binding.as_ref())
+                        .any(|binding| enrolled.is_source(binding))
+                }) {
+                    self.pane_message = Some("herdr-picker-source-occupied");
+                }
             }
             Err(error) => {
-                if !self.panes.is_empty() {
-                    for pane in &mut self.panes {
-                        pane.state = PaneState::Stale;
-                        pane.binding = None;
-                    }
-                    self.draft.reconcile(&self.panes);
-                    self.review = None;
-                }
-                self.message = Some(read_error(&error));
+                self.clear_panes();
+                self.pane_message = Some(create::refusal(error));
             }
         }
+    }
+
+    fn clear_panes(&mut self) {
+        for pane in &mut self.panes {
+            pane.state = PaneState::Stale;
+            pane.binding = None;
+        }
+        self.draft.reconcile(&self.panes);
+        self.review = None;
     }
 
     async fn read_teams(&mut self, more: bool) {
@@ -508,55 +492,43 @@ impl Popup {
 
     fn begin_review(&mut self) {
         match self.draft.review() {
-            Ok(intent) => match recovery::screened_record(&intent) {
-                Ok(_) => {
-                    self.review = Some(intent);
-                    self.review_top = 0;
+            Ok(intent) => {
+                if let Some(enrolled) = &self.enrolled
+                    && !intent.seats.iter().any(|seat| {
+                        seat.role == intent.formation.coordinator.0
+                            && enrolled.is_source(&seat.binding)
+                    })
+                {
+                    self.message = Some("herdr-picker-coordinator-local");
+                    return;
                 }
-                Err(error) => self.note_recovery_error(&error),
-            },
+                self.review = Some(intent);
+            }
             Err(error) => {
                 self.message = Some(match error {
                     DraftError::Inputs => "herdr-picker-required",
+                    DraftError::Name => "herdr-picker-name-invalid",
                     DraftError::Conflict => "herdr-picker-conflict",
                     DraftError::Coordinator => "herdr-picker-coordinator-required",
-                })
+                });
             }
         }
     }
 
-    /// Named-live creation will supply a verified Operator and complete intent here.
-    /// The current build has no named-create adapter, so it cannot reach dispatch.
-    fn stage_create(&mut self, prepare: impl FnOnce(&Intent) -> Option<(Operator, String)>) {
-        let Recovery::Empty = self.recovery else {
+    async fn confirm_create(&mut self) {
+        let Some(enrolled) = &self.enrolled else {
+            self.message = Some("herdr-picker-create-connect");
             return;
         };
-        let (Some(intent), Some(slot)) = (self.review.as_ref(), self.slot.as_ref()) else {
+        let Some(intent) = self.review.take() else {
             return;
         };
-        if let Err(error) = recovery::screened_record(intent) {
-            self.note_recovery_error(&error);
-            return;
-        }
-        let Some((operator, command_id)) = prepare(intent) else {
-            return;
-        };
-        let pending = Pending::new(operator, command_id, intent.clone());
-        match slot.save(&pending) {
-            Ok(()) => {
-                self.recovery = Recovery::Pending(Box::new(pending));
-                self.review = None;
-            }
-            Err(error) => self.note_recovery_error(&error),
-        }
-    }
-
-    fn note_recovery_error(&mut self, error: &recovery::Error) {
-        if matches!(error, recovery::Error::ContainsSecret) {
-            self.review = None;
-            self.message = Some("herdr-picker-secret");
-        } else {
-            self.message = Some("herdr-picker-save-error");
+        match enrolled
+            .confirm(intent, self.draft.source.clone(), self.language)
+            .await
+        {
+            Ok(outcome) => self.outcome = Some(outcome),
+            Err(error) => self.message = Some(create::refusal(error)),
         }
     }
 
@@ -571,7 +543,14 @@ impl Popup {
                     };
                     match edit.field {
                         Edit::File => {
-                            let old = std::mem::replace(&mut self.draft.path, edit.value);
+                            let path = self.directory.as_ref().map_or_else(
+                                || PathBuf::from(&edit.value),
+                                |directory| directory.join(&edit.value),
+                            );
+                            let old = std::mem::replace(
+                                &mut self.draft.path,
+                                path.to_string_lossy().into_owned(),
+                            );
                             if !self.draft.load() {
                                 self.draft.path = old;
                                 self.message = Some("herdr-picker-file-error");
@@ -604,16 +583,19 @@ impl Popup {
             return false;
         }
         match self.tab {
-            Tab::Picker if !matches!(self.recovery, Recovery::Empty) => {}
-            Tab::Picker if self.review.is_some() => match key {
-                KeyCode::Enter => self.stage_create(|_intent| None),
-                KeyCode::Up => self.review_top = self.review_top.saturating_sub(1),
-                KeyCode::Down => {
-                    let count = self.review.as_ref().map_or(0, |intent| intent.seats.len());
-                    self.review_top = (self.review_top + 1).min(count.saturating_sub(1));
+            Tab::Picker if self.outcome.is_some() => match (&self.outcome, &self.enrolled, key) {
+                (Some(Outcome::Unknown(pending)), Some(enrolled), KeyCode::Enter) => {
+                    if let Some(result) = enrolled.lookup(pending).await {
+                        self.outcome = Some(enrolled.created(result, self.language).await);
+                    }
                 }
                 _ => {}
             },
+            Tab::Picker if self.review.is_some() => {
+                if matches!(key, KeyCode::Char('c' | 'C')) {
+                    self.confirm_create().await;
+                }
+            }
             Tab::Picker => match key {
                 KeyCode::Char('f' | 'F') => {
                     let value = if self.draft.path.is_empty() {
@@ -680,21 +662,9 @@ fn read_error(error: &azami_client::ClientError) -> &'static str {
     }
 }
 
-fn state_directory() -> Option<Slot> {
-    let state = env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|home| home.join(".local/state"))
-        })?;
-    Some(Slot(state.join("azami/herdr-picker")))
-}
-
 #[derive(Default, Deserialize)]
 struct Context {
+    focused_pane_id: Option<String>,
     workspace_label: Option<String>,
     tab_label: Option<String>,
     workspace_cwd: Option<PathBuf>,
@@ -710,19 +680,26 @@ pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
         .ok()
         .and_then(|json| serde_json::from_str::<Context>(&json).ok())
         .unwrap_or_default();
-    let mut popup = Popup::start(
-        state_directory(),
-        public_settings(),
-        operator_read_client().ok(),
-    );
+    let mut popup = Popup::start(public_settings(), operator_read_client().ok());
+    popup.language = language;
+    popup.source_pane = context
+        .focused_pane_id
+        .filter(|pane| !pane.trim().is_empty());
     popup.directory = context.focused_pane_cwd.or(context.workspace_cwd);
+    if let Some(directory) = &popup.directory {
+        popup.draft.path = directory
+            .join("formation.toml")
+            .to_string_lossy()
+            .into_owned();
+        if !popup.draft.load() {
+            popup.draft.path.clear();
+        }
+    }
     popup.workspace = match (context.workspace_label, context.tab_label) {
         (Some(workspace), Some(tab)) => Some(format!("{workspace} / {tab}")),
         (workspace, tab) => workspace.or(tab),
     };
-    if matches!(popup.recovery, Recovery::Empty) {
-        popup.read_panes().await;
-    }
+    popup.read_panes().await;
     terminal::run(&mut popup, &catalog, language)
         .await
         .map_err(Failure::OutputFailed)

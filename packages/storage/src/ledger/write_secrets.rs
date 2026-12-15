@@ -63,7 +63,7 @@ static CREDENTIAL_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid credential-shape pattern")
 });
 
-fn contains_secret(text: &str) -> bool {
+pub(super) fn contains_secret(text: &str) -> bool {
     CREDENTIAL_SHAPE.is_match(text)
         || LABELED_VALUE.captures_iter(text).any(|capture| {
             let value = capture[1].trim_end_matches('.');

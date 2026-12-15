@@ -1,7 +1,7 @@
 # Compatibility cleanup Stage 2 implementation plan
 
 Baseline `db96359f` from freshly fetched `origin/develop`. This plan follows
-the Stage 2 item in [TODO](../../TODO.md#compatibility-cleanup), the two need
+the Stage 2 item in [TODO](../../TODO.md#later-releases), the two need
 reviews (commits `241f6f91` and `78c75d13`), and the fresh-Ledger decision
 in the Stage 1 candidate (`f4e8f9e8`). The public target is a fresh v0.0.3
 Ledger with matching components. Development-Ledger reuse remains a separate

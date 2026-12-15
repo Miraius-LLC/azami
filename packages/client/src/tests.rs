@@ -53,6 +53,7 @@ use azami_protocol::azami::v1::{
     handshake_response::Outcome,
 };
 use buffa::Message;
+use connectrpc::ConnectError;
 use http::{HeaderMap, Response, StatusCode, header};
 use secrecy::SecretString;
 use tokio::{net::TcpListener, task::JoinHandle};
@@ -127,14 +128,14 @@ async fn report_without_recorded_lookup_retries_gate_but_stops_after_generic_503
             post({
                 let requests = std::sync::Arc::clone(&requests);
                 move || async move {
-                    let response = match requests.fetch_add(1, Ordering::Relaxed) {
-                        0 => r#"{"code":"unavailable","message":"ledger_reader_unavailable"}"#,
-                        _ => r#"{"code":"unavailable","message":"unclassified failure"}"#,
+                    let message = match requests.fetch_add(1, Ordering::Relaxed) {
+                        0 => azami_protocol::LEDGER_READER_UNAVAILABLE,
+                        _ => "unclassified failure",
                     };
                     (
                         StatusCode::SERVICE_UNAVAILABLE,
                         [(header::CONTENT_TYPE, "application/json")],
-                        response,
+                        connectrpc::ConnectError::unavailable(message).to_json(),
                     )
                 }
             }),
@@ -814,6 +815,125 @@ async fn replays_the_same_v1_run_start_with_the_remaining_budget() {
     let minimum_elapsed = UNARY_RETRY_DELAY.as_millis() - 1;
     assert!(u128::from(*second_handshake) + minimum_elapsed <= u128::from(*first_start));
     assert!(0 < *second_start && *second_start <= *second_handshake);
+}
+
+#[tokio::test]
+async fn run_start_keeps_the_original_outcome_unknown_after_retry_handshake_refusal() {
+    use std::sync::Mutex;
+
+    use azami_protocol::{
+        ENROLLED_TEAM_CREATE_CAPABILITY,
+        azami::v1::{
+            FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_START_RUN_SPEC,
+            ReadPickerViewRequest, ReadPickerViewResponse, StartRunRequest, StartRunResponse,
+            WorkerCreateSource,
+        },
+    };
+
+    #[derive(Default)]
+    struct Trace {
+        handshakes: AtomicUsize,
+        committed: Mutex<Vec<StartRunRequest>>,
+        lookups: AtomicUsize,
+    }
+    let trace = Arc::new(Trace::default());
+    let server = TestServer::start(
+        Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(|State(trace): State<Arc<Trace>>| async move {
+                    let attempt = trace.handshakes.fetch_add(1, Ordering::Relaxed);
+                    let capabilities = if attempt == 1 {
+                        Vec::new()
+                    } else {
+                        vec![ENROLLED_TEAM_CREATE_CAPABILITY.into()]
+                    };
+                    protobuf(&HandshakeResponse {
+                        peer: PeerCompatibility {
+                            minimum_supported_version: 1,
+                            version: 1,
+                            capabilities,
+                            ..Default::default()
+                        }
+                        .into(),
+                        outcome: Some(Outcome::NegotiatedVersion(1)),
+                        ..Default::default()
+                    })
+                }),
+            )
+            .route(
+                FORMATION_SERVICE_START_RUN_SPEC.procedure,
+                post(|State(trace): State<Arc<Trace>>, body: Bytes| async move {
+                    let request = StartRunRequest::decode(&mut body.as_ref()).unwrap();
+                    trace.committed.lock().unwrap().push(request);
+                    StatusCode::SERVICE_UNAVAILABLE
+                }),
+            )
+            .route(
+                FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure,
+                post(|State(trace): State<Arc<Trace>>, body: Bytes| async move {
+                    let request = ReadPickerViewRequest::decode(&mut body.as_ref()).unwrap();
+                    trace.lookups.fetch_add(1, Ordering::Relaxed);
+                    let committed = trace.committed.lock().unwrap();
+                    let [original] = committed.as_slice() else {
+                        panic!("expected one write");
+                    };
+                    assert_eq!(
+                        request.worker_create_command_id.as_deref(),
+                        Some(original.command_id.as_str())
+                    );
+                    assert_eq!(request.worker_create, original.worker_create);
+                    protobuf(&ReadPickerViewResponse {
+                        committed_worker_create: StartRunResponse {
+                            run_id: super::start_run_id(&original.command_id),
+                            team_name: original.team_name.clone(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    })
+                }),
+            )
+            .with_state(Arc::clone(&trace)),
+    )
+    .await;
+    let client = Client::new(
+        &server.origin,
+        4_000,
+        Credential::Worker("fixture-worker".into()),
+    )
+    .unwrap();
+    let source = WorkerCreateSource {
+        pane_id: "fixture-pane".into(),
+        session_id: "fixture-session".into(),
+        intent_digest: vec![0; 32],
+        ..Default::default()
+    };
+    let request = StartRunRequest {
+        command_id: "fixture-command".into(),
+        team_name: "fixture-team".into(),
+        worker_create: source.clone().into(),
+        ..Default::default()
+    };
+    let error = client.start_run(request.clone()).await.unwrap_err();
+    assert_eq!(error, ClientError::OutcomeUnknown);
+    assert_eq!(error.next_action(), super::RecoveryAction::InspectOutcome);
+    assert!(!error.retry_safe());
+    assert_eq!(trace.handshakes.load(Ordering::Relaxed), 2);
+    assert_eq!(trace.lookups.load(Ordering::Relaxed), 0);
+    let view = client
+        .read_picker_view(ReadPickerViewRequest {
+            worker_create_command_id: Some(request.command_id.clone()),
+            worker_create: source.into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let recorded = view.committed_worker_create.as_option().unwrap();
+    assert_eq!(recorded.run_id, super::start_run_id(&request.command_id));
+    assert_eq!(recorded.team_name, request.team_name);
+    assert_eq!(*trace.committed.lock().unwrap(), [request]);
+    assert_eq!(trace.lookups.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
@@ -2177,5 +2297,83 @@ fn member_verification_accepts_only_known_status_and_reason_pairs() {
         let error = member_verification_rpc_error(error);
         assert_eq!(error, expected);
         assert!(!error.to_string().contains("private-session"));
+    }
+}
+
+#[test]
+fn worker_retirement_distinguishes_refusals_from_a_server_interruption() {
+    use super::{WorkerRetirementRefusal as Refusal, retirement_rpc_error, worker_rpc_error};
+    for reason in [
+        Refusal::Unsupported,
+        Refusal::Stale,
+        Refusal::PendingEvidence,
+    ] {
+        let failure = retirement_rpc_error(ConnectError::failed_precondition(reason.code()));
+        assert_eq!(failure, ClientError::WorkerRetirement(reason));
+        assert!(!failure.retry_safe());
+        assert_eq!(failure.code(), reason.code());
+    }
+    for convert in [retirement_rpc_error, worker_rpc_error] {
+        assert_eq!(
+            convert(ConnectError::unavailable("Server is draining")),
+            ClientError::Unavailable
+        );
+        let fenced = convert(ConnectError::failed_precondition(
+            "worker_delivery_connection_expired",
+        ));
+        assert_eq!(fenced.code(), "worker_delivery_connection_expired");
+        assert!(!fenced.retry_safe());
+    }
+    assert_eq!(
+        retirement_rpc_error(ConnectError::failed_precondition("unexpected refusal")),
+        ClientError::ServerErrorUnknown
+    );
+    assert_eq!(
+        retirement_rpc_error(ConnectError::unavailable(
+            azami_protocol::LEDGER_READER_UNAVAILABLE
+        )),
+        ClientError::LedgerReaderUnavailable
+    );
+    assert_eq!(
+        retirement_rpc_error(ConnectError::failed_precondition(
+            azami_protocol::LEDGER_READER_UNAVAILABLE
+        )),
+        ClientError::ServerErrorUnknown
+    );
+}
+
+#[test]
+fn team_reads_classify_only_known_ledger_diagnostics() {
+    let client = client("http://127.0.0.1:1");
+    for (error, code, exit) in [
+        (ConnectError::internal("ledger_read"), "ledger_read", 14),
+        (
+            ConnectError::internal("ledger_history_unreadable"),
+            "ledger_history_unreadable",
+            14,
+        ),
+        (
+            ConnectError::unavailable(azami_protocol::LEDGER_READER_UNAVAILABLE),
+            "client_ledger_reader_unavailable",
+            8,
+        ),
+        (
+            ConnectError::internal(azami_protocol::LEDGER_READER_UNAVAILABLE),
+            "client_server_error_unknown",
+            14,
+        ),
+        (
+            ConnectError::unauthenticated("ledger_read"),
+            "client_authentication_failed",
+            12,
+        ),
+    ] {
+        let failure = client.classify_run_rpc_error(error);
+        assert_eq!(failure.code(), code);
+        assert_eq!(failure.exit_code(), exit);
+        assert_eq!(
+            failure.retry_safe(),
+            code == "client_ledger_reader_unavailable"
+        );
     }
 }

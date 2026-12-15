@@ -83,6 +83,83 @@ service WorkerService {
 
   // Read only the active seats on the authenticated Node, without a generation.
   rpc InspectWorkerEnrollment(InspectWorkerEnrollmentRequest) returns (InspectWorkerEnrollmentResponse);
+
+  // Requires a verified Member credential in addition to the Worker bearer.
+  rpc TeamMessage(TeamMessageRequest) returns (TeamMessageResponse);
+}
+
+message TeamMessageRequest {
+  oneof action {
+    PrepareTeamMessage prepare = 1;
+    SubmitTeamMessage submit = 2;
+    LookupTeamMessage lookup = 3;
+    ReadTeamMessage read = 4;
+  }
+}
+
+message PrepareTeamMessage {
+  oneof destination {
+    bool own_coordinator = 1;
+    string coordinator_team_id = 2;
+    string own_member_id = 3;
+    string coordinator_team_name = 5;
+  }
+  bytes body_sha256 = 4 [debug_redact = true];
+}
+
+message SubmitTeamMessage {
+  string command_id = 1;
+  bytes body = 2 [debug_redact = true];
+}
+
+message LookupTeamMessage { string command_id = 1; }
+
+message ReadTeamMessage {
+  string message_id = 1;
+  string page_token = 2;
+  uint32 page_size = 3;
+}
+
+message TeamMessageResponse {
+  oneof result {
+    TeamMessagePrepared prepared = 1;
+    TeamMessageReceipt recorded = 2;
+    TeamMessagePending pending = 3;
+    TeamMessagePage page = 4;
+  }
+}
+
+message TeamMessagePrepared {
+  string command_id = 1;
+  string source_team_id = 2;
+  string recipient_team_id = 3;
+  string recipient_member_id = 4;
+}
+
+message TeamMessageReceipt {
+  string message_id = 1;
+  string source_team_id = 2;
+  string source_member_id = 3;
+  string recipient_team_id = 4;
+  string recipient_member_id = 5;
+  int64 accepted_unix_ms = 6;
+  string notice_state = 7;
+}
+
+message TeamMessagePending { uint64 remaining_ms = 1; }
+
+message TeamMessagePage {
+  repeated TeamMessageItem messages = 1;
+  string next_page_token = 2;
+}
+
+message TeamMessageItem {
+  TeamMessageReceipt receipt = 1;
+  optional string body = 2 [debug_redact = true];
+}
+
+message TeamMessageRefusal {
+  uint64 retry_after_ms = 1;
 }
 
 message InspectWorkerEnrollmentRequest {}
@@ -461,12 +538,15 @@ message Delivery {
 
   string recovery_check_id = 9;
   DeliveryPurpose purpose = 10;
+  // Monotonic within one optional Team Message notice. Zero for other offers.
+  uint32 notice_attempt = 11;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.
 enum DeliveryPurpose {
   DELIVERY_PURPOSE_WORK = 0;
   DELIVERY_PURPOSE_TASK_CANCELLATION = 1;
+  DELIVERY_PURPOSE_TEAM_MESSAGE = 2;
 }
 
 message CancellationNotice {
@@ -639,6 +719,8 @@ message ReportDeliveryDeferralRequest {
   DeliveryNonSubmission non_submission = 6;
   // Only native route selection details, with NO_ELIGIBLE_NATIVE_ROUTE.
   DeliveryWaitingDetail waiting_detail = 7;
+  // Request another attempt after a temporary failure before binding or admission.
+  uint32 notice_retry_attempt = 8;
 }
 
 message ReportDeliveryDeferralResponse {

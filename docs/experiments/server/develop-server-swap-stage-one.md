@@ -13,8 +13,9 @@ date = "2026-12-15"
 topic = "server"
 trial_kind = "latency"
 title = "Qualify command recovery with 67-operation Server swaps"
-status = "In progress"
-reason = "The repeated HTTP, isolated TLS and rollback samples are preregistered."
+status = "Stopped"
+reason = "Three local samples passed. The isolated TLS runner stopped before its workload because PostgreSQL Server executables were absent."
+revisit_when = "Provide PostgreSQL 19 in disposable storage and run the registered 67-operation HTTPS sample with zero failed operations, duplicate or missing effects, and manual recovery."
 anchor = "67-operation-qualification"
 +++
 
@@ -239,3 +240,98 @@ a time under their shared heavy-check queues, with no additional warm-up.
 This is an acceptance repeat against the fixed A/B pair, with the
 earlier A/A and screening traces retained as context. Four samples can
 demonstrate the checked boundaries for this pair and workload.
+
+### Superseded candidate repeat
+
+The first repeat against `bb5141b3` completed all 67 operations with
+zero failures, duplicate effects or missing effects. The largest
+successful CLI response gap was 527.6 ms and the Worker subscribed
+189.6 ms after SIGTERM. The runtime tool shim stopped the runner during
+post-sample validation. The first sample's
+[raw trace](develop-server-swap-retired-repeat.jsonl) has SHA-256
+`7a5a5b6b13dd053003a9e3996b0b0f7eea1ef1e91a4117489228c0192c12e98a`.
+The run shut down its disposable database. Two further local samples,
+TLS and rollback were unmeasured on this candidate.
+
+### Revised candidate preregistration
+
+The review changed wait preparation deadlines, reader-gate diagnostics
+and the interactive waiting notice. Start the full qualification again
+with `8470aff5`. Keep the workload, PostgreSQL, baseline, fail-fast
+criterion and transport plan above. Build from the pinned archive with
+separate, empty Cargo target and intermediate directories, and use the
+selected Cargo, Nextest, Bun and jq binaries directly. Capture new binary
+digests before sampling. The superseded result is retained as evidence
+of that run only.
+
+### Revised candidate results
+
+The local `8470aff5` development binary has SHA-256
+`672616bf07b0182b053aea3cf457c15bd9797a9e9b880f9ae61ace9afad41200`.
+The baseline binary digest is unchanged. Each macOS sample ran
+sequentially under one shared heavy-check admission on Apple Silicon
+with 18 logical CPUs and 64 GiB RAM. PostgreSQL reported 19.0 and
+each sample had its own SCRAM-authenticated database. Timings include
+the probe cadence and depend on scheduling, workload and host.
+
+| Sample | Operations | Failed | Duplicate effects | Missing effects | Manual recovery | Largest CLI response gap | SIGTERM to Worker subscription |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Local HTTP 1](develop-server-swap-qualification-http-1.jsonl) | 67 | 0 | 0 | 0 | 0 | 419.0 ms | 129.6 ms |
+| [Local HTTP 2](develop-server-swap-qualification-http-2.jsonl) | 67 | 0 | 0 | 0 | 0 | 479.9 ms | 187.6 ms |
+| [Local HTTP 3](develop-server-swap-qualification-http-3.jsonl) | 67 | 0 | 0 | 0 | 0 | 449.2 ms | 158.1 ms |
+| Isolated TLS | 0 attempted | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Unmeasured |
+
+Each local trace contains a matched start and finish for 13 operations
+of each CLI family and 15 Hooks. Each sample recorded 13 Task creates,
+13 Report writes and 15 Receipts, all with distinct expected IDs.
+The database was stopped and its temporary files were retained as
+evidence. Raw trace SHA-256, in sample order:
+
+- `6e98efd8d9805258eb6b2a4f2883b40af434e6cea910ac63de1456b2396ec102`
+- `f1f80ec7fd5a9910d98147a3b95ff3adf691a8163edb2767796c4cc6a18cf79d`
+- `bb121869fdfdabee4232f3a11817bb9c3c54ad9b38c73a9960fc9eaa856b444d`
+
+### Rollback of this development pair
+
+After local sample 3 wrote to the Ledger, the candidate drained and
+exited. Starting `549c63a0` on that Ledger failed before readiness
+during reader registration. The
+[filtered diagnostic](develop-server-swap-qualification-rollback.jsonl)
+has SHA-256
+`41cb1956eb2555552777185b26f934ff34ff9c097d73ddcbee95a0eb5e50c843`.
+It reports `server_failed` and asks for a Server that can read the
+activated Ledger Events. The earlier trial's Event registry inspection
+is documented in [the original swap record](develop-server-swap.md#results).
+
+1. Keep Workers connected and preserve the current Ledger when selecting a fallback.
+2. Drain the candidate and confirm its exit before starting the fallback.
+3. Use a fallback already verified on a disposable copy of the post-swap Ledger.
+4. For this pair, use a compatible roll-forward build because `549c63a0` fails reader registration.
+5. Check readiness, authenticated reads and Worker recovery. Treat restoring a pre-swap backup as separate data recovery.
+
+### Isolated TLS attempt
+
+The Linux x86-64 host (32 logical CPUs) built both pinned revisions in
+separate work directories. The baseline binary SHA-256 was
+`b8e7c0bd6704aa0017c8ee5eefde6b11423d9793501200cdf080c6dc71e2734c`
+and the candidate with the fixture CA was
+`45684ae323c83faf0a33e08e9d12280cbc859bd0ee78144591150a106d943a12`.
+The preflight verified distinct Server and client mount and network
+namespaces, successful SIGTERM delivery to a disposable process, and
+the certificate for the correct IP with rejection of the wrong IP.
+A preflight wrapper initially invoked itself. Its test processes were
+stopped before the corrected namespace check and queued attempt.
+
+The queued attempt exited 1 during disposable PostgreSQL setup.
+Homebrew's `libpq` supplied `initdb` but the corresponding `postgres`
+executable was absent. No database cluster or Server process started.
+The [sanitized setup diagnostic](develop-server-swap-qualification-tls-setup.jsonl)
+records the stop. The 67-operation workload never started and TLS results
+are unmeasured. The regular deployment was untouched.
+
+Resume the registered HTTPS trial once a disposable PostgreSQL 19
+server distribution is available. The intended route uses only an
+isolated build with the fixture CA. Verification with the default
+client roots on the actual deployment remains separate.
+
+The sanitized setup diagnostic has SHA-256 `89b0d178447a43c37c99d8288494739b763598259411407aa3e0c63c2602e3e8`.

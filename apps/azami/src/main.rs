@@ -5,6 +5,7 @@ mod build_identity;
 mod formation_entry;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod herdr_picker;
+mod team_messages;
 mod worker_notices;
 mod worker_output;
 mod worker_pairing;
@@ -186,6 +187,7 @@ async fn run_invocation(
                 | Command::Run { .. }
                 | Command::Pane { .. }
                 | Command::Task(_)
+                | Command::Message(_)
                 | Command::Worker {
                     action: WorkerCommand::Join { .. } | WorkerCommand::Revoke { .. },
                     ..
@@ -582,6 +584,7 @@ async fn run_with_context(
         return Ok(());
     }
     command = match command {
+        Command::Message(args) => return team_messages::run(args, json, language).await,
         Command::Task(TaskCommand::List(args)) => {
             args.validate_continuation()?;
             return run_scoped_read(Some(args), None, json, language).await;
@@ -894,6 +897,7 @@ async fn run_command(
         wait,
     } = formation;
     match command {
+        Command::Message(_) => Err(Failure::InvalidArguments),
         Command::Member(azami_cli::member_current::MemberCommand::Current(args)) => {
             write_member_contexts(
                 args.team.as_deref(),
@@ -1789,6 +1793,10 @@ impl MemberConfiguration {
             .ok_or(Failure::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::NoPaneContext,
             )))?;
+        Self::for_pane(pane)
+    }
+
+    fn for_pane(pane: TargetId) -> Result<Self, Failure> {
         let ((local, origin_path), environment) = capture_config_environment(|xdg, home| {
             let local = LocalConfig::load(xdg.as_deref(), home.as_deref())
                 .map_err(worker_config_failure)?;
@@ -2693,7 +2701,6 @@ fn classify_storage_failure(
                 MigrationRemediation::RetryStartup => {
                     return Failure::ServerMigrationTimedOut { retry_command };
                 }
-                MigrationRemediation::UseFreshLedger => "use_fresh_ledger",
                 MigrationRemediation::UseCompatibleRelease => "use_compatible_release",
                 MigrationRemediation::RecoverLedger => "recover_ledger",
                 MigrationRemediation::UseReleaseWithMigrationPolicy => {
@@ -2701,6 +2708,7 @@ fn classify_storage_failure(
                 }
                 MigrationRemediation::RestoreCompleteBackup => "restore_complete_backup",
                 MigrationRemediation::CheckDatabaseAndRecover => "check_database_and_recover",
+                MigrationRemediation::SelectFreshLedger => "select_fresh_ledger",
             };
             return Failure::ServerMigrationFailed {
                 code: migration.code(),
@@ -2752,10 +2760,10 @@ mod config_environment_tests {
                 migrate,
             ),
             (
-                MigrationFailure::FreshLedgerRequired,
-                "use_fresh_ledger",
+                MigrationFailure::UnrecognizedLedger,
+                "select_fresh_ledger",
                 false,
-                "azami server start --help",
+                "azami server --help",
             ),
             (
                 MigrationFailure::StartupTimeout,

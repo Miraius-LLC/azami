@@ -21,15 +21,7 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
    and [Worker activation and recovery checks](openspec/changes/converge-local-installations/tasks.md#2-stage-2-activation-and-recovery)
    show no failed command, missing or duplicate effect, or manual recovery.
    Include TLS, a verified Server fallback build, and Worker Receipt continuity.
-4. [ ] Check the Ledger at startup. Initialize an empty database. Open an
-   existing Ledger when its Azami migration history matches, including
-   checksums. Otherwise, refuse startup before writing anything and
-   explain why. Verify these cases on SQLite and PostgreSQL in
-   [startup admission](openspec/changes/guard-ledger-startup/tasks.md).
-5. [ ] Make routine refusals actionable. Close when each remaining denial in
-   the [error review](docs/research/error-explanations-2026-12-15.md#do-in-order)
-   (Do 6, 8, and 9) says what happened, why, and what to do next.
-6. [ ] Run one full working day across repositories and machines. Close when
+4. [ ] Run one full working day across repositories and machines. Close when
    people use the Azami workflow without workarounds and record the outcome.
    Record any issue that prevented completing the day.
 
@@ -38,9 +30,6 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 1. [ ] [Finish the Herdr picker](openspec/changes/add-herdr-formation-picker/proposal.md).
    Close when creating a Team from the popup delivers one initial Message
    to the verified coordinator, who can start work from that seat.
-2. [ ] [Enable cross-Team Messages](openspec/changes/add-team-messages/tasks.md).
-   Close when a coordinator can contact a different Team's coordinator and
-   the recipient can read the Message.
 
 ## Later releases
 

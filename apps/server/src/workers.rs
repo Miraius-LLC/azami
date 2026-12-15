@@ -2,6 +2,7 @@
 
 mod formation_entry;
 mod registry;
+mod team_messages;
 
 pub use registry::WorkerConnections;
 pub(crate) use registry::{SeatingBindingRejection, TaskOfferDispatch};
@@ -75,7 +76,6 @@ struct RequestOrigin(String);
 #[derive(Debug)]
 pub(crate) enum MemberAuthFailure {
     Rejected,
-    Unavailable,
     RunEnded,
 }
 
@@ -83,9 +83,6 @@ impl MemberAuthFailure {
     pub(crate) fn rpc_error(self) -> ConnectError {
         match self {
             Self::Rejected => ConnectError::unauthenticated("Caller credential rejected"),
-            Self::Unavailable => {
-                ConnectError::unavailable("Member authorization state unavailable")
-            }
             Self::RunEnded => {
                 ConnectError::unauthenticated("run_ended").with_detail(ErrorDetail::from_message(
                     "azami.v1.MemberRunEnded",
@@ -95,10 +92,9 @@ impl MemberAuthFailure {
         }
     }
 
-    pub(crate) fn status(self) -> StatusCode {
+    pub(crate) fn status(&self) -> StatusCode {
         match self {
             Self::Rejected | Self::RunEnded => StatusCode::UNAUTHORIZED,
-            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 }
@@ -196,7 +192,10 @@ impl WorkerTransport {
             (credential.0.to_owned(), credential.1),
             admission_wait,
         );
-        let stream = futures_util::stream::select(subscription, recovery);
+        let stream =
+            futures_util::stream::select_with_strategy(subscription, recovery, |_: &mut ()| {
+                futures_util::stream::PollNext::Left
+            });
         if let Some(mut phase) = self.server_phase.clone() {
             use futures_util::StreamExt as _;
 
@@ -221,7 +220,13 @@ impl WorkerTransport {
     pub(crate) fn router(self: Arc<Self>, tls: bool) -> Router {
         let service = HandshakeServiceExt::register(Arc::clone(&self), connectrpc::Router::new());
         let service = EnrollmentServiceExt::register(Arc::clone(&self), service);
-        let service = WorkerServiceExt::register(Arc::clone(&self), service);
+        let message_envelope = 2 * azami_formation::message::MESSAGE_BODY_LIMIT + 1024;
+        let service = WorkerServiceExt::register(Arc::clone(&self), service).with_route_limits(
+            azami_protocol::azami::v1::WORKER_SERVICE_TEAM_MESSAGE_SPEC.procedure,
+            connectrpc::Limits::default()
+                .with_max_request_body_size(message_envelope)
+                .with_max_message_size(message_envelope),
+        );
         let service = service.into_axum_service();
         let manager = crate::authenticated_api(
             Router::new()
@@ -396,7 +401,7 @@ impl WorkerTransport {
             .lifecycle
             .load_run(&run_id)
             .await
-            .map_err(|_| MemberAuthFailure::Unavailable)?
+            .map_err(|_| MemberAuthFailure::Rejected)?
             .ok_or(MemberAuthFailure::Rejected)?;
         let seat =
             MemberBinding::occupant_binding(&run, &member).ok_or(MemberAuthFailure::Rejected)?;
@@ -650,6 +655,16 @@ impl EnrollmentService for WorkerTransport {
 }
 
 impl WorkerService for WorkerTransport {
+    async fn team_message<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, azami_protocol::azami::v1::TeamMessageRequest>,
+    ) -> ServiceResult<
+        impl Encodable<azami_protocol::azami::v1::TeamMessageResponse> + Send + use<'a>,
+    > {
+        self.execute_team_message(ctx, request.to_owned_message())
+            .await
+    }
     async fn prepare_formation_entry<'a>(
         &'a self,
         ctx: RequestContext,
@@ -1097,9 +1112,16 @@ impl WorkerService for WorkerTransport {
                 },
                 timing,
                 Some((origin, &digest)),
-                || {
+                |notice_destination| {
                     self.connections
-                        .confirm_input_subscription(&node, &request.connection_generation)
+                        .confirm_input_subscription(&node, &request.connection_generation)?;
+                    if let Some(destination) = notice_destination {
+                        self.connections.confirm_message_notice_binding(
+                            destination,
+                            &request.connection_generation,
+                        )?;
+                    }
+                    Ok(())
                 },
             )
             .await;
@@ -1278,6 +1300,39 @@ impl WorkerService for WorkerTransport {
             reason
         };
         let id = DeliveryId(request.delivery_id);
+        if request.notice_retry_attempt != 0 {
+            if non_submission.is_some()
+                || !matches!(
+                    reason,
+                    DeliveryDeferralReason::ObservationUnavailable
+                        | DeliveryDeferralReason::NoEligibleNativeRoute
+                        | DeliveryDeferralReason::NativeExecutableMissing
+                        | DeliveryDeferralReason::NativeSocketMissing
+                        | DeliveryDeferralReason::WorkerAtCapacity
+                )
+            {
+                return Err(delivery_receipt_error(DeliveryReceiptError::InvalidCommand));
+            }
+            let event_id = self
+                .storage
+                .retry_message_notice(
+                    &id,
+                    (&node, &request.connection_generation),
+                    request.notice_retry_attempt,
+                    (origin, &digest),
+                    || {
+                        self.connections
+                            .confirm_delivery_generation(&node, &request.connection_generation)
+                    },
+                )
+                .await
+                .map_err(|error| delivery_receipt_error(error.into()))?
+                .ok_or_else(|| delivery_receipt_error(DeliveryReceiptError::UnknownDelivery))?;
+            return Response::ok(ReportDeliveryDeferralResponse {
+                event_id,
+                ..Default::default()
+            });
+        }
         let command = DeliveryCommand {
             delivery: &id,
             command_id: &request.command_id,

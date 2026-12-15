@@ -20,6 +20,7 @@ pub mod skills;
 pub mod task_selection;
 pub mod task_wait;
 pub mod team_directory;
+pub mod team_messages;
 mod worker_pairing;
 mod worker_running;
 
@@ -35,13 +36,14 @@ pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
-pub use failure::{Failure, FailureReport, OperatorRead, ServiceFailure};
+pub use failure::{Failure, FailureReport, OperatorRead, ServiceFailure, WorkerRetirementReason};
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, RecordedWrite, ReportArgs,
-    RunSubcommand, TaskReportsArgs, end_run, list_member_panes, list_panes, member_client,
-    operator_client, read_report_input, team_inspection_command, write_member_status,
-    write_prepared_member_status, write_run_end_result, write_run_status, write_task_create_result,
-    write_task_report_result, write_task_reports,
+    RunSubcommand, TaskReportsArgs, end_run, enrolled_create_id, enrolled_create_source,
+    list_member_panes, list_panes, lookup_enrolled_create, member_client, operator_client,
+    read_enrolled_panes, read_report_input, submit_enrolled_create, team_inspection_command,
+    write_member_status, write_prepared_member_status, write_run_end_result, write_run_status,
+    write_task_create_result, write_task_report_result, write_task_reports,
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};
@@ -107,6 +109,9 @@ pub enum Command {
     /// Create Tasks, read reports, cancel work, or accept results.
     #[command(subcommand, alias = "tasks")]
     Task(TaskCommand),
+    /// Exchange private text between verified Member seats.
+    #[command(subcommand)]
+    Message(team_messages::MessageCommand),
     /// Install, inspect, remove, or read bundled agent skills.
     #[command(display_order = 105)]
     Skills {
@@ -560,6 +565,7 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         action.normalize_authority()?;
     }
     match &mut command {
+        Command::Message(args) => args.validate()?,
         Command::Member(member_current::MemberCommand::Current(args)) => args.normalize()?,
         Command::Member(member_current::MemberCommand::List(args)) => args.normalize()?,
         Command::Task(TaskCommand::Create(args)) => args.normalize_target()?,

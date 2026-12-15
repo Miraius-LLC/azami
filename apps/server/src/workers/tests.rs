@@ -695,7 +695,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
             .text()
             .await
             .unwrap()
-            .contains("target_session_ineligible")
+            .contains("target_selection_changed")
     );
     let run = RunId("run:start-picker-fixture".into());
     assert!(storage.read_run_events(&run).await.unwrap().is_empty());
@@ -2433,7 +2433,7 @@ id = 'lead'
                         },
                         (5_000, 20_000),
                         Some((origin, &credential)),
-                        || Ok(()),
+                        |_| Ok(()),
                     )
                     .await
                     .unwrap()
@@ -2575,7 +2575,7 @@ id = 'lead'
                 },
                 (5_000, 20_000),
                 Some((origin, &credential)),
-                || Ok(()),
+                |_| Ok(()),
             )
             .await
             .unwrap()
@@ -3831,7 +3831,7 @@ id = 'lead'
                     binding,
                     (5000, 20000),
                     Some((origin, &credential)),
-                    || Ok(())
+                    |_| Ok(())
                 )
                 .await
                 .unwrap()
@@ -3849,7 +3849,7 @@ id = 'lead'
                     },
                     (5000, 20000),
                     Some((origin, &credential)),
-                    || Ok(())
+                    |_| Ok(())
                 )
                 .await,
             Err(LedgerError::DeliveryTransition(
