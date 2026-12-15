@@ -2,7 +2,7 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
 
 ## 1. Compare CLI and Worker rendering
 
-Use the [localization latency design](../add-localized-messages/design.md)
+Use the [localization latency design](../archive/2026-12-15-add-localized-messages/design.md)
 for the rendering boundaries.
 The [CLI presentation record](../../../docs/experiments/cli/cli-presentation-startup.md)
 supplies prior evidence. It does not measure the future live guidance path.
