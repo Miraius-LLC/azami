@@ -17,6 +17,7 @@ sha2.workspace = true
 sqlx.workspace = true
 thiserror = "2"
 tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
 url = "2"
 
 [features]

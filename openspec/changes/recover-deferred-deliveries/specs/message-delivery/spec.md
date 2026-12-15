@@ -43,6 +43,13 @@ reopen the old Delivery or weaken these rules for repeated offers.
 - **WHEN** the Worker cannot establish what happened to the original handoff
 - **THEN** reconciliation leaves the outcome unconfirmed and submits no input
 
+#### Scenario: Isolate unreadable Team history during discovery
+
+- **WHEN** discovering an offer encounters an unsupported Event version, invalid Event, or unreplayable history for a Team
+- **THEN** the server skips that Team's candidate and continues discovering other Teams' offers on the same Worker subscription
+- **AND** the server warns once per skipped Team in that subscription with its ID and an error classification, without logging content
+- **AND** database access failures and commands targeting the unreadable Team retain their existing error handling
+
 ## ADDED Requirements
 
 ### Requirement: Recover transient proven non-submission automatically

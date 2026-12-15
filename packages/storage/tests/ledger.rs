@@ -591,7 +591,12 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
     let delivery = DeliveryId("delivery:assign".into());
     let (_, offers) = f
         .storage
-        .pending_delivery_reoffers("node", "replacement", 0)
+        .pending_delivery_reoffers(
+            "node",
+            "replacement",
+            0,
+            &mut std::collections::HashSet::new(),
+        )
         .await
         .unwrap();
     assert_eq!(offers.len(), 1);
@@ -650,7 +655,12 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
 
     let (_, offers) = f
         .storage
-        .pending_delivery_reoffers("node", "replacement", 0)
+        .pending_delivery_reoffers(
+            "node",
+            "replacement",
+            0,
+            &mut std::collections::HashSet::new(),
+        )
         .await
         .unwrap();
     assert!(offers.is_empty());
@@ -2419,7 +2429,7 @@ async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
     let replacement = Storage::connect(&url).await.unwrap();
     let _reader = replacement.register_ledger_reader().await.unwrap();
     let (_, candidates) = replacement
-        .cancellation_offer_candidates("node", "g1", 0)
+        .cancellation_offer_candidates("node", "g1", 0, &mut std::collections::HashSet::new())
         .await
         .unwrap();
     assert_eq!(candidates.len(), 1);
@@ -2438,7 +2448,7 @@ async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
     let restarted = Storage::connect(&url).await.unwrap();
     let _reader = restarted.register_ledger_reader().await.unwrap();
     let (_, candidates) = restarted
-        .cancellation_offer_candidates("node", "g2", 0)
+        .cancellation_offer_candidates("node", "g2", 0, &mut std::collections::HashSet::new())
         .await
         .unwrap();
     assert_eq!(candidates.len(), 1);
@@ -2477,7 +2487,7 @@ async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
     );
     assert!(
         restarted
-            .cancellation_offer_candidates("node", "g2", 0)
+            .cancellation_offer_candidates("node", "g2", 0, &mut std::collections::HashSet::new())
             .await
             .unwrap()
             .1
