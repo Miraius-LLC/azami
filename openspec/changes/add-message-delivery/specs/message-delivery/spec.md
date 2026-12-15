@@ -58,6 +58,18 @@ adapter, once.
 - **AND** a mismatch or unavailable registration yields a typed deferral without user input, with a command to inspect the current panes
 - **AND** the Worker neither substitutes a different session for the seat nor resends an earlier Delivery whose outcome remains unknown
 
+#### Scenario: Select one macOS Claude Code socket among other processes
+
+- **WHEN** the foreground process group contains one process with an eligible private Claude Code socket
+- **THEN** the Worker SHALL verify that process and session and MAY use the socket regardless of unrelated processes entering or leaving the group
+- **AND** it SHALL decline input if the selected process generation changes or the connected peer does not match
+
+#### Scenario: Distinguish missing and ambiguous macOS Claude Code sockets
+
+- **WHEN** no eligible private socket exists, or more than one such socket exists in the foreground group
+- **THEN** the Worker SHALL defer input and distinguish absence from ambiguity in its diagnostics
+- **AND** the native deferral diagnostic SHALL include the Delivery ID, purpose, and notice attempt without including the socket path, process arguments, or message text
+
 #### Scenario: Defer an offer when the Worker is at capacity
 
 - **WHEN** a Worker already holds its one next offer while processing a handoff

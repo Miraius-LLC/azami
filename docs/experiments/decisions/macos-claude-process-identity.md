@@ -47,6 +47,11 @@ the license check. The updated workspace passed all four checks with
 
 ## Executable path
 
+The auxiliary-process signature check described below was superseded by
+[selection of the sole eligible private socket](../../architecture/agent-and-shell-integration.md#claude-code-native-input-on-macos). MCP and language server processes can share the same foreground group. The
+Worker still verifies the selected process generation, session and socket peer.
+The original check and timing remain recorded below.
+
 The Linux route checks the foreground process name and finds its open
 socket before the Worker verifies the peer. The macOS route verifies the
 Herdr Claude session binding and the selected foreground process's
