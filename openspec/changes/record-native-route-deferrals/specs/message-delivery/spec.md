@@ -16,6 +16,11 @@ observations from a verified change of destination.
 - **AND** the Worker sends no agent input
 - **AND** if an older Ledger reader gates the deadline detail, the Delivery records an observation-unavailable deferral
 
+#### Scenario: A macOS foreground reobservation expires
+
+- **WHEN** a transient foreground mismatch prompts another socket observation and that observation times out
+- **THEN** the Delivery records the deadline as the deferral cause and the Worker diagnostic retains the earlier foreground evidence
+
 #### Scenario: Foreground changes while checking recovery
 
 - **WHEN** a read-only recovery check cannot verify the route because the foreground process changed during observation
