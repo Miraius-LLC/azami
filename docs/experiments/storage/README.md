@@ -25,6 +25,7 @@ Experiments for the storage adapter in `packages/storage`.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-16 | Latency | Use read snapshots for Team status, seat discovery and Message lookup | Adopted | Team status 2 to 0, lookup 4 to 2 and send 5 to 4 locks. Mixed send and Progress waits cleared the variance gate. | [Record](../storage/read-snapshots-without-writer.md#results) |
+| 2026-12-16 | CPU | Reuse one Team restoration per delivery candidate page | Adopted | The same snapshot under three idle Workers used 9–11 MiB/s after page-local restoration, down from 141–251 MiB/s. | [Record](../storage/restore-team-once.md) |
 | 2026-12-15 | Diagnosis | Scope enrolled Team creation occupancy reads | Adopted | With 32 closed Teams, both backends return 4 events for replay instead of 104. A PostgreSQL CLI create still uses 44 application SQL exchanges. | [Record](../storage/enrolled-create-occupancy-reads.md) |
 | 2026-12-15 | Latency | Measure the Ledger startup guard | Adopted | Median added storage startup time was 0.056 ms for SQLite and 1.969 ms for local PostgreSQL, within the registered limits. | [Record](../storage/guard-startup-cost.md) |
 | 2026-12-15 | Diagnosis | Count first-sweep SQL exchanges for batched Task wait | Adopted | The first sweep uses 15 application SQL exchanges for all four candidate cases. The eight-Task before counts were 43 for empty pages and 48 for a Result on the last visit. | [Record](../storage/task-wait-batch-counts.md) |
@@ -51,12 +52,6 @@ Experiments for the storage adapter in `packages/storage`.
 | 2026-12-12 | Latency | Auxiliary SQLite Member credential fallback baseline | On hold | One pair per condition preserved outputs and stayed below the 20 ms threshold, with no estimate of timing variation. | [Record](../storage/member-credential-writer-fallback.md#trial-records) |
 | 2026-12-11 | Diagnosis | Index the report-body retention query | On hold | The batch already bounds deletions. Before adding a migration and write amplification, measure the query against the current two-second budget and include the cost to ledger writes. Revisit if scans approach the budget or expired content regularly remains after cleanup. | [Record](../decisions/index-report-body-retention.md) |
 | 2026-12-07 | Latency | Use SQLite WAL with synchronous=NORMAL | On hold | Revisit after measuring again with one transaction per command. | [Record](../decisions/sqlite-wal-and-normal-synchronous.md) |
-
-## In progress
-
-| Date | Category | Title | Decision | Reason | Details |
-| --- | --- | --- | --- | --- | --- |
-| 2026-12-16 | CPU | Reuse one Team restoration per delivery candidate page | In progress | Compare PostgreSQL transfer, CPU and foreground latency after avoiding repeated replay in one snapshot. | [Record](../storage/restore-team-once.md) |
 
 ## Stopped
 

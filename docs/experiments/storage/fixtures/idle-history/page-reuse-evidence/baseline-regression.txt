@@ -1,0 +1,4 @@
+assertion `left == right` failed: restore once for each Team on each deferred and cancellation page
+  left: (3, 3)
+ right: (2, 2)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

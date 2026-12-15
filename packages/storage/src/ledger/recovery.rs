@@ -81,10 +81,11 @@ impl Storage {
             }.map_err(|_| LedgerError::Read)?;
             let cursor = rows.last().map_or(0, |row| row.0);
             let mut candidates = Vec::new();
+            let mut teams = HashMap::new();
             for (_, run, delivery) in rows {
                 let run = RunId(run);
-                let Some((projection, _, _)) =
-                    scan_delivery_history(tx.connection(), &run, i64::MAX, skipped).await?
+                let Some(projection) =
+                    restore_delivery_scan_team(&mut teams, &mut tx, &run, skipped).await?
                 else { continue };
                 let delivery = DeliveryId(delivery);
                 if let Some(destination) = projection.delivery_recovery_target(&delivery) {
