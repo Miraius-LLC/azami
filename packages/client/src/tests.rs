@@ -53,6 +53,7 @@ use azami_protocol::azami::v1::{
     handshake_response::Outcome,
 };
 use buffa::Message;
+use connectrpc::ConnectError;
 use http::{HeaderMap, Response, StatusCode, header};
 use secrecy::SecretString;
 use tokio::{net::TcpListener, task::JoinHandle};
@@ -2120,5 +2121,68 @@ fn member_verification_accepts_only_known_status_and_reason_pairs() {
         let error = member_verification_rpc_error(error);
         assert_eq!(error, expected);
         assert!(!error.to_string().contains("private-session"));
+    }
+}
+
+#[test]
+fn worker_retirement_distinguishes_refusals_from_a_server_interruption() {
+    use super::{WorkerRetirementRefusal as Refusal, retirement_rpc_error, worker_rpc_error};
+    for reason in [
+        Refusal::Unsupported,
+        Refusal::Stale,
+        Refusal::PendingEvidence,
+    ] {
+        let failure = retirement_rpc_error(ConnectError::failed_precondition(reason.code()));
+        assert_eq!(failure, ClientError::WorkerRetirement(reason));
+        assert!(!failure.retry_safe());
+        assert_eq!(failure.code(), reason.code());
+    }
+    for convert in [retirement_rpc_error, worker_rpc_error] {
+        assert_eq!(
+            convert(ConnectError::unavailable("Server is draining")),
+            ClientError::Unavailable
+        );
+        let fenced = convert(ConnectError::failed_precondition(
+            "worker_delivery_connection_expired",
+        ));
+        assert_eq!(fenced.code(), "worker_delivery_connection_expired");
+        assert!(!fenced.retry_safe());
+    }
+    assert_eq!(
+        retirement_rpc_error(ConnectError::failed_precondition("unexpected refusal")),
+        ClientError::ServerErrorUnknown
+    );
+}
+
+#[test]
+fn team_reads_classify_only_known_ledger_diagnostics() {
+    let client = client("http://127.0.0.1:1");
+    for (error, code, exit) in [
+        (ConnectError::internal("ledger_read"), "ledger_read", 14),
+        (
+            ConnectError::internal("ledger_history_unreadable"),
+            "ledger_history_unreadable",
+            14,
+        ),
+        (
+            ConnectError::unavailable("ledger_reader_not_ready"),
+            "ledger_reader_not_ready",
+            8,
+        ),
+        (
+            ConnectError::internal("ledger_reader_not_ready"),
+            "client_server_error_unknown",
+            14,
+        ),
+        (
+            ConnectError::unauthenticated("ledger_read"),
+            "client_authentication_failed",
+            12,
+        ),
+    ] {
+        let failure = client.classify_run_rpc_error(error);
+        assert_eq!(failure.code(), code);
+        assert_eq!(failure.exit_code(), exit);
+        assert!(!failure.retry_safe());
     }
 }

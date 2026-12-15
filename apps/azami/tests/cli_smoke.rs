@@ -5012,6 +5012,26 @@ mod worker_connection {
             "--command-id",
             "assign-fixture",
         ];
+        if addition == Addition::Vacant {
+            let before = source_history().await;
+            let mut without_seat = assign;
+            without_seat[5] = "missing-member";
+            *without_seat.last_mut().unwrap() = "missing-target-assignment";
+            let denied = invoke("review-pane", &without_seat, None).await.unwrap();
+            assert!(!denied.status.success(), "{denied:?}");
+            let diagnostic: serde_json::Value = serde_json::from_slice(&denied.stderr).unwrap();
+            assert_ne!(diagnostic["code"], "target_member_not_seated");
+            let refused = invoke("lead-pane", &without_seat, None).await.unwrap();
+            assert_eq!(refused.status.code(), Some(5), "{refused:?}");
+            let diagnostic: serde_json::Value = serde_json::from_slice(&refused.stderr).unwrap();
+            assert_eq!(diagnostic["code"], "target_member_not_seated");
+            assert_eq!(diagnostic["retry_safe"], false);
+            assert_eq!(
+                diagnostic["next_commands"],
+                serde_json::json!([format!("azami team show --team='{run}'")])
+            );
+            assert_eq!(source_history().await, before);
+        }
         let mut invalid_assign = assign;
         *invalid_assign.last_mut().unwrap() = "invalid\ncommand-id";
         for (language, json, message) in [

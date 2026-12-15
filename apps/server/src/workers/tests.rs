@@ -529,7 +529,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
             .text()
             .await
             .unwrap()
-            .contains("target_session_ineligible")
+            .contains("target_selection_changed")
     );
     let run = RunId("run:start-picker-fixture".into());
     assert!(storage.read_run_events(&run).await.unwrap().is_empty());

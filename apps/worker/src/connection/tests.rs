@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn transient_connection_loss_reconnects_but_retirement_refusal_does_not() {
+    use azami_client::WorkerRetirementRefusal as Refusal;
+    for transient in [ClientError::Unavailable, ClientError::DeadlineExceeded] {
+        assert!(should_reconnect(transient));
+    }
+    for refusal in [
+        Refusal::Unsupported,
+        Refusal::Stale,
+        Refusal::PendingEvidence,
+    ] {
+        assert!(!should_reconnect(ClientError::WorkerRetirement(refusal)));
+    }
+}
+
+#[test]
 fn a_reader_gate_defers_one_receipt_with_a_bounded_backoff() {
     let deferred = &mut PendingHookReceipt::new(RecordDeliveryReceiptRequest::default());
     let ready = PendingHookReceipt::new(RecordDeliveryReceiptRequest::default());

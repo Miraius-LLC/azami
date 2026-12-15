@@ -8,6 +8,8 @@ Formation callers need to distinguish bad page cursors from bad filters and know
 - Preserve known ledger write rejections and explain how to repair a Report that exceeds the size limit.
 - Explain when adding a Role requires a newer server.
 
+- Distinguish Team read failures, target seat refusals, and refusals during Worker retirement.
+
 ## Capabilities
 
 ### Modified Capabilities

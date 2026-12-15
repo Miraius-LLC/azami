@@ -315,7 +315,10 @@ impl WorkerTransport {
                     .await
             }
         }
-        .map_err(entry_storage_error)?
+        .map_err(|error| {
+            crate::formation_reads::ledger_read_diagnostic(&error.clone().into())
+                .unwrap_or_else(|| entry_storage_error(error))
+        })?
     }
 
     fn prepare_observed_scope(
@@ -724,7 +727,8 @@ impl WorkerTransport {
                 LedgerError::WorkerCredentialRejected | LedgerError::SeatBindingChanged => {
                     EntryError::Rejected.rpc_error()
                 }
-                _ => super::registry_unavailable(),
+                error => crate::formation_reads::ledger_read_diagnostic(&error.into())
+                    .unwrap_or_else(super::registry_unavailable),
             })
     }
 

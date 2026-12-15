@@ -333,6 +333,7 @@ async fn installer_disconnect_before_commit_leaves_the_old_child() {
                 &FromChild::Prepared {
                     transition,
                     ok: true,
+                    refusal: None,
                 },
             )
             .await
@@ -415,7 +416,7 @@ async fn unknown_commit_blocks_reconnecting_old_child_with_a_pending_receipt() {
     assert!(matches!(
         finish_retirement(
             "test-transition",
-            RetirementOutcome::Unknown,
+            (RetirementOutcome::Unknown, None),
             &mut child,
             &mut recovery,
             &activation,
@@ -451,4 +452,43 @@ async fn unknown_commit_blocks_reconnecting_old_child_with_a_pending_receipt() {
     );
     assert!(!current.opened && current.committing.is_some());
     assert!(fixture.receipts.claim(&identity).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn pending_receipt_reports_a_confirmed_release_without_replacing_the_child() {
+    let fixture = Fixture::new();
+    let activation = fixture.activation();
+    let (mut current, _peer) = fixture.child();
+    let old = current.identity.clone().unwrap();
+    current.committing = Some(Recovery {
+        transition: "pending-receipt".into(),
+        target: "next-build".into(),
+        old: old.clone(),
+    });
+    current.opened = false;
+    let mut child = Some(current);
+    let mut recovery = None;
+    let reason = WorkerRetirementReason::PendingEvidence;
+    let result = finish_retirement(
+        "pending-receipt",
+        (RetirementOutcome::Released, Some(reason)),
+        &mut child,
+        &mut recovery,
+        &activation,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result,
+        InstallResult::RetirementRefused {
+            reason,
+            released: true
+        }
+    );
+    let child = child.unwrap();
+    assert_eq!(child.identity.as_ref(), Some(&old));
+    assert!(child.opened);
+    assert!(child.committing.is_none());
+    assert!(recovery.is_none());
 }

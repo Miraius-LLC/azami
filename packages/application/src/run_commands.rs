@@ -32,6 +32,8 @@ pub enum RunCommandError {
     Load(#[from] LoadRunError),
     #[error("The Run does not exist")]
     MissingRun,
+    #[error("The target Member has no usable seat")]
+    TargetNotSeated,
     #[error(transparent)]
     Ledger(#[from] LedgerError),
 }
@@ -429,7 +431,7 @@ impl RunLifecycle {
         {
             Err(LedgerError::DeliveryTransition(
                 azami_formation::TransitionError::MemberNotSeated,
-            )) => Err(RunAuthorizationError::Denied.into()),
+            )) => Err(RunCommandError::TargetNotSeated),
             result => Ok(result?),
         }
     }
@@ -899,7 +901,7 @@ impl RunLifecycle {
         {
             Err(LedgerError::DeliveryTransition(
                 azami_formation::TransitionError::MemberNotSeated,
-            )) => Err(RunAuthorizationError::Denied.into()),
+            )) => Err(RunCommandError::TargetNotSeated),
             result => Ok(result?),
         }
     }

@@ -817,3 +817,17 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
         }
     }
 }
+
+#[test]
+fn retirement_refusal_reports_the_confirmed_release_and_checks_worker_status() {
+    let failure = Failure::Service(ServiceFailure::ActivationRetirementRefused {
+        reason: WorkerRetirementReason::PendingEvidence,
+        released: true,
+    });
+    let report = failure.report();
+    assert_eq!(report.code, "worker_retirement_pending");
+    assert!(!report.retry_safe);
+    assert_eq!(report.next_commands, ["azami worker status"]);
+    assert!(report.message.contains("The pause was released"));
+    assert!(report.message.contains("pending Receipt"));
+}
