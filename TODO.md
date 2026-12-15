@@ -13,18 +13,18 @@ The [v0.0.3 roadmap](docs/roadmap/v0-0-3.md) holds the longer-term plan.
 - [ ] Use the Stage 1 CLI daily in three repositories at once. Close when a
   working day needs no workaround outside azami and every stumble found is
   either fixed or listed here as its own goal.
-- [ ] Let the maintainer's dotfiles distribute hooks and skills through
-  `azami hooks install` and `azami skills install`. Close when the dev Codex
-  config with `[[skills.config]]` installs cleanly.
 
-### Stage 2 CLI (one at a time after daily use)
+### Stage 2 CLI and Herdr plugin
 
 [rename-run-to-team](openspec/changes/rename-run-to-team/design.md) owns the
 command table. Each goes through research, need reviews, design and reviews.
 
-- [ ] Ship, one at a time: team names (`team create NAME`, `team rename`),
-  machine names (`worker join --name`, `worker rename`), `task create --title`,
-  and `message write/read` across Teams. Close when all four are in daily use.
+- [ ] Ship, one at a time and in this order: team names (`team create NAME`,
+  `team rename`), cross-Team `message write/read`, `task create --title`, then
+  machine names (`worker join --name`, `worker rename`). Close when all are in daily use.
+- [ ] Build the Herdr plugin after the first three: the
+  [Formation picker](openspec/changes/add-herdr-formation-picker/proposal.md)
+  and pane labels `TEAM|MEMBER|TITLE` for panes azami seated.
 
 ### Finish shipped changes
 
@@ -63,14 +63,9 @@ command table. Each goes through research, need reviews, design and reviews.
 - [ ] Complete [guide-seated-agents](openspec/changes/guide-seated-agents/tasks.md)
   with fresh Codex and Claude Code acceptance. Close after the live help use,
   second distinct Task and post-compaction checks in 5.01 ([review](docs/reviews/guide-seated-agents.md)).
-- [ ] Decide whether a slow database COMMIT should stop the server. Shutdown
-  reasons are now visible; close when need reviews decide on lease renewal.
 - [ ] Automate the [help discovery trial](docs/experiments/cli/help-discovery-trial.md)
   with isolated fresh Codex and Claude Code sessions. Close when one command
   runs it within the recorded budget.
-- [ ] Build the Herdr plugin after daily use shows it is needed: the
-  [Formation picker](openspec/changes/add-herdr-formation-picker/proposal.md)
-  and pane labels `TEAM|MEMBER|TITLE` for panes azami seated.
 - [ ] Finish [service autostart](openspec/changes/autostart-services/tasks.md):
   real Linux session acceptance, then Linux and macOS server services.
 - [ ] Measure each stage of Codex Delivery when the
