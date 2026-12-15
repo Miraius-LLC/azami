@@ -265,6 +265,7 @@ mod tests {
                 .to_string();
             assert!(help.contains("</dev/null"));
             assert!(help.contains("16 KiB"));
+            assert!(!help.contains("review-1"));
             assert!(help.contains("team_id"));
             assert!(help.contains("message write run:target --team run:source"));
             let read_help = command
@@ -275,6 +276,15 @@ mod tests {
                 .render_long_help()
                 .to_string();
             assert!(read_help.contains("message write run:original-source --team run:your-team"));
+            if language == Language::Japanese {
+                assert!(help.contains("宛先の Team 名か ID"));
+                assert!(help.contains("新規送信では --command-id を外してください"));
+                assert!(read_help.contains("変更されない Message ID"));
+            } else {
+                assert!(help.contains("Look up an earlier write using its original Command ID"));
+                assert!(help.contains("Choose a recipient Team name or ID"));
+                assert!(read_help.contains("Read one immutable Message ID"));
+            }
             let team_help = command
                 .find_subcommand_mut("team")
                 .unwrap()

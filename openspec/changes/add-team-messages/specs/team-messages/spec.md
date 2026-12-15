@@ -85,6 +85,7 @@ closure with submission so a delayed submission cannot reopen a preparation.
 
 - **WHEN** the caller supplies a destination or body with `--command-id`
 - **THEN** the CLI rejects the combination before submitting or consuming the body
+- **AND** the diagnostic explains how to send without the flag and how to look up the original Command ID with null-device standard input
 
 ### Requirement: Keep preparation capacity available after an attempt ends
 

@@ -385,7 +385,14 @@ fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
                     Failure::ReservedMemberId
                 } else {
                     detail.map_or(Failure::InvalidArguments, |detail| {
-                        if detail.help == "azami member add --help"
+                        if detail.help == "azami message write --help"
+                            && matches!(
+                                detail.detail.reason,
+                                DiagnosticReason::ConflictingArguments
+                            )
+                        {
+                            Failure::MessageLookupWithWriteInput
+                        } else if detail.help == "azami member add --help"
                             && matches!(
                                 detail.detail.reason,
                                 DiagnosticReason::ConflictingArguments

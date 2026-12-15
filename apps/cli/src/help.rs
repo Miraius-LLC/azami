@@ -217,10 +217,17 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             Some("TEAM-ID") => "run",
             Some("MEMBER") => "member",
             Some("TASK") => "task",
+            Some("DESTINATION") if parent == Some("message") && name == "write" => {
+                "message-destination"
+            }
+            Some("MESSAGE") if parent == Some("message") && name == "read" => "message-id",
             Some("ROLE@LABEL") if id == "entries" => "add",
             Some("ROLE=MEMBER") => "move-entry",
             _ if id == "page_size" && parent == Some("team") => "team-page-size",
             _ if id == "page_size" && parent == Some("message") => "message-page-size",
+            _ if id == "command_id" && parent == Some("message") && name == "write" => {
+                "message-command-id"
+            }
             _ if id == "after" && parent == Some("task") && name == "list" => "task-list-after",
             _ if id == "all" && parent == Some("task") && name == "list" => "task-list-all",
             _ => id,

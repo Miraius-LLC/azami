@@ -805,6 +805,15 @@ cli-example-team-list-message =
     The team_name and team_id columns supply destinations for azami message write.
     An empty coordinator_node_id means the Team has no seated coordinator to receive a Message.
 cli-option-message-page-size = Return 1 to 50 Messages per page. The default is 20.
+cli-option-message-destination = Choose a recipient Team name or ID, coordinator, or member with --member.
+cli-option-message-id = Read one immutable Message ID. Omit it to list received Messages.
+cli-option-message-command-id = Look up an earlier write using its original Command ID and source Team. Use </dev/null and omit the destination. To send a new Message, omit --command-id.
+cli-message-lookup-with-write-input =
+    The Message was not sent. --command-id is only for looking up an earlier write and cannot be combined with a destination or body input.
+    To send the body, omit --command-id.
+        azami message write DESTINATION --team=TEAM < message.txt
+    To look up the earlier write, use its original Team and Command ID.
+        azami message write --team=TEAM --command-id=COMMAND </dev/null
 cli-message-invalid-input = Check the destination and its required options. For a lookup, pass the original Team and Command ID with terminal or null-device standard input.
 cli-message-body-blank = The Message body is blank. Supply nonblank UTF-8 text on standard input.
 cli-message-body-too-large = The Message body exceeds 16 KiB. Shorten the UTF-8 text before sending.

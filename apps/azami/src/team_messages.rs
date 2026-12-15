@@ -31,7 +31,7 @@ pub(super) async fn run(
     let body = match &command {
         MessageCommand::Write(args) if args.command_id.is_some() => {
             if !stdin_is_lookup_safe() {
-                return Err(message_failure(MessageCallError::InvalidInput, WRITE_HELP));
+                return Err(Failure::MessageLookupWithWriteInput);
             }
             None
         }

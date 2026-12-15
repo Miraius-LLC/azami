@@ -43,6 +43,7 @@ impl OperatorRead {
 #[error("{}", self.report().message)]
 pub enum Failure {
     Message(crate::team_messages::MessageFailure),
+    MessageLookupWithWriteInput,
     TeamNameInvalid {
         subcommand: &'static str,
     },
@@ -569,6 +570,9 @@ impl Failure {
         }
         let (code, retry_safe, next_command, exit_code) = match self {
             Self::Message(error) => error.classification(),
+            Self::MessageLookupWithWriteInput => {
+                ("invalid_arguments", false, "azami message write --help", 2)
+            }
             Self::TeamNameInvalid { subcommand } => (
                 "invalid_arguments",
                 false,
@@ -1205,6 +1209,7 @@ impl Failure {
         }
         match self {
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
+            Self::MessageLookupWithWriteInput => "cli-message-lookup-with-write-input".to_owned(),
             Self::InvalidTeamSelector { .. } => "cli-error-invalid-team-selector".to_owned(),
             Self::TeamNameInvalid { .. } => "cli-error-team-name-invalid".to_owned(),
             Self::TeamRenameAuthorityLost { .. } => {
