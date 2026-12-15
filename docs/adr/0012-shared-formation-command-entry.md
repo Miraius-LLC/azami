@@ -95,8 +95,7 @@ and dispatch in the second RPC.
 
 Message reads and explicit Command ID lookups use shared entry with
 matching CLI and Server builds. Execute relies on the existing Message
-read snapshot. Fresh sends retain the dedicated RPC until the separate
-write-path migration.
+read snapshot.
 
 Land shared entry before the optional batched wait capability. The
 issuing Server advertises support and maximum visits in the shared
