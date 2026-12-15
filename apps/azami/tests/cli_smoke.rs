@@ -371,7 +371,7 @@ fn member_add_explains_missing_and_conflicting_modes_before_credentials() {
 #[test]
 fn bare_object_points_to_its_own_help_and_help_errors_hide_aliases() {
     let fixture = ServerConfigFixture::new("object-help");
-    for object in ["team", "member", "task", "pane", "skills"] {
+    for object in ["team", "member", "task", "message", "pane", "skills"] {
         let output = fixture.azami().args(["--json", object]).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
@@ -391,8 +391,11 @@ fn bare_object_points_to_its_own_help_and_help_errors_hide_aliases() {
         .output()
         .unwrap();
     let message = String::from_utf8(output.stderr).unwrap();
-    assert!(message.contains("team, member, task, pane"), "{message}");
-    for alias in ["teams", "members", "tasks", "panes"] {
+    assert!(
+        message.contains("team, member, task, message, pane"),
+        "{message}"
+    );
+    for alias in ["teams", "members", "tasks", "messages", "panes"] {
         assert!(!message.contains(alias), "{message}");
     }
 }
