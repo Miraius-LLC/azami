@@ -5,6 +5,7 @@
 ## Unreleased
 
 - **Keep report pages on the selected Task**: Reject a page token from a different Task and show how to start again.
+- **Show matching Progress once**: A Progress report that ends a Task wait appears once in the terminal.
 
 - **Deliver to Claude Code alongside MCP and language servers**: On macOS the Worker selects one verified Claude socket even when other processes share its foreground group. Native deferral logs identify the Delivery, and Message write receipts show how to check notice status.
 

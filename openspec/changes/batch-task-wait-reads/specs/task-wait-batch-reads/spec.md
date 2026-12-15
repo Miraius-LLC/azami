@@ -54,6 +54,11 @@ verified reader renewal within the invocation.
 - **THEN** wait reports that match without advancing unread rows or pages
 - **AND** if the item error precedes the first qualifying report, wait returns that error with the failed Task, the cursor from consumed observations and a command that waits for the remaining Tasks in the original mode with that cursor
 
+#### Scenario: Display a matching Progress report once
+
+- **WHEN** unseen Progress satisfies a wait that enables Progress matches
+- **THEN** the terminal shows that report once as the match
+
 #### Scenario: Resume progress without hiding Results
 
 - **WHEN** a new invocation receives a public progress cursor
