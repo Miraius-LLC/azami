@@ -4394,7 +4394,7 @@ mod worker_connection {
             "Team: {run} | Member: reviewer | Azami Task: task:assign-fixture\nReport (stdin): azami task write --team='{run}' --task='task:assign-fixture' --kind result\nScope and acceptance: azami task list --team='{run}'"
         );
         let expected_delivery = format!(
-            "{expected_header}\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"
+            "{expected_header}\nCheck the scope before working. No manual receipt operation is needed.\nSend your actual result on stdin. For progress or blockers, use --kind progress and say what help you need.\nFollow the next command shown in the error. Check recorded state before retrying an uncertain report. If reporting is unavailable, tell the coordinator here.\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"
         );
 
         let add_args = [
