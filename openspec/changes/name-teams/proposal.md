@@ -15,7 +15,8 @@ purpose and can be used without copying a long opaque ID.
   with the authorized candidate IDs.
 - Add explicit, auditable `team rename TEAM --name NAME --command-id ID`.
   Keep the Team ID and all work on that Team. Release the old name on rename
-  and the current name on close.
+  and the current name on close. Recover uncertain renames using the original
+  immutable Team ID, even when the name has been reused.
 - Start v0.0.3 with a fresh ledger and matched peers. Keep Machine naming,
   Task titles, Herdr labels and messaging in their own changes.
 

@@ -50,11 +50,17 @@ each command's existing defaults and explicit target requirements. Candidate
 lookup SHALL use the applicable verified context and SHALL NOT grant access to
 Team details or writes based on directory visibility alone.
 
+#### Scenario: Accept opaque IDs under the existing grammar
+
+- **WHEN** a selector uses the existing `run:` ID form and is valid under the existing ID contract
+- **THEN** it selects by ID even if its bytes would be invalid in a Team name
+
 #### Scenario: Disambiguate authorized matches
 
 - **WHEN** an exact name matches two or more Teams after applying existing context and authorization rules
 - **THEN** the command stops before acting and reports `team_name_ambiguous`, exit 5 and `retry_safe: false`
-- **AND** terminal and JSON diagnostics identify only the authorized candidate Team IDs and tell the caller to select one explicitly
+- **AND** terminal and JSON diagnostics show only the authorized candidate Team IDs and tell the caller to replace the existing positional target or `--team` value with one ID
+- **AND** when both forms were supplied, guidance tells the caller to make both agree or keep only one form
 
 #### Scenario: Conceal unavailable names
 
@@ -85,12 +91,39 @@ Delivery records SHALL retain their identities and history.
 - **THEN** the CLI reports `invalid_arguments`, exit 2 and `retry_safe: false`, with a correction and `azami team rename --help`
 - **AND** no rename event or command receipt is created
 
-#### Scenario: Retain the target and outcome across a retry
+### Requirement: Recover a rename by its original Team ID
 
-- **WHEN** an authorized matching retry uses the original immutable Team ID, Command ID and intent after another Team takes the old name
+A first rename MAY resolve a name. After an uncertain outcome, retries SHALL
+use the original immutable Team ID, Command ID, actor mode and new name.
+The server SHALL verify current authority, look up the receipt, and check
+active state before writing a new rename, in that order.
+
+#### Scenario: Replay a committed rename after close and name reuse
+
+- **WHEN** a rename committed, its Team closed, and another Team has taken the former name
+- **AND** the same owning Operator retries with the original Team ID, Command ID and intent
 - **THEN** the recorded result is returned without another rename or allocation
-- **AND** a conflicting target or intent fails with `ledger_command_conflict` and does not change either Team
-- **AND** recovery guidance for an uncertain write carries the resolved immutable ID and original Command ID
+- **AND** reuse of that Command ID with a different authorized target or intent fails with `ledger_command_conflict` and changes neither Team
+
+#### Scenario: Stop after an uncommitted rename and name reuse
+
+- **WHEN** the first rename did not commit, its Team closed, and another Team has taken the original name
+- **THEN** the CLI's uncertain-outcome guidance uses the original ID and does not offer a name-based retry
+- **AND** an owning Operator's retry with that ID and no recorded receipt returns `team_ended` without changing either Team
+- **AND** if the original ID cannot be verified, the guidance directs the caller to inspect records and leave the command unsent
+
+#### Scenario: Refuse to retry from a lost coordinator seat
+
+- **WHEN** the original coordinator has lost the seat or the original Team has closed
+- **THEN** the Member cannot replay the receipt or write a rename using that prior authority
+- **AND** guidance asks the owning Operator to inspect `azami team show --operator --team ORIGINAL_ID` in their own terminal
+- **AND** the CLI does not switch credentials or replay under another seat or the Operator
+
+#### Scenario: Inspect an uncertain outcome using the original authority
+
+- **WHEN** a rename returns an uncertain outcome
+- **THEN** the diagnostic includes the pinned Team ID and original Command ID, and suggests `azami team show --team ORIGINAL_ID` with `--operator` if originally used
+- **AND** the diagnostic explains that the current name alone does not establish whether that Command ID committed
 
 ### Requirement: Keep naming failure guidance scoped
 
