@@ -38,13 +38,27 @@ on the existing two targets. Keep the resolved versions in Cargo.lock.
 The wrapper declares Rust 1.88. Verify the complete resolved dependency
 graph with the workspace toolchain on both targets. Keep the service
 `azami` and the account containing scope and canonical origin. The
-public cutover's distinct origin separates the old and new credentials
-even when the providers can see identical service/account pairs. Use
-the existing per-origin protected files. Update explicit Client token
-sources for the new deployment too, since stdin and `AZAMI_TOKEN` take
-precedence over stored credentials. Keep the existing noninteractive
-Client input rules. Add no scan of old origins,
-format marker, second store read for migration, or deletion step.
+public cutover uses a different canonical origin. Compare the effective
+old and new scheme, host and port before first using credentials against
+the replacement. If both origins normalize to the same value, stop the
+cutover and select a distinct origin. Matching service and account would
+otherwise select, and on a save replace, the same native item. A
+development replacement that intentionally keeps the same deployment and
+origin continues ordinary credential lookup. Add no scanning, copying or
+deleting old items.
+
+### Operator cutover
+
+After verifying the new Server and its distinct origin, obtain its new
+Operator token through the existing protected provisioning procedure.
+Update the old `AZAMI_TOKEN` value or the protected input source for commands
+that read the token from stdin. Before running the first Operator command,
+use `azami config explain` in the actual terminal or launcher configuration
+to check the effective origin and the credential source it can resolve.
+For pairing and revoke, check the selected stdin source separately because
+the configuration explanation never consumes it. Confirm the new token
+with an authenticated read on the intended Server, then pair and join
+Workers with fresh inputs. Worker join never provisions a Client token.
 
 ### Failure handling
 
@@ -69,8 +83,12 @@ The existing owner-only directory and atomic credential file remain
 `azami/credentials` beneath that data location. A service without a
 usable home or secure directory must fail with a safe instruction to
 check that account's HOME, XDG settings and ownership. No desktop or
-keyutils setup is required for the Worker. Keep the current source-only
-Client provenance in `azami config explain`.
+keyutils setup is required for the Worker. For an interactive headless
+Client, `azami config explain` can identify an existing protected file as
+`protected_file`. If there is no entry, supply the new Server's explicit
+Client token via `AZAMI_TOKEN` or the documented stdin path of the command
+that accepts it. Neither explaining configuration nor using an explicit
+token saves an entry. Keep the existing noninteractive input rules.
 
 At startup, distinguish no local Worker enrollment for the selected
 origin from a definitive remote rejection of a loaded Worker credential.
