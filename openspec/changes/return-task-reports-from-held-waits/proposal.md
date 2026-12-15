@@ -11,9 +11,9 @@ matching body in the same invocation.
 
 ## What Changes
 
-- Hold eligible reads on the existing Task wait RPC for at most 15
-  seconds. A Server-local signal after a Report commit prompts a fresh
-  authorized read. Recheck at least every five seconds while idle.
+- Hold eligible reads on the existing Task wait RPC for at most five
+  seconds for up to 16 Tasks. A Server-local signal after a Report commit prompts a fresh
+  authorized read. The next immediate request covers a missed signal. Larger waits use short reads.
 - Release held reads at Server quiescing and resume within the original
   invocation deadline and placement.
 - Return the matching Report's retained text in terminal and JSON
