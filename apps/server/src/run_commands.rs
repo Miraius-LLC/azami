@@ -25,7 +25,7 @@ use azami_protocol::azami::v1::{
     MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating, ReadPickerViewRequest,
     ReadPickerViewResponse, ReportKind as WireReportKind, SeatTarget,
     SeatingChange as WireSeatingChange, StartRunRequest, StartRunResponse, SubmitReportRequest,
-    SubmitReportResponse, seating_change::Action,
+    SubmitReportResponse, TaskCreateDeliveryStatus, seating_change::Action,
 };
 use azami_protocol::start_run_id;
 use azami_storage::LedgerError;
@@ -34,7 +34,12 @@ use connectrpc::{
 };
 use sha2::{Digest as _, Sha256};
 
-use crate::{WorkerConnections, config::TokenHashes, workers::SeatingBindingRejection};
+use crate::{
+    WorkerConnections,
+    config::TokenHashes,
+    formation_reads::wire_deferral_reason,
+    workers::{SeatingBindingRejection, TaskOfferDispatch},
+};
 
 pub(crate) fn router(
     lifecycle: Arc<RunLifecycle>,
@@ -521,7 +526,18 @@ async fn create_task(
         .0
         .0
         .clone();
-    if let Some((reserved, destination)) = reservation
+    if let Some(error) = result.delivery_reoffer_error {
+        tracing::warn!(
+            code = error.code(),
+            "Unable to confirm Task Delivery reoffer"
+        );
+        return Ok(Response::new(CreateAssignmentResponse {
+            assignment_id: id,
+            delivery_status: TaskCreateDeliveryStatus::ReofferUnconfirmed.into(),
+            ..Default::default()
+        }));
+    }
+    let dispatch = if let Some((reserved, destination)) = reservation
         && result.projection.delivery_is_pending(&delivery)
     {
         let offer = task_offer(
@@ -532,12 +548,34 @@ async fn create_task(
             &destination,
             summary,
         );
-        workers
-            .dispatch_task_offer(lifecycle, reserved, offer)
-            .await?;
-    }
+        Some(
+            workers
+                .dispatch_task_offer(lifecycle, reserved, offer)
+                .await,
+        )
+    } else {
+        result
+            .projection
+            .delivery_deferral_reason(&delivery)
+            .map(TaskOfferDispatch::Deferred)
+    };
+    let (status, reason) = match dispatch {
+        Some(TaskOfferDispatch::Queued) => (TaskCreateDeliveryStatus::Queued, None),
+        Some(TaskOfferDispatch::Deferred(reason)) => {
+            (TaskCreateDeliveryStatus::Deferred, Some(reason))
+        }
+        Some(TaskOfferDispatch::WorkerConnectionEnded) => {
+            (TaskCreateDeliveryStatus::WorkerConnectionEnded, None)
+        }
+        Some(TaskOfferDispatch::DeferralUnconfirmed(reason)) => {
+            (TaskCreateDeliveryStatus::DeferralUnconfirmed, Some(reason))
+        }
+        None => (TaskCreateDeliveryStatus::Unspecified, None),
+    };
     Ok(Response::new(CreateAssignmentResponse {
         assignment_id: id,
+        delivery_status: status.into(),
+        delivery_deferral_reason: reason.map(wire_deferral_reason).unwrap_or_default().into(),
         ..Default::default()
     }))
 }
@@ -1179,6 +1217,14 @@ pub(crate) mod tests {
             connectrpc::codec::decode_proto(&already_assigned.bytes().await.unwrap()).unwrap();
         assert_eq!(assigned.assignment_id, "task:assign-fixture");
         assert_eq!(assigned.assignment_id, already_assigned.assignment_id);
+        assert_eq!(
+            assigned.delivery_status.as_known(),
+            Some(TaskCreateDeliveryStatus::Queued)
+        );
+        assert_eq!(
+            already_assigned.delivery_status.as_known(),
+            Some(TaskCreateDeliveryStatus::Unspecified)
+        );
 
         let close_procedure = "FormationService/CloseAssignment";
         let close_request = connectrpc::codec::encode_proto(&CloseAssignmentRequest {

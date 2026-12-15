@@ -224,7 +224,7 @@ id = 'worker'
             );
         }
         let delivery_id = format!("delivery:{command_id}");
-        connections
+        let dispatch = connections
             .dispatch_task_offer(
                 &lifecycle,
                 reservation.unwrap(),
@@ -238,8 +238,8 @@ id = 'worker'
                     ..Default::default()
                 },
             )
-            .await
-            .unwrap();
+            .await;
+        assert_eq!(dispatch, TaskOfferDispatch::Deferred(reason));
         tokio::select! {
             biased;
             unexpected = subscription.next() => panic!("offer escaped its binding check: {unexpected:?}"),
@@ -316,6 +316,37 @@ id = 'worker'
             RunTransition::DeferDelivery { reason: actual, .. } if *actual == reason
         ));
         assert_eq!(rows[0].entry.command_id.as_deref(), Some(command_id));
+    }
+
+    observe(9, "session-a");
+    let (task, reservation) = create_task("unconfirmed-deferral").await;
+    observe(10, "session-b");
+    let unavailable_storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let dispatch = connections
+        .dispatch_task_offer(
+            &RunLifecycle::new(Arc::new(unavailable_storage)),
+            reservation.unwrap(),
+            crate::run_commands::task_offer(
+                &run,
+                "unconfirmed-deferral",
+                &task.0,
+                &assignee.0,
+                &binding,
+                "Check the fixture".into(),
+            ),
+        )
+        .await;
+    assert_eq!(
+        dispatch,
+        TaskOfferDispatch::DeferralUnconfirmed(DeliveryDeferralReason::BindingChanged)
+    );
+    let recorded = lifecycle.load_run(&run).await.unwrap().unwrap();
+    assert!(recorded.task(&task).is_some());
+    assert!(recorded.delivery_is_pending(&DeliveryId("delivery:unconfirmed-deferral".into())));
+    tokio::select! {
+        biased;
+        unexpected = subscription.next() => panic!("offer escaped its binding check: {unexpected:?}"),
+        () = std::future::ready(()) => {}
     }
 }
 

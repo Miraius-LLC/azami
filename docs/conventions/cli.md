@@ -572,3 +572,9 @@ existing protections. See [membership operations](../seated-run-commands.md).
 not another shared identity selector. That command retains `--reason` and
 requires explicit Team, Delivery and command ID. Task cancel retains `--reason`.
 No operation guesses the latest uncertain input.
+
+After a confirmed Task write, `task create` succeeds even if Delivery is
+deferred or unconfirmed. Check the supplied `azami team show` command for
+current evidence. The same Command ID and inputs identify the same Task and
+can reoffer eligible Delivery. JSON retains `task_id` and `command_id`
+and adds `delivery` and `next_commands` to the result.

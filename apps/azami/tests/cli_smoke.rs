@@ -3716,6 +3716,17 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn task_create_retry_keeps_recorded_id_if_reoffer_reservation_fails() {
+        member_report_contract(
+            ServerFixture::new("reoffer"),
+            Addition::ReofferFailure,
+            None,
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
         let database_url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
@@ -3794,6 +3805,7 @@ mod worker_connection {
         Vacant,
         Legacy,
         New,
+        ReofferFailure,
     }
 
     #[cfg(unix)]
@@ -4401,6 +4413,100 @@ mod worker_connection {
             .unwrap()
             .unwrap();
         assert_eq!(offer.delivery_id, "delivery:assign-fixture");
+        if addition == Addition::ReofferFailure {
+            let mut retry = assign;
+            *retry.last_mut().unwrap() = "assign-reoffer-fixture";
+            let created = invoke("lead-pane", &retry, None).await.unwrap();
+            assert_eq!(created.status.code(), Some(0), "{created:?}");
+            let original_offer = timeout(Duration::from_secs(2), offers.receive())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                original_offer.delivery_id,
+                "delivery:assign-reoffer-fixture"
+            );
+            drop(offers);
+            heartbeat.finish().await;
+
+            let replacement = worker_client
+                .connect_input_worker(report(), true)
+                .await
+                .unwrap();
+            assert_ne!(replacement.generation(), worker.generation());
+            replacement
+                .report_observations(
+                    1,
+                    WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                        panes: panes(),
+                        ..Default::default()
+                    })),
+                )
+                .await
+                .unwrap();
+            let mut offers = replacement.subscribe_deliveries().await.unwrap();
+            // Keep automatic recovery waiting on the first offer while the
+            // CLI retries the second Task through CreateAssignment.
+            let blocker = timeout(Duration::from_secs(2), offers.receive())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(blocker.delivery_id, "delivery:assign-fixture");
+
+            use azami_storage::test_fixtures::reject_delivery_reoffer;
+            reject_delivery_reoffer(&source_ledger, true).await.unwrap();
+            let before_retry = source_history().await;
+            let retried = invoke("lead-pane", &retry, None).await.unwrap();
+            assert_eq!(retried.status.code(), Some(0), "{retried:?}");
+            assert!(retried.stderr.is_empty(), "{retried:?}");
+            let reply: serde_json::Value = serde_json::from_slice(&retried.stdout).unwrap();
+            assert_eq!(reply["result"]["task_id"], "task:assign-reoffer-fixture");
+            assert_eq!(reply["result"]["command_id"], "assign-reoffer-fixture");
+            assert_eq!(reply["result"]["delivery"]["status"], "not_confirmed");
+            assert_eq!(
+                reply["result"]["delivery"]["reason_code"],
+                "reoffer_unconfirmed"
+            );
+            assert_eq!(
+                reply["result"]["next_commands"][0],
+                format!("azami team show --team='{run}'")
+            );
+            assert_eq!(source_history().await, before_retry);
+
+            reject_delivery_reoffer(&source_ledger, false)
+                .await
+                .unwrap();
+            let recovered = invoke("lead-pane", &retry, None).await.unwrap();
+            assert_eq!(recovered.status.code(), Some(0), "{recovered:?}");
+            let reply: serde_json::Value = serde_json::from_slice(&recovered.stdout).unwrap();
+            assert_eq!(reply["result"]["task_id"], "task:assign-reoffer-fixture");
+            assert_eq!(reply["result"]["delivery"]["status"], "queued");
+            let after_retry = source_history().await;
+            let [reservation] = &after_retry[before_retry.len()..] else {
+                panic!("retry must add exactly one reservation");
+            };
+            assert!(matches!(
+                &reservation.entry.event.transition,
+                azami_formation::RunTransition::ReserveFencedDeliveryOffer {
+                    delivery, generation, previous_generation: Some(previous_generation),
+                } if *delivery == azami_formation::DeliveryId("delivery:assign-reoffer-fixture".into())
+                    && generation == replacement.generation()
+                    && previous_generation == worker.generation()
+            ));
+            let replacement_offer = timeout(Duration::from_secs(2), offers.receive())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(replacement_offer.delivery_id, original_offer.delivery_id);
+            herdr.abort();
+            assert!(herdr.await.unwrap_err().is_cancelled());
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+            return;
+        }
         let token = "a".repeat(64);
         let catalog = azami_worker::product_catalog(azami_cli::Language::English).unwrap();
         let delivered =
