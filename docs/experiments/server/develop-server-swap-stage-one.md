@@ -27,6 +27,15 @@ status = "Stopped"
 reason = "The isolated HTTPS workload stopped after one sample with three Member credential refusals during replacement."
 revisit_when = "Instrument the preparation and dispatch boundaries to identify the refusals, then rerun the same 67-operation HTTPS workload with zero failed operations, duplicate or missing effects, and manual recovery."
 anchor = "isolated-tls-resume"
+
+[[trials]]
+date = "2026-12-15"
+topic = "server"
+trial_kind = "latency"
+title = "Verify seat discovery recovery in repeated TLS swaps"
+status = "In progress"
+reason = "Repeat the pinned HTTPS workload with the discovery-specific typed observation recovery."
+anchor = "tls-seat-discovery-repeat"
 +++
 
 # Stage 1 Server replacement recovery
@@ -404,3 +413,45 @@ forward and stopped the disposable database.
 
 The raw trace SHA-256 is
 `2d8cbad388a048218b52411463738ff870eb63ad453fef8e77f33678cb183239`.
+
+<a id="tls-seat-discovery-repeat"></a>
+
+### Seat discovery recovery in repeated TLS swaps
+
+The trace does not identify the original three RPCs or the process that
+generated the errors. The API path is direct HTTPS between the two
+fixture namespaces. The SSH forward carries PostgreSQL only. The refusals
+returned after the old process exited and the new listener was ready,
+but a refusal already buffered by the old process cannot be excluded.
+
+One path fits the evidence. Server `549c63a0` does not implement
+Formation Entry, so work that negotiated with it can fall back to
+`DiscoverMemberSeats` during the switch. Before Worker reconnection or
+a fresh snapshot, discovery returned a generic 403 for missing
+observation. The legacy client mapped that refusal to
+`client_member_credential_rejected`. A deterministic HTTP test
+reproduced that 403 against a valid stored seat without a snapshot;
+the test shows that this failure path does not require TLS. In this TLS
+sample the Worker snapshot arrived after 375.2 ms, compared with
+140.9–188.6 ms in the three local HTTP samples. The trace supports a
+larger window in this setup and leaves the precise source of the three
+refusals unverified.
+
+Candidate `9c61f0e6` returns the existing typed temporary observation
+failure from seat discovery after checking the enrolled Worker and
+matching active seat. Known session mismatches and invalid credentials
+still fail immediately. The client retries only the typed failure
+within the original deadline. The HTTP regression checks the gap both
+before Worker reconnect and before the first snapshot, then confirms
+rejection of a conflicting session and successful discovery from a
+matching snapshot.
+
+Repeat the resumed HTTPS trial in the same Linux namespaces with the
+same pinned baseline, fixture CA, test fixture and SSH-forwarded
+disposable PostgreSQL 19.0. Rebuild only the candidate in the existing
+isolated source and target directories and record its SHA-256. Verify
+`SELECT 1` across the socket before admission. Run three fresh
+databases in order under one queue admission, with no added warm-up or
+control. Each sample has the same 67-operation target and 45-second
+cap. Stop the series at the first unsuccessful sample and preserve
+all observed counts.
