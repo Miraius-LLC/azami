@@ -55,6 +55,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-16 | worker | Measure Codex native queue pickup in an idle standalone session | On hold | The standalone baseline isolates a Codex-side wait. A queue call to the app server that owns the session needs a comparable measurement. | [Record](../worker/codex-native-queue-pickup.md#preregistration) |
+| 2026-12-16 | worker | Compare Codex external queue pickup with direct App Server submission | On hold | Direct submission avoids the queue poll. Shared App Server execution inherits the daemon's pane environment and can break seated commands. | [Record](../worker/codex-native-queue-pickup.md#shared-app-server-preregistration) |
 | 2026-12-15 | check | Baseline the existing CI and local workspace check stages | On hold | The baseline distinguishes admission, compilation, test execution and cache transfer. Different commits and conditions prevent a paired estimate of any change. | [Record](../check/ci-stage-baseline-2026-12-15.md#preregistration) |
 | 2026-12-15 | check | Diagnose the Rust job timeout during Docker cleanup | On hold | The runner trace places the delay in force-removal. A PostgreSQL shutdown change has no measured benefit. | [Record](../check/ci-stage-baseline-2026-12-15.md#rust-job-timeout-follow-up) |
 | 2026-12-15 | check | Refresh the develop CI stage baseline | On hold | The workspace check took the largest share of wall time in the seven observed successful Rust jobs. Differences in checkouts, tools and caches prevent a causal comparison. | [Record](../check/ci-stage-baseline-refresh.md) |
@@ -142,6 +143,7 @@ No recorded trials.
 ## Revisit conditions
 
 - **Measure Codex native queue pickup in an idle standalone session** — Compare external queue and same-owner queue in disposable Codex sessions using matched idle samples and one turn per enqueue. ([Record](../worker/codex-native-queue-pickup.md#preregistration))
+- **Compare Codex external queue pickup with direct App Server submission** — Verify window-specific seat context and Receipt handling on the actual Herdr setup before an opt-in trial. ([Record](../worker/codex-native-queue-pickup.md#shared-app-server-preregistration))
 - **Baseline the existing CI and local workspace check stages** — Compare a matched candidate only after measuring same-SHA A/A spread for the complete required check. ([Record](../check/ci-stage-baseline-2026-12-15.md#preregistration))
 - **Diagnose the Rust job timeout during Docker cleanup** — If force-removal recurs, collect Docker daemon and host I/O evidence before testing a shutdown change. ([Record](../check/ci-stage-baseline-2026-12-15.md#rust-job-timeout-follow-up))
 - **Refresh the develop CI stage baseline** — Measure same-SHA A/A with fixed coverage, then require the candidate's median Rust job wall reduction to clear both 10% and the measured A/A spread. ([Record](../check/ci-stage-baseline-refresh.md))

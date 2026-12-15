@@ -1,0 +1,62 @@
+{"trial":"smoke","plan":"remote 10 immediately idle and 10 after >=65s, one busy with gated response, crash and isolated resume; local unauthenticated Responses stub; preserve once per enqueue; no timing candidate to adopt","date":"2026-12-15T15:58:09.953Z","load":[19.22265625,19.744140625,21.32861328125]}
+{"trial":"smoke","failure":"Error: Timed out: observer RPC 1","authMarkers":[],"markers":["esc","model"],"modelRequests":2}
+{"trial":"smoke","cleanup":true,"childrenExited":true,"authFileExists":false,"authHeaderSeen":false}
+{"trial":"smoke-ws","plan":"remote 10 immediately idle and 10 after >=65s, one busy with gated response, crash and isolated resume; local unauthenticated Responses stub; preserve once per enqueue; no timing candidate to adopt","date":"2026-12-15T15:58:42.524Z","load":[20.4111328125,19.9892578125,21.3623046875]}
+{"trial":"smoke-ws","ready":true,"loadedConfirmed":true,"modelRequests":2}
+{"trial":"smoke-ws","smoke":true,"fromReturnMs":-0.137,"db":[{"status":"completed","count":2}]}
+{"trial":"smoke-ws","cleanup":true,"childrenExited":true,"authFileExists":false,"authHeaderSeen":false}
+{"trial":"samples","plan":"remote 10 immediately idle and 10 after >=65s, one busy with gated response, crash and isolated resume; local unauthenticated Responses stub; preserve once per enqueue; no timing candidate to adopt","date":"2026-12-15T15:58:59.557Z","load":[20.4609375,20.03564453125,21.3466796875]}
+{"trial":"samples","ready":true,"loadedConfirmed":true,"modelRequests":2}
+{"trial":"samples","cohort":"immediate","sample":1,"idleMs":0.157,"cliMs":15.041,"fromReturnToTurnMs":-0.097,"invocationToTurnMs":14.944,"load":20.4609375}
+{"trial":"samples","cohort":"immediate","sample":2,"idleMs":0.463,"cliMs":13.351,"fromReturnToTurnMs":0.138,"invocationToTurnMs":13.489,"load":20.4609375}
+{"trial":"samples","cohort":"immediate","sample":3,"idleMs":2.946,"cliMs":13.425,"fromReturnToTurnMs":0.024,"invocationToTurnMs":13.449,"load":20.4609375}
+{"trial":"samples","cohort":"immediate","sample":4,"idleMs":3.254,"cliMs":16.379,"fromReturnToTurnMs":-0.094,"invocationToTurnMs":16.285,"load":20.4609375}
+{"trial":"samples","cohort":"immediate","sample":5,"idleMs":7.878,"cliMs":16.454,"fromReturnToTurnMs":-0.091,"invocationToTurnMs":16.363,"load":20.4609375}
+{"trial":"samples","cohort":"immediate","sample":6,"idleMs":1.587,"cliMs":13.564,"fromReturnToTurnMs":-0.1,"invocationToTurnMs":13.464,"load":20.4609375}
+{"trial":"samples","cohort":"immediate","sample":7,"idleMs":3.171,"cliMs":13.513,"fromReturnToTurnMs":-0.04,"invocationToTurnMs":13.473,"load":20.4609375}
+{"trial":"samples","cohort":"immediate","sample":8,"idleMs":2.126,"cliMs":17.219,"fromReturnToTurnMs":-0.095,"invocationToTurnMs":17.124,"load":20.4609375}
+{"trial":"samples","cohort":"immediate","sample":9,"idleMs":0.093,"cliMs":17.16,"fromReturnToTurnMs":-0.035,"invocationToTurnMs":17.124,"load":20.4609375}
+{"trial":"samples","cohort":"immediate","sample":10,"idleMs":1.802,"cliMs":14.504,"fromReturnToTurnMs":0.031,"invocationToTurnMs":14.535,"load":20.4609375}
+{"trial":"samples","cohort":"idle65","sample":1,"idleMs":65003.396,"cliMs":17.193,"fromReturnToTurnMs":0.1,"invocationToTurnMs":17.293,"load":19.93408203125}
+{"trial":"samples","cohort":"idle65","sample":2,"idleMs":65011.577,"cliMs":14.632,"fromReturnToTurnMs":0.157,"invocationToTurnMs":14.789,"load":14.4873046875}
+{"trial":"samples","cohort":"idle65","sample":3,"idleMs":65004.573,"cliMs":21.71,"fromReturnToTurnMs":-0.092,"invocationToTurnMs":21.618,"load":11.85546875}
+{"trial":"samples","cohort":"idle65","sample":4,"idleMs":65007.12,"cliMs":25.215,"fromReturnToTurnMs":-0.197,"invocationToTurnMs":25.018,"load":16.005859375}
+{"trial":"samples","cohort":"idle65","sample":5,"idleMs":65008.809,"cliMs":15.881,"fromReturnToTurnMs":-0.011,"invocationToTurnMs":15.87,"load":12.48876953125}
+{"trial":"samples","cohort":"idle65","sample":6,"idleMs":65003.06,"cliMs":28.909,"fromReturnToTurnMs":-0.033,"invocationToTurnMs":28.876,"load":12.3994140625}
+{"trial":"samples","cohort":"idle65","sample":7,"idleMs":65011.927,"cliMs":19.231,"fromReturnToTurnMs":0.064,"invocationToTurnMs":19.295,"load":14.71630859375}
+{"trial":"samples","cohort":"idle65","sample":8,"idleMs":65007.955,"cliMs":14.987,"fromReturnToTurnMs":0.154,"invocationToTurnMs":15.141,"load":21.1591796875}
+{"trial":"samples","cohort":"idle65","sample":9,"idleMs":65013.52,"cliMs":16.281,"fromReturnToTurnMs":0.051,"invocationToTurnMs":16.332,"load":22.1806640625}
+{"trial":"samples","cohort":"idle65","sample":10,"idleMs":65012.189,"cliMs":75.86,"fromReturnToTurnMs":-16.12,"invocationToTurnMs":59.74,"load":14.62451171875}
+{"trial":"samples","busy":true,"heldAfterQueueMs":1402.141,"providerHeldMs":1422.912,"fromPriorCompletionToNextMs":1.502,"fromReturnToTurnMs":1409.112,"starts":22,"modelRequests":24,"counts":[{"status":"completed","count":23}]}
+{"trial":"samples","ownerKilled":true,"tui":{"exit":null,"signal":null,"afterMs":2503.102,"disconnectText":false,"reconnectText":true},"observerClosed":true}
+{"trial":"samples","manualResume":true,"newTuiAlive":true,"queueCliMs":73.261,"counts":[{"status":"completed","count":24}]}
+{"trial":"samples","cleanup":true,"childrenExited":true,"authFileExists":false,"authHeaderSeen":false}
+{"trial":"control","plan":"10 remote per cohort and 5 external per cohort in separate isolated fixtures; immediate idle and >=65s; remote-only busy and crash trials; local unauthenticated Responses stub; preserve once per enqueue; no adoption decision","date":"2026-12-15T16:00:04.300Z","load":[19.93408203125,19.986328125,21.23193359375],"control":true}
+{"trial":"control","ready":true,"loadedConfirmed":true,"modelRequests":2}
+{"trial":"control","cohort":"immediate","sample":1,"idleMs":0.22,"cliMs":41.87,"fromReturnToTurnMs":9538.579,"invocationToTurnMs":9580.449,"load":19.2421875}
+{"trial":"control","cohort":"immediate","sample":2,"idleMs":0.718,"cliMs":40.21,"fromReturnToTurnMs":9948.76,"invocationToTurnMs":9988.97,"load":18.349609375}
+{"trial":"control","cohort":"immediate","sample":3,"idleMs":10.671,"cliMs":48.958,"fromReturnToTurnMs":9927.554,"invocationToTurnMs":9976.512,"load":17.61328125}
+{"trial":"control","cohort":"immediate","sample":4,"idleMs":1.964,"cliMs":46.682,"fromReturnToTurnMs":9943.337,"invocationToTurnMs":9990.019,"load":17.130859375}
+{"trial":"control","cohort":"immediate","sample":5,"idleMs":7.312,"cliMs":45.158,"fromReturnToTurnMs":9937.241,"invocationToTurnMs":9982.398,"load":16.2548828125}
+{"trial":"control","cohort":"idle65","sample":1,"idleMs":65005.428,"cliMs":46.838,"fromReturnToTurnMs":4911.777,"invocationToTurnMs":4958.615,"load":11.830078125}
+{"trial":"control","cohort":"idle65","sample":2,"idleMs":65002.649,"cliMs":50.901,"fromReturnToTurnMs":4931.997,"invocationToTurnMs":4982.899,"load":16.35498046875}
+{"trial":"control","cohort":"idle65","sample":3,"idleMs":65003.058,"cliMs":37.458,"fromReturnToTurnMs":4943.633,"invocationToTurnMs":4981.091,"load":12.48876953125}
+{"trial":"control","cohort":"idle65","sample":4,"idleMs":65010.989,"cliMs":52.191,"fromReturnToTurnMs":4927.774,"invocationToTurnMs":4979.965,"load":12.3994140625}
+{"trial":"control","cohort":"idle65","sample":5,"idleMs":65007.28,"cliMs":36.049,"fromReturnToTurnMs":4947.4,"invocationToTurnMs":4983.448,"load":14.97900390625}
+{"trial":"control","controlCompleted":true,"counts":[{"status":"completed","count":11}]}
+{"trial":"control","cleanup":true,"childrenExited":true,"authFileExists":false,"authHeaderSeen":false}
+{"trial":"lifecycle","plan":"remote 10 immediately idle and 10 after >=65s, one busy with gated response, crash and isolated resume; local unauthenticated Responses stub; preserve once per enqueue; no timing candidate to adopt","date":"2026-12-15T16:01:23.257Z","load":[13.201171875,18.072265625,20.41064453125]}
+{"trial":"lifecycle","ready":true,"loadedConfirmed":true,"modelRequests":2}
+{"trial":"lifecycle","envProbe":"daemon"}
+{"trial":"lifecycle","duringOutage":true,"originalTuiAlive":true,"reconnectNotice":false,"observerClosed":true}
+{"trial":"lifecycle","autoReconnect":true,"originalTuiAlive":true,"elapsedMs":3133.118,"reconnectNotice":false}
+{"trial":"lifecycle","continuedAfterReconnect":true,"counts":[{"status":"completed","count":3}]}
+{"trial":"lifecycle","cleanup":true,"childrenExited":true,"authFileExists":false,"authHeaderSeen":false}
+{"trial":"active-crash","plan":"remote 10 immediately idle and 10 after >=65s, one busy with gated response, crash and isolated resume; local unauthenticated Responses stub; preserve once per enqueue; no timing candidate to adopt","date":"2026-12-15T16:07:22.305Z","load":[18.3681640625,15.82861328125,18.2998046875]}
+{"trial":"active-crash","ready":true,"loadedConfirmed":true,"modelRequests":2}
+{"trial":"active-crash","envProbe":"daemon"}
+{"trial":"active-crash","duringOutage":true,"originalTuiAlive":true,"reconnectNotice":false,"observerClosed":true}
+{"trial":"active-crash","autoReconnect":true,"originalTuiAlive":true,"elapsedMs":3160.733,"reconnectNotice":false}
+{"trial":"active-crash","crashedDuringTurn":true,"persistedStatus":"interrupted","freshModelCalls":5}
+{"trial":"active-crash","afterEnqueue":true,"counts":[{"status":"completed","count":3},{"status":"inProgress","count":1}],"modelRequests":6}
+{"trial":"active-crash","cleanup":true,"childrenExited":true,"authFileExists":false,"authHeaderSeen":false}
