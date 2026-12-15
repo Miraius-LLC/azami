@@ -1,7 +1,8 @@
 //! Two-step Formation command entry over the enrolled Worker's connection.
 
 use azami_protocol::{
-    FORMATION_ENTRY_CAPABILITY, FORMATION_PREPARATION_HEADER, FORMATION_REPORT_READER_HEADER,
+    FORMATION_ENTRY_CAPABILITY, FORMATION_ISSUER_HEADER, FORMATION_PREPARATION_HEADER,
+    FORMATION_REPORT_READER_HEADER,
     azami::v1::{
         OpenPreparedReportReader, execute_formation_entry_request::Command,
         execute_formation_entry_response::Result as WireResult,
@@ -20,12 +21,65 @@ pub use azami_protocol::azami::v1::{
     execute_formation_entry_request, execute_formation_entry_response, wait_report_visit_result,
 };
 
+struct RecoveryNotice {
+    sent: AtomicBool,
+    emit: Box<dyn Fn() + Send + Sync>,
+}
+
+tokio::task_local! {
+    static RECOVERY_NOTICE: Arc<RecoveryNotice>;
+}
+
+/// Observe prolonged Formation recovery for the duration of one asynchronous invocation.
+pub async fn with_recovery_notice<T>(
+    emit: impl Fn() + Send + Sync + 'static,
+    invocation: impl std::future::Future<Output = T>,
+) -> T {
+    RECOVERY_NOTICE
+        .scope(
+            Arc::new(RecoveryNotice {
+                sent: AtomicBool::new(false),
+                emit: Box::new(emit),
+            }),
+            invocation,
+        )
+        .await
+}
+
+/// Cancels the notice when this recovery interval ends or its future is dropped.
+pub struct RecoveryInterval(Option<tokio::task::JoinHandle<()>>);
+
+impl Drop for RecoveryInterval {
+    fn drop(&mut self) {
+        if let Some(timer) = &self.0 {
+            timer.abort();
+        }
+    }
+}
+
+/// Start timing a reconnect or lookup interval after a failure is detected.
+#[must_use]
+pub fn begin_recovery() -> RecoveryInterval {
+    let timer = RECOVERY_NOTICE.try_with(Arc::clone).ok().map(|notice| {
+        let threshold = Instant::now() + Duration::from_secs(1);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(threshold).await;
+            if !notice.sent.swap(true, Ordering::Relaxed) {
+                (notice.emit)();
+            }
+        })
+    });
+    RecoveryInterval(timer)
+}
+
 /// A pending command on the issuing server's connection.
 pub struct PreparedFormationEntry {
     owner: Client,
     client: WorkerServiceClient<OriginTransport>,
     bearer: HeaderValue,
     proof: HeaderValue,
+    issuer: Option<HeaderValue>,
+    reconcile_only: bool,
     response_failed: Arc<AtomicBool>,
     pub scope: PrepareFormationEntryResponse,
     deadline: Instant,
@@ -37,6 +91,8 @@ pub struct PreparedReportReader {
     client: WorkerServiceClient<OriginTransport>,
     bearer: HeaderValue,
     reader: HeaderValue,
+    issuer: Option<HeaderValue>,
+    response_failed: Arc<AtomicBool>,
     placement_event_id: String,
 }
 
@@ -50,8 +106,23 @@ impl Client {
         request: PrepareFormationEntryRequest,
     ) -> Result<Option<PreparedFormationEntry>, ClientError> {
         let deadline = deadline_after(self.unary_budget)?;
+        self.prepare_formation_entry_until(request, deadline).await
+    }
+
+    /// Prepare a command within its caller's original deadline.
+    ///
+    /// # Errors
+    /// Returns transport, configuration, authentication or compatibility errors.
+    pub async fn prepare_formation_entry_until(
+        self,
+        request: PrepareFormationEntryRequest,
+        deadline: Instant,
+    ) -> Result<Option<PreparedFormationEntry>, ClientError> {
         let (transport, config, bearer) = self.prepare()?;
         let client = WorkerServiceClient::new(transport.clone(), config.clone());
+        let route = u8::try_from(request.route.to_i32())
+            .ok()
+            .and_then(azami_protocol::formation_entry::Route::from_code);
         let reply = retry_unavailable(deadline, async |deadline| {
             let options = call_options(&bearer, deadline)?;
             let reply = timeout_at(
@@ -61,7 +132,19 @@ impl Client {
             .await
             .map_err(|_| ClientError::DeadlineExceeded)?;
             match reply {
-                Err(error) if transient_connect_failure(&error) => Err(ClientError::Unavailable),
+                Err(error)
+                    if transient_connect_failure(&error)
+                        || (error.code == ErrorCode::Unavailable
+                            && (error.message.as_deref()
+                                == Some(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+                                || request.reconcile_only
+                                || route
+                                    == Some(
+                                        azami_protocol::formation_entry::Route::TaskWrite,
+                                    ))) =>
+                {
+                    Err(ClientError::Unavailable)
+                }
                 reply => Ok(reply),
             }
         })
@@ -97,6 +180,7 @@ impl Client {
         };
         let (headers, scope, _) = reply.into_owned_parts();
         let proof = protected_header(&headers, FORMATION_PREPARATION_HEADER)?;
+        let issuer = formation_issuer(&headers).cloned();
         if scope.version != 1
             || !scope
                 .capabilities
@@ -118,6 +202,8 @@ impl Client {
             client,
             bearer,
             proof,
+            issuer,
+            reconcile_only: request.reconcile_only,
             response_failed,
             scope,
             deadline,
@@ -165,45 +251,51 @@ impl PreparedFormationEntry {
             client: self.client,
             bearer: self.bearer,
             reader,
+            issuer: self.issuer,
+            response_failed: self.response_failed,
             placement_event_id,
         })
     }
 
     async fn send(&self, command: Command) -> Result<(http::HeaderMap, WireResult), ClientError> {
         let report = matches!(command, Command::WriteTask(_));
-        let write = report || matches!(command, Command::CreateTask(_));
-        let options = call_options(&self.bearer, self.deadline)?
-            .with_header(FORMATION_PREPARATION_HEADER, self.proof.clone());
-        let response = timeout_at(
-            self.deadline,
-            self.client.execute_formation_entry_with_options(
-                ExecuteFormationEntryRequest {
-                    command: Some(command),
-                    ..Default::default()
-                },
-                options,
-            ),
-        )
-        .await
-        .map_err(|_| {
-            if write {
-                ClientError::OutcomeUnknown
-            } else {
-                ClientError::DeadlineExceeded
+        let write = !self.reconcile_only && (report || matches!(command, Command::CreateTask(_)));
+        let reply = retry_unavailable(self.deadline, async |deadline| {
+            let options = call_options(&self.bearer, deadline)?
+                .with_header(FORMATION_PREPARATION_HEADER, self.proof.clone());
+            let result = timeout_at(
+                deadline,
+                self.client.execute_formation_entry_with_options(
+                    ExecuteFormationEntryRequest {
+                        command: Some(command.clone()),
+                        ..Default::default()
+                    },
+                    options,
+                ),
+            )
+            .await;
+            match result {
+                Ok(Err(error)) if transient_connect_failure(&error) => {
+                    Err(ClientError::Unavailable)
+                }
+                Ok(result) => Ok(result),
+                Err(_) if write => Err(ClientError::OutcomeUnknown),
+                Err(_) => Err(ClientError::DeadlineExceeded),
             }
-        })?
-        .map_err(|error| {
+        })
+        .await?;
+        let response = reply.map_err(|error| {
+            if let Some(failure) = rejected_proof(&error, self.issuer.as_ref()) {
+                return failure;
+            }
             if error.message.as_deref() == Some("formation_outcome_unknown") {
                 return ClientError::OutcomeUnknown;
             }
-            if write
-                && error.code == ErrorCode::Internal
-                && self.response_failed.load(Ordering::Relaxed)
-            {
-                return if report {
-                    ClientError::Unavailable
-                } else {
+            if error.code == ErrorCode::Internal && self.response_failed.load(Ordering::Relaxed) {
+                return if write {
                     ClientError::OutcomeUnknown
+                } else {
+                    ClientError::Unavailable
                 };
             }
             let unsent = connect_failed_before_dispatch(&error);
@@ -212,16 +304,8 @@ impl PreparedFormationEntry {
             } else {
                 self.owner.classify_run_rpc_error(error)
             };
-            if write
-                && !unsent
-                && failure.retry_safe()
-                && !matches!(failure, ClientError::DeadlineExceeded)
-            {
-                if report {
-                    ClientError::Unavailable
-                } else {
-                    ClientError::OutcomeUnknown
-                }
+            if write && !unsent && failure.retry_safe() {
+                ClientError::OutcomeUnknown
             } else {
                 failure
             }
@@ -250,7 +334,8 @@ impl PreparedReportReader {
         &self,
         request: ListAssignmentReportsRequest,
     ) -> Result<ListAssignmentReportsResponse, ClientError> {
-        match self.read_command(Command::from(request)).await? {
+        let deadline = deadline_after(self.owner.unary_budget)?;
+        match self.read_command(Command::from(request), deadline).await? {
             WireResult::TaskReports(page) => Ok(*page),
             _ => Err(ClientError::ProtocolIncompatible),
         }
@@ -264,14 +349,32 @@ impl PreparedReportReader {
         &self,
         request: azami_protocol::azami::v1::ReadWaitReportBatch,
     ) -> Result<azami_protocol::azami::v1::WaitReportBatch, ClientError> {
-        match self.read_command(Command::from(request)).await? {
+        let deadline = deadline_after(self.owner.unary_budget)?;
+        self.read_batch_until(request, deadline).await
+    }
+
+    /// Read one batch within the original wait deadline and unary budget.
+    ///
+    /// # Errors
+    /// Returns request-wide transport, authority or protocol errors.
+    pub async fn read_batch_until(
+        &self,
+        request: ReadWaitReportBatch,
+        deadline: Instant,
+    ) -> Result<WaitReportBatch, ClientError> {
+        let deadline = deadline.min(deadline_after(self.owner.unary_budget)?);
+        match self.read_command(Command::from(request), deadline).await? {
             WireResult::WaitBatch(batch) => Ok(*batch),
             _ => Err(ClientError::ProtocolIncompatible),
         }
     }
 
-    async fn read_command(&self, command: Command) -> Result<WireResult, ClientError> {
-        let deadline = deadline_after(self.owner.unary_budget)?;
+    async fn read_command(
+        &self,
+        command: Command,
+        deadline: Instant,
+    ) -> Result<WireResult, ClientError> {
+        self.response_failed.store(false, Ordering::Relaxed);
         let options = call_options(&self.bearer, deadline)?
             .with_header(FORMATION_REPORT_READER_HEADER, self.reader.clone());
         timeout_at(
@@ -287,16 +390,36 @@ impl PreparedReportReader {
         .await
         .map_err(|_| ClientError::DeadlineExceeded)?
         .map_err(|error| {
-            if error.message.as_deref() == Some("formation_preparation_rejected") {
-                ClientError::MemberCredentialRejected
-            } else {
-                self.owner.classify_run_rpc_error(error)
+            if error.code == ErrorCode::Internal && self.response_failed.load(Ordering::Relaxed) {
+                return ClientError::Unavailable;
             }
+            rejected_proof(&error, self.issuer.as_ref())
+                .unwrap_or_else(|| self.owner.classify_run_rpc_error(error))
         })?
         .into_owned()
         .result
         .ok_or(ClientError::ProtocolIncompatible)
     }
+}
+
+fn formation_issuer(headers: &http::HeaderMap) -> Option<&HeaderValue> {
+    headers.get(FORMATION_ISSUER_HEADER).filter(|value| {
+        value.as_bytes().len() == 64 && value.as_bytes().iter().all(u8::is_ascii_hexdigit)
+    })
+}
+
+fn rejected_proof(error: &ConnectError, original: Option<&HeaderValue>) -> Option<ClientError> {
+    if error.code != ErrorCode::PermissionDenied
+        || error.message.as_deref() != Some("formation_preparation_rejected")
+    {
+        return None;
+    }
+    Some(
+        match original.zip(formation_issuer(error.response_headers())) {
+            Some((original, current)) if original != current => ClientError::FormationIssuerChanged,
+            _ => ClientError::MemberCredentialRejected,
+        },
+    )
 }
 
 fn protected_header(
@@ -327,6 +450,78 @@ mod tests {
     use super::*;
     use axum::{Router, body::Bytes, http::StatusCode, routing::post};
     use azami_protocol::azami::v1::SubmitReportRequest;
+
+    #[test]
+    fn only_the_authenticated_changed_issuer_can_reopen_a_rejected_preparation() {
+        let original = HeaderValue::from_static(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        );
+        let replacement = HeaderValue::from_static(
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        );
+        let rejection = || ConnectError::permission_denied("formation_preparation_rejected");
+        let with_marker = |mut error: ConnectError, issuer| {
+            error
+                .response_headers_mut()
+                .insert(FORMATION_ISSUER_HEADER, issuer);
+            error
+        };
+        assert_eq!(
+            rejected_proof(
+                &with_marker(rejection(), replacement.clone()),
+                Some(&original)
+            ),
+            Some(ClientError::FormationIssuerChanged)
+        );
+        for error in [
+            rejection(),
+            with_marker(rejection(), original.clone()),
+            with_marker(rejection(), HeaderValue::from_static("invalid")),
+        ] {
+            assert_eq!(
+                rejected_proof(&error, Some(&original)),
+                Some(ClientError::MemberCredentialRejected)
+            );
+        }
+        assert_eq!(
+            rejected_proof(&with_marker(rejection(), replacement.clone()), None),
+            Some(ClientError::MemberCredentialRejected)
+        );
+        assert_eq!(
+            rejected_proof(
+                &with_marker(
+                    ConnectError::permission_denied("opaque refusal"),
+                    replacement
+                ),
+                Some(&original)
+            ),
+            None
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recovery_notice_is_silent_when_short_and_emits_once_across_recoveries() {
+        let lines = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        with_recovery_notice(
+            {
+                let lines = Arc::clone(&lines);
+                move || {
+                    lines.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+            async {
+                drop(begin_recovery());
+                tokio::time::sleep(Duration::from_secs(3)).await; // Ordinary Result wait.
+                assert_eq!(lines.load(Ordering::Relaxed), 0);
+                for _ in 0..2 {
+                    let _recovering = begin_recovery();
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    assert_eq!(lines.load(Ordering::Relaxed), 1);
+                }
+            },
+        )
+        .await;
+    }
 
     #[tokio::test]
     async fn preparation_waits_for_a_refused_connection_but_not_a_server_refusal() {

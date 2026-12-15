@@ -6575,6 +6575,34 @@ mod worker_connection {
             preparation_status.starts_with("HTTP/1.1 503 "),
             "the new Server must signal temporary loss of the Worker observation: {preparation_status:?}"
         );
+        let wrong_author = timeout(
+            Duration::from_secs(5),
+            invoke(
+                "lead-pane",
+                &[
+                    "task",
+                    "write",
+                    "--team",
+                    run,
+                    "--task",
+                    "task:assign-fixture",
+                    "--kind",
+                    "progress",
+                    "--command-id",
+                    "unauthorized-during-replacement",
+                ],
+                Some("This is outside the caller's Task authority"),
+            ),
+        )
+        .await
+        .expect("a genuine denial must not wait for the Worker")
+        .unwrap();
+        assert_eq!(wrong_author.status.code(), Some(6), "{wrong_author:?}");
+        assert!(wrong_author.stdout.is_empty());
+        assert!(
+            !String::from_utf8_lossy(&wrong_author.stderr)
+                .contains("This is outside the caller's Task authority")
+        );
         let worker = worker_client
             .connect_input_worker(report(), true)
             .await
