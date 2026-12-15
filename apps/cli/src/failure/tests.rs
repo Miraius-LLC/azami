@@ -920,10 +920,14 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
     for (language, wait, retry) in [
         (
             Language::English,
-            "a few minutes",
-            "run the same command again",
+            "Check the Receipt with the command below",
+            "run the same command again once it is recorded",
         ),
-        (Language::Japanese, "数分", "同じコマンドをもう一度"),
+        (
+            Language::Japanese,
+            "下のコマンドで Receipt を確かめ",
+            "記録されていたら同じコマンドをもう一度",
+        ),
     ] {
         let failure = Failure::TaskInputUnresolved {
             delivery_id: "delivery:fixture".into(),
@@ -946,9 +950,7 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
         assert!(report.message.contains(wait), "{}", report.message);
         assert!(report.message.contains(retry), "{}", report.message);
         assert!(
-            report
-                .message
-                .contains("azami team abandon-input --operator"),
+            report.message.contains("azami team abandon-input --help"),
             "{}",
             report.message
         );
