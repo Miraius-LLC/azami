@@ -478,6 +478,7 @@ async fn stop(child: &mut Child) {
 }
 
 const PATHS: &[&str] = &[
+    HANDSHAKE,
     PREPARE_ENTRY,
     EXECUTE_ENTRY,
     "WorkerService/DiscoverMemberSeats",
@@ -490,6 +491,7 @@ const PATHS: &[&str] = &[
     "FormationService/SubmitReport",
     "FormationService/ListAssignmentReports",
 ];
+const HANDSHAKE: &str = "HandshakeService/Handshake";
 const PREPARE_CREDENTIAL: &str = "WorkerService/PrepareMemberCredential";
 const EXCHANGE_CREDENTIAL: &str = "WorkerService/ExchangeMemberCredential";
 const PREPARE_ENTRY: &str = "WorkerService/PrepareFormationEntry";
@@ -661,6 +663,13 @@ impl RpcTrace {
     }
 
     fn take(&self) -> Vec<&'static str> {
+        self.take_all()
+            .into_iter()
+            .filter(|path| *path != HANDSHAKE)
+            .collect()
+    }
+
+    fn take_all(&self) -> Vec<&'static str> {
         std::mem::take(&mut *self.paths.lock().unwrap())
     }
 
@@ -1150,6 +1159,32 @@ fn assert_route(trace: &RpcTrace, cli_new: bool, server_new: bool, legacy_body: 
     ] {
         assert_eq!(paths.contains(&path), expected, "{path}: {paths:?}");
     }
+}
+
+#[tokio::test]
+async fn team_list_success_uses_the_original_seven_rpcs() {
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take_all();
+    let (status, result) = fixture
+        .invoke_from(Path::new(CURRENT), PANE, &["team", "list"], None, false)
+        .await;
+    assert!(status.success(), "{status}: {result}");
+    assert_eq!(
+        trace.take_all(),
+        [
+            HANDSHAKE,
+            DISCOVER_SEATS,
+            HANDSHAKE,
+            PREPARE_CREDENTIAL,
+            EXCHANGE_CREDENTIAL,
+            HANDSHAKE,
+            "FormationService/ListActiveTeams",
+        ],
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
 }
 
 #[tokio::test]
