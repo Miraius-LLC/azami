@@ -52,12 +52,12 @@ verified reader renewal within the invocation.
 
 - **WHEN** a qualifying report precedes unread rows, other pages or a later item error
 - **THEN** wait reports that match without advancing unread rows or pages
-- **AND** if the item error precedes the first qualifying report, wait returns that error with the failed Task, the cursor from consumed observations and guidance to remove that Task before waiting again
+- **AND** if the item error precedes the first qualifying report, wait returns that error with the failed Task, the cursor from consumed observations and a command that waits for the remaining Tasks in the original mode with that cursor
 
 #### Scenario: Resume progress without hiding Results
 
 - **WHEN** a new invocation receives a public progress cursor
-- **THEN** previously consumed Progress cannot satisfy the invocation
+- **THEN** previously consumed Progress is neither displayed nor included in observed progress in either wait mode
 - **AND** a stored Result can still satisfy it, including when that Result's body has expired
 
 ### Requirement: Preserve deadline, fairness and idle backoff
@@ -66,6 +66,13 @@ Wait SHALL preserve one overall deadline, interruption and the original
 pinned actor and placement. Idle delays SHALL retain the existing
 per-visit backoff and five-second sweep cap excluding RPC time.
 Unvisited targets and unread continuations SHALL keep polling immediate.
+Batches SHALL end at a sweep boundary and idle sleep SHALL occur only
+between complete sweeps.
+
+#### Scenario: Poll more than eight idle Tasks
+
+- **WHEN** a sweep needs several groups
+- **THEN** a new sweep observes each Task again within five seconds of its last visit, excluding RPC time
 
 #### Scenario: A long Task history shares a wait with other Tasks
 
