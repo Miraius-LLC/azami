@@ -144,6 +144,25 @@ Event facts for placement, Tasks and Receipts. Optimizing replay
 alone affects a smaller observed part of the total. No incremental,
 projection, or replay alternative was prototyped.
 
+#### Sensitivity to the Event mix
+
+Holding the 249 other Events and their 100,481 bytes fixed, halving
+the number of synthetic report Events gives about 6,025 rows and
+2.03 MB per full read. Keeping a quarter gives about 3,137 rows and
+1.07 MB. Those are 51% and 27% of the original byte count. This
+estimate keeps each kind's measured mean row width and predicts
+work, with no timing extrapolation.
+
+The report Events average 334 bytes per row, compared with 404
+bytes for all other Events in this fixture. At a fixed Event count,
+replacing reports with this mix of other Events could increase
+transfer while leaving the number of rows to decode unchanged.
+One fewer full read still saves a complete pass. The gains from
+reading only new Events depend on the retained history and the
+tail size. The gains from narrower projections depend on which
+columns can be omitted. Replay improvements need a fresh profile
+when the mix changes, since different transitions do different work.
+
 ### Execute comparison
 
 The four arms completed 336 timed invocations, 12 per case and arm,
