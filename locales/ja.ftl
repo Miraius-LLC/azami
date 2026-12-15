@@ -78,6 +78,7 @@ cli-task-create-queued = Worker のキューに配送を登録しました。Rec
 cli-task-create-deferred = 配送の延期を記録しました。{ cli-delivery-reason }。
 cli-task-create-worker-ended = 配送は未確認です。予約した Worker の接続が終了しました。
 cli-task-create-deferral-unconfirmed = 配送は未確認です。{ cli-delivery-reason }。Server は延期の記録を確認できませんでした。
+cli-task-create-reoffer-unconfirmed = 配送は未確認です。Server は記録済み Task の再提示予約を確認できませんでした。
 cli-task-create-not-confirmed = この応答では配送を確認できません。Team の状態で最新の記録を確認してください。
 cli-task-create-retry-guidance = 再試行の前に、既存の Task を確認してください。同じ Command ID と入力はこの Task を指し、条件を満たす配送は再提示されることがあります。
 cli-reported = Report { $id } を記録しました（command { $command }）。

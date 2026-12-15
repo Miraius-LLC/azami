@@ -22,3 +22,9 @@ direct the caller to the Team's status to inspect Delivery.
 
 - **WHEN** an authorized caller repeats the same creation intent and Command ID
 - **THEN** the existing Task is returned and existing Delivery admission rules still apply
+
+#### Scenario: A replacement reservation fails during a matching retry
+
+- **WHEN** a matching committed Task is reconciled and writing its replacement reservation fails
+- **THEN** the reservation is rolled back and the recorded Task ID is returned successfully
+- **AND** Delivery is unconfirmed and the reserved queue slot is not used

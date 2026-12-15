@@ -239,6 +239,16 @@ pub struct LedgerEvent {
 pub struct LedgerCommandResult {
     pub sequences: Vec<i64>,
     pub projection: Run,
+    /// A separate reservation attempt after reconciling a recorded Task could not be confirmed.
+    pub delivery_reoffer_error: Option<LedgerError>,
+}
+
+enum CommandAppend {
+    Recorded(LedgerCommandResult),
+    TaskReplay {
+        recorded: LedgerCommandResult,
+        reoffer: Result<(), LedgerError>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -552,7 +562,8 @@ impl Storage {
     /// Issues a Delivery and allows a matching retry to replace an unadmitted offer.
     ///
     /// # Errors
-    /// Returns a typed error if the original command conflicts or a ledger write fails.
+    /// Returns a typed error if the original command conflicts or cannot be recorded.
+    /// A matching replay retains the recorded Task even if its reoffer fails.
     pub async fn append_task_fenced_delivery(
         &self,
         entry: &NewLedgerEvent,
@@ -2307,12 +2318,28 @@ async fn append_command(
     // Serialize command lookup, validation, and insertion with every ledger writer.
     let mut transaction = storage.begin_ledger_write().await?;
     let outcome = append_in_transaction(&mut transaction, entries, first, command, write).await;
-    transaction
-        .finish(outcome.and_then(|result| {
-            confirm_connection()?;
-            Ok(result)
-        }))
-        .await
+    match outcome {
+        Ok(CommandAppend::TaskReplay {
+            mut recorded,
+            reoffer,
+        }) => {
+            if reoffer.is_ok()
+                && let Err(error) = confirm_connection()
+            {
+                return transaction.finish(Err(error)).await;
+            }
+            // A failed reservation must roll back the whole current transaction.
+            // Its outcome cannot undo the original, already reconciled command.
+            recorded.delivery_reoffer_error = transaction.finish(reoffer).await.err();
+            Ok(recorded)
+        }
+        Ok(CommandAppend::Recorded(recorded)) => {
+            transaction
+                .finish(confirm_connection().map(|()| recorded))
+                .await
+        }
+        Err(error) => transaction.finish(Err(error)).await,
+    }
 }
 
 async fn append_in_transaction(
@@ -2321,7 +2348,7 @@ async fn append_in_transaction(
     first: &NewLedgerEvent,
     command: &str,
     mut write: CommandWrite<'_>,
-) -> Result<LedgerCommandResult, LedgerError> {
+) -> Result<CommandAppend, LedgerError> {
     let run = &first.event.run;
     let content = write.take_content();
     let actor = write.actor();
@@ -2409,9 +2436,14 @@ async fn append_in_transaction(
             ..
         } = write
         {
-            reoffer_unadmitted_delivery(transaction, first, command, expected, reserve).await?;
+            let reoffer =
+                reoffer_unadmitted_delivery(transaction, first, command, expected, reserve).await;
+            return Ok(CommandAppend::TaskReplay {
+                recorded: replay,
+                reoffer,
+            });
         }
-        return Ok(replay);
+        return Ok(CommandAppend::Recorded(replay));
     }
 
     // A matching retry of a legacy SQLite report can contain NUL. New bodies
@@ -2653,10 +2685,11 @@ async fn append_in_transaction(
         sequences.push(sequence);
     }
     record_command_range(transaction.connection(), command, run, &sequences).await?;
-    Ok(LedgerCommandResult {
+    Ok(CommandAppend::Recorded(LedgerCommandResult {
         sequences,
         projection,
-    })
+        delivery_reoffer_error: None,
+    }))
 }
 
 async fn record_command_range(
@@ -3053,6 +3086,7 @@ async fn role_add_retry(
     Ok(LedgerCommandResult {
         sequences: recorded.iter().map(|row| row.sequence).collect(),
         projection,
+        delivery_reoffer_error: None,
     })
 }
 
@@ -3109,6 +3143,7 @@ async fn replay_result(
         return Ok(LedgerCommandResult {
             sequences: recorded.iter().map(|row| row.sequence).collect(),
             projection,
+            delivery_reoffer_error: None,
         });
     }
     if recorded[0].seating_intent_digest.is_some() {
@@ -3135,6 +3170,7 @@ async fn replay_result(
         return Ok(LedgerCommandResult {
             sequences: recorded.iter().map(|r| r.sequence).collect(),
             projection,
+            delivery_reoffer_error: None,
         });
     }
     if write.reserves_delivery() && recorded.len() > 1 {
@@ -3191,6 +3227,7 @@ async fn replay_result(
         return Ok(LedgerCommandResult {
             sequences: recorded.iter().map(|row| row.sequence).collect(),
             projection,
+            delivery_reoffer_error: None,
         });
     }
     let matches = if is_seating_event(&entries[0].event.transition) {
@@ -3218,6 +3255,7 @@ async fn replay_result(
     Ok(LedgerCommandResult {
         sequences,
         projection,
+        delivery_reoffer_error: None,
     })
 }
 

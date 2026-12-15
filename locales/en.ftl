@@ -78,6 +78,7 @@ cli-task-create-queued = Delivery was queued for the Worker. Check Team status f
 cli-task-create-deferred = A Delivery deferral was recorded: { cli-delivery-reason }.
 cli-task-create-worker-ended = Delivery not confirmed: the reserved Worker connection ended.
 cli-task-create-deferral-unconfirmed = Delivery not confirmed: { cli-delivery-reason }, and the Server could not confirm recording the deferral.
+cli-task-create-reoffer-unconfirmed = Delivery not confirmed: the Server could not confirm a new reservation for this recorded Task.
 cli-task-create-not-confirmed = This reply does not confirm Delivery. Check Team status for current evidence.
 cli-task-create-retry-guidance = Inspect the existing Task before retrying. The same Command ID and inputs refer to this Task and may reoffer eligible Delivery.
 cli-reported = Recorded Report { $id } (command { $command }).

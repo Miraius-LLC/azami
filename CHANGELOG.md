@@ -4,7 +4,7 @@
 
 ## Unreleased
 
-- **Separate Task creation from Delivery**: `task create` keeps the recorded Task ID and reports whether Delivery was queued, deferred, or unconfirmed, with Team inspection guidance.
+- **Separate Task creation from Delivery**: `task create` keeps the recorded Task ID even when Delivery dispatch or retry reservation cannot be confirmed, with Team inspection guidance.
 - **Open managed Worker delivery with any server URL form**: A managed Worker enrolled with a trailing slash in the server URL now opens delivery. Before, the host and child compared differently normalized origins, so delivery never opened and seat checks failed intermittently.
 - **Respect Codex skill settings**: Read linked Codex settings and skip disabled roles on default installs, including legacy copies, with warnings that identify the setting and line.
 - **Avoid empty skill backups**: Fresh and repeated skill installs leave no empty backup entries, and status omits older empty directories.
