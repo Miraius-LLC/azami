@@ -25,6 +25,29 @@ use tokio::{sync::oneshot, task::JoinHandle};
 
 use support::ServerListeners;
 
+#[cfg(unix)]
+#[test]
+fn receipt_hook_accepts_unframed_input_without_a_runtime_directory() {
+    use std::{io::Write as _, process::Stdio};
+
+    let home = tempfile::tempdir().unwrap();
+    let mut hook = std::process::Command::new(env!("CARGO_BIN_EXE_azami"))
+        .arg("hook-receipt")
+        .env_clear()
+        .env("HOME", home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    hook.stdin.take().unwrap().write_all(
+        br#"{"hook_event_name":"UserPromptSubmit","session_id":"fixture","prompt":"ordinary prompt"}"#,
+    ).unwrap();
+    let output = hook.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
 const DELIVERY: &str = "receipt-recovery-delivery";
 const RECEIPT_COMMAND: &str = "receipt-recovery-command";
 const SESSION: &str = "receipt-recovery-session";
