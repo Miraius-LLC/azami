@@ -3950,7 +3950,7 @@ mod worker_connection {
                 });
             }
         });
-        let invoke = |prefix: &[&str], name: &str, id: &str| {
+        let invoke = |prefix: &[&str], name: &str, id: &str, as_operator: bool| {
             let mut command = fixture.directory.azami();
             command
                 .env_remove("AZAMI_SERVER_URL")
@@ -3969,11 +3969,27 @@ mod worker_connection {
                     "--command-id",
                     id,
                 ]);
+            if as_operator {
+                command
+                    .arg("--operator")
+                    .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR);
+            }
             tokio::task::spawn_blocking(move || command.output().unwrap())
         };
 
+        let denied = invoke(&["--json"], "enrolled-team", "enrolled-start", true)
+            .await
+            .unwrap();
+        assert_eq!(denied.status.code(), Some(78), "{denied:?}");
+        let error: serde_json::Value = serde_json::from_slice(&denied.stderr).unwrap();
+        let next = error["next_commands"][0].as_str().unwrap();
+        assert!(
+            next.contains(&fixture.origin) && next.contains("--operator"),
+            "{next}"
+        );
+        assert!(!next.contains(OPERATOR));
         sql.start("enrolled team create");
-        let created = invoke(&["--json"], "enrolled-team", "enrolled-start")
+        let created = invoke(&["--json"], "enrolled-team", "enrolled-start", false)
             .await
             .unwrap();
         assert!(created.status.success(), "{created:?}");
@@ -3991,7 +4007,7 @@ mod worker_connection {
                 creation.entry.successful_exchanges() + creation.body.successful_exchanges(),
             );
         }
-        let replay = invoke(&["--json"], "enrolled-team", "enrolled-start")
+        let replay = invoke(&["--json"], "enrolled-team", "enrolled-start", false)
             .await
             .unwrap();
         assert!(replay.status.success(), "{replay:?}");
@@ -4006,9 +4022,14 @@ mod worker_connection {
                 "Team enrolled-team（run:enrolled-start）を Command ID enrolled-start で記録しました。",
             ),
         ] {
-            let display = invoke(&["--lang", language], "enrolled-team", "enrolled-start")
-                .await
-                .unwrap();
+            let display = invoke(
+                &["--lang", language],
+                "enrolled-team",
+                "enrolled-start",
+                false,
+            )
+            .await
+            .unwrap();
             assert!(display.status.success(), "{display:?}");
             let text = String::from_utf8(display.stdout).unwrap();
             assert_eq!(text.trim(), expected);
@@ -4068,9 +4089,14 @@ mod worker_connection {
         assert_eq!(status.seated_roles, 1);
         assert_eq!(status.ledger_sequence, before.ledger_sequence);
 
-        let follow_on = invoke(&["--json"], "enrolled-follow-on", "enrolled-follow-on")
-            .await
-            .unwrap();
+        let follow_on = invoke(
+            &["--json"],
+            "enrolled-follow-on",
+            "enrolled-follow-on",
+            false,
+        )
+        .await
+        .unwrap();
         assert!(follow_on.status.success(), "{follow_on:?}");
         let follow_on: serde_json::Value = serde_json::from_slice(&follow_on.stdout).unwrap();
         assert_eq!(follow_on["actor"]["mode"], "member");

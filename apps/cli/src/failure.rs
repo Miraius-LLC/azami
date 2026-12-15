@@ -163,6 +163,9 @@ pub enum Failure {
         subcommand: &'static str,
     },
     MissingFormationServerOrigin,
+    OperatorCreateOriginRequired {
+        command: String,
+    },
     InvalidConfiguration {
         diagnostic: String,
     },
@@ -699,6 +702,9 @@ impl Failure {
             Self::InvalidConfiguration { .. } | Self::MissingFormationServerOrigin => {
                 ("invalid_configuration", false, "azami config explain", 78)
             }
+            Self::OperatorCreateOriginRequired { command } => {
+                ("invalid_configuration", false, command.as_str(), 78)
+            }
             Self::ServerFailed | Self::ServerListener { .. } => {
                 ("server_failed", false, "azami server --help", 1)
             }
@@ -1230,6 +1236,9 @@ impl Failure {
             Self::MemberAddMissingTarget => "cli-error-member-add-missing-target".to_owned(),
             Self::MissingFormationServerOrigin => {
                 "cli-error-missing-formation-server-origin".to_owned()
+            }
+            Self::OperatorCreateOriginRequired { .. } => {
+                "cli-error-operator-create-origin-required".to_owned()
             }
             Self::CodexHookInstallFailedAfterClaude => "cli-error-hook-install-partial".to_owned(),
             Self::CodexHookUninstallFailedAfterClaude => {

@@ -2976,6 +2976,40 @@ impl RunSubcommand {
         Ok(Some(recorded))
     }
 
+    /// Suggest rerunning an explicit Operator create with a user-selected origin.
+    #[must_use]
+    pub fn operator_create_at(&self, origin: &str) -> Option<String> {
+        let Self::Start {
+            operator: true,
+            formation,
+            seats,
+            name,
+            command_id,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let mut command = format!(
+            "AZAMI_SERVER_URL={} azami team create --operator {} --formation={}",
+            quote_shell_word(origin),
+            quote_shell_word(name),
+            quote_shell_word(formation.to_str()?),
+        );
+        for seat in seats {
+            command.push_str(" --seat=");
+            command.push_str(&quote_shell_word(&format!(
+                "{}={}@{}",
+                seat.role, seat.member, seat.label
+            )));
+        }
+        if let Some(id) = command_id {
+            command.push_str(" --command-id=");
+            command.push_str(&quote_shell_word(id));
+        }
+        Some(command)
+    }
+
     /// Identify a Team write whose target first needs read-only inspection.
     pub fn unconfirmed_target(&self) -> Option<(&str, bool)> {
         let (target, operator) = match self {
@@ -3524,6 +3558,43 @@ pub fn read_report_input(mut input: impl Read) -> Result<String, Failure> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn operator_create_origin_suggestion_preserves_values_and_language() {
+        use super::*;
+
+        let action = RunSubcommand::Start {
+            name: "sample-team".into(),
+            run: None,
+            as_member: None,
+            operator: true,
+            formation: "path with spaces/formation.toml".into(),
+            seats: vec!["lead=lead-member@Lead pane".parse().unwrap()],
+            command_id: Some("sample-id".into()),
+        };
+        let command = action.operator_create_at("https://server.example").unwrap();
+        assert_eq!(
+            command,
+            "AZAMI_SERVER_URL='https://server.example' azami team create --operator 'sample-team' --formation='path with spaces/formation.toml' --seat='lead=lead-member@Lead pane' --command-id='sample-id'"
+        );
+        let failure = Failure::OperatorCreateOriginRequired {
+            command: command.clone(),
+        };
+        for (language, message) in [
+            (
+                Language::English,
+                "No server address is set. To use the address saved for this machine's Worker, run the command below.",
+            ),
+            (
+                Language::Japanese,
+                "接続先が設定されていません。この機械の Worker と同じ接続先でよければ、下のコマンドを実行してください。",
+            ),
+        ] {
+            let report = failure.terminal_report(language);
+            assert_eq!(report.message, message);
+            assert_eq!(report.next_commands, [command.as_str()]);
+            assert_eq!(report.exit_code, 78);
+        }
+    }
     #[test]
     fn recorded_task_output_failure_points_to_team_status() {
         use super::*;
