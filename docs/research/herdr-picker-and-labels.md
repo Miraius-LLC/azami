@@ -20,3 +20,133 @@ Command names refer to the inspected revision. See the [upgrade mapping](../oper
 - **When it matters and current alternatives.** Pane selection costs recur on starts and reseating. Label maintenance recurs on seat changes, and more often if it follows Task changes. Busy popups, stale observations, narrow panes and existing custom names add friction when they occur. Their actual frequency is unmeasured. A documented workflow can already pair `azami pane list`, the historical Run creation, seating and status commands and a manual Herdr rename of a verified pane. That keeps working without plugin installation and leaves pane selection, name maintenance and Task-title refresh to the operator. A plugin could remove those repeated steps once wired, but host capabilities and data availability would still vary by version.
 
 Local checks used version/help/skill/bundled schema and file inspection. No live popup, rename, character-limit experiment or end-to-end test was run.
+
+## Auto Title and Azami pane labels
+
+Checked Herdr 0.9.5 and the installed Auto Title manifest (0.26.1).
+The installed executable's build metadata and its source checkout both
+identify `32bd1b8c571b97e73287eb3c341823cfc6a826df`. This was a read-only
+inspection of the installed files, CLI help and public sources. The
+observations below refer to the code and its defaults. The active
+configuration, runtime timing and live rename behavior were untested.
+
+### What Auto Title changes
+
+- Auto Title reads a snapshot immediately at startup and polls every
+  500 ms by default. It derives contextual names from available agent
+  session names and information such as the terminal, foreground
+  process, working directory and Git branch. It writes tab names and,
+  by default, each eligible pane's stored label through `pane.rename`.
+  Workspace topic metadata is a separate output. It skips writes when
+  the chosen name is empty or already present. [Poll and naming](https://github.com/kryptamine/herdr-auto-title/blob/32bd1b8c571b97e73287eb3c341823cfc6a826df/internal/app/app.go#L191), [write check](https://github.com/kryptamine/herdr-auto-title/blob/32bd1b8c571b97e73287eb3c341823cfc6a826df/internal/labels/labels.go#L187), [configuration](https://github.com/kryptamine/herdr-auto-title/blob/32bd1b8c571b97e73287eb3c341823cfc6a826df/README.md#configuration).
+- A first pass in normal mode can overwrite a pre-existing label that
+  the plugin has never protected. After the first complete pass, a
+  changed or newly seen nonempty label is normally claimed when it
+  differs from the plugin's own names. The plugin compares labels
+  regardless of whether a person, a CLI or an API client set them.
+  A matching desired, previously written or pending name can be
+  treated as the plugin's own. Claims persist by ID and label through
+  restarts if the state file is writable. Clearing the label releases
+  the claim. A changed label while the plugin is stopped can lose
+  its old claim on restart. Session-only mode preserves pre-existing
+  external labels on the first pass, while still managing eligible
+  session names. [Claim rules](https://github.com/kryptamine/herdr-auto-title/blob/32bd1b8c571b97e73287eb3c341823cfc6a826df/internal/labels/claims.go#L257), [restart behavior](https://github.com/kryptamine/herdr-auto-title/blob/32bd1b8c571b97e73287eb3c341823cfc6a826df/docs/architecture/manual-rename-protection.md#locks-outlive-the-process-guarded-by-the-label), [session-only mode](https://github.com/kryptamine/herdr-auto-title/blob/32bd1b8c571b97e73287eb3c341823cfc6a826df/README.md#session-only-mode).
+
+### Available controls
+
+The installed `herdr pane rename --help` offers a pane ID, a label and
+`--clear`. Both CLI and API writes set the same manual-label field.
+The API has no owner, lock or expected-label argument. The snapshot and
+write are separate, so an in-flight Auto Title rename can still overwrite
+a rename made after the snapshot. `herdr pane report-metadata --help`
+offers source-scoped display metadata with a title, clear and TTL. The
+effective title can appear ahead of the stored label on the border.
+Azami observes the stored label for picker rows
+(`plugins/herdr/src/observation.rs:326,362`). An overlay can preserve
+that label, but cannot provide a stable picker label or prevent renames.
+[Rename handler](https://github.com/herdrdev/herdr/blob/v0.9.5/src/app/api/panes.rs#L1436),
+[border display](https://github.com/herdrdev/herdr/blob/v0.9.5/src/terminal/state.rs#L2289),
+[Socket API](https://herdr.dev/tui/docs/socket-api/).
+
+Auto Title supports `HERDR_AUTO_TITLE_PANES=false` to stop pane renames
+while retaining tab names and workspace topics. Its foreign-process
+setting matches a foreground process name, so it cannot distinguish a
+seated Azami Member from an unseated pane running the same agent.
+Local plugin help also exposes `disable` and `uninstall`. Installed
+and enabled state applies across Herdr sessions for the user. Auto Title
+starts as a long-running command from a startup hook. Disable or
+uninstall changes registration, so verify that the running instance
+has stopped before relying on removal. [Pane switch](https://github.com/kryptamine/herdr-auto-title/blob/32bd1b8c571b97e73287eb3c341823cfc6a826df/internal/app/app.go#L136),
+[process matching](https://github.com/kryptamine/herdr-auto-title/blob/32bd1b8c571b97e73287eb3c341823cfc6a826df/internal/labels/owners.go#L20),
+[startup manifest](https://github.com/kryptamine/herdr-auto-title/blob/32bd1b8c571b97e73287eb3c341823cfc6a826df/herdr-plugin.toml#L21),
+[Herdr plugin lifecycle](https://herdr.dev/tui/docs/plugins/).
+
+### Recommendation
+
+Use Azami as the only automated writer of stored pane labels on hosts
+that opt into Azami naming. Keep Auto Title for tabs and workspace topics
+with its pane switch off. This gives up contextual names for unseated
+panes on those hosts and keeps the rest of Auto Title. Use verified seat
+identity when choosing a pane and leave existing user labels alone.
+For a display-only experiment, try an Azami picker or a metadata overlay
+before changing the stored label. Leaving both pane writers on and
+relying on Auto Title's claims accepts startup and read/write races.
+If tab naming also needs exclusive ownership or the split is unwanted,
+disable Auto Title and confirm it has stopped before removing it. That
+gives up its tab, pane and workspace context. No new Azami command is
+needed for this choice.
+
+## Central popup, internal tabs and shortcuts
+
+### Observed in Herdr and clauth
+
+- The installed clauth manifest (0.18.2) declares a `tui` entrypoint
+  with `placement = "popup"` and the `clauth` executable. Its
+  `clauth.open` action calls `open-pane.sh tui`. The helper calls
+  `herdr plugin pane open --plugin clauth --entrypoint tui` through
+  the host-provided binary path. Its popup branches inherit placement
+  from the manifest and can pass sizing options. Herdr owns the
+  centered frame, terminal input and close lifecycle. Only one popup
+  can be active in a session. It has no pane ID of its own, and the
+  underlying tiled pane remains available in
+  `HERDR_PLUGIN_CONTEXT_JSON`. [Clauth manifest](https://github.com/uwuclxdy/clauth/blob/ef6bbfd24174c64126fe380ad5a5b51e0253b9a1/herdr-plugin/herdr-plugin.toml#L8-L22),
+  [launch helper](https://github.com/uwuclxdy/clauth/blob/ef6bbfd24174c64126fe380ad5a5b51e0253b9a1/herdr-plugin/open-pane.sh#L25-L55),
+  [Herdr popup contract](https://herdr.dev/tui/docs/plugins/#panes).
+- Clauth draws its own TUI inside that terminal with Ratatui. The
+  event loop reads Crossterm key events, the application holds the
+  selected view, and its own renderer draws the tab bar and content.
+  The app handles Tab and Shift+Tab in its view-switching keymap.
+  [Event loop](https://github.com/uwuclxdy/clauth/blob/ef6bbfd24174c64126fe380ad5a5b51e0253b9a1/src/tui/mod.rs#L34-L82),
+  [view state](https://github.com/uwuclxdy/clauth/blob/ef6bbfd24174c64126fe380ad5a5b51e0253b9a1/src/tui/app.rs#L2541-L2575),
+  [key handling](https://github.com/uwuclxdy/clauth/blob/ef6bbfd24174c64126fe380ad5a5b51e0253b9a1/src/tui/app.rs#L8787-L8805),
+  [tab renderer](https://github.com/uwuclxdy/clauth/blob/ef6bbfd24174c64126fe380ad5a5b51e0253b9a1/src/tui/render/tabs.rs#L44).
+- In the inspected Herdr configuration, `prefix+a` invokes
+  `clauth.open` and `prefix+f` invokes
+  `agent-room.open-formation-picker`. Herdr binds an action via
+  `[[keys.command]]` with a key, `type = "plugin_action"` and the
+  qualified action ID in `command`. The installed help also lists
+  `herdr plugin action invoke <ACTION_ID>`, which works as a launch
+  path without assigning a key once the action is installed.
+  [Herdr keybindings](https://herdr.dev/tui/docs/plugins/#keybindings).
+
+### Implications for Azami
+
+- One popup process could render three internal tabs. **Picker** starts
+  a Formation and seats Members using the existing draft and confirmation
+  flow. **Teams** shows active Teams, their Members and current state
+  from Azami's authorized view. **Settings** shows plugin preferences.
+  A visible tab bar and Tab/Shift+Tab navigation would follow the clauth
+  example. While editing a field or confirming a change, the TUI needs
+  to make clear where those keys go and keep the seating draft when
+  switching views. This follows the popup boundary in the
+  [picker design](../../openspec/changes/add-herdr-formation-picker/design.md).
+- Keep the existing `prefix+f` and `prefix+a` assignments. Expose
+  one qualified Azami open action so users can invoke it without a
+  binding or bind an unused chord in their Herdr configuration.
+  Reuse `prefix+f` only if the operator deliberately transfers it
+  from agent-room. If another popup or Herdr modal is active, explain
+  that it needs to be closed first so the open can be retried.
+
+This follow-up inspected manifests, source, key assignments and CLI
+help. Live popup focus, sizing, tab navigation and key collisions were
+untested.
