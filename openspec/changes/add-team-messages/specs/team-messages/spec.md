@@ -177,15 +177,15 @@ diagnostics, and commands SHALL omit the body.
 
 ### Requirement: Send an optional native pointer with verified admission
 
-The Server and Worker SHALL reuse verified native Delivery and Receipt
-handling with a distinct Message notice purpose. The notice SHALL include a
-scoped `message read` command on its own line, with the Message ID in the
-command. Notices SHALL identify the sending Team and Member from the recorded
-Message. The notice SHALL tell agents to continue their current Task unless
-the Message changes it, reply by Message when needed, and use Task Results
-for outcomes.
-Admission SHALL recheck the pinned recipient, current placement and
-authority, and the Node generation.
+The Server and Worker SHALL reuse verified native Delivery and Receipt handling
+for Message notices. The notice SHALL identify the recorded sender and give one
+scoped `message read` command with the Message ID. Admission SHALL recheck the
+pinned recipient, placement, authority and Node generation.
+
+#### Scenario: Read a notice during a Task
+
+- **WHEN** the Worker renders a Message notice
+- **THEN** it puts the read command on its own line and tells the recipient to continue their Task unless the Message changes it, reply by Message when needed, and use Task Results for work outcomes
 
 #### Scenario: Lose the native route or change the destination
 
