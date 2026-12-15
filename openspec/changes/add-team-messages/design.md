@@ -187,7 +187,15 @@ must never intentionally reuse an ID.
 
 ### Shared Formation transport
 
-Prepare and Execute use one transport. For a fresh write, Prepare
+The first stage uses Prepare and Execute on one transport for inbox
+reads, exact reads and explicit Command ID lookup. Preparation selects
+the verified active seat and binds the read intent. Execution calls the
+existing authorized read snapshot. Explicit lookup never submits a
+Message. Fresh sends, including their internal recovery lookups, still
+use the dedicated Message RPC in this stage.
+
+In the follow-up stage, Prepare and Execute use one transport for fresh
+sends as well. For a fresh write, Prepare
 selects the acting seat and creates the existing durable Message
 preparation in one writer transaction. It verifies the Worker
 registration, placement Event and live observation in that transaction.
@@ -209,11 +217,9 @@ intent check make resubmitting that ID safe. Missing or expired rows and
 lost seat authority stop recovery. Before receiving an ID, the CLI may
 retry the fresh preparation within the original invocation deadline.
 
-Read and explicit lookup use the same two RPCs. Proof preparation does
-not fetch the body or disclose a receipt. Execution checks authority in
-the corresponding storage snapshot. Lookup never submits a Message.
-Replace the standalone Message RPC and extra Member credential header.
-Preserve Message's typed refusals and redaction. Bound the shared
+Proof preparation does not fetch the body or disclose a receipt. After
+migrating sends, remove the standalone Message RPC and extra Member
+credential header. Preserve Message's typed refusals and redaction. Bound the shared
 request envelope before decoding. It must accommodate a legal 64 KiB
 Report with JSON escaping and request metadata. Check the
 Message-specific 16 KiB decoded byte limit before storage dispatch.

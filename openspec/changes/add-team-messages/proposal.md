@@ -12,8 +12,9 @@ the original Task's scope and works when a native notice cannot be delivered.
   current Member's inbox. Support direct correspondence between seated
   Members of the same active Team, and
   coordinator contact across Teams under one Operator on one Server.
-- Use the shared Formation entry for all three Message operations. A
-  successful uninterrupted call uses one connection and two RPCs.
+- Use the shared Formation entry for Message reads and explicit Command ID
+  lookups. An uninterrupted call uses one connection and two RPCs.
+  Moving new sends to the shared entry is a follow-up.
 - Record Messages before dispatch and recover unreserved notices on restart
   or Worker reconnection. Deliver a body-free pointer through verified
   native routes. Keep the inbox readable independently of the notice outcome.

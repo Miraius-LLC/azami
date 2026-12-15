@@ -650,6 +650,26 @@ fn shared_task_writes_keep_inspection_context_when_stdout_fails() {
     }
 }
 
+pub(super) async fn read_message(
+    team: Option<&str>,
+    request: &azami_client::team_messages::TeamMessageRequest,
+) -> Result<(MemberArgs, Result<WireResult, Failure>), Failure> {
+    let selector = MemberArgs {
+        run: team.unwrap_or_default().into(),
+        as_member: String::new(),
+    };
+    let mut binding = None;
+    let deadline = deadline()?;
+    let intent = Intent::MessageRead(request);
+    let Some(proof) = prepare(&selector, intent, None, false, &mut binding, deadline).await? else {
+        return Err(incompatible());
+    };
+    let actor = actor(&proof)?;
+    let command = WireCommand::ReadMessage(Box::new(request.clone()));
+    let result = execute_read(proof, &actor, command, intent, &mut binding, deadline).await;
+    Ok((actor, result))
+}
+
 pub(super) enum ContextViews {
     Status(Vec<azami_client::ReadRunStatusResponse>),
     Inbox(Vec<azami_client::ReadInboxResponse>),

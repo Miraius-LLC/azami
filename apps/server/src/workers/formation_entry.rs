@@ -62,7 +62,7 @@ impl RequestedEntry {
                     task: &TaskId(task.clone()),
                 })
             }),
-            Route::TaskList | Route::MemberShow | Route::TeamShow => true,
+            Route::TaskList | Route::MemberShow | Route::TeamShow | Route::MessageRead => true,
         }
     }
 }
@@ -277,7 +277,7 @@ use azami_storage::{LedgerError, MemberEntryAccess, MemberEntryAuthorization, Me
 
 fn placement_access(route: Route) -> MemberEntryAccess {
     match route {
-        Route::TeamShow => MemberEntryAccess::ReadSnapshot,
+        Route::TeamShow | Route::MessageRead => MemberEntryAccess::ReadSnapshot,
         _ => MemberEntryAccess::WriterFence,
     }
 }
@@ -675,6 +675,7 @@ fn operation_authorized(
         }),
         Route::TeamShow if placement.ended => permits(RunIntent::ReadLateDeliveryReceipts),
         Route::TeamShow | Route::MemberShow => permits(RunIntent::Status),
+        Route::MessageRead => true,
     }
 }
 
@@ -985,7 +986,7 @@ fn read_scope<'a>(
 }
 
 impl WorkerTransport {
-    fn confirm_entry_live(&self, pending: &PreparedEntry) -> Result<(), LedgerError> {
+    pub(super) fn confirm_entry_live(&self, pending: &PreparedEntry) -> Result<(), LedgerError> {
         if discovery_revision(&self.connections, &pending.binding).as_ref()
             == Some(&pending.observation)
         {
@@ -1064,6 +1065,16 @@ impl WorkerTransport {
         let route = pending.request.route;
         let live = || self.confirm_entry_live(&pending);
         let result = match command {
+            WireCommand::ReadMessage(request) if route == Route::MessageRead => {
+                pending.check_payload(Intent::MessageRead(&request))?;
+                let response = self.read_prepared_message(&pending, *request).await?;
+                self.formation_preparations
+                    .lock()
+                    .expect("Formation preparation mutex")
+                    .consume(token, &pending, Instant::now())
+                    .map_err(EntryError::rpc_error)?;
+                WireResult::Message(Box::new(response))
+            }
             WireCommand::ReadTask(request) if route == Route::TaskRead => {
                 let after = report_page_position(&request.page_token)?;
                 pending.check_payload(Intent::TaskRead {
