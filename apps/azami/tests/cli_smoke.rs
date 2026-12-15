@@ -2731,6 +2731,85 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
 #[path = "support/pairing_terminal.rs"]
 mod pairing_terminal;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn formation_reader_gate_notice_respects_the_terminal_and_json() {
+    use axum::{Json, Router, http::StatusCode};
+    use pairing_terminal::{Terminal, finish};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let router = Router::new().fallback(|| async {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({
+                    "code": "unavailable", "message": azami_protocol::LEDGER_READER_UNAVAILABLE,
+                })),
+            )
+        });
+        axum::serve(listener, router).await.unwrap();
+    });
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config/azami");
+    std::fs::create_dir_all(&config).unwrap();
+    let notice = "Waiting to reconnect to the Azami server";
+    for (json, budget, expected_notices) in [(false, 250, 0), (false, 1_600, 1), (true, 1_600, 0)] {
+        std::fs::write(
+            config.join("config.toml"),
+            format!("version = 1\nserver_url = 'http://{address}'\n[client]\nunary_deadline_ms = {budget}\n"),
+        )
+        .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
+        command
+            .current_dir(root.path())
+            .env_clear()
+            .env("HOME", root.path())
+            .env("XDG_CONFIG_HOME", root.path().join("config"))
+            .env(azami_config::CLIENT_TOKEN_ENV, "formation-notice-fixture")
+            .args([
+                "--lang",
+                "en",
+                "team",
+                "show",
+                "--operator",
+                "--team",
+                "run:fixture",
+            ]);
+        if json {
+            command.arg("--json");
+            let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(output.status.code(), Some(7), "{output:?}");
+            assert!(output.stdout.is_empty());
+            let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(diagnostic["code"], "client_ledger_reader_deadline_exceeded");
+            assert!(!String::from_utf8_lossy(&output.stderr).contains(notice));
+        } else {
+            let (status, text) = tokio::task::spawn_blocking(move || {
+                let mut terminal = Terminal::new();
+                let child = command
+                    .stdin(terminal.slave.try_clone().unwrap())
+                    .stdout(terminal.slave.try_clone().unwrap())
+                    .stderr(terminal.slave.try_clone().unwrap())
+                    .spawn()
+                    .unwrap();
+                (finish(child).status, terminal.output())
+            })
+            .await
+            .unwrap();
+            assert_eq!(status.code(), Some(7), "{text}");
+            assert_eq!(text.matches(notice).count(), expected_notices, "{text}");
+            assert!(
+                text.contains("could not confirm Ledger read access"),
+                "{text}"
+            );
+        }
+    }
+    server.abort();
+}
+
 mod worker_connection {
     // Status is still read-only, but elapsed observation age advances between reads.
     // Compare every ledger field and all other overview evidence unchanged.
