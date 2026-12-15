@@ -3921,10 +3921,16 @@ mod worker_connection {
                 .unwrap();
                 assert!(closed.status.success(), "{closed:?}");
             }
+            let mut offers = worker.subscribe_deliveries().await.unwrap();
             if keep_active {
                 verify_create_reconciliation().await;
+                let offer = timeout(Duration::from_secs(2), offers.receive())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(offer.delivery_id, "delivery:with-delivery");
             }
-            let mut offers = worker.subscribe_deliveries().await.unwrap();
             // Obtain the same collector installed on this test's dispatcher.
             let sql = tracing::dispatcher::get_default(|dispatcher| {
                 dispatcher.downcast_ref::<SqlExchanges>().unwrap().clone()
