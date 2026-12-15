@@ -97,7 +97,7 @@ but must not advertise obsolete forms as accepted commands.
 | Deferred feature | Preserved decision, not Stage 1 help |
 | --- | --- |
 | [Team names](../name-teams/design.md) | Required positional name in team create NAME; exact name or ID for T; active name unique per Operator |
-| [team rename](../name-teams/design.md#command-surface) | Name for inspection. Writes require an explicit immutable Team ID, --name and --command-id, with current coordinator or owning Operator authority. |
+| [Irreversible Team operations](../name-teams/design.md#confirm-irreversible-team-targets-before-writing) | Close, rename, abandon-input and future irreversible Team writes require an explicit immutable Team ID. Names locate the Team for inspection. Rename additionally requires --name and --command-id, with current coordinator or owning Operator authority. |
 | Machine names | worker join --name/short-hostname default, worker rename, name-or-ID N |
 | Task titles | task create --title, authorized list/status display; Herdr window labels remain future integration |
 | Messages | Independent message write and message read; questions, replies and cross-Team coordinator contact belong here |
@@ -255,9 +255,10 @@ Task heuristic. task create always requires an explicit recipient; explicit self
 is allowed subject to normal creation permission, but omission is never self.
 
 team close, task cancel and team abandon-input require explicit targets even with
-one candidate. Stage 2 team rename will do the same. Explicit positional targets
-count. Task cancel's Team may be derived under normal own-context rules, but its
-Task is mandatory; never use --member or --task to choose an acting identity.
+one candidate. The [Stage 2 naming contract](../name-teams/design.md#confirm-irreversible-team-targets-before-writing)
+requires immutable Team IDs for irreversible Team writes. Explicit positional
+targets count. Task cancel's Team may be derived under normal own-context rules,
+but its Task is mandatory. Keep acting identity separate from --member and --task.
 
 ## Positional and administrative inputs
 
