@@ -2196,7 +2196,15 @@ fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError
         }
         TransitionError::DeliveryInputUnresolved { .. } => LedgerError::DeliveryTransition(error),
         TransitionError::CoordinatorRequired
-            if matches!(entry.event.transition, RunTransition::CloseTask { .. }) =>
+            if matches!(
+                entry.event.transition,
+                RunTransition::IssueTask { .. } | RunTransition::CloseTask { .. }
+            ) =>
+        {
+            LedgerError::RunActorRequired
+        }
+        TransitionError::AssigneeRequired | TransitionError::UnknownTask
+            if matches!(entry.event.transition, RunTransition::RecordReport { .. }) =>
         {
             LedgerError::RunActorRequired
         }

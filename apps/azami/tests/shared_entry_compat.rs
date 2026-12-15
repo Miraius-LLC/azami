@@ -3,7 +3,7 @@
 use std::{
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -135,7 +135,8 @@ impl Fixture {
     }
 
     async fn invoke(&self, binary: &Path, args: &[&str]) -> (bool, serde_json::Value) {
-        self.invoke_from(binary, PANE, args, None, true).await
+        let (status, value) = self.invoke_from(binary, PANE, args, None, true).await;
+        (status.success(), value)
     }
 
     async fn invoke_from(
@@ -145,7 +146,7 @@ impl Fixture {
         args: &[&str],
         body: Option<&str>,
         operator: bool,
-    ) -> (bool, serde_json::Value) {
+    ) -> (ExitStatus, serde_json::Value) {
         let mut command = fixture_command(self.directory.path(), binary);
         if !operator {
             command.env_remove(azami_config::CLIENT_TOKEN_ENV);
@@ -178,8 +179,7 @@ impl Fixture {
             .await
             .expect("fixture CLI deadline")
             .unwrap();
-        let success = output.status.success();
-        let data = if success {
+        let data = if output.status.success() {
             &output.stdout
         } else {
             &output.stderr
@@ -187,7 +187,7 @@ impl Fixture {
         let value = serde_json::from_slice(data).unwrap_or_else(|reason| {
             panic!("{args:?}: {reason}: {}", String::from_utf8_lossy(data))
         });
-        (success, value)
+        (output.status, value)
     }
 }
 
@@ -717,8 +717,8 @@ async fn successful_member(
     command: &[&str],
     body: Option<&str>,
 ) -> serde_json::Value {
-    let (ok, json) = fixture.invoke_from(cli, pane, command, body, false).await;
-    assert!(ok, "{command:?}: {json}");
+    let (status, json) = fixture.invoke_from(cli, pane, command, body, false).await;
+    assert!(status.success(), "{command:?}: {status}: {json}");
     json
 }
 
@@ -733,7 +733,7 @@ async fn exercise_matrix_case(
     bins: [&Path; 2],
     [cli, server, worker]: [usize; 3],
     postgres_url: Option<&str>,
-) -> serde_json::Value {
+) -> (Option<i32>, serde_json::Value) {
     let backend = if postgres_url.is_some() {
         "postgres"
     } else {
@@ -757,6 +757,14 @@ async fn exercise_matrix_case(
     }).await.unwrap();
     assert_eq!(team.run_id, TEAM);
     let trace = fixture.trace.as_ref().unwrap();
+    let (status, json) = fixture
+        .invoke_from(bins[cli], REVIEW_PANE, CREATE, None, false)
+        .await;
+    assert_eq!(
+        (status.code(), json["code"].as_str()),
+        (Some(6), Some("team_actor_required")),
+        "{backend} CLI={cli} Server={server} Worker={worker}: {json}"
+    );
     trace.take();
     let created = successful_member(&fixture, bins[cli], PANE, CREATE, None).await;
     assert_eq!(created["result"]["task_id"], "task:matrix-task");
@@ -770,8 +778,8 @@ async fn exercise_matrix_case(
     let denied = fixture
         .invoke_from(bins[cli], PANE, WRITE, Some(REPORT), false)
         .await;
-    assert!(!denied.0);
-    let denial_code = denied.1["code"].clone();
+    assert!(!denied.0.success());
+    let denial = (denied.0.code(), denied.1["code"].clone());
     trace.take();
     let written = successful_member(&fixture, bins[cli], REVIEW_PANE, WRITE, Some(REPORT)).await;
     assert_eq!(written["result"]["report_id"], "report:matrix-report");
@@ -819,12 +827,14 @@ async fn exercise_matrix_case(
         1,
     );
     eprintln!(
-        "{backend} CLI={cli} Server={server} Worker={worker}: commands passed; route={}; denied={denial_code}",
+        "{backend} CLI={cli} Server={server} Worker={worker}: commands passed; route={}; denied={}; exit={:?}",
         if cli == 1 && server == 1 {
             "shared"
         } else {
             "legacy"
-        }
+        },
+        denial.1,
+        denial.0,
     );
     stop(&mut worker_process).await;
     if [cli, server, worker] == [1, 1, 1] {
@@ -842,7 +852,7 @@ async fn exercise_matrix_case(
     }
     stop(&mut fixture.server).await;
     herdr.abort();
-    denial_code
+    denial
 }
 
 #[tokio::test]
@@ -874,9 +884,10 @@ async fn exercise_process_matrix(postgres_base: Option<&str>) {
         .enumerate()
     {
         let url = postgres_base.map(|base| format!("{base}{index}"));
-        let code = exercise_matrix_case([&old, &new], [cli, server, worker], url.as_deref()).await;
-        if code != "team_actor_required" {
-            mismatches.push(([cli, server, worker], code));
+        let (exit, code) =
+            exercise_matrix_case([&old, &new], [cli, server, worker], url.as_deref()).await;
+        if exit != Some(6) || code != "team_actor_required" {
+            mismatches.push(([cli, server, worker], exit, code));
         }
     }
     assert!(
