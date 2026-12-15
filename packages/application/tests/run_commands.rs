@@ -1006,7 +1006,9 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     let operator = RunPrincipal::deployment_operator();
     for caller in [&assignee, &stale_leader, &operator, &RunPrincipal::Worker] {
         assert!(matches!(
-            lifecycle.close_task(&close, caller, &task.id).await,
+            lifecycle
+                .close_task(&close, caller, &task.id, |_, _, _, _| Ok(()))
+                .await,
             Err(RunCommandError::Authorization(
                 RunAuthorizationError::Denied
             ))
@@ -1018,13 +1020,17 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         ..close
     };
     assert!(matches!(
-        lifecycle.close_task(&wrong_run, &leader, &task.id).await,
+        lifecycle
+            .close_task(&wrong_run, &leader, &task.id, |_, _, _, _| Ok(()))
+            .await,
         Err(RunCommandError::Authorization(
             RunAuthorizationError::Denied
         ))
     ));
     assert!(matches!(
-        lifecycle.close_task(&close, &leader, &task.id).await,
+        lifecycle
+            .close_task(&close, &leader, &task.id, |_, _, _, _| Ok(()))
+            .await,
         Err(RunCommandError::Ledger(LedgerError::TaskClosure(
             azami_formation::TransitionError::ResultRequired
         )))
@@ -1044,7 +1050,9 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         .await
         .unwrap();
     assert!(matches!(
-        lifecycle.close_task(&close, &leader, &task.id).await,
+        lifecycle
+            .close_task(&close, &leader, &task.id, |_, _, _, _| Ok(()))
+            .await,
         Err(RunCommandError::Ledger(LedgerError::TaskClosure(
             azami_formation::TransitionError::ResultRequired
         )))
@@ -1112,7 +1120,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     );
 
     let settled = lifecycle
-        .close_task(&close, &leader, &task.id)
+        .close_task(&close, &leader, &task.id, |_, _, _, _| Ok(()))
         .await
         .unwrap();
     assert!(settled.projection.task(&task.id).unwrap().is_closed());
@@ -1122,20 +1130,27 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     };
     assert_eq!(
         lifecycle
-            .close_task(&retry, &leader, &task.id)
+            .close_task(&retry, &leader, &task.id, |_, _, _, _| Ok(()))
             .await
             .unwrap(),
         settled
     );
     assert!(matches!(
-        lifecycle.close_task(&retry, &assignee, &task.id).await,
+        lifecycle
+            .close_task(&retry, &assignee, &task.id, |_, _, _, _| Ok(()))
+            .await,
         Err(RunCommandError::Authorization(
             RunAuthorizationError::Denied
         ))
     ));
     assert!(matches!(
         lifecycle
-            .close_task(&retry, &leader, &TaskId("different".into()))
+            .close_task(
+                &retry,
+                &leader,
+                &TaskId("different".into()),
+                |_, _, _, _| Ok(())
+            )
             .await,
         Err(RunCommandError::Ledger(LedgerError::CommandConflict))
     ));
@@ -1143,7 +1158,9 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         command_id: "new-close",
         ..retry
     };
-    let rejected = lifecycle.close_task(&new_close, &leader, &task.id).await;
+    let rejected = lifecycle
+        .close_task(&new_close, &leader, &task.id, |_, _, _, _| Ok(()))
+        .await;
     assert!(
         matches!(
             rejected,
@@ -1172,7 +1189,9 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     lifecycle.end(&end, &leader).await.unwrap();
     for command in [&retry, &new_close] {
         assert!(matches!(
-            lifecycle.close_task(command, &leader, &task.id).await,
+            lifecycle
+                .close_task(command, &leader, &task.id, |_, _, _, _| Ok(()))
+                .await,
             Err(RunCommandError::Authorization(
                 RunAuthorizationError::RunEnded
             ))
@@ -1562,7 +1581,9 @@ async fn a_closed_assignment_cannot_admit_its_reserved_delivery() {
         occurred_at: 3,
     };
     f.lifecycle
-        .close_task(&command("close-input"), &f.leader, &task)
+        .close_task(&command("close-input"), &f.leader, &task, |_, _, _, _| {
+            Ok(())
+        })
         .await
         .unwrap();
     assert!(matches!(
@@ -1634,21 +1655,35 @@ async fn one_admission_blocks_closure_and_end_until_receipt() {
             TransitionError::DeliveryInputAlreadyAdmitted
         ))
     ));
-    for error in [
-        f.lifecycle
-            .close_task(&command("close"), &f.leader, &task)
-            .await
-            .unwrap_err(),
-        f.lifecycle
-            .end(&command("end"), &f.leader)
-            .await
-            .unwrap_err(),
+    for (error, closing) in [
+        (
+            f.lifecycle
+                .close_task(&command("close"), &f.leader, &task, |_, _, _, _| Ok(()))
+                .await
+                .unwrap_err(),
+            true,
+        ),
+        (
+            f.lifecycle
+                .end(&command("end"), &f.leader)
+                .await
+                .unwrap_err(),
+            false,
+        ),
     ] {
         assert!(matches!(
-            error,
-            RunCommandError::Ledger(LedgerError::DeliveryTransition(
-                TransitionError::DeliveryInputUnresolved { .. }
-            ))
+            (error, closing),
+            (
+                RunCommandError::Ledger(LedgerError::DeliveryTransition(
+                    TransitionError::DeliveryInputLeaseActive { .. }
+                )),
+                true
+            ) | (
+                RunCommandError::Ledger(LedgerError::DeliveryTransition(
+                    TransitionError::DeliveryInputUnresolved { .. }
+                )),
+                false
+            )
         ));
     }
     assert!(matches!(
@@ -1679,7 +1714,7 @@ async fn one_admission_blocks_closure_and_end_until_receipt() {
         .await
         .unwrap();
     f.lifecycle
-        .close_task(&command("close"), &f.leader, &task)
+        .close_task(&command("close"), &f.leader, &task, |_, _, _, _| Ok(()))
         .await
         .unwrap();
     f.lifecycle.end(&command("end"), &f.leader).await.unwrap();
@@ -1968,10 +2003,10 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
     }
     assert!(matches!(
         f.lifecycle
-            .close_task(&command("close"), &f.leader, &task)
+            .close_task(&command("close"), &f.leader, &task, |_, _, _, _| Ok(()))
             .await,
         Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
-            TransitionError::DeliveryInputUnresolved { .. }
+            TransitionError::DeliveryInputLeaseActive { .. }
         )))
     ));
     let deferred = publish("node", "generation", Some(&admission))
@@ -2015,7 +2050,7 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
     assert_eq!(notice.reason, reason);
     assert_eq!(notice.non_submission, Some(details));
     f.lifecycle
-        .close_task(&command("close"), &f.leader, &task)
+        .close_task(&command("close"), &f.leader, &task, |_, _, _, _| Ok(()))
         .await
         .unwrap();
     f.lifecycle.end(&command("end"), &f.leader).await.unwrap();
@@ -2051,7 +2086,7 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
         ))
     ));
     f.lifecycle
-        .close_task(&command("close"), &f.leader, &task)
+        .close_task(&command("close"), &f.leader, &task, |_, _, _, _| Ok(()))
         .await
         .unwrap();
     let canceled = TaskId("canceled-work".into());

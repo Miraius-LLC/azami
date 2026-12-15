@@ -2,12 +2,17 @@
 
 ### Requirement: Explain an unresolved Task closure
 
-The CLI SHALL explain what confirmation is pending when unresolved Delivery input blocks Task closure. It SHALL suggest retrying the same command once a matching Receipt is recorded and give a next step if confirmation is still missing.
+The CLI SHALL explain what confirmation is pending when unresolved Delivery input blocks Task closure.
 
 #### Scenario: Task closure is refused before a Receipt arrives
 
-- **WHEN** Task closure is refused because a Delivery remains unresolved
+- **WHEN** Task closure is refused because a Delivery remains unresolved and the current assignment has no Result
 - **THEN** the CLI gives Receipt and recovery guidance in the selected language and retains the existing rejection code and exit
+
+#### Scenario: A current Result is recorded while the input lease is active
+
+- **WHEN** the CLI receives a lease refusal for ordinary Task close
+- **THEN** it confirms the Result was recorded and advises retrying the same close after expiry
 
 ### Requirement: Distinguish past deferral from current recovery
 

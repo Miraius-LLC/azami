@@ -1067,7 +1067,9 @@ impl Failure {
         };
 
         let abandon_after_unix_ms = match self {
-            Self::RunWrite { error, .. } => error.delivery_input_abandon_after_unix_ms(),
+            Self::RunWrite {
+                error, subcommand, ..
+            } if *subcommand != "close" => error.delivery_input_abandon_after_unix_ms(),
             _ => None,
         };
         let next_note = abandon_after_unix_ms.and_then(|deadline| {
@@ -1210,6 +1212,12 @@ impl Failure {
             }
             Self::TaskInputUnresolved { closing: true, .. } => {
                 "cli-error-task-close-input-unresolved".to_owned()
+            }
+            Self::RunWrite {
+                subcommand: "close",
+                ..
+            } if code == "delivery_input_lease_active" => {
+                "cli-error-task-close-input-active".to_owned()
             }
             Self::PairingOperatorTokenRejected => "cli-worker-pairing-operator-rejected".to_owned(),
             Self::PairingOperatorTokenInvalid { reference: true } => {

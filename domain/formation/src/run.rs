@@ -427,6 +427,7 @@ pub struct TaskState {
     closed: bool,
     cancellation_reason: Option<String>,
     reports: Vec<Report>,
+    current_result: bool,
 }
 
 impl TaskState {
@@ -449,6 +450,10 @@ impl TaskState {
 
     pub fn reports(&self) -> &[Report] {
         &self.reports
+    }
+
+    pub fn has_current_result(&self) -> bool {
+        self.current_result
     }
 }
 
@@ -932,10 +937,8 @@ impl Run {
                 self.require_coordinator(by)?;
                 self.require_no_unresolved_input(Some(task))?;
                 let state = self.open_task_mut(task)?;
-                if !state
-                    .reports
-                    .iter()
-                    .any(|report| report.kind == ReportKind::Result)
+                if !(state.current_result
+                    || (replaying && state.reports.iter().any(|r| r.kind == ReportKind::Result)))
                 {
                     return Err(TransitionError::ResultRequired);
                 }
@@ -1394,6 +1397,7 @@ impl Run {
                 closed: false,
                 cancellation_reason: None,
                 reports: Vec::new(),
+                current_result: false,
             },
         );
         Ok(())
@@ -1427,7 +1431,9 @@ impl Run {
         if self.report_ids.contains(&report.id) {
             return Err(TransitionError::DuplicateReport);
         }
-        self.open_task_mut(task)?.reports.push(report.clone());
+        let state = self.open_task_mut(task)?;
+        state.current_result |= report.kind == ReportKind::Result;
+        state.reports.push(report.clone());
         self.report_ids.insert(report.id.clone());
         Ok(())
     }
@@ -1471,6 +1477,7 @@ impl TaskState {
         self.generation += 1;
         // The recorded acknowledgment belongs to the previous assignee.
         self.acknowledged = false;
+        self.current_result = false;
     }
 
     fn require_open(&self) -> Result<&Self, TransitionError> {
