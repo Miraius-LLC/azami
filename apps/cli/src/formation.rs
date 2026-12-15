@@ -2926,7 +2926,10 @@ impl RunSubcommand {
                 let result = start_run(client, &id, toml, seats, run, name).await?;
                 let recorded = RecordedWrite {
                     summary_key: "cli-run-started",
-                    inspect: team_inspection_command(&result.run_id, true),
+                    inspect: format!(
+                        "azami team show --operator --team={}",
+                        quote_shell_word(&result.run_id)
+                    ),
                     recorded_id: result.run_id,
                     command_id: id,
                 };
