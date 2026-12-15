@@ -4,6 +4,9 @@ worker-task-delivery =
     Team: { $run } | Member: { $member } | Azami Task: { $task }
     Report (stdin): { $command }
     Scope and acceptance: { $task_list }
+    Check the scope before working. No manual receipt operation is needed.
+    Send your actual result on stdin. For progress or blockers, use --kind progress and say what help you need.
+    Follow the next command shown in the error. Check recorded state before retrying an uncertain report. If reporting is unavailable, tell the coordinator here.
 
 cli-command-config = Inspect shared configuration.
 cli-command-explain = Show effective public settings and their sources.

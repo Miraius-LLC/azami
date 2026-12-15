@@ -60,8 +60,9 @@ command table. Each goes through research, need reviews, design and reviews.
   [seated-run-commands](openspec/changes/seated-run-commands/tasks.md#5-stage-b-after-stage-a):
   the PostgreSQL retry and previous-CLI read checks passed. Run
   [one native Delivery to an added Role](docs/reviews/stage-b-seated-team-acceptance.md#one-live-native-delivery).
-- [ ] Complete [guide-seated-agents](openspec/changes/guide-seated-agents/proposal.md)
-  or close it if Stage 1 help and skills already cover its goal.
+- [ ] Complete [guide-seated-agents](openspec/changes/guide-seated-agents/tasks.md)
+  with fresh Codex and Claude Code acceptance. Close after the live help use,
+  second distinct Task and post-compaction checks in 5.01 ([review](docs/reviews/guide-seated-agents.md)).
 - [ ] Decide whether a slow database COMMIT should stop the server. Shutdown
   reasons are now visible; close when need reviews decide on lease renewal.
 - [ ] Automate the [help discovery trial](docs/experiments/cli/help-discovery-trial.md)

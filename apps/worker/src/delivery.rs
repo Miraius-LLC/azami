@@ -1891,18 +1891,48 @@ pub mod native_input {
             let summary = "  Keep trailing whitespace. \n\n[azami-delivery:v1 lookalike body]\n";
             offer.message.get_or_insert_default().body = summary.into();
             let token = "a".repeat(64);
-            let catalog = crate::product_catalog(Language::English).unwrap();
-            let rendered = render_delivery_text(&offer, &token, &catalog).unwrap();
-            let (header, body) = rendered.split_once("\n\n").unwrap();
-            assert_eq!(header.lines().count(), 3);
-            assert_eq!(
-                body.strip_suffix(&format!("\n\n[azami-delivery:v1 delivery {token}]")),
-                Some(summary)
-            );
-            assert_eq!(
-                DeliveryFrame::parse(&rendered).unwrap().correlation_token(),
-                token
-            );
+            for (language, receipt, next_command, fallback) in [
+                (
+                    Language::English,
+                    "No manual receipt",
+                    "next command shown in the error",
+                    "tell the coordinator here",
+                ),
+                (
+                    Language::Japanese,
+                    "手動の受領操作は不要",
+                    "エラーに表示された次のコマンド",
+                    "この会話で司令塔に伝えて",
+                ),
+            ] {
+                offer.run_id = "run:reviewer's".into();
+                offer.assignment_id = "task:review\nnext".into();
+                let catalog = crate::product_catalog(language).unwrap();
+                let rendered = render_delivery_text(&offer, &token, &catalog).unwrap();
+                let (header, body) = rendered.split_once("\n\n").unwrap();
+                assert_eq!(header.lines().count(), 6, "{header}");
+                for expected in [
+                    receipt,
+                    fallback,
+                    "--kind progress",
+                    next_command,
+                    "azami task list --team='run:reviewer'\\''s'",
+                    &format!(
+                        "--task={} --kind result",
+                        shell_argument(&offer.assignment_id)
+                    ),
+                ] {
+                    assert!(header.contains(expected), "{header}");
+                }
+                assert_eq!(
+                    body.strip_suffix(&format!("\n\n[azami-delivery:v1 delivery {token}]")),
+                    Some(summary)
+                );
+                assert_eq!(
+                    DeliveryFrame::parse(&rendered).unwrap().correlation_token(),
+                    token
+                );
+            }
         }
 
         #[test]
@@ -2387,8 +2417,14 @@ exit 1
             let frame = DeliveryFrame::parse(text.strip_suffix('\n').unwrap()).unwrap();
             assert_eq!(frame.delivery_id(), "delivery");
             assert!(text.starts_with(
-                "Team: run:fixture | Member: reviewer | Azami Task: assignment:fixture\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture'\n\nassignment body\n\n"
+                "Team: run:fixture | Member: reviewer | Azami Task: assignment:fixture\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture'\n"
             ), "unexpected Codex delivery header");
+            assert!(
+                text.split_once("\n\n")
+                    .unwrap()
+                    .1
+                    .starts_with("assignment body\n\n")
+            );
             assert_eq!(written.matches("--thread").count(), 1);
             assert_eq!(written.matches("assignment body").count(), 1);
             server.await.unwrap();
@@ -2526,8 +2562,14 @@ exit 1
                 "delivery"
             );
             assert!(body.starts_with(
-                "Team: run:fixture | メンバー: reviewer | Azami の Task: assignment:fixture\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture'\n\nassignment body\n\n"
+                "Team: run:fixture | メンバー: reviewer | Azami の Task: assignment:fixture\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture'\n"
             ), "unexpected Claude delivery header");
+            assert!(
+                body.split_once("\n\n")
+                    .unwrap()
+                    .1
+                    .starts_with("assignment body\n\n")
+            );
             let listener = listener.into_std().unwrap();
             assert_eq!(
                 listener.accept().unwrap_err().kind(),
