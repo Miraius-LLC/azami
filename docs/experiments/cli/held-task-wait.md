@@ -56,6 +56,27 @@ drain duration. TLS and larger concurrency qualification need a representative
 isolated environment. Do not extrapolate the test-profile numbers to release
 builds or deployed servers.
 
+### Screen correction and diagnostic pass
+
+The initial setup ran uninstrumented binaries and could not produce a
+comparison. A subsequent screen inherited the contract fixture's
+1,200 ms unary setting. Preserve those attempts separately. Repeat the
+idle screen with the normal unary setting on both sides. Its first
+warm-up yielded 7 versus 9 wait batch RPCs and 39 versus 47 SQL
+exchanges for one target. Complete the one-target idle A/A and A/B
+screen to confirm the count before expanding any sampling.
+
+Once the idle count gate fails, the remaining requested cohorts are
+diagnostic. Run one A/B pair in each with no additional outer warm-up.
+The fixture's shared setup still exercises eight Member commands before
+each measurement. In the larger cohorts start after three full empty
+sweeps, when the baseline delay is already five seconds. For one Task
+observe six baseline sweeps and seven candidate sweeps. Use 45 seconds
+for the overall fixture deadline on the timing cases so it cannot
+cut off a final five-second poll after writing. The 15-second idle
+cohort is unchanged. Give no percentile or noise-bound claim from one
+sample per arm. Preserve attempted rows with failures.
+
 ## Conditions
 
 Disposable PostgreSQL and in-process Server with real CLI children.
