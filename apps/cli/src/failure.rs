@@ -397,6 +397,11 @@ impl Failure {
         );
         match &mut self {
             Self::RunWrite {
+                error: ClientError::OutcomeUnknown,
+                subcommand: "report",
+                ..
+            } => {}
+            Self::RunWrite {
                 error,
                 inspect_command: Some(command),
                 ..
@@ -909,7 +914,7 @@ impl Failure {
                 retry_command,
             } => (
                 error.code(),
-                true,
+                error.retry_safe(),
                 retry_command.as_str(),
                 error.exit_code(),
             ),
@@ -1452,9 +1457,7 @@ fn client_classification<'a>(
     guidance: impl FnOnce(RecoveryAction) -> &'a str,
 ) -> (&'static str, bool, &'a str, u8) {
     let command = match error.code() {
-        "ledger_read" | "ledger_history_unreadable" | "ledger_reader_not_ready" => {
-            Some("azami server check-ready")
-        }
+        "ledger_read" | "ledger_history_unreadable" => Some("azami server check-ready"),
         "worker_retirement_pending"
         | "worker_retirement_stale"
         | "worker_retirement_unsupported" => Some("azami worker status"),

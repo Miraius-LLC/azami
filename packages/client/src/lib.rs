@@ -151,6 +151,8 @@ pub enum ClientError {
     RunRejected(RunRejection),
     DeadlineExceeded,
     Unavailable,
+    LedgerReaderUnavailable,
+    LedgerReaderDeadlineExceeded,
     OutcomeUnknown,
 }
 
@@ -252,7 +254,6 @@ impl RunRejection {
     const LEDGER_READ_FAILURES: &[(ErrorCode, &'static str, u8)] = &[
         (ErrorCode::Internal, "ledger_read", 14),
         (ErrorCode::Internal, "ledger_history_unreadable", 14),
-        (ErrorCode::Unavailable, "ledger_reader_not_ready", 8),
     ];
     const TEAM_DIRECTORY_CURSOR: &'static str = "invalid_team_directory_cursor";
     const REPORT_TOO_LARGE: &'static str = "report_body_too_large";
@@ -502,6 +503,8 @@ impl ClientError {
             Self::RunRejected(rejection) => rejection.code,
             Self::DeadlineExceeded => "client_deadline_exceeded",
             Self::Unavailable => "client_unavailable",
+            Self::LedgerReaderUnavailable => "client_ledger_reader_unavailable",
+            Self::LedgerReaderDeadlineExceeded => "client_ledger_reader_deadline_exceeded",
             Self::OutcomeUnknown => "client_outcome_unknown",
         }
     }
@@ -510,7 +513,13 @@ impl ClientError {
     pub fn retry_safe(self) -> bool {
         match self {
             Self::MemberBinding(stage) => stage.classification().retry_safe(),
-            _ => matches!(self, Self::DeadlineExceeded | Self::Unavailable),
+            _ => matches!(
+                self,
+                Self::DeadlineExceeded
+                    | Self::Unavailable
+                    | Self::LedgerReaderUnavailable
+                    | Self::LedgerReaderDeadlineExceeded
+            ),
         }
     }
 
@@ -518,8 +527,8 @@ impl ClientError {
     pub fn exit_code(self) -> u8 {
         match self {
             Self::InvalidConfiguration => 78,
-            Self::DeadlineExceeded => 7,
-            Self::Unavailable => 8,
+            Self::DeadlineExceeded | Self::LedgerReaderDeadlineExceeded => 7,
+            Self::Unavailable | Self::LedgerReaderUnavailable => 8,
             Self::OutcomeUnknown => 9,
             Self::EndpointRejected => 10,
             Self::TlsFailed => 11,
@@ -557,7 +566,10 @@ impl ClientError {
             Self::RoleAdditionUnsupported | Self::ServerErrorUnknown => {
                 RecoveryAction::CheckVersion
             }
-            Self::DeadlineExceeded | Self::Unavailable => RecoveryAction::RetrySameOperation,
+            Self::DeadlineExceeded
+            | Self::Unavailable
+            | Self::LedgerReaderUnavailable
+            | Self::LedgerReaderDeadlineExceeded => RecoveryAction::RetrySameOperation,
             Self::RunRejected(rejection) => rejection.recovery,
             Self::OutcomeUnknown | Self::WorkerRetirement(_) => RecoveryAction::InspectOutcome,
         }
@@ -931,21 +943,30 @@ impl ConnectedWorker {
             ..Default::default()
         };
         let deadline = deadline_after(self.unary_budget)?;
-        let options = call_options(&self.bearer, deadline)?;
-        let response = timeout_at(
-            deadline,
-            self.client.retire_worker_generation_with_options(
-                RetireWorkerGenerationRequest {
-                    connection_generation: self.generation.clone(),
-                    retirement: retirement.clone().into(),
-                    ..Default::default()
-                },
-                options,
-            ),
-        )
-        .await
-        .map_err(|_| ClientError::DeadlineExceeded)?
-        .map_err(retirement_rpc_error)?
+        let attempt = async |deadline| {
+            let options = call_options(&self.bearer, deadline)?;
+            timeout_at(
+                deadline,
+                self.client.retire_worker_generation_with_options(
+                    RetireWorkerGenerationRequest {
+                        connection_generation: self.generation.clone(),
+                        retirement: retirement.clone().into(),
+                        ..Default::default()
+                    },
+                    options,
+                ),
+            )
+            .await
+            .map_err(|_| ClientError::DeadlineExceeded)?
+            .map_err(retirement_rpc_error)
+        };
+        // Only Check is read-only. A possibly executed Pause, Seal or Release
+        // still follows the existing handover recovery.
+        let response = if action == WorkerRetirementAction::Check {
+            retry_unavailable(deadline, attempt).await?
+        } else {
+            attempt(deadline).await?
+        }
         .into_owned();
         if response.retirement.as_option() != Some(&retirement) {
             return Err(ClientError::ProtocolIncompatible);
@@ -1211,13 +1232,14 @@ enum ReplayPolicy {
     Mutation,
     IdempotentCommand { has_command_id: bool },
     Report { has_command_id: bool },
+    UnreconciledReport,
 }
 
 impl ReplayPolicy {
     fn permits_replay(self, wire_version: u32) -> bool {
         match self {
             Self::ReadOnly => true,
-            Self::Mutation => false,
+            Self::Mutation | Self::UnreconciledReport => false,
             Self::IdempotentCommand { has_command_id } | Self::Report { has_command_id } => {
                 wire_version == 1 && has_command_id
             }
@@ -1334,7 +1356,8 @@ impl Client {
             .await
             .map_err(|_| ClientError::OutcomeUnknown)?
             .map_err(|error| {
-                let unsent = connect_failed_before_dispatch(&error);
+                let unsent =
+                    connect_failed_before_dispatch(&error) || ledger_reader_unavailable(&error);
                 let failure = self.classify_rpc_error(error);
                 if failure.retry_safe() && !unsent {
                     ClientError::OutcomeUnknown
@@ -1877,9 +1900,14 @@ impl Client {
             Duration::from_millis(100),
             Duration::from_secs(1),
             async |_| match timeout_at(deadline, prepare_member()).await {
-                Ok(Err(error)) if retryable_report_preparation(classify_preparation(&error)) => {
-                    Err(ClientError::Unavailable)
-                }
+                Ok(Err(error)) => match classify_preparation(&error) {
+                    failure @ (ClientError::LedgerReaderUnavailable
+                    | ClientError::LedgerReaderDeadlineExceeded) => Err(failure),
+                    failure if retryable_report_preparation(failure) => {
+                        Err(ClientError::Unavailable)
+                    }
+                    _ => Ok(Err(error)),
+                },
                 Ok(result) => Ok(result),
                 Err(_) => Err(ClientError::DeadlineExceeded),
             },
@@ -1891,19 +1919,25 @@ impl Client {
                 MemberBindingFailure::VerificationTimedOut,
             ))
         })??;
-        client
-            .submit_report_with_refresh_until(request, deadline, async || {
-                prepare_member().await.map_err(|error| {
-                    let error = classify_preparation(&error);
-                    if retryable_report_preparation(error) {
-                        ClientError::Unavailable
-                    } else {
-                        error
-                    }
-                })
-            })
-            .await
-            .map_err(map_client_error)
+        retry_unavailable(deadline, async |deadline| {
+            client
+                .formation_attempt(
+                    deadline,
+                    ReplayPolicy::UnreconciledReport,
+                    None,
+                    &|error| client.classify_ledger_write_rpc_error(error, true),
+                    &async |transport, options| {
+                        transport
+                            .submit_report_with_options(request.clone(), options)
+                            .await
+                            .map(|response| response.into_owned())
+                    },
+                    &mut false,
+                )
+                .await
+        })
+        .await
+        .map_err(map_client_error)
     }
 
     /// Recover a Report within an existing deadline, including when initial
@@ -2015,7 +2049,7 @@ impl Client {
             )
             .await
             .map_err(|_| ClientError::DeadlineExceeded)?
-            .map_err(|error| self.classify_run_rpc_error(error))?
+            .map_err(|error| self.classify_formation_read_error(error))?
             .into_owned();
             if supported && response.member_overview.as_option().is_none() {
                 return Err(ClientError::ProtocolIncompatible);
@@ -2199,8 +2233,11 @@ impl Client {
             .handshake(&handshake, &bearer, deadline, required_capability)
             .await?;
         let replay_safe = policy.permits_replay(wire_version);
-        let response_failed =
-            matches!(policy, ReplayPolicy::Report { .. }).then(|| Arc::new(AtomicBool::new(false)));
+        let response_failed = matches!(
+            policy,
+            ReplayPolicy::Report { .. } | ReplayPolicy::UnreconciledReport
+        )
+        .then(|| Arc::new(AtomicBool::new(false)));
         let transport = match &response_failed {
             Some(failed) => transport.observe_body(BodyObservation::Error(Arc::clone(failed))),
             None => transport,
@@ -2219,7 +2256,11 @@ impl Client {
                 } else {
                     classify_error(error)
                 };
-                if error.retry_safe() && !unsent {
+                if !unsent
+                    && (error.retry_safe()
+                        || matches!(policy, ReplayPolicy::UnreconciledReport)
+                            && error == ClientError::ServerErrorUnknown)
+                {
                     *possibly_committed = true;
                     if !replay_safe {
                         return Err(ClientError::OutcomeUnknown);
@@ -2354,11 +2395,8 @@ impl Client {
     }
 
     fn classify_rpc_error(&self, error: ConnectError) -> ClientError {
-        if !matches!(self.credential, Credential::Worker(_))
-            && let Some(failure) =
-                RunRejection::exact(&error, ErrorCode::Unavailable, "ledger_reader_not_ready", 8)
-        {
-            return failure;
+        if ledger_reader_unavailable(&error) {
+            return ClientError::LedgerReaderUnavailable;
         }
         if matches!(&self.credential, Credential::Member(_))
             && error.code == ErrorCode::Unauthenticated
@@ -2410,16 +2448,25 @@ async fn retry_unavailable_with_backoff<T>(
     mut attempt: impl AsyncFnMut(Instant) -> Result<T, ClientError>,
 ) -> Result<T, ClientError> {
     let mut recovery = None;
+    let mut reader_gated = false;
     loop {
         if Instant::now() >= deadline {
-            return Err(ClientError::DeadlineExceeded);
+            return Err(if reader_gated {
+                ClientError::LedgerReaderDeadlineExceeded
+            } else {
+                ClientError::DeadlineExceeded
+            });
         }
         match attempt(deadline).await {
-            Err(ClientError::Unavailable) => {
+            Err(error @ (ClientError::Unavailable | ClientError::LedgerReaderUnavailable)) => {
+                reader_gated |= error == ClientError::LedgerReaderUnavailable;
                 recovery.get_or_insert_with(formation_entry::begin_recovery);
                 let pause = delay.min(deadline.saturating_duration_since(Instant::now()));
                 sleep(pause).await;
                 delay = (delay * 2).min(max_delay);
+            }
+            Err(ClientError::DeadlineExceeded) if reader_gated => {
+                return Err(ClientError::LedgerReaderDeadlineExceeded);
             }
             result => return result,
         }
@@ -2444,6 +2491,9 @@ async fn with_one_retry<T>(
 fn deadline_after(budget: Duration) -> Result<Instant, ClientError> {
     Instant::now()
         .checked_add(budget)
+        .map(|deadline| {
+            formation_entry::invocation_deadline().map_or(deadline, |cap| deadline.min(cap))
+        })
         .ok_or(ClientError::InvalidConfiguration)
 }
 
@@ -2498,7 +2548,15 @@ fn retirement_rpc_error(error: ConnectError) -> ClientError {
     worker_rpc_error(error)
 }
 
+fn ledger_reader_unavailable(error: &ConnectError) -> bool {
+    error.code == ErrorCode::Unavailable
+        && error.message.as_deref() == Some(azami_protocol::LEDGER_READER_UNAVAILABLE)
+}
+
 fn worker_rpc_error(error: ConnectError) -> ClientError {
+    if ledger_reader_unavailable(&error) {
+        return ClientError::LedgerReaderUnavailable;
+    }
     if let Some(failure) = RunRejection::exact(
         &error,
         ErrorCode::FailedPrecondition,
@@ -2525,6 +2583,25 @@ fn worker_rpc_error(error: ConnectError) -> ClientError {
             .unwrap_or(ClientError::Unavailable),
         _ => ClientError::ServerErrorUnknown,
     }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn reader_gate_keeps_its_reason_when_the_original_budget_expires() {
+    let gate = || ConnectError::unavailable(azami_protocol::LEDGER_READER_UNAVAILABLE);
+    assert_eq!(
+        worker_rpc_error(gate()),
+        ClientError::LedgerReaderUnavailable
+    );
+    assert!(!ledger_reader_unavailable(
+        &ConnectError::permission_denied(azami_protocol::LEDGER_READER_UNAVAILABLE)
+    ));
+    let deadline = Instant::now() + Duration::from_millis(300);
+    assert_eq!(
+        retry_unavailable(deadline, async |_| Err::<(), _>(worker_rpc_error(gate()))).await,
+        Err(ClientError::LedgerReaderDeadlineExceeded)
+    );
+    assert_eq!(Instant::now(), deadline);
 }
 
 fn call_options(bearer: &HeaderValue, deadline: Instant) -> Result<CallOptions, ClientError> {

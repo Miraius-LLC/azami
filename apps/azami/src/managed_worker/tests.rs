@@ -557,3 +557,37 @@ async fn replacement_admission_opens_after_a_short_wait_and_verified_check() {
     assert_eq!(result.unwrap(), InstallResult::Activated);
     assert!(child.opened);
 }
+
+#[tokio::test]
+async fn replacement_admission_surfaces_a_definitive_refusal_without_opening() {
+    let fixture = Fixture::new();
+    let (mut child, mut peer) = fixture.child();
+    child.opened = false;
+    let activation = fixture.activation();
+    send(
+        &mut peer,
+        &FromChild::Ready {
+            origin: fixture.origin.clone(),
+            node: "test-node".into(),
+            generation: "new-generation".into(),
+            retirement_ready: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    let result = await_replacement_ready(&mut child, &activation)
+        .await
+        .unwrap();
+    assert_eq!(result, InstallResult::ReplacementUnsupported);
+    assert!(!child.opened);
+    assert_eq!(
+        child.admission.snapshot().state,
+        AdmissionState::RetirementUnsupported
+    );
+    assert!(
+        timeout(Duration::from_millis(20), recv::<ToChild>(&mut peer))
+            .await
+            .is_err()
+    );
+}
