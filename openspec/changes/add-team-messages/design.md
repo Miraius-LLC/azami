@@ -54,6 +54,11 @@ them here without ambiguity. Help shows the ID form and recommends it when
 using a saved address. Immutable ID lookup applies the same authorization
 as name lookup. No new address book or name registry is needed.
 
+The seated `member list --team TEAM` requests an ID-only projection of the
+explicit active Team from the status read. The read checks the existing
+Member binding in its ledger snapshot. Recipient IDs come from the current
+bound occupants and follow the same self-address rule as Message writes.
+
 The Server resolves once to the source Team and Member, the destination Team
 and Member, the applicable roles, and placement epochs. A fresh submission
 carries that pinned intent. If the caller used a name, pin its allocation
@@ -337,7 +342,7 @@ leave automatic submission disabled once control returns to the caller.
 | Missing or conflicting destination, invalid text, or body supplied to lookup | `invalid_arguments` | 2 | false | `azami message write --help`. Explain the supported input without echoing it. |
 | Recognized credential in the body | `ledger_contains_secret` | 2 | false | `azami message write --help`. Explain that the supplied text was rejected without quoting it. |
 | No verified active source seat or several eligible source seats | `message_source_seat_required` | 6 | false | `azami member show`. Explain how to select a verified seat. |
-| Destination missing, unseated, inactive or unavailable to this caller | `message_destination_unavailable` | 5 | false | Keep hidden targets opaque. Use `azami team list` for authorized cross-Team discovery. For a peer, check the sender ID of a received Message or ask the coordinator for the current Member ID. |
+| Destination missing, unseated, inactive or unavailable to this caller | `message_destination_unavailable` | 5 | false | Keep hidden targets opaque. Use `azami team list` for authorized cross-Team discovery and `azami member list --team SOURCE-TEAM-ID` to find peers. |
 | Authorized destination or name allocation changed | `message_destination_changed` | 5 | false | Use the same scoped inspection commands. Explain that the pinned write was rejected. |
 | Pinned command conflicts with recorded intent | `ledger_command_conflict` | 5 | false | Lookup for the original verified actor, without suggesting a new write. |
 | Write rate exceeded | `message_rate_limited` | 5 | false | Empty. Explain that nothing was sent and give the Server's retry-after interval for a new, deliberate action. |

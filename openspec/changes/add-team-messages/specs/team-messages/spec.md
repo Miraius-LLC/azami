@@ -26,6 +26,13 @@ in the sender's authorized scope and verify both endpoints at commit.
 - **WHEN** a Member addresses their own Member ID
 - **THEN** the Server allows the existing coordinator self-address and refuses an ordinary Member self-address
 
+#### Scenario: Discover Message recipients in an explicitly selected Team
+
+- **WHEN** a verified Member runs `member list --team TEAM` for their own active Team
+- **THEN** JSON and terminal output identify the current seated Member IDs usable as Message recipients
+- **AND** the list omits the sender when self-address is unavailable
+- **AND** it discloses no Role, Node, pane, Task, or details about other Teams
+
 #### Scenario: Reach a coordinator on another machine
 
 - **WHEN** a current coordinator explicitly addresses another active Team in the same Server and Operator by name or immutable Team ID

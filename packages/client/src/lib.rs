@@ -2105,6 +2105,13 @@ impl Client {
             .map_err(|_| ClientError::DeadlineExceeded)?
             .map_err(|error| self.classify_formation_read_error(error))?
             .into_owned();
+            if request.message_recipients_only {
+                return response
+                    .message_recipients
+                    .is_set()
+                    .then_some(response)
+                    .ok_or(ClientError::ProtocolIncompatible);
+            }
             if supported && response.member_overview.as_option().is_none() {
                 return Err(ClientError::ProtocolIncompatible);
             }
@@ -3224,6 +3231,14 @@ async fn run_member_status_is_optional_but_advertised_support_requires_a_respons
             assert_eq!(response.open_assignments, 3);
             assert_eq!(response.member_overview.as_option().is_some(), advertised);
         }
+        let recipients = client
+            .read_run_status(ReadRunStatusRequest {
+                run_id: "legacy".into(),
+                message_recipients_only: true,
+                ..Default::default()
+            })
+            .await;
+        assert!(matches!(recipients, Err(ClientError::ProtocolIncompatible)));
         server.abort();
     }
 }
