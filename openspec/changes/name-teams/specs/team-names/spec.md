@@ -44,8 +44,9 @@ SHALL atomically reserve the name and record creation and its Command ID.
 
 ### Requirement: Resolve exact names within existing authority
 
-Team targets SHALL accept an exact active name or an immutable Team ID through
-`--team` and any equivalent positional Team selector. Omission SHALL preserve
+Team selectors SHALL accept an exact active name or an immutable Team ID
+through `--team` and any equivalent positional selector. Rename writes
+require an explicit immutable ID. Omission SHALL preserve
 each command's existing defaults and explicit target requirements. Candidate
 lookup SHALL use the applicable verified context and SHALL NOT grant access to
 Team details or writes based on directory visibility alone.
@@ -71,7 +72,7 @@ Team details or writes based on directory visibility alone.
 
 ### Requirement: Record renames on the same Team
 
-Rename SHALL require an explicit Team target, `--name` and `--command-id`.
+Rename SHALL require an explicit immutable Team ID, `--name` and `--command-id`.
 Only the current coordinator of the Team or its owning Operator SHALL rename
 an active Team. The server SHALL record the old name, new name and authenticated
 actor with the Team ID and Command ID. The event, active name reservation and
@@ -91,12 +92,32 @@ Delivery records SHALL retain their identities and history.
 - **THEN** the CLI reports `invalid_arguments`, exit 2 and `retry_safe: false`, with a correction and `azami team rename --help`
 - **AND** no rename event or command receipt is created
 
+### Requirement: Confirm the Team ID before dispatching a rename
+
+A name in any rename target SHALL stop the command before any write.
+The CLI SHALL bind the explicitly supplied immutable Team ID to the Command ID
+before dispatch. The server SHALL accept only immutable IDs on rename writes.
+
+#### Scenario: Inspect a rename target by name
+
+- **WHEN** a rename specifies a name that resolves to one authorized Team
+- **THEN** the CLI returns `team_rename_id_required`, exit 2 and `retry_safe: false`, with the matched ID and a read-only inspection command
+- **AND** it submits no rename RPC and offers no ready-to-run rename using a freshly resolved ID
+
+#### Scenario: Re-enter a name-based rename after an uncommitted write
+
+- **WHEN** an ID-confirmed rename of Team A did not commit, A closed, and Team B took its name
+- **AND** the caller re-enters the name-based line with the same Command ID
+- **THEN** the CLI stops before sending a write and never binds that Command ID to Team B
+- **AND** it explains that a retry requires the original ID, and directs the caller to inspect original records if it is unknown
+
 ### Requirement: Recover a rename by its original Team ID
 
-A first rename MAY resolve a name. After an uncertain outcome, retries SHALL
-use the original immutable Team ID, Command ID, actor mode and new name.
+After an uncertain outcome, retries SHALL use the original immutable Team
+ID, Command ID, actor mode and new name.
 The server SHALL verify current authority, look up the receipt, and check
-active state before writing a new rename, in that order.
+active state before writing a new rename, in that order. Member receipt
+replay SHALL require the original placement Event ID.
 
 #### Scenario: Replay a committed rename after close and name reuse
 
@@ -118,6 +139,13 @@ active state before writing a new rename, in that order.
 - **THEN** the Member cannot replay the receipt or write a rename using that prior authority
 - **AND** guidance asks the owning Operator to inspect `azami team show --operator --team ORIGINAL_ID` in their own terminal
 - **AND** the CLI does not switch credentials or replay under another seat or the Operator
+
+#### Scenario: Refuse a replay after moving away and back
+
+- **WHEN** the same Member returns to the coordinator Role after a committed rename under an earlier placement
+- **THEN** the server compares the recorded placement Event ID to the current placement Event ID and refuses the replay despite matching Member and Role
+- **AND** the refusal uses lost-seat guidance without writing or returning the recorded result
+- **AND** a renewed credential for the same live placement can replay the original result under normal authorization
 
 #### Scenario: Inspect an uncertain outcome using the original authority
 
