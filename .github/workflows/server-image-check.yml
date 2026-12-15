@@ -199,7 +199,7 @@ jobs:
         if: inputs.export_image
         run: docker save --output "$RUNNER_TEMP/server-image.tar" azami-server:checked
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: inputs.export_image
         with:
           name: server-image-amd64
