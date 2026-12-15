@@ -8,7 +8,9 @@ function update(path: string, before: string, after: string) {
 
 const server = "apps/server/src/workers/formation_entry.rs";
 const smoke = "apps/azami/tests/cli_smoke.rs";
-update(server, "            let pending = self.wait_reader(reader, origin, &digest).await?;", [
+const readerBoundary = "                .filter(|reader| looks_like_formation_proof(reader))\n                .ok_or_else(|| EntryError::Rejected.rpc_error())?;";
+update(server, readerBoundary, [
+  readerBoundary,
   '            if let WireCommand::ReadWaitBatch(batch) = &command',
   '                && batch.visits.iter().any(|visit| visit.task_id.starts_with("task:watch-target-"))',
   '            {',
@@ -18,7 +20,6 @@ update(server, "            let pending = self.wait_reader(reader, origin, &dige
   '                    tracing::trace!(target: "hot_wait_probe", boundary = "reader");',
   '                }',
   '            }',
-  "            let pending = self.wait_reader(reader, origin, &digest).await?;",
 ].join("\n"));
 if (process.argv.includes("--candidate")) {
   const marker = "        let mut commits = self.connections.subscribe_reports(&request.team_id);";
