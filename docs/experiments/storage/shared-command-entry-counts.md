@@ -45,7 +45,7 @@ separate checks. No elapsed-time sample or latency claim is in scope.
 
 ## Conditions
 
-This comparison uses the mini heavy-check queue on arm64 macOS 27.2.1,
+This comparison uses the heavy-check queue on the arm64 macOS 27.2.1 check host,
 Rust 1.100.1, an unoptimized test build, and a standalone PostgreSQL
 19.0 instance on loopback. Timing and host contention are outside the
 statement-count claim. Remote latency was not measured because the isolated

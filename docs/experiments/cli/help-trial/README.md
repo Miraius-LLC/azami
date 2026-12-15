@@ -74,8 +74,8 @@ does not check the relay or open a provider session.
 
 ### Disposable Colima on macOS
 
-Colima on the mini is started manually. Start this fixture only outside
-the quiet window (22:30–22:55 local time on the mini) and stop it as soon
+Colima on the macOS check host is started manually. Start this fixture only outside
+the quiet window (22:30–22:55 local time on the macOS check host) and stop it as soon
 as the preflight is finished. Use a fresh temporary home and state plus a
 separate profile. Do not activate a Docker context or use a daily profile.
 
