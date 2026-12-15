@@ -45,10 +45,16 @@ in the sender's authorized scope and verify both endpoints at commit.
 - **AND** when the CLI refuses a Team-addressed send, it explains that Members can message their own Team and offers a command to contact their own coordinator
 - **AND** an ambiguous source seat stops before dispatch and the CLI never substitutes Operator credentials
 
-#### Scenario: Destination changes before commit
+#### Scenario: The preparation response does not reach the sender
 
-- **WHEN** a name is released or reassigned, or a selected Member's placement or coordinator authority changes after resolution
-- **THEN** the stale write is rejected without choosing a replacement, including when the same Team reacquires the name or a Member returns to the same placement
+- **WHEN** the CLI does not receive the preparation response for a fresh send
+- **THEN** it may prepare again within the original invocation deadline and use the destination resolved by the new preparation
+
+#### Scenario: Destination changes after the preparation response reaches the sender
+
+- **WHEN** the CLI has received the preparation it will use for Submit, and a name is released or reassigned or the selected Member's placement or coordinator authority changes before commit
+- **THEN** Submit and any retry reject the stale preparation without choosing a replacement, including when the same Team reacquires the name or a Member returns to the same placement
+- **AND** reconciliation uses the original Command ID and reports the original endpoints if the Message was already committed
 
 ### Requirement: Store and reconcile a single write outcome
 
