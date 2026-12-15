@@ -134,9 +134,8 @@ async fn report_without_recorded_lookup_retries_gate_but_stops_after_generic_503
                     };
                     (
                         StatusCode::SERVICE_UNAVAILABLE,
-                        axum::Json(serde_json::json!({
-                            "code": "unavailable", "message": message,
-                        })),
+                        [(header::CONTENT_TYPE, "application/json")],
+                        ConnectError::unavailable(message).to_json(),
                     )
                 }
             }),
