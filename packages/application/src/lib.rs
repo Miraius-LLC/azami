@@ -110,7 +110,34 @@ impl RunLifecycle {
         initial: InitialSeating,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.start_with_optional_name(command, initial, None, binding_is_current)
+            .await
+    }
+
+    /// Creates a named Team and its initial seats in one ledger command.
+    ///
+    /// # Errors
+    /// Returns an error when the command, seats, or name reservation cannot commit.
+    pub async fn start_named_with_seating(
+        &self,
+        command: &SeatingCommand<'_>,
+        initial: InitialSeating,
+        name: azami_formation::TeamName,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.start_with_optional_name(command, initial, Some(name), binding_is_current)
+            .await
+    }
+
+    async fn start_with_optional_name(
+        &self,
+        command: &SeatingCommand<'_>,
+        initial: InitialSeating,
+        name: Option<azami_formation::TeamName>,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         let header = RunTransition::StartWithSeating {
+            name,
             start: initial.start,
             operator_id: initial.operator_id,
             communication_tag: initial.communication_tag,

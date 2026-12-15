@@ -83,6 +83,7 @@ impl Fixture {
                 "start",
                 LedgerActor::default(),
                 RunTransition::StartWithSeating {
+                    name: None,
                     start,
                     operator_id: "operator".into(),
                     communication_tag: None,
@@ -1972,6 +1973,7 @@ async fn stale_coordinator_commands(f: Fixture) {
         "prepared-start",
         LedgerActor::default(),
         RunTransition::StartWithSeating {
+            name: None,
             start: run.start_facts().clone(),
             operator_id: "operator".into(),
             communication_tag: None,

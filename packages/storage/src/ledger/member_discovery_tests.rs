@@ -168,6 +168,7 @@ async fn seed_owned(storage: &Storage, id: &str, owner: &str, binding: &SeatBind
     };
     let mut transitions = vec![
         RunTransition::StartWithSeating {
+            name: None,
             start,
             operator_id: owner.into(),
             communication_tag: None,
@@ -476,6 +477,7 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
 
     let initial = [
         RunTransition::StartWithSeating {
+            name: None,
             start,
             operator_id: "operator".into(),
             communication_tag: None,
