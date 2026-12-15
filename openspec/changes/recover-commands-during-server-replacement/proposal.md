@@ -1,0 +1,41 @@
+# Proposal
+
+## Why
+
+The [development replacement trial](../../../docs/experiments/server/develop-server-swap.md#results)
+lost three command attempts during an otherwise successful single-Server handoff.
+The same-build control also exposed a Member credential rejection. A candidate
+activated unused Event versions at startup and the previous reader refused to
+reopen the Ledger. Routine approved development replacements should preserve
+active work without visible command failures, duplicate or missing work, or
+manual recovery.
+
+## What Changes
+
+- Let existing CLI operations wait within their existing deadlines when a
+  transient failure is proven to precede execution. Reconcile uncertain writes
+  by original Command ID. Preserve the selected authority and placement.
+- Register reader codec support separately from activation. Activate a gated
+  Event version atomically with its first persisted Event under the writer
+  fence.
+- Repeat the active-work trial locally and over remote TLS before marking the
+  replacement path ready for unattended use.
+
+## Capabilities
+
+### New Capabilities
+
+- `development-server-replacement`: Bounded command recovery and acceptance for a single serving Server and an approved reused development Ledger.
+
+### Modified Capabilities
+
+- `run-ledger`: Tie gated codec activation to the first committed Event.
+
+## Impact
+
+CLI command entry, shared client, Server admission and member preparation,
+ledger reader registration, and SQLite/PostgreSQL append paths. Coordinate
+with [server-client](../add-server-client/specs/server-client/spec.md) and
+[share-formation-command-entry](../share-formation-command-entry/proposal.md).
+The change keeps the existing CLI commands, Ledger payloads, Worker fences,
+and public v0.0.3 [fresh Ledger policy](../../../docs/adr/0013-fresh-ledger-release-cutover.md).
