@@ -13,6 +13,9 @@ use sha2::{Digest, Sha256};
 use super::{LedgerConnection, LedgerError, NewLedgerEvent, v1, write_secrets};
 use crate::Storage;
 
+#[cfg(test)]
+mod tests;
+
 pub(super) const KIND: &str = "assignment_reported";
 pub(super) const VERSION: i64 = 2;
 pub(super) const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -97,20 +100,22 @@ impl<'a> ReportContent<'a> {
 
 pub(super) fn decode(payload: &str) -> Result<(RunTransition, String), LedgerError> {
     let payload: Payload = serde_json::from_str(payload).map_err(|_| LedgerError::InvalidEvent)?;
-    if payload.body_sha256.len() != 64
-        || !payload
-            .body_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    if !valid_digest(&payload.body_sha256) {
         return Err(LedgerError::InvalidEvent);
     }
-    let facts = serde_json::to_string(&payload.facts).map_err(|_| LedgerError::InvalidEvent)?;
-    let transition = v1::decode(&facts).map_err(|_| LedgerError::InvalidEvent)?;
+    let transition =
+        v1::decode_report_facts(payload.facts).map_err(|_| LedgerError::InvalidEvent)?;
     if !matches!(transition, RunTransition::RecordReport { .. }) {
         return Err(LedgerError::InvalidEvent);
     }
     Ok((transition, payload.body_sha256))
+}
+
+fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 impl Storage {
