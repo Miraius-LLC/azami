@@ -402,7 +402,7 @@ dependencies = [
  "axum",
  "azami-origin",
  "azami-protocol",
- "base64 0.22.1",
+ "base64 0.23.1",
  "buffa",
  "connectrpc",
  "http",
