@@ -13,7 +13,7 @@ coverage of retry safety and the next action.
 - Report recognized but unavailable commands with command-specific help
   when the executable exposes that path.
 - Preserve the shared terminal and JSON failure contract from
-  [define-cli-failures](../define-cli-failures/proposal.md).
+  [define-cli-failures](../archive/2026-12-15-define-cli-failures/proposal.md).
 
 ## Capabilities
 

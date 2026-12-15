@@ -111,7 +111,7 @@ compatibility. Carry retry safety and a semantic next action such as
 reconfigure, enroll, update, retry the same operation, or inspect its
 outcome. The server and client keep these values language-neutral and preserve
 safe named interpolation values for
-[caller-side rendering](../add-localized-messages/specs/localized-messages/spec.md).
+[caller-side rendering](../../specs/localized-messages/spec.md).
 The CLI maps the classification to its failure report and exit status.
 Other callers select and localize the same classification. Keep
 the existing CLI codes and exit statuses for their established meanings.
