@@ -39,7 +39,11 @@
 - **Worker login services**: Manage a macOS LaunchAgent or Linux user service with verified Herdr selection, retained private logs, preserved installer PATH and Codex route repair guidance.
 - **Wait for Task reports**: Add bounded `task wait` with optional progress wake-up and resumable per-Task observation. Continue from the latest fully read page and retain idle backoff when no new reports arrive.
 - **Preserve old agent skills**: Updates and uninstall keep whole directories in timestamped backups and protect edited or foreign skills.
-- **Clarify Worker pairing**: Label the Node and pairing input, show a secret-free join command, and hide terminal join input.
+- **Clarify Worker enrollment**: Label the pairing input, show a secret-free join command, hide terminal input for pairing, join, and revoke, and explain how to recover when the server response is lost.
+- **Read waiting Tasks in batches**: `task wait` reads up to eight Tasks per request and rechecks every Task within five seconds while idle. After a Task is rejected, the suggested command resumes the rest without repeating consumed Progress.
+- **Explain Delivery outcomes and oversized input**: Distinguish recorded outcomes from input refusals, show where to inspect oversized Codex input, and point to Team records before any resend.
+- **Identify recorded Team creation**: When printing the result fails, `team create` keeps the Team ID and shows how to read it instead of suggesting another create. Adding a Role explains when the server must be updated first.
+- **Preview Teams in a Herdr popup**: The read-only popup lists observed panes, active Teams, and effective settings. Team creation is not available in this build.
 - **Protect Worker enrollment**: Show the previous Node and affected seats when available, and require confirmation or `--replace` before replacing an existing registration.
 - **Identify development builds**: Use `0.0.3-dev` and show the build commit and source state in `azami --version` and at server and Worker startup.
 - **Update major dependencies**: Build with ConnectRPC 0.10, Axum Server 0.9, Base64 0.23, and Nix 0.32, and regenerate the protocol bindings. Development checks use Syn 3.

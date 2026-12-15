@@ -151,6 +151,9 @@ pub enum Command {
     },
     #[command(name = HOOK_RECEIPT_COMMAND, hide = true)]
     HookReceipt,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[command(hide = true)]
+    HerdrPickerPopup,
 }
 
 #[derive(Subcommand)]
