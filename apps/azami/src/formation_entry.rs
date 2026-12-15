@@ -858,21 +858,7 @@ pub(super) fn write_prepared_scoped_read(
                 language,
             )?;
         }
-        if json {
-            let mut value: serde_json::Value = serde_json::from_slice(&body)
-                .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
-            value["actor"] = serde_json::json!({"mode":"member","team_id":actor.run,"member_id":actor.as_member});
-            values.push(value);
-        } else {
-            writeln!(
-                terminal,
-                "Member: {} | Team: {}",
-                actor.as_member.escape_debug(),
-                actor.run.escape_debug()
-            )
-            .map_err(Failure::OutputFailed)?;
-            terminal.extend(body);
-        }
+        append_scoped_context(&actor, body, json, &mut values, &mut terminal)?;
     }
     let mut stdout = io::stdout().lock();
     if json {
