@@ -242,7 +242,7 @@ mod unix {
         );
         let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
         assert!(ci.contains(&check));
-        assert!(ci.contains("https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-installer.sh"));
+        assert!(ci.contains("https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh"));
         let position = workflow.find(&guard).unwrap();
         assert!(position < workflow.find("host --steps=create").unwrap());
         assert!(position < workflow.find("gh release create").unwrap());
@@ -258,7 +258,7 @@ mod unix {
         );
         assert_eq!(
             manifest["workspace"]["metadata"]["dist"]["cargo-dist-version"].as_str(),
-            Some("0.33.0")
+            Some("0.34.0")
         );
         assert!(workflow.contains("needs.plan.result == 'success'"));
     }

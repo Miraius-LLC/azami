@@ -45,7 +45,7 @@ jobs:
         run: mise exec -- actionlint -shellcheck= -pyflakes=
       - name: Install dist for release workflow verification
         shell: bash
-        run: "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-installer.sh | sh"
+        run: "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh | sh"
       - name: Verify complete release workflow
         run: cargo run --quiet --locked --package xtask -- release-workflow
       - name: Install sccache
