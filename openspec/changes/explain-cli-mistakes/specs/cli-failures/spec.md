@@ -81,6 +81,66 @@ The diagnostic SHALL distinguish credentials absent locally from credentials rej
 - **THEN** guidance identifies remote rejection without displaying the credential or claiming it was absent locally
 - **AND** the existing failure code and exit status are retained
 
+#### Scenario: Reject an Operator token read by Worker pairing
+
+- **WHEN** the server rejects the Operator token supplied on standard input to `azami worker pairing`
+- **THEN** the diagnostic identifies the rejected input as the Operator token from standard input and offers `azami worker pairing --help`
+- **AND** no part of the supplied value is displayed
+
+#### Scenario: Receive an unresolved reference at pairing
+
+- **WHEN** standard input to `azami worker pairing` starts with the 1Password reference prefix and local token format validation rejects it
+- **THEN** the diagnostic explains that the reference was not resolved or sent and asks for the resolved token value on standard input
+- **AND** it offers `azami worker pairing --help` and displays no part of the supplied value
+
+#### Scenario: Enter a Worker credential on standard input
+
+- **WHEN** Worker pairing or revocation reads an Operator token, or Worker join reads a pairing input, from terminal standard input
+- **THEN** it disables echo before prompting, reads hidden input, and restores the terminal on completion or handled cancellation
+- **AND** cancellation during input, including a terminal suspend signal, sends no request
+- **AND** redirected input remains available on platforms without a hidden terminal reader
+- **AND** if hidden input cannot be established, it fails without reading visible input and explains how to use redirected standard input safely
+
+#### Scenario: Interrupt pairing while awaiting its response
+
+- **WHEN** Worker pairing is interrupted after submitting a request without confirming a response, or the response is lost
+- **THEN** the diagnostic says issuance may have happened and explains that a user who received no pairing input can request a fresh one and any unseen input expires on the server
+
+#### Scenario: Lose the result of Worker revocation
+
+- **WHEN** revocation is interrupted while waiting for the server or the response is lost
+- **THEN** the diagnostic says revocation may have completed and explains how to repeat it safely for the same server and Node
+
+#### Scenario: Fail to save a Worker credential after enrollment
+
+- **WHEN** the server confirms Worker enrollment but the CLI cannot save the new credential
+- **THEN** the diagnostic identifies the enrolled Node ID and the failed step, and directs the Operator to revoke that Node before obtaining new pairing input
+- **AND** it omits the credential and pairing input and does not mark the original join as safe to retry
+
+#### Scenario: Lose the result of Worker enrollment
+
+- **WHEN** Worker join is interrupted while awaiting enrollment or the enrollment result is unknown
+- **THEN** the diagnostic states that server enrollment may have completed and tells the user not to reuse the pairing input
+- **AND** it distinguishes recovering a prior saved credential from confirming this attempt and directs the Operator to revoke the Node from the pairing output before issuing fresh input
+- **AND** structured guidance includes the Operator revocation help and the optional recovery help
+
+#### Scenario: Fail to save the origin of an enrolled Worker
+
+- **WHEN** the credential is saved but the CLI cannot save the selected server origin
+- **THEN** the diagnostic identifies the enrolled Node ID and directs the user to recover with the saved credential on the same server
+- **AND** it omits the credential and pairing input and does not mark the original join as safe to retry
+
+#### Scenario: Read from a terminal without a seat
+
+- **WHEN** a Member read has no local pane context or discovery verifies no current seats for that pane
+- **THEN** it explains that the terminal has no verified Member seat
+- **AND** if the command supports an Operator form, it offers that form to an authorized Operator
+- **AND** own-seat `member show` directs the caller to a seated pane, while Operator guidance for inspecting another Member requires explicit Team and non-self Member targets
+- **AND** Operator guidance for `team show` and `member list` requires an explicit Team
+- **AND** for a Member-only read it directs the caller to a seated pane
+- **AND** observation failures and failures to match an explicit Team after discovery retain their own diagnostic scope
+- **AND** a verified unseated pane with an explicit Team still gets the unseated guidance, while an observed seat on a different Team remains an ordinary selection miss
+
 ### Requirement: Add equivalent structured repair details
 
 Scoped JSON diagnostics SHALL add only an optional diagnostic object: required string-enum reason, optional nonempty canonical-name string array arguments, or optional positive-integer input_position. The latter two SHALL be mutually exclusive and omitted when inapplicable. Unsupported failures SHALL omit diagnostic. Existing fields, types, codes, exits and retry safety SHALL remain unchanged. Terminal guidance SHALL be localized; JSON text SHALL remain English.

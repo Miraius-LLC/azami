@@ -186,7 +186,7 @@ fn write_run_result(
     writeln!(output, "{message}").map_err(Failure::OutputFailed)
 }
 
-fn render_run_message(
+pub(super) fn render_run_message(
     language: Language,
     key: &str,
     values: &[(&str, MessageValue<'_>)],
@@ -1084,7 +1084,7 @@ impl CreateTaskArgs {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<(), Failure> {
+    ) -> Result<RecordedWrite, Failure> {
         let id = self.command_id.unwrap_or_else(|| new_command_id("assign"));
         let next = self.actor.status_command();
         let result = client
@@ -1119,7 +1119,13 @@ pub fn write_task_create_result(
     next: &str,
     json: bool,
     language: Language,
-) -> Result<(), Failure> {
+) -> Result<RecordedWrite, Failure> {
+    let recorded = RecordedWrite {
+        summary_key: "cli-assigned",
+        recorded_id: result.assignment_id,
+        command_id,
+        inspect: next.into(),
+    };
     let deferral_reason = delivery_deferral_reason_code(result.delivery_deferral_reason.as_known());
     let (status, reason, key) = match result.delivery_status.as_known() {
         Some(TaskCreateDeliveryStatus::Queued) => ("queued", None, "cli-task-create-queued"),
@@ -1153,29 +1159,35 @@ pub fn write_task_create_result(
     let guidance =
         render_run_message(language, "cli-task-create-retry-guidance", &[]).unwrap_or_default();
     if json {
-        return write_json(
+        write_json(
             output,
             &SuccessReport {
                 result: serde_json::json!({
-                    "task_id": result.assignment_id,
-                    "command_id": command_id,
+                    "task_id": recorded.recorded_id,
+                    "command_id": recorded.command_id,
                     "delivery": { "status": status, "reason_code": reason, "message": message },
                     "next_commands": [next],
                     "guidance": guidance,
                 }),
             },
         )
-        .map_err(Failure::OutputFailed);
+        .map_err(Failure::OutputFailed)
+        .map_err(|failure| recorded.output_failure(failure))?;
+        return Ok(recorded);
     }
     write_recorded_command_result(
         &mut output,
         ("task_id", "cli-assigned"),
-        result.assignment_id,
-        command_id,
+        &recorded.recorded_id,
+        &recorded.command_id,
         false,
         language,
-    )?;
-    writeln!(output, "{message}\n{guidance}\nnext: {next}").map_err(Failure::OutputFailed)
+    )
+    .and_then(|()| {
+        writeln!(output, "{message}\n{guidance}\nnext: {next}").map_err(Failure::OutputFailed)
+    })
+    .map_err(|failure| recorded.output_failure(failure))?;
+    Ok(recorded)
 }
 
 #[derive(Clone, ValueEnum)]
@@ -1275,7 +1287,7 @@ impl ReportArgs {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<(), Failure> {
+    ) -> Result<RecordedWrite, Failure> {
         self.execute_with(
             async |request| {
                 client
@@ -1299,12 +1311,21 @@ impl ReportArgs {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<(), Failure> {
+    ) -> Result<RecordedWrite, Failure> {
         let body = read_report_input(input)?;
+        let bytes = body.len();
         let id = self.command_id.unwrap_or_else(|| new_command_id("report"));
         let (kind, kind_arg) = match self.kind {
             ReportType::Progress => (ReportKind::Progress, "progress"),
             ReportType::Result => (ReportKind::Result, "result"),
+        };
+        let retry_command = || {
+            format!(
+                "azami task write --team={} --task={} --kind={kind_arg} --command-id={}",
+                quote_shell_word(&self.actor.run),
+                quote_shell_word(&self.task),
+                quote_shell_word(&id)
+            )
         };
         let result = submit(SubmitReportRequest {
             command_id: id.clone(),
@@ -1315,18 +1336,19 @@ impl ReportArgs {
         })
         .await
         .map_err(|failure| match failure {
+            Failure::MemberConnection(error) if error.code() == "report_body_too_large" => {
+                Failure::ReportTooLarge {
+                    bytes,
+                    retry_command: retry_command(),
+                }
+            }
             Failure::MemberConnection(error)
                 if !id.trim().is_empty()
                     && (error.retry_safe() || error == ClientError::OutcomeUnknown) =>
             {
                 Failure::ReportRetry {
                     error,
-                    retry_command: format!(
-                        "azami task write --team={} --task={} --kind={kind_arg} --command-id={}",
-                        quote_shell_word(&self.actor.run),
-                        quote_shell_word(&self.task),
-                        quote_shell_word(&id)
-                    ),
+                    retry_command: retry_command(),
                 }
             }
             Failure::MemberConnection(error) => Failure::RunWrite {
@@ -1344,15 +1366,46 @@ impl ReportArgs {
             },
             failure => failure,
         })?;
-        write_recorded_command_result(
+        write_task_report_result(
             output,
-            ("report_id", "cli-reported"),
             result.report_id,
             id,
-            json,
-            language,
+            &self.actor.run,
+            &self.task,
+            (json, language),
         )
     }
+}
+
+/// Render an acknowledged Report and retain its inspection context.
+pub fn write_task_report_result(
+    output: impl Write,
+    report_id: String,
+    command_id: String,
+    team: &str,
+    task: &str,
+    (json, language): (bool, Language),
+) -> Result<RecordedWrite, Failure> {
+    let recorded = RecordedWrite {
+        summary_key: "cli-reported",
+        recorded_id: report_id,
+        command_id,
+        inspect: format!(
+            "azami task read {} --team={}",
+            quote_shell_word(task),
+            quote_shell_word(team)
+        ),
+    };
+    write_recorded_command_result(
+        output,
+        ("report_id", "cli-reported"),
+        &recorded.recorded_id,
+        &recorded.command_id,
+        json,
+        language,
+    )
+    .map_err(|failure| recorded.output_failure(failure))?;
+    Ok(recorded)
 }
 
 /// Accept a recorded result as the current coordinator.
@@ -1390,7 +1443,7 @@ impl CloseArgs {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<(), Failure> {
+    ) -> Result<RecordedWrite, Failure> {
         let id = self.command_id.unwrap_or_else(|| new_command_id("close"));
         let inspect = self.actor.status_command();
         let result = client
@@ -1401,15 +1454,23 @@ impl CloseArgs {
                 ..Default::default()
             })
             .await
-            .map_err(|error| task_completion_failure(error, "close", &id, inspect))?;
+            .map_err(|error| task_completion_failure(error, "close", &id, inspect.clone()))?;
+        let recorded = RecordedWrite {
+            summary_key: "cli-task-closed",
+            recorded_id: result.assignment_id,
+            command_id: id,
+            inspect,
+        };
         write_recorded_command_result(
             output,
             ("task_id", "cli-task-closed"),
-            result.assignment_id,
-            id,
+            &recorded.recorded_id,
+            &recorded.command_id,
             json,
             language,
         )
+        .map_err(|failure| recorded.output_failure(failure))?;
+        Ok(recorded)
     }
 }
 
@@ -1499,10 +1560,16 @@ impl CancelArgs {
         mut output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<(), Failure> {
+    ) -> Result<RecordedWrite, Failure> {
         let inspect = self
             .member_actor()
             .map_or_else(|| status_command(&self.run), |actor| actor.status_command());
+        let operator_inspect = self.operator.then(|| {
+            format!(
+                "azami team show --operator --team={}",
+                quote_shell_word(&self.run)
+            )
+        });
         let id = self.command_id.unwrap_or_else(|| new_command_id("cancel"));
         let team_name = self
             .operator
@@ -1523,31 +1590,43 @@ impl CancelArgs {
                 ..Default::default()
             })
             .await
-            .map_err(|error| task_completion_failure(error, "cancel", &id, inspect))?;
+            .map_err(|error| task_completion_failure(error, "cancel", &id, inspect.clone()))?;
+        let recorded = RecordedWrite {
+            summary_key: "cli-task-canceled",
+            recorded_id: result.assignment_id,
+            command_id: id,
+            inspect: operator_inspect.unwrap_or(inspect),
+        };
         if json {
-            return write_json(
+            write_json(
                 output,
                 &SuccessReport {
                     result: serde_json::json!({
-                        "task_id": result.assignment_id, "command_id": id,
+                        "task_id": recorded.recorded_id, "command_id": recorded.command_id,
                         "notice": result.notice.as_option().map(NoticeOutput::from)
                     }),
                 },
             )
-            .map_err(Failure::OutputFailed);
+            .map_err(Failure::OutputFailed)
+            .map_err(|failure| recorded.output_failure(failure))?;
+            return Ok(recorded);
         }
         write_recorded_command_result(
             &mut output,
             ("task_id", "cli-task-canceled"),
-            result.assignment_id,
-            id,
+            &recorded.recorded_id,
+            &recorded.command_id,
             false,
             language,
-        )?;
-        if let Some(notice) = result.notice.as_option() {
-            NoticeOutput::from(notice).write(&mut output, language)?;
-        }
-        Ok(())
+        )
+        .and_then(|()| {
+            if let Some(notice) = result.notice.as_option() {
+                NoticeOutput::from(notice).write(&mut output, language)?;
+            }
+            Ok(())
+        })
+        .map_err(|failure| recorded.output_failure(failure))?;
+        Ok(recorded)
     }
 }
 
@@ -1719,11 +1798,35 @@ fn report_kind_name(kind: Option<ReportKind>) -> &'static str {
     }
 }
 
-pub fn write_recorded_command_result(
-    mut output: impl Write,
-    (field, message_key): (&str, &str),
+/// Acknowledged Formation write retained until the executable publishes its result.
+#[derive(Debug)]
+pub struct RecordedWrite {
+    summary_key: &'static str,
     recorded_id: String,
     command_id: String,
+    inspect: String,
+}
+
+impl RecordedWrite {
+    pub fn output_failure(&self, failure: Failure) -> Failure {
+        match failure {
+            Failure::OutputFailed(error) => Failure::RecordedOutput {
+                summary_key: self.summary_key,
+                recorded_id: self.recorded_id.clone(),
+                command_id: self.command_id.clone(),
+                inspect: self.inspect.clone(),
+                error,
+            },
+            failure => failure,
+        }
+    }
+}
+
+fn write_recorded_command_result(
+    mut output: impl Write,
+    (field, message_key): (&str, &str),
+    recorded_id: &str,
+    command_id: &str,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -1740,8 +1843,8 @@ pub fn write_recorded_command_result(
         .map_err(Failure::OutputFailed);
     }
     let values = [
-        ("id", MessageValue::Text(&recorded_id)),
-        ("command", MessageValue::Text(&command_id)),
+        ("id", MessageValue::Text(recorded_id)),
+        ("command", MessageValue::Text(command_id)),
     ];
     let message = render_run_message(language, message_key, &values)
         .unwrap_or_else(|| format!("{recorded_id} ({command_id})"));
@@ -2786,7 +2889,7 @@ impl RunSubcommand {
         output: impl Write,
         json: bool,
         language: Language,
-    ) -> Result<(), Failure> {
+    ) -> Result<Option<RecordedWrite>, Failure> {
         let (run, command_id, message_key) = match self {
             Self::List(_) => return Err(Failure::InvalidArguments),
             Self::Status {
@@ -2801,7 +2904,8 @@ impl RunSubcommand {
                     json,
                     language,
                 )
-                .await;
+                .await
+                .map(|()| None);
             }
             Self::Status {
                 as_member: Some(_), ..
@@ -2820,14 +2924,22 @@ impl RunSubcommand {
                     subcommand: "start",
                 })?;
                 let result = start_run(client, &id, toml, seats, run, name).await?;
-                return write_named_team_result(
+                let recorded = RecordedWrite {
+                    summary_key: "cli-run-started",
+                    inspect: team_inspection_command(&result.run_id, true),
+                    recorded_id: result.run_id,
+                    command_id: id,
+                };
+                write_named_team_result(
                     output,
-                    &result.run_id,
+                    &recorded.recorded_id,
                     &result.team_name,
-                    &id,
+                    &recorded.command_id,
                     json,
                     language,
-                );
+                )
+                .map_err(|error| recorded.output_failure(error))?;
+                return Ok(Some(recorded));
             }
             Self::Rename {
                 run,
@@ -2870,14 +2982,22 @@ impl RunSubcommand {
                             command_id: Some(command_id.clone()),
                         }
                     })?;
-                return write_named_team_result(
+                let recorded = RecordedWrite {
+                    summary_key: "cli-run-renamed",
+                    inspect: team_inspection_command(&result.team_id, operator),
+                    recorded_id: result.team_id,
+                    command_id,
+                };
+                write_named_team_result(
                     output,
-                    &result.team_id,
+                    &recorded.recorded_id,
                     &result.team_name,
-                    &command_id,
+                    &recorded.command_id,
                     json,
                     language,
-                );
+                )
+                .map_err(|error| recorded.output_failure(error))?;
+                return Ok(Some(recorded));
             }
             Self::Seat {
                 run,
@@ -2901,7 +3021,8 @@ impl RunSubcommand {
                         command_id,
                     }
                     .execute(client, output, json, language)
-                    .await;
+                    .await
+                    .map(|()| None);
                 }
                 let replay_lookup = command_id.is_some();
                 let id = command_id.unwrap_or_else(|| new_command_id("seat"));
@@ -2947,11 +3068,12 @@ impl RunSubcommand {
                 return write_recorded_command_result(
                     output,
                     ("delivery_id", "cli-delivery-input-abandoned"),
-                    result.delivery_id,
-                    id,
+                    &result.delivery_id,
+                    &id,
                     json,
                     language,
-                );
+                )
+                .map(|()| None);
             }
             Self::End {
                 run, command_id, ..
@@ -2964,7 +3086,7 @@ impl RunSubcommand {
                 )
             }
         };
-        write_run_result(output, &run, &command_id, json, language, message_key)
+        write_run_result(output, &run, &command_id, json, language, message_key).map(|()| None)
     }
 }
 
@@ -3284,6 +3406,45 @@ pub fn read_report_input(mut input: impl Read) -> Result<String, Failure> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recorded_task_output_failure_points_to_team_status() {
+        use super::*;
+
+        struct BrokenOutput;
+        impl Write for BrokenOutput {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let inspect = "azami team show --team='run:fixture'";
+        for json in [false, true] {
+            let error = write_task_create_result(
+                BrokenOutput,
+                CreateAssignmentResponse {
+                    assignment_id: "task:recorded".into(),
+                    ..Default::default()
+                },
+                "create-1".into(),
+                inspect,
+                json,
+                Language::English,
+            )
+            .unwrap_err();
+            let report = error.report();
+            assert_eq!(
+                (report.code, report.exit_code, report.retry_safe),
+                ("output_failed", 74, false)
+            );
+            assert_eq!(report.next_commands, [inspect]);
+            assert!(report.message.contains("Recorded Task"));
+            assert!(report.message.contains("task:recorded"));
+            assert!(report.message.contains("create-1"));
+        }
+    }
+
     #[test]
     fn task_create_separates_recorded_work_from_delivery_evidence() {
         use super::*;

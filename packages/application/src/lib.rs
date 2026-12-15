@@ -17,7 +17,7 @@ pub use run_commands::{
 pub use run_reads::{
     DeliveryAbandonmentNotice, DeliveryDeferralNotice, DeliveryPendingNotice, DeliveryReadReceipt,
     InboxEntry, InboxKind, InboxPage, ReadRunError, RunStatus, TaskCancellation, TaskReportEntry,
-    TaskReportPage,
+    TaskReportPage, WaitReportItemError,
 };
 
 use std::sync::Arc;
