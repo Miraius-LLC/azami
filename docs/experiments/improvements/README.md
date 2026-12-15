@@ -118,6 +118,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | storage | Attribute idle PostgreSQL reads and CPU by Server loop | In progress | Identify whether historic Delivery registrations cause repeated Team replay. | [Record](../storage/idle-history-reads.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
