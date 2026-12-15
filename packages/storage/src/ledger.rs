@@ -4163,6 +4163,7 @@ mod core_contract {
         assert_eq!(sequences, [started.sequences, written.sequences].concat());
         role_add_roundtrip(storage, &run, &actor).await;
         team_names::team_name_storage_contract(storage, started.projection.start_facts()).await;
+        team_names::team_name_conflicts_and_replay(storage, started.projection.start_facts()).await;
     }
 
     async fn role_add_roundtrip(storage: &Storage, run: &RunId, owner: &SeatingActor) {
