@@ -423,7 +423,10 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
         .await,
     );
     let response = send(lookup(&preparation)).await;
-    assert_eq!(response.status(), reqwest::StatusCode::PRECONDITION_FAILED);
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    let refusal: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+    assert_eq!(refusal["code"], "failed_precondition");
+    assert_eq!(refusal["message"], "message_outcome_unavailable");
     let response = send(Action::Read(Box::default()))
         .await
         .error_for_status()
