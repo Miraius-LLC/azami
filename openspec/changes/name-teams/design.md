@@ -22,6 +22,8 @@ labels and messaging have separate proposals.
 | --- | --- |
 | `azami team create NAME` | `NAME` is mandatory new-name content. `--team NAME-OR-ID` selects the existing source for a seated coordinator, with the existing omission rule. Operator creation uses `--operator` and has no source. |
 | `azami team rename TEAM --name NAME --command-id ID` | `TEAM` can be spelled as `--team TEAM`. A name can locate the target for inspection. A write requires its explicit immutable ID in every supplied target form, with identical IDs when both are supplied. Only the current coordinator for that Team or its owning Operator may start a rename. |
+| `azami team close TEAM` | A name can locate the target for inspection. Closing requires an explicit immutable Team ID. Keep the existing authority, closure checks and Command ID behavior. |
+| `azami team abandon-input TEAM` | A name can locate the target for inspection. Abandoning input requires an explicit immutable Team ID. Keep the existing Operator-only authority and evidence checks. |
 | `azami team list` and `azami team show [TEAM]` | Show the current name and immutable ID. Directory rows retain existing visibility, filters and pagination. An authorized ID lookup can inspect a closed Team and its last recorded name. |
 
 Creation has one spelling for the new name. `--name` is rename content and
@@ -55,29 +57,36 @@ more matching contexts, return the authorized candidate IDs and stop. Never
 pick the newest Team or one on the current Node. Names resolve to active
 Teams. IDs also address previous records under normal authorization.
 
-### Confirm the rename target before writing
+### Confirm irreversible Team targets before writing
 
-A rename with a name in either target form stops before dispatch and
-returns `team_rename_id_required` when it can identify a single authorized
-Team. Show that ID and offer a read-only inspection command. Ambiguous names
+Current and future irreversible operations that target a Team require
+its explicit immutable ID on every write. This includes `team close`,
+`team rename` and `team abandon-input`. A name in either target form
+stops before dispatch and returns `team_target_id_required` when it can
+identify a single Team authorized for inspection. Show that ID and offer
+a read-only inspection command. Ambiguous names
 keep the scoped ambiguity diagnostic. Conflicting positional and flag targets
 keep the existing conflict diagnostic. The caller can also inspect a name
-with `team show` before preparing a rename. Verify the intended Team and
+with `team show` before preparing a write. Verify the intended Team and
 use its immutable ID with the chosen Command ID for the first write.
 An explicit ID satisfies confirmation in terminals and scripts alike.
-The rename request accepts only the immutable ID, including for direct
-server callers. Bind that exact pair of Team ID and Command ID before
-dispatch and keep it through retries. Name lookup never binds a Command
-ID to a write. No separate reservation or confirmation flag is needed.
+The server entry point accepts only the immutable ID for these writes,
+including for direct callers. Bind the exact pair of Team ID and Command
+ID before dispatch and keep it through retries. Name lookup never binds
+a Command ID to a write. No separate confirmation flag is needed.
 
 If a connection fails before a receipt exists, submitting the same
 name-based line again still only offers inspection, even if that name
-now resolves to another Team. The diagnostic must not suggest a rename
+now resolves to another Team. The diagnostic must not suggest a write
 of the newly resolved Team with the supplied Command ID. To retry, use
 the original immutable ID retained with that Command ID. If that ID
 cannot be verified, stop and inspect records of the original operation.
 Resolving the current holder of the name is insufficient to establish
 the original target.
+
+The requirement applies to the operation's target. Task cancellation
+already requires the immutable Task ID. A Team selector used only as
+its context keeps the existing authorization and omission rules.
 
 ### Ledger, receipts and reuse
 
@@ -129,7 +138,7 @@ placement cannot retrieve a rename receipt under that authority.
 | `team_name_conflict` | 5 | No | The write could not reserve the requested name in the authorized Operator's active Teams. Choose another name and consult the verb's help. |
 | `team_name_ambiguous` | 5 | No | The selector matched multiple authorized Teams. Show their immutable IDs in deterministic order. Tell the caller to replace the existing positional Team or `--team` value with one ID. If both forms were supplied, replace both consistently or keep one form. |
 | `team_name_not_found` | 5 | No | The selector found no active Team visible for this command. Offer `azami team list` when directory access is established, retaining `--operator` for an Operator. Otherwise offer `azami member show`. |
-| `team_rename_id_required` | 2 | No | The name was resolved for inspection and no rename was submitted. Inspect the matched Team by ID. For recovery, use only the verified ID from the original attempt. |
+| `team_target_id_required` | 2 | No | The name was resolved for inspection and the named Team operation was not submitted. Inspect the matched Team by ID. For recovery, use only the verified ID from the original attempt. |
 
 For ambiguous names, use the same scoped inspection command and escape the
 authorized IDs in terminal prose. Reuse existing permission, conflict and
@@ -140,7 +149,7 @@ and Japanese text, English JSON and the CLI failure table in implementation.
 After an uncertain write, report the pinned Team ID and original Command ID.
 Offer `azami team show --team ORIGINAL_ID`, preserving `--operator` if the
 original invocation used it. The status view shows current state. Establish
-that a specific rename succeeded from its recorded result or a verified
+that the specific command succeeded from its recorded result or a verified
 record for that Command ID. If a Member no longer has the original seat,
 stop and ask the owning Operator to inspect
 `azami team show --operator --team ORIGINAL_ID` in their own terminal.

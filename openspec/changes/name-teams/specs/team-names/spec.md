@@ -45,8 +45,8 @@ SHALL atomically reserve the name and record creation and its Command ID.
 ### Requirement: Resolve exact names within existing authority
 
 Team selectors SHALL accept an exact active name or an immutable Team ID
-through `--team` and any equivalent positional selector. Rename writes
-require an explicit immutable ID. Omission SHALL preserve
+through `--team` and any equivalent positional selector. Irreversible
+Team writes require an explicit immutable ID. Omission SHALL preserve
 each command's existing defaults and explicit target requirements. Candidate
 lookup SHALL use the applicable verified context and SHALL NOT grant access to
 Team details or writes based on directory visibility alone.
@@ -92,17 +92,19 @@ Delivery records SHALL retain their identities and history.
 - **THEN** the CLI reports `invalid_arguments`, exit 2 and `retry_safe: false`, with a correction and `azami team rename --help`
 - **AND** no rename event or command receipt is created
 
-### Requirement: Confirm the Team ID before dispatching a rename
+### Requirement: Confirm the Team ID before dispatching an irreversible Team write
 
-A name in any rename target SHALL stop the command before any write.
-The CLI SHALL bind the explicitly supplied immutable Team ID to the Command ID
-before dispatch. The server SHALL accept only immutable IDs on rename writes.
+A name in any target of an irreversible Team operation SHALL stop it before
+a write. The CLI SHALL bind the explicitly supplied immutable Team ID to the
+Command ID before dispatch. The server SHALL accept only immutable IDs for
+these writes, including close, rename, abandon-input and future operations
+with irreversible effects on a selected Team.
 
-#### Scenario: Inspect a rename target by name
+#### Scenario: Inspect an irreversible Team target by name
 
-- **WHEN** a rename specifies a name that resolves to one authorized Team
-- **THEN** the CLI returns `team_rename_id_required`, exit 2 and `retry_safe: false`, with the matched ID and a read-only inspection command
-- **AND** it submits no rename RPC and offers no ready-to-run rename using a freshly resolved ID
+- **WHEN** close, rename or abandon-input specifies a name that resolves to one authorized Team
+- **THEN** the CLI returns `team_target_id_required`, exit 2 and `retry_safe: false`, with the matched ID and a read-only inspection command
+- **AND** it submits no write RPC and offers no write command using a freshly resolved ID
 
 #### Scenario: Re-enter a name-based rename after an uncommitted write
 
@@ -110,6 +112,13 @@ before dispatch. The server SHALL accept only immutable IDs on rename writes.
 - **AND** the caller re-enters the name-based line with the same Command ID
 - **THEN** the CLI stops before sending a write and never binds that Command ID to Team B
 - **AND** it explains that a retry requires the original ID, and directs the caller to inspect original records if it is unknown
+
+#### Scenario: Re-enter a name-based close after an uncommitted write
+
+- **WHEN** closing Team A by its ID did not commit, A was renamed, and Team B took its former name
+- **AND** the caller re-enters a close using that name and the original Command ID
+- **THEN** the CLI submits no close RPC and suggests inspection only
+- **AND** retrying with the original Team ID and Command ID applies the existing close checks to A alone, leaving B active
 
 ### Requirement: Recover a rename by its original Team ID
 
