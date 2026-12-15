@@ -182,6 +182,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `worker_enrollment_busy` | 75 | Yes | Wait for the concurrent local join or recovery to finish, then repeat the original operation. |
 | `output_failed` | 74 | No | Check the output destination and inspect the command's effects before retrying. See `azami --help`. |
 | `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
+| `worker_credential_save_failed` | 78 | No | The server enrolled the reported Node and consumed the pairing input. Repair local credential storage, then have the Operator revoke that Node before issuing fresh input. |
 | `worker_origin_save_failed` | 78 | No | Fix the Worker configuration directory and run `azami worker recover SERVER` with the original server origin. |
 | `ledger_reader_registration_timeout` | 124 | Only when a retry command is supplied | Use the supplied command to retry server startup. Otherwise use `azami server --help` and check the settings. |
 | `worker_receipt_socket_path_too_long` | 78 | No | Shorten `XDG_RUNTIME_DIR` or unset it to use the default. The message identifies the socket path. |
@@ -478,8 +479,13 @@ the input error or SIGHUP is handled where possible. SIGKILL cannot be caught
 and cannot run restoration. Restore a surviving terminal's settings from its
 shell if needed. These limits do not justify falling back to visible input.
 
-If `azami worker join SERVER` reports `worker_origin_save_failed`, fix the
-configuration directory and run `azami worker recover SERVER` with the
+If `azami worker join SERVER` reports `worker_credential_save_failed`, the
+reported Node was enrolled and the pairing input was consumed. Fix the
+local credential store. Have the Operator run the displayed revoke command
+with their token on standard input before issuing fresh pairing input.
+
+If join reports `worker_origin_save_failed`, the reported Node’s credential
+was saved. Fix the configuration directory and run `azami worker recover SERVER` with the
 original origin. Recovery verifies the saved Worker credential before
 writing the origin. The current Worker connection generation stays valid.
 If a pairing input expired or there is no saved credential, have the

@@ -203,7 +203,7 @@ new credential was saved; follow the
 before retrying. Terminal restoration is best effort when the terminal has
 disappeared and is impossible after SIGKILL.
 
-If join reports `worker_origin_save_failed`, follow
+If join reports `worker_credential_save_failed` or `worker_origin_save_failed`, follow
 [Worker enrollment recovery](conventions/cli.md#setup-and-remote-access).
 
 Start the Worker in the foreground. With a running Herdr session, use its

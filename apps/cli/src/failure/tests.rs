@@ -804,3 +804,42 @@ fn unverified_install_pane_explains_how_to_select_the_socket() {
     assert!(en.message.contains("before registration"));
     assert!(ja.message.contains("登録前に停止"));
 }
+
+#[test]
+fn confirmed_enrollment_save_failures_report_node_and_recovery_in_both_languages() {
+    for (failure, code, en, ja, command) in [
+        (
+            Failure::WorkerEnrollmentCredentialSaveFailed {
+                node_id: "node-example".into(),
+                revoke_command: "azami worker revoke SERVER NODE".into(),
+            },
+            "worker_credential_save_failed",
+            "could not save its new Worker credential",
+            "資格情報を保存できません",
+            "azami worker revoke SERVER NODE",
+        ),
+        (
+            Failure::WorkerEnrollmentOriginSaveFailed {
+                node_id: "node-example".into(),
+                recover_command: "azami worker recover SERVER".into(),
+                error: std::io::Error::other("private write failure detail"),
+            },
+            "worker_origin_save_failed",
+            "could not save its server origin",
+            "origin を保存できません",
+            "azami worker recover SERVER",
+        ),
+    ] {
+        for (language, expected) in [(Language::English, en), (Language::Japanese, ja)] {
+            let report = failure.terminal_report(language);
+            assert_eq!(report.code, code);
+            assert_eq!(report.exit_code, 78);
+            assert!(!report.retry_safe);
+            assert_eq!(report.node_id, Some("node-example"));
+            assert_eq!(report.next_commands, [command]);
+            assert!(report.message.contains("node-example"));
+            assert!(report.message.contains(expected));
+            assert!(!report.to_string().contains("private write failure detail"));
+        }
+    }
+}

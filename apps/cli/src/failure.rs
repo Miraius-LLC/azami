@@ -209,6 +209,16 @@ pub enum Failure {
     },
     WorkerEnrollmentBusy,
     WorkerCredentialStore,
+    WorkerEnrollmentCredentialSaveFailed {
+        node_id: String,
+        revoke_command: String,
+    },
+    WorkerEnrollmentOriginSaveFailed {
+        node_id: String,
+        recover_command: String,
+        #[source]
+        error: std::io::Error,
+    },
     WorkerOriginSaveFailed(#[source] std::io::Error),
     WorkerReceiptSocketPathTooLong {
         path: String,
@@ -294,6 +304,9 @@ pub struct FailureReport<'a> {
     /// Delivery blocking a Task cancellation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unresolved_delivery_id: Option<&'a str>,
+    /// Node confirmed enrolled by the server before a local save failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<&'a str>,
     /// Existing Worker registrations that need explicit replacement approval.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_enrollments: Option<&'a [crate::worker_pairing::EnrollmentImpact]>,
@@ -636,6 +649,20 @@ impl Failure {
                 "azami worker join --help",
                 78,
             ),
+            Self::WorkerEnrollmentCredentialSaveFailed { revoke_command, .. } => (
+                "worker_credential_save_failed",
+                false,
+                revoke_command.as_str(),
+                78,
+            ),
+            Self::WorkerEnrollmentOriginSaveFailed {
+                recover_command, ..
+            } => (
+                "worker_origin_save_failed",
+                false,
+                recover_command.as_str(),
+                78,
+            ),
             Self::WorkerOriginSaveFailed(_) => (
                 "worker_origin_save_failed",
                 false,
@@ -905,6 +932,11 @@ impl Failure {
                 Self::TaskInputUnresolved { delivery_id, .. } => Some(delivery_id),
                 _ => None,
             },
+            node_id: match self {
+                Self::WorkerEnrollmentCredentialSaveFailed { node_id, .. }
+                | Self::WorkerEnrollmentOriginSaveFailed { node_id, .. } => Some(node_id),
+                _ => None,
+            },
             previous_enrollments: match self {
                 Self::WorkerReplacementRequired { previous } => Some(previous),
                 _ => None,
@@ -1073,6 +1105,14 @@ impl Failure {
                     ("budget_seconds", MessageValue::Text(budget_seconds)),
                     ("stage", MessageValue::Text(stage)),
                 ],
+            )),
+            Self::WorkerEnrollmentCredentialSaveFailed { node_id, .. } => Some((
+                "cli-error-worker-credential-save-failed",
+                vec![("node_id", MessageValue::Text(node_id))],
+            )),
+            Self::WorkerEnrollmentOriginSaveFailed { node_id, .. } => Some((
+                "cli-error-worker-enrollment-origin-save-failed",
+                vec![("node_id", MessageValue::Text(node_id))],
             )),
             Self::WorkerReceiptSocketPathTooLong { path } => Some((
                 "cli-error-worker-receipt-socket-path-too-long",
