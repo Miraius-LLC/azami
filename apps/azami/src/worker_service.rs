@@ -781,14 +781,38 @@ fn executable_entry(explicit: Option<&Path>, cwd: &Path) -> Result<PathBuf, Erro
 }
 
 async fn provider_available(path: &Path) -> bool {
+    provider_snapshot(path).await.is_some()
+}
+
+async fn provider_snapshot(path: &Path) -> Option<azami_plugin::ObservationSnapshot> {
     use azami_plugin::{ProviderSettings, WorkerProvider};
     let provider = azami_plugin_herdr::HerdrWorkerProvider::new(path.to_owned());
-    match provider.activate(ProviderSettings::new(
-        std::num::NonZeroU64::new(5000).expect("nonzero"),
-    )) {
-        Ok(host) => host.observe().await.is_ok(),
-        Err(_) => false,
+    let host = provider
+        .activate(ProviderSettings::new(
+            std::num::NonZeroU64::new(5000).expect("nonzero"),
+        ))
+        .ok()?;
+    host.observe()
+        .await
+        .ok()
+        .map(|observation| observation.initial)
+}
+
+async fn verify_install_provider(
+    plan: &Plan,
+    saved: bool,
+    invoking_pane: Option<&str>,
+) -> Result<(), Error> {
+    let snapshot = provider_snapshot(&plan.provider_socket)
+        .await
+        .ok_or(Error::ProviderUnavailable)?;
+    if let Some(pane) = invoking_pane
+        .filter(|pane| !saved && plan.provider_source == "default" && !pane.trim().is_empty())
+        && !snapshot.panes.iter().any(|item| item.target.0 == pane)
+    {
+        return Err(Error::ProviderPaneUnverified);
     }
+    Ok(())
 }
 
 const MINIMAL_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
@@ -1372,9 +1396,10 @@ async fn apply_action(
                 if job.is_none() && receipt_running(&plan).map_err(Failure::Service)? {
                     return Err(Failure::Service(Error::ForegroundWorker));
                 }
-                if !provider_available(&plan.provider_socket).await {
-                    return Err(Failure::Service(Error::ProviderUnavailable));
-                }
+                let invoking_pane = std::env::var("HERDR_PANE_ID").ok();
+                verify_install_provider(&plan, saved.is_some(), invoking_pane.as_deref())
+                    .await
+                    .map_err(Failure::Service)?;
                 if json {
                     write_json(
                         std::io::stderr().lock(),
@@ -1404,6 +1429,12 @@ async fn apply_action(
                                     reason,
                                     released,
                                 } => Error::ActivationRetirementRefused { reason, released },
+                                crate::managed_worker::Error::ReplacementWaiting => {
+                                    Error::ActivationReplacementWaiting
+                                }
+                                crate::managed_worker::Error::ReplacementUnsupported => {
+                                    Error::ActivationReplacementUnsupported
+                                }
                                 _ => Error::ActivationUncertain,
                             })
                         })?;

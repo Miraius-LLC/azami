@@ -21,7 +21,7 @@ pub struct TaskWaitArgs {
     /// Also return on unseen progress; this does not mean the Task is complete.
     #[arg(long)]
     pub progress: bool,
-    /// Use with --progress to resume from next_cursor. Results are never hidden.
+    /// Resume from next_cursor, suppressing consumed Progress. Results always match.
     #[arg(long)]
     pub after: Option<String>,
 }
@@ -110,7 +110,43 @@ impl TaskWaitState {
     }
 
     pub fn request(&self) -> ListAssignmentReportsRequest {
-        let position = &self.pages[self.next];
+        self.page_request(self.next)
+    }
+
+    pub fn batch_request(
+        &self,
+        limit: usize,
+    ) -> azami_client::formation_entry::ReadWaitReportBatch {
+        use azami_client::formation_entry::{ReadWaitReportBatch, WaitReportVisit};
+        let count = (self.pages.len() - self.next).min(limit);
+        let visits = (0..count)
+            .map(|offset| {
+                let request = self.page_request(self.next + offset);
+                WaitReportVisit {
+                    task_id: request.assignment_id,
+                    page_token: request.page_token,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        ReadWaitReportBatch {
+            team_id: self.args.actor.run.clone(),
+            visits,
+            ..Default::default()
+        }
+    }
+
+    /// A full sweep ends just before the first target is visited again.
+    pub fn at_sweep_boundary(&self) -> bool {
+        self.next == 0
+    }
+
+    pub fn current_task(&self) -> &str {
+        &self.args.tasks[self.next]
+    }
+
+    fn page_request(&self, index: usize) -> ListAssignmentReportsRequest {
+        let position = &self.pages[index];
         let page_token = match position.next_page.as_deref() {
             Some(token) if !token.is_empty() => token.to_owned(),
             _ if position.last_sequence != 0 => position.last_sequence.to_string(),
@@ -118,7 +154,7 @@ impl TaskWaitState {
         };
         ListAssignmentReportsRequest {
             run_id: self.args.actor.run.clone(),
-            assignment_id: self.args.tasks[self.next].clone(),
+            assignment_id: self.args.tasks[index].clone(),
             page_token,
             page_size: 100,
             ..Default::default()
@@ -143,18 +179,28 @@ impl TaskWaitState {
     }
 
     pub fn repeat_command(&self) -> String {
+        self.wait_command(None)
+    }
+
+    fn wait_command(&self, excluded: Option<&str>) -> String {
         format!(
-            "azami task wait {} --team={} --timeout={}{}",
+            "azami task wait {} --team={} --timeout={}{}{}",
             self.args
                 .tasks
                 .iter()
+                .filter(|id| Some(id.as_str()) != excluded)
                 .map(|id| quote_shell_word(id))
                 .collect::<Vec<_>>()
                 .join(" "),
             quote_shell_word(&self.args.actor.run),
             self.args.timeout,
             if self.args.progress {
-                format!(" --progress --after={}", quote_shell_word(&self.cursor()))
+                " --progress"
+            } else {
+                ""
+            },
+            if self.args.progress || excluded.is_some() || self.args.after.is_some() {
+                format!(" --after={}", quote_shell_word(&self.cursor()))
             } else {
                 String::new()
             }
@@ -192,15 +238,9 @@ impl TaskWaitState {
             self.cursor
                 .consumed
                 .insert(task.clone(), previous.max(report.sequence));
-            if kind == "progress" {
-                if self
-                    .observed
-                    .get(task)
-                    .is_none_or(|old| old.sequence < metadata.sequence)
-                {
-                    self.observed.insert(task.clone(), metadata.clone());
-                }
-                if fresh && !json {
+            if kind == "progress" && fresh {
+                self.observed.insert(task.clone(), metadata.clone());
+                if !json {
                     write_metadata(&mut notices, &metadata, language)?;
                     writeln!(
                         notices,
@@ -273,6 +313,20 @@ impl TaskWaitState {
             error: Box::new(error),
             observed_progress: self.observed(),
             next_cursor: self.cursor(),
+            rejected_task: None,
+        }
+    }
+
+    pub fn rejected(&self, error: Failure) -> Failure {
+        let task = self.current_task();
+        Failure::TaskWaitContext {
+            error: Box::new(error),
+            observed_progress: self.observed(),
+            next_cursor: self.cursor(),
+            rejected_task: Some((
+                task.to_owned(),
+                (self.args.tasks.len() > 1).then(|| self.wait_command(Some(task))),
+            )),
         }
     }
 }

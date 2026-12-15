@@ -39,6 +39,7 @@ pub enum AdmissionProgress {
     Connecting,
     ServerUnavailable,
     ServerIncompatible,
+    RetirementCheckWaiting,
     PreparingObservations,
     ObservationSetupFailed,
 }

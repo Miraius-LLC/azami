@@ -1,0 +1,20 @@
+id = "azami"
+name = "Azami"
+version = "0.0.3"
+min_herdr_version = "0.9.5"
+description = "Review Formation seating and inspect Teams"
+platforms = ["linux", "macos"]
+
+[[actions]]
+id = "open"
+title = "Open Azami"
+contexts = ["workspace", "pane"]
+command = ["sh", "open.sh"]
+
+[[panes]]
+id = "picker"
+title = "Azami"
+placement = "popup"
+width = "80%"
+height = "75%"
+command = ["azami", "herdr-picker-popup"]

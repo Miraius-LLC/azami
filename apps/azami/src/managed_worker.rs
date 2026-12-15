@@ -41,6 +41,7 @@ mod tests;
 pub(crate) const CHILD_TOKEN: &str = "AZAMI_MANAGED_WORKER_CHILD_TOKEN";
 const CHILD_SOCKET: &str = "AZAMI_MANAGED_WORKER_CHILD_SOCKET";
 const CHILD_ADMISSION_STATUS: &str = "AZAMI_MANAGED_WORKER_ADMISSION_STATUS";
+const CHILD_REPLACEMENT: &str = "AZAMI_MANAGED_WORKER_REPLACEMENT";
 const VERSION: u32 = 1;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
@@ -75,6 +76,10 @@ pub(crate) enum Error {
     },
     #[error("delivery child reported a different server origin")]
     ChildOriginMismatch,
+    #[error("the retired Worker's replacement is waiting for readiness confirmation")]
+    ReplacementWaiting,
+    #[error("the retired Worker's replacement could not negotiate safe retirement support")]
+    ReplacementUnsupported,
     #[error("delivery child is busy or lacks a safe reservation fence")]
     Busy,
     #[error("selected executable changed during activation")]
@@ -194,6 +199,7 @@ pub(crate) enum AdmissionState {
     ChildReady,
     OriginMismatch,
     RetirementUnsupported,
+    RetirementCheckWaiting,
     ReceiptAccessFailed,
     OpenNotSent,
     AwaitingConfirmation,
@@ -217,6 +223,7 @@ impl AdmissionState {
             Self::ChildReady => "admission-child-ready",
             Self::OriginMismatch => "admission-origin-mismatch",
             Self::RetirementUnsupported => "admission-retirement-unsupported",
+            Self::RetirementCheckWaiting => "admission-retirement-check-waiting",
             Self::ReceiptAccessFailed => "admission-receipt-failed",
             Self::OpenNotSent => "admission-open-not-sent",
             Self::AwaitingConfirmation => "admission-awaiting-confirmation",
@@ -292,11 +299,14 @@ impl AdmissionStatus {
                 AdmissionProgress::Connecting => State::Connecting,
                 AdmissionProgress::ServerUnavailable => State::ServerUnavailable,
                 AdmissionProgress::ServerIncompatible => State::ServerIncompatible,
+                AdmissionProgress::RetirementCheckWaiting => State::RetirementCheckWaiting,
                 // Keep the last actionable failure visible during another setup attempt.
                 AdmissionProgress::PreparingObservations
                     if matches!(
                         previous,
                         State::ObservationSetupFailed
+                            | State::RetirementUnsupported
+                            | State::RetirementCheckWaiting
                             | State::OriginMismatch
                             | State::OpenNotSent
                             | State::ConfirmationTimedOut
@@ -364,6 +374,8 @@ enum InstallResult {
     Busy,
     TargetChanged,
     ChildUnavailable,
+    ReplacementWaiting,
+    ReplacementUnsupported,
     RetirementRefused {
         reason: WorkerRetirementReason,
         released: bool,
@@ -565,6 +577,8 @@ pub(crate) async fn install(
             InstallResult::Busy => Err(Error::Busy),
             InstallResult::TargetChanged => Err(Error::TargetChanged),
             InstallResult::ChildUnavailable => Err(Error::Refused),
+            InstallResult::ReplacementWaiting => Err(Error::ReplacementWaiting),
+            InstallResult::ReplacementUnsupported => Err(Error::ReplacementUnsupported),
             InstallResult::RetirementRefused { reason, released } => {
                 Err(Error::RetirementRefused { reason, released })
             }
@@ -664,6 +678,7 @@ async fn spawn_child(
     control: &Socket,
     selected: &str,
     image: PinnedImage,
+    replacing: bool,
 ) -> Result<DeliveryChild, Error> {
     let token = nonce()?;
     let mut command = Command::new(&image.executable);
@@ -675,6 +690,7 @@ async fn spawn_child(
         .env(CHILD_TOKEN, &token)
         .env(CHILD_SOCKET, &control.path)
         .env(CHILD_ADMISSION_STATUS, "1")
+        .env(CHILD_REPLACEMENT, if replacing { "1" } else { "0" })
         .stdin(Stdio::null());
     if let Some(config) = &plan.config {
         command.arg("--config").arg(config);
@@ -748,7 +764,7 @@ impl DeliveryChild {
         }
         if replacing && !retirement_ready {
             self.admission.record(AdmissionState::RetirementUnsupported);
-            return Err(Error::Refused);
+            return Err(Error::ReplacementUnsupported);
         }
         self.admission.record(AdmissionState::ChildReady);
         self.detach(receipts);
@@ -946,7 +962,7 @@ async fn replace_child(
     if *context.stop.borrow() {
         return Err(Error::Stopping);
     }
-    let next = spawn_child(plan, context.child_socket, &committed.target, image).await?;
+    let next = spawn_child(plan, context.child_socket, &committed.target, image, true).await?;
     // Record the handle before opening admission or awaiting readiness.
     let next = child.insert(next);
     context
@@ -954,12 +970,10 @@ async fn replace_child(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .attach(next);
-    let message = tokio::select! {
-        biased;
-        () = stopping(&context.stop) => return Err(Error::Stopping),
-        message = next.link.next(START_BUDGET) => message?,
-    };
-    next.ready(context, message, true).await?;
+    let readiness = await_replacement_ready(next, context).await?;
+    if readiness != InstallResult::Activated {
+        return Ok(readiness);
+    }
     committed.save(plan, "complete")?;
     *recovery = None;
     context
@@ -968,6 +982,26 @@ async fn replace_child(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .recovery_pending = false;
     Ok(InstallResult::Activated)
+}
+
+async fn await_replacement_ready(
+    next: &mut DeliveryChild,
+    context: &Activation<'_>,
+) -> Result<InstallResult, Error> {
+    let message = tokio::select! {
+        biased;
+        () = stopping(&context.stop) => return Err(Error::Stopping),
+        message = next.link.next(START_BUDGET) => match message {
+            Ok(message) => message,
+            Err(Error::Timeout) => return Ok(InstallResult::ReplacementWaiting),
+            Err(error) => return Err(error),
+        },
+    };
+    match next.ready(context, message, true).await {
+        Ok(()) => Ok(InstallResult::Activated),
+        Err(Error::ReplacementUnsupported) => Ok(InstallResult::ReplacementUnsupported),
+        Err(error) => Err(error),
+    }
 }
 
 struct Activation<'a> {
@@ -1098,6 +1132,12 @@ async fn activate(
     };
     if current.committing.is_some() {
         return Ok(InstallResult::ChildUnavailable);
+    }
+    if recovery.is_some() && !current.opened {
+        return Ok(match current.admission.snapshot().state {
+            AdmissionState::RetirementUnsupported => InstallResult::ReplacementUnsupported,
+            _ => InstallResult::ReplacementWaiting,
+        });
     }
     if request.target == current.fingerprint {
         return Ok(if current.opened {
@@ -1368,7 +1408,8 @@ async fn supervise_host(
     };
     // Once spawned, keep ownership of the child through the handshake, even
     // when a stop request races startup.
-    let mut child = Some(spawn_child(plan, activation.child_socket, &selected, image).await?);
+    let mut child =
+        Some(spawn_child(plan, activation.child_socket, &selected, image, false).await?);
     let outcome = serve_host(requests, &mut child, activation).await;
     activation.mark_stopping();
     if let Some(mut child) = child {
@@ -1541,6 +1582,7 @@ pub(crate) async fn run_child(
             retire,
             client.origin().to_string(),
             progress,
+            std::env::var_os(CHILD_REPLACEMENT).as_deref() == Some("1".as_ref()),
         )
         .await
     };
@@ -1556,6 +1598,7 @@ async fn child_bridge(
     retirements: mpsc::Sender<Retirement>,
     origin: String,
     mut progress: Option<watch::Receiver<AdmissionProgress>>,
+    replacing: bool,
 ) -> Result<(), Error> {
     let mut worker: Option<azami_client::ConnectedWorker> = None;
     let mut pending_commit = None;
@@ -1585,7 +1628,17 @@ async fn child_bridge(
                 let retirement = connection.retire_delivery_generation(
                     "readiness", azami_client::WorkerRetirementAction::Check,
                 ).await;
-                if let Err(error) = retirement {
+                if replacing {
+                    match retirement {
+                        Ok(()) | Err(ClientError::WorkerRetirement(azami_client::WorkerRetirementRefusal::Unsupported)) => {}
+                        Err(error) if error.retry_safe() || error.code() == "worker_delivery_connection_expired" => {
+                            link.send(&FromChild::Admission { progress: AdmissionProgress::RetirementCheckWaiting }).await?;
+                            // Releasing the unopened generation returns it to the Worker's existing reconnect loop.
+                            continue;
+                        }
+                        Err(error) => return Err(Error::Transport(error)),
+                    }
+                } else if let Err(error) = retirement {
                     emit(Priority::Routine, format_args!("Managed Worker handover readiness check failed: {}", error.code()));
                 }
                 let retirement_ready = retirement.is_ok();

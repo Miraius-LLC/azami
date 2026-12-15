@@ -1,0 +1,55 @@
+## ADDED Requirements
+
+### Requirement: Recover a command within its original deadline
+
+During an approved single-Server development replacement, every Formation
+entry SHALL retain the original deadline, authority, target and input.
+A write SHALL keep its original Command ID. The client SHALL resubmit a
+write only after definitive evidence of non-execution. A possibly dispatched
+create or write SHALL reconcile through the existing recorded-command path.
+
+#### Scenario: Resume a read at the original position
+
+- **WHEN** a read fails transiently or loses its reply during preparation, dispatch, or continuation
+- **THEN** the client resumes at the same authority, target and first unconfirmed cursor within the original deadline
+- **AND** it preserves accepted pages and completed targets, including during a multi-seat read or a pending Result wait
+- **AND** an explicit Operator read retains Operator authority
+
+#### Scenario: Reprepare an authorized seat after restart
+
+- **WHEN** the Server verifies the Worker, current placement and operation authority in the same Ledger view, sees no known binding mismatch, and identifies missing observation as the only barrier
+- **THEN** the Server returns a typed transient refusal before execution and the client revalidates the original seat before resuming
+- **AND** an authenticated issuer change for the client's own preparation permits the same recovery only with evidence of non-execution
+- **AND** authority refusal, known binding mismatch and unknown proof remain immediate failures
+
+#### Scenario: Reconcile a write whose reply is missing
+
+- **WHEN** a write may have committed but its response was not observed
+- **THEN** the client resolves the matching recorded result with the original Command ID, intent and authority
+- **AND** an inconclusive lookup or generic unavailability leaves the result unknown without submitting another write
+
+#### Scenario: Resume a write proven not to have executed
+
+- **WHEN** a transient connection failure proves the request was unsent, or an authenticated typed refusal proves execution did not start
+- **THEN** the client may wait and submit the same write with its original authority, input, and Command ID within the original deadline
+- **AND** a generic error after possible execution cannot trigger that submission
+
+#### Scenario: Show a notice only during prolonged recovery
+
+- **WHEN** reconnect, seat recovery or outcome lookup has continued for one second and is still ongoing
+- **THEN** the interactive text CLI emits one localized stderr notice per invocation
+- **AND** short recoveries, normal Result waits, JSON, pipes and noninteractive output emit no waiting notice
+- **AND** the existing final diagnostic and original deadline still apply
+
+### Requirement: Preserve acknowledged hooks across reconnection
+
+The Worker SHALL durably accept a valid local hook within its existing
+900 ms acknowledgement budget and reconcile the Receipt after network
+recovery. New input SHALL remain gated on a current observation accepted
+for the new Worker generation.
+
+#### Scenario: Accept a hook during the handoff
+
+- **WHEN** a valid pre-admitted hook reaches the Worker while the Server is unavailable
+- **THEN** the local durable acknowledgement does not depend on Server availability
+- **AND** after reconnection the Worker forwards the original Receipt without repeating input or duplicating the Ledger record
