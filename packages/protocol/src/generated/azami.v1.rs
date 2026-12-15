@@ -23512,6 +23512,10 @@ pub struct ReadWaitReportBatch {
     pub team_id: ::buffa::alloc::string::String,
     /// Field 2: `visits`
     pub visits: ::buffa::alloc::vec::Vec<WaitReportVisit>,
+    /// Zero requests an immediate read.
+    ///
+    /// Field 3: `hold_ms`
+    pub hold_ms: u32,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -23520,6 +23524,7 @@ impl ::core::fmt::Debug for ReadWaitReportBatch {
         f.debug_struct("ReadWaitReportBatch")
             .field("team_id", &self.team_id)
             .field("visits", &self.visits)
+            .field("hold_ms", &self.hold_ms)
             .finish()
     }
 }
@@ -23561,6 +23566,9 @@ impl ::buffa::Message for ReadWaitReportBatch {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if self.hold_ms != 0u32 {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(self.hold_ms) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -23581,6 +23589,9 @@ impl ::buffa::Message for ReadWaitReportBatch {
                 buf,
             );
             v.write_to(__cache, buf);
+        }
+        if self.hold_ms != 0u32 {
+            ::buffa::types::put_uint32_field(3u32, self.hold_ms, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -23614,6 +23625,13 @@ impl ::buffa::Message for ReadWaitReportBatch {
                 ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
                 self.visits.push(elem);
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.hold_ms = ::buffa::types::decode_uint32(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -23624,6 +23642,7 @@ impl ::buffa::Message for ReadWaitReportBatch {
     fn clear(&mut self) {
         self.team_id.clear();
         self.visits.clear();
+        self.hold_ms = 0u32;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -23929,12 +23948,19 @@ pub mod wait_report_visit_result {
 pub struct WaitReportBatch {
     /// Field 1: `visits`
     pub visits: ::buffa::alloc::vec::Vec<WaitReportVisitResult>,
+    /// The Server accepted the idle hold budget.
+    ///
+    /// Field 2: `held`
+    pub held: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
 impl ::core::fmt::Debug for WaitReportBatch {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        f.debug_struct("WaitReportBatch").field("visits", &self.visits).finish()
+        f.debug_struct("WaitReportBatch")
+            .field("visits", &self.visits)
+            .field("held", &self.held)
+            .finish()
     }
 }
 impl WaitReportBatch {
@@ -23972,6 +23998,9 @@ impl ::buffa::Message for WaitReportBatch {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if self.held {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -23989,6 +24018,9 @@ impl ::buffa::Message for WaitReportBatch {
                 buf,
             );
             v.write_to(__cache, buf);
+        }
+        if self.held {
+            ::buffa::types::put_bool_field(2u32, self.held, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -24015,6 +24047,13 @@ impl ::buffa::Message for WaitReportBatch {
                 ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
                 self.visits.push(elem);
             }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.held = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -24024,6 +24063,7 @@ impl ::buffa::Message for WaitReportBatch {
     }
     fn clear(&mut self) {
         self.visits.clear();
+        self.held = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -67529,6 +67569,10 @@ pub mod __buffa {
                 'a,
                 super::super::__buffa::view::WaitReportVisitView<'a>,
             >,
+            /// Zero requests an immediate read.
+            ///
+            /// Field 3: `hold_ms`
+            pub hold_ms: u32,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadWaitReportBatchView<'a> {
@@ -67573,6 +67617,13 @@ pub mod __buffa {
                             ::buffa::encoding::WireType::LengthDelimited,
                         )?;
                         view.team_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.hold_ms = ::buffa::types::decode_uint32(&mut cur)?;
                     }
                     2u32 => {
                         ::buffa::encoding::check_wire_type(
@@ -67629,6 +67680,7 @@ pub mod __buffa {
                         .iter()
                         .map(|v| v.to_owned_from_source(__buffa_src))
                         .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
+                    hold_ms: self.hold_ms,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -67656,6 +67708,11 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if self.hold_ms != 0u32 {
+                    size
+                        += 1u64
+                            + ::buffa::types::uint32_encoded_len(self.hold_ms) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -67677,6 +67734,9 @@ pub mod __buffa {
                         buf,
                     );
                     v.write_to(__cache, buf);
+                }
+                if self.hold_ms != 0u32 {
+                    ::buffa::types::put_uint32_field(3u32, self.hold_ms, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -67787,6 +67847,13 @@ pub mod __buffa {
                 super::super::__buffa::view::WaitReportVisitView<'_>,
             > {
                 &self.0.reborrow().visits
+            }
+            /// Zero requests an immediate read.
+            ///
+            /// Field 3: `hold_ms`
+            #[must_use]
+            pub fn hold_ms(&self) -> u32 {
+                self.0.reborrow().hold_ms
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ReadWaitReportBatchView<'static>>>
@@ -68441,6 +68508,10 @@ pub mod __buffa {
                 'a,
                 super::super::__buffa::view::WaitReportVisitResultView<'a>,
             >,
+            /// The Server accepted the idle hold budget.
+            ///
+            /// Field 2: `held`
+            pub held: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for WaitReportBatchView<'a> {
@@ -68479,6 +68550,13 @@ pub mod __buffa {
                 let view = self;
                 let mut cur = cur;
                 match tag.field_number() {
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.held = ::buffa::types::decode_bool(&mut cur)?;
+                    }
                     1u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -68533,6 +68611,7 @@ pub mod __buffa {
                         .iter()
                         .map(|v| v.to_owned_from_source(__buffa_src))
                         .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
+                    held: self.held,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -68555,6 +68634,9 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if self.held {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -68573,6 +68655,9 @@ pub mod __buffa {
                         buf,
                     );
                     v.write_to(__cache, buf);
+                }
+                if self.held {
+                    ::buffa::types::put_bool_field(2u32, self.held, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -68678,6 +68763,13 @@ pub mod __buffa {
                 super::super::__buffa::view::WaitReportVisitResultView<'_>,
             > {
                 &self.0.reborrow().visits
+            }
+            /// The Server accepted the idle hold budget.
+            ///
+            /// Field 2: `held`
+            #[must_use]
+            pub fn held(&self) -> bool {
+                self.0.reborrow().held
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<WaitReportBatchView<'static>>>

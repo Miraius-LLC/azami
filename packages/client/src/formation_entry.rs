@@ -374,10 +374,16 @@ impl PreparedReportReader {
     /// Returns request-wide transport, authority or protocol errors.
     pub async fn read_batch_until(
         &self,
-        request: ReadWaitReportBatch,
+        mut request: ReadWaitReportBatch,
         deadline: Instant,
     ) -> Result<WaitReportBatch, ClientError> {
         let deadline = deadline.min(deadline_after(self.owner.unary_budget)?);
+        let available = deadline
+            .saturating_duration_since(Instant::now())
+            .saturating_sub(Duration::from_millis(100));
+        request.hold_ms = request
+            .hold_ms
+            .min(u32::try_from(available.as_millis()).unwrap_or(u32::MAX));
         match self.read_command(Command::from(request), deadline).await? {
             WireResult::WaitBatch(batch) => Ok(*batch),
             _ => Err(ClientError::ProtocolIncompatible),

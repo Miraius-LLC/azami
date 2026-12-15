@@ -1128,6 +1128,106 @@ async fn credential_fixture() -> (Fixture, Child, tokio::task::JoinHandle<()>) {
 }
 
 #[tokio::test]
+async fn prepared_wait_reader_denies_body_after_team_ends() {
+    use azami_client::formation_entry::{
+        ReadWaitReportBatch, WaitReportVisit, wait_report_visit_result::Outcome,
+    };
+
+    let binary = Path::new(CURRENT);
+    let (fixture, mut worker, herdr) = credential_fixture().await;
+    const TASK: &str = "task:matrix-task";
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "close", TASK, "--team", TEAM],
+        None,
+    )
+    .await;
+
+    let target =
+        azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
+            .unwrap();
+    let credential = azami_config::CredentialStore::new(
+        Some(fixture.directory.path().join("data/azami/credentials")),
+        azami_config::OsKeyring,
+    )
+    .resolve(&target, None, None, false)
+    .unwrap()
+    .unwrap();
+    let client = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Worker(credential.secret),
+    )
+    .unwrap();
+    let tasks = vec![TASK.into()];
+    let intent = Intent::TaskWait { tasks: &tasks };
+    let reader = client
+        .prepare_formation_entry(PrepareFormationEntryRequest {
+            version: 1,
+            route: i32::from(intent.route() as u8).into(),
+            team_id: TEAM.into(),
+            pane_id: PANE.into(),
+            session_id: SESSION.into(),
+            payload_digest: intent.payload_digest().to_vec(),
+            target_ids: tasks,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .open_report_reader(None)
+        .await
+        .unwrap();
+    let batch = reader
+        .read_batch(ReadWaitReportBatch {
+            team_id: TEAM.into(),
+            visits: vec![WaitReportVisit {
+                task_id: TASK.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let Some(Outcome::Page(page)) = &batch.visits[0].outcome else {
+        panic!("expected the committed Report metadata");
+    };
+    assert_eq!(page.reports[0].report_id, "report:matrix-report");
+    assert_eq!(page.reports[0].body, None);
+
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
+    operator
+        .end_run(azami_client::EndRunRequest {
+            run_id: TEAM.into(),
+            command_id: "end-before-wait-body".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let error = reader
+        .read(azami_client::ListAssignmentReportsRequest {
+            run_id: TEAM.into(),
+            assignment_id: TASK.into(),
+            page_size: 1,
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error, ClientError::MemberCredentialRejected);
+    stop(&mut worker).await;
+    herdr.abort();
+}
+
+#[tokio::test]
 async fn pending_result_wait_survives_worker_observation_gap_and_server_replacement() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -1182,6 +1282,7 @@ async fn pending_result_wait_survives_worker_observation_gap_and_server_replacem
     assert!(result.status.success(), "{result:?}");
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["result"]["report_id"], "report:matrix-report");
+    assert_eq!(report["result"]["body"], REPORT);
 
     trace.take();
     let (status, denial) = fixture

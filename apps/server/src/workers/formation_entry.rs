@@ -726,21 +726,14 @@ impl WorkerTransport {
                 .ok()
                 .filter(|reader| looks_like_formation_proof(reader))
                 .ok_or_else(|| EntryError::Rejected.rpc_error())?;
-            let pending = self
-                .formation_preparations
-                .lock()
-                .expect("Formation preparation mutex")
-                .reader(reader, Instant::now())
-                .filter(|pending| pending.origin == origin && pending.worker_digest == digest);
-            let Some(pending) = pending else {
-                return Err(self.reject_formation_proof(origin, &digest).await);
-            };
+            let pending = self.wait_reader(reader, origin, &digest).await?;
             let result = match command {
                 WireCommand::ReadTask(request) => WireResult::TaskReports(Box::new(
                     self.prepared_report_page(&pending, *request).await?,
                 )),
                 WireCommand::ReadWaitBatch(request) => WireResult::WaitBatch(Box::new(
-                    self.prepared_wait_batch(&pending, *request).await?,
+                    self.read_wait_batch(reader, origin, &digest, pending, *request)
+                        .await?,
                 )),
                 _ => return Err(EntryError::InvalidScope.rpc_error()),
             };
@@ -926,6 +919,7 @@ impl WorkerTransport {
                     principal,
                     *request,
                     Some(admission),
+                    &self.connections,
                 )
                 .await?;
                 Ok(WireResult::WrittenTask(Box::new(response.body)))
@@ -1165,10 +1159,88 @@ impl WorkerTransport {
         }))
     }
 
+    async fn wait_reader(
+        &self,
+        reader: &str,
+        origin: &str,
+        digest: &[u8; 32],
+    ) -> Result<PreparedEntry, ConnectError> {
+        let pending = self
+            .formation_preparations
+            .lock()
+            .expect("Formation preparation mutex")
+            .reader(reader, Instant::now())
+            .filter(|pending| pending.origin == origin && &pending.worker_digest == digest);
+        match pending {
+            Some(pending) => Ok(pending),
+            None => Err(self.reject_formation_proof(origin, digest).await),
+        }
+    }
+
+    async fn read_wait_batch(
+        &self,
+        reader: &str,
+        origin: &str,
+        digest: &[u8; 32],
+        mut pending: PreparedEntry,
+        request: azami_protocol::azami::v1::ReadWaitReportBatch,
+    ) -> Result<azami_protocol::azami::v1::WaitReportBatch, ConnectError> {
+        use azami_protocol::azami::v1::wait_report_visit_result::Outcome;
+
+        let hold = request
+            .hold_ms
+            .min(azami_protocol::formation_entry::WAIT_HOLD_MS);
+        if hold == 0 || request.visits.len() != pending.request.targets.len() {
+            return self.prepared_wait_batch(&pending, &request).await;
+        }
+        let Ok(_slot) = self.connections.report_wait_slots.try_acquire() else {
+            return self.prepared_wait_batch(&pending, &request).await;
+        };
+        let mut commits = self.connections.subscribe_reports(&request.team_id);
+        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(hold.into());
+        let mut phase = self.server_phase.clone();
+        let quiescing = async {
+            if let Some(phase) = &mut phase {
+                let _ = phase
+                    .wait_for(|phase| *phase != crate::ServerPhase::Ready)
+                    .await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        let hold_read = async {
+            let mut batch = self.prepared_wait_batch(&pending, &request).await?;
+            batch.held = true;
+            while batch.visits.len() == request.visits.len() && batch.visits.iter().all(|visit| {
+                matches!(&visit.outcome, Some(Outcome::Page(page)) if page.reports.is_empty() && page.next_page_token.is_empty())
+            }) {
+                let recheck = async {
+                    while let Ok(task) = commits.recv().await {
+                        if request.visits.iter().any(|visit| visit.task_id == task) {
+                            break;
+                        }
+                    }
+                    pending = self.wait_reader(reader, origin, digest).await?;
+                    self.prepared_wait_batch(&pending, &request).await
+                };
+                match tokio::time::timeout_at(until, recheck).await {
+                    Ok(result) => { batch = result?; batch.held = true; }
+                    Err(_) => break,
+                }
+            }
+            Ok(batch)
+        };
+        tokio::select! {
+            biased;
+            () = quiescing => Err(ConnectError::unavailable("Server is quiescing")),
+            result = hold_read => result,
+        }
+    }
+
     async fn prepared_wait_batch(
         &self,
         pending: &PreparedEntry,
-        request: azami_protocol::azami::v1::ReadWaitReportBatch,
+        request: &azami_protocol::azami::v1::ReadWaitReportBatch,
     ) -> Result<azami_protocol::azami::v1::WaitReportBatch, ConnectError> {
         use azami_application::WaitReportItemError;
         use azami_formation::TaskId;
@@ -1216,12 +1288,7 @@ impl WorkerTransport {
             .await
             .map_err(crate::formation_reads::read_error)?;
         self.confirm_wait_observation(pending)
-            .map_err(|error| match error {
-                LedgerError::MemberObservationUnavailable => {
-                    ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
-                }
-                _ => EntryError::Rejected.rpc_error(),
-            })?;
+            .map_err(wait_observation_error)?;
         let mut result = WaitReportBatch::default();
         let mut remaining = WAIT_BATCH_RESPONSE_BYTES - 6;
         for ((task, _), page) in visits.into_iter().zip(pages) {
@@ -1276,17 +1343,21 @@ impl WorkerTransport {
         {
             return Err(EntryError::Rejected.rpc_error());
         }
+        let live = || {
+            if pending.request.route == Route::TaskWait {
+                self.confirm_wait_observation(pending)
+            } else {
+                self.confirm_entry_live(pending)
+            }
+        };
         let response = crate::formation_reads::list_reports_with_entry(
             &self.lifecycle,
             &prepared_principal(pending, placement),
             request,
-            Some(read_scope(pending, placement, &|| {
-                self.confirm_entry_live(pending)
-            })),
+            Some(read_scope(pending, placement, &live)),
         )
         .await?;
-        self.confirm_entry_live(pending)
-            .map_err(|_| EntryError::Rejected.rpc_error())?;
+        live().map_err(wait_observation_error)?;
         Ok(response.body)
     }
 }
@@ -1299,6 +1370,15 @@ impl PreparedEntry {
             return Err(EntryError::Rejected.rpc_error());
         }
         Ok(())
+    }
+}
+
+fn wait_observation_error(error: LedgerError) -> ConnectError {
+    match error {
+        LedgerError::MemberObservationUnavailable => {
+            ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+        }
+        _ => EntryError::Rejected.rpc_error(),
     }
 }
 

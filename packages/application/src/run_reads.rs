@@ -529,7 +529,7 @@ impl RunLifecycle {
         task: &TaskId,
         after: i64,
     ) -> Result<TaskReportPage, ReadRunError> {
-        self.read_task_reports_with_entry(principal, id, task, after, None)
+        self.read_task_reports_with_entry(principal, id, task, after, 0, None)
             .await
     }
 
@@ -543,6 +543,7 @@ impl RunLifecycle {
         id: &RunId,
         task: &TaskId,
         after: i64,
+        page_size: usize,
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<TaskReportPage, ReadRunError> {
         if after < 0 {
@@ -568,7 +569,12 @@ impl RunLifecycle {
             .filter(|row| row.sequence > after)
             .filter_map(report_entry)
             .filter_map(|(id, entry)| (&id == task).then_some(entry));
-        let mut entries: Vec<_> = reports.by_ref().take(INBOX_PAGE_SIZE).collect();
+        let limit = if page_size == 0 {
+            INBOX_PAGE_SIZE
+        } else {
+            page_size.min(INBOX_PAGE_SIZE)
+        };
+        let mut entries: Vec<_> = reports.by_ref().take(limit).collect();
         let next_after = reports
             .next()
             .and_then(|_| entries.last().map(|entry| entry.sequence));

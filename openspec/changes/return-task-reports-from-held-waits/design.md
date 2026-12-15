@@ -38,12 +38,12 @@ The existing `observations_changed` watch in
 [`WorkerConnections`](../../../apps/server/src/workers/registry.rs#L133)
 tracks a Worker generation and Herdr observations. Its events are unrelated
 to Report commits, and the reporter and watcher may use different Workers.
-There is no existing report-commit signal to reuse. Reuse Tokio
-`watch` semantics and the existing Server-phase watch. Share a small
-Server-owned Team-to-watch map across the two Report submission routes and
-prepared wait. Only a held read creates a Team entry. Publish only to an
-existing sender. Prune entries with no receivers when registering and
-remove a dormant entry encountered during publish. A global cap of 64
+There is no existing Report commit signal to reuse. Use Tokio broadcast
+channels keyed by Team and the existing Server-phase watch. The signal
+carries the committed Task ID, so unrelated Progress does not trigger a
+database read. A lagged receiver checks the Ledger again. Only a held
+read creates a Team entry. Publish only to an existing sender and prune
+entries without receivers when registering. A global cap of 64
 held requests is an initial experiment value, with no setting. Acquire a
 permit without blocking, after checking the prepared scope, and release it
 and the receiver on return or disconnect. When no permit is available,
@@ -61,9 +61,7 @@ The CLI asks to hold only at the start of a new sweep after every target
 has been visited and every page in the preceding sweep was drained.
 Disable hold on the first sweep. Any report metadata, a continuation,
 an ordered item error, or response truncation returns promptly for
-normal CLI consumption. The server treats a wake as a hint and can
-return a new empty batch early, so unrelated wakes coalesce and the
-client continues to pace incomplete or unsupported holds.
+normal CLI consumption. The server treats a wake as a hint and checks the Ledger again before returning metadata.
 
 Subscribe to the Team signal **before** the first read. Treat any
 change since subscription as pending through that read and the decision
@@ -141,8 +139,8 @@ pagination of other targets. `observed_progress` remains metadata.
 
 After selection, use the same prepared reader for its existing
 [`ReadTask`](../../../apps/server/src/workers/formation_entry.rs#L737)
-operation with the matched Task, page size one, and a position
-immediately before the matched sequence. Apply the page-size limit
+operation with the matched Task, page size one, and the preceding Report's
+page token on that Task (zero for its first Report). Apply the page-size limit
 before fetching bodies, reusing the
 [`task read` body path](../../../packages/application/src/run_reads.rs#L527)
 and its retention, authorization and observation checks. Verify the
@@ -160,7 +158,7 @@ the existing safely rendered report text. Use the same stored byte cap
 text cannot fit the wait response, preserve the match and provide one
 shell-quoted command of the form
 `azami task read TASK_ID --team=TEAM_ID --page-size=1 --page-token=POSITION`
-where POSITION is immediately before the matching sequence. Expired or
+where POSITION identifies the preceding Report on that Task, or zero. Expired or
 absent text is reported as unavailable. Do not say the follow-up can
 restore expired text. Use the same behavior for Progress and Result.
 
@@ -180,14 +178,12 @@ it dominates.
   A matching wake adds one authorized batch read. Compare against
   shortening to two seconds, which costs about 30 RPCs and 120
   exchanges per minute. No claim about CPU or tails before sampling.
-- Team-level signaling may wake an unrelated wait within one Team.
-  Coalesce; count wake-ups and rows scanned under active Report traffic
-  before adding per-Task indexes or registrations.
-- Budget about 155–205 handwritten product lines, excluding generated
-  bindings and tests. Keep the existing body RPC, Team-local signal
-  and ordinary polling fallback. If the diff grows materially past
-  this range, remove any fast path for selecting/packing bodies or
-  per-Task subscriptions first. Keep the five-second budget and the next read as the only periodic check.
+- Team signals use a bounded channel. Most unrelated traffic requires only a
+  Task ID comparison. Check CPU and lagged reads under sustained Progress.
+- The candidate retains one body RPC and the existing short-read fallback.
+  The line growth beyond the initial estimate is in the shared CLI
+  read/retry path, typed reader responses, and body output. The Server
+  uses its existing drain signal and the next request does the periodic check.
 - PostgreSQL LISTEN adds an owned connection and reconnect semantics
   for the same process that already knows its successful commit.
   Durable wakes and unconditional fast polling add I/O or startup
