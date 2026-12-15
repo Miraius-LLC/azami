@@ -273,8 +273,11 @@ the serialized storage write. Recheck that there is no prior reservation,
 admission, input evidence or terminal disposition, and verify the current
 Worker connection generation before committing exactly one initial reservation
 for the original Delivery ID. Send the offer only after that reservation
-commits. If the immediate observation check fails after commit, fail the
-Worker stream so the next generation can recover the same Delivery ID.
+commits. If the immediate observation check fails after commit, return the
+unpublished notice to the existing pre-input retry path under the current
+generation. Keep the Worker stream open after retry is confirmed or the
+notice is already ineligible. If retry cannot be confirmed, fail the stream
+so the next generation can recover the same Delivery ID.
 If the reservation exists, use fenced reoffer for the same ID only
 when eligible and before admission. Expiry or invalidation of the pinned Team,
 role, seat or Node terminalizes the unadmitted notice as expired or suppressed,
