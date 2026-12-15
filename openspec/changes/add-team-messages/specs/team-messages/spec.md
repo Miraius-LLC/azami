@@ -137,6 +137,7 @@ Read help SHALL explain that authorized output can survive in transcripts.
 - **WHEN** a verified endpoint reads a Message at or after the retention boundary
 - **THEN** the read returns its authorized metadata with the body marked unavailable
 - **AND** the body is eligible for bounded cleanup without losing the write receipt
+- **AND** cleanup uses the Message metadata's expiry when the body row's copy differs
 
 #### Scenario: Reuse a cursor outside its inbox
 

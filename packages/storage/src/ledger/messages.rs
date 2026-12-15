@@ -679,13 +679,13 @@ const MESSAGE_VIEW: &str = "SELECT m.sequence, m.command_id, m.source_team, m.so
     FROM azami_messages m LEFT JOIN azami_message_bodies b
       ON b.sequence = m.sequence AND b.expires_ms = m.expires_ms AND m.expires_ms > $1";
 
-// Both sweep statements use the same ordered batch under the ledger writer
-// fence. The body expiry index bounds the scan; the Message owns the cutoff.
+// The Message owns the retention cutoff and sweep order. Both statements
+// use the same ordered batch under the ledger writer fence.
 const EXPIRING_BODIES: &str =
     "SELECT b.sequence, m.recipient_team, m.recipient_member, CAST(length(b.body) AS BIGINT) AS bytes
      FROM azami_message_bodies b JOIN azami_messages m ON m.sequence = b.sequence
-     WHERE b.expires_ms <= $1 AND b.expires_ms = m.expires_ms
-     ORDER BY b.expires_ms, b.sequence LIMIT $2";
+     WHERE m.expires_ms <= $1
+     ORDER BY m.expires_ms, m.sequence LIMIT $2";
 
 fn parse_position(token: &str, endpoint: &MessageEndpoint) -> Result<PagePosition, MessageError> {
     if token.len() > 16_384 {
