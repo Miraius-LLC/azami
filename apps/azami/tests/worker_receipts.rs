@@ -977,7 +977,12 @@ async fn replacement_fixture_member(
     let preparation = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match exchange.prepare_member_credential(binding.clone()).await {
-                Err(ClientError::Unavailable) => {
+                Err(
+                    ClientError::Unavailable
+                    | ClientError::MemberBinding(
+                        azami_client::MemberBindingFailure::ObservationUnavailable,
+                    ),
+                ) => {
                     // Subscription opens before the initial observation is recorded.
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }

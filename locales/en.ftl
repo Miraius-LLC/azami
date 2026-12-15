@@ -712,7 +712,9 @@ cli-hook-settings-removed = { $provider }: Removed the managed receipt hook.
 cli-hook-settings-absent = { $provider }: No managed receipt hook found.
 
 worker-delivery-input-refused = The Worker stopped before submitting input at { $stage } ({ $reason }). Check Delivery evidence with { $command } before taking further action.
-worker-delivery-admission-unconfirmed = The Worker could not confirm permission to submit input at { $stage } ({ $reason }). Leave this Delivery for reconciliation. Do not resend it. Check { $command }.
+worker-delivery-admission-unconfirmed = Do not resend. Check { $command }. Input permission was not confirmed at { $stage } ({ $reason }).
+worker-delivery-outcome-recorded = Do not resend. Check { $command }. This Delivery already has a recorded outcome.
+worker-delivery-payload-too-large = The message exceeds Codex’s input size limit. Check { $command } and run { $worker } on the destination machine.
 worker-delivery-input-stage = { $stage ->
     [bind_session] session binding
     [begin_input] input admission

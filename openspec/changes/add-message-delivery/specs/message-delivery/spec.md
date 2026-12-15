@@ -362,6 +362,17 @@ continues to use the existing Delivery deferral evidence.
 - **THEN** its diagnostic identifies the failed step and directs the operator to inspect Team status without resending
 - **AND** it does not record definitive non-submission from the missing reply
 
+#### Scenario: Attempt admission after a Receipt is recorded
+
+- **WHEN** the Server reports a recorded Delivery outcome while the Worker is checking admission
+- **THEN** the Worker reports that the outcome is recorded and directs the operator to inspect Team status without resending
+- **AND** the Worker does not describe the Delivery as refused before input or make a new native submission
+
+#### Scenario: Reject an oversized native input before admission
+
+- **WHEN** the rendered input exceeds the Codex queue size limit
+- **THEN** the Worker directs the operator to Team status and the destination Worker's status even when it cannot persist the size deferral
+
 #### Scenario: Fail to forward a Claude Code hook Receipt
 
 - **WHEN** a valid framed hook receipt cannot obtain local acknowledgement
