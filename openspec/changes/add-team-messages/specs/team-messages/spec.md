@@ -15,11 +15,23 @@ and SHALL reject a destination or supplied body. The sender's Team SHALL be sele
 default to their sole eligible Team. The Server SHALL resolve the destination
 in the sender's authorized scope and verify both endpoints at commit.
 
-#### Scenario: Ask the coordinator or reply to a Member
+#### Scenario: Address a Member in the same Team
 
-- **WHEN** a Member writes to `coordinator`, or their coordinator writes to `member --member MEMBER`
-- **THEN** the Server addresses the Message to the selected Member in the sender's own Team
+- **WHEN** a seated Member addresses the coordinator or another seated Member by ID in their active Team
+- **THEN** the Server addresses the Message to the selected seat
 - **AND** the Message grants no permission and creates no Task or obligation to reply
+
+#### Scenario: Address the sender's own seat by ID
+
+- **WHEN** a Member addresses their own Member ID
+- **THEN** the Server allows the existing coordinator self-address and refuses an ordinary Member self-address
+
+#### Scenario: Discover Message recipients in an explicitly selected Team
+
+- **WHEN** a verified Member runs `member list --team TEAM` for their own active Team
+- **THEN** JSON and terminal output identify the current seated Member IDs usable as Message recipients
+- **AND** the list omits the sender when self-address is unavailable
+- **AND** it discloses no Role, Node, pane, Task, or details about other Teams
 
 #### Scenario: Reach a coordinator on another machine
 
@@ -30,6 +42,7 @@ in the sender's authorized scope and verify both endpoints at commit.
 
 - **WHEN** an address is missing, foreign, inactive, or outside the sender's authorized scope
 - **THEN** the Server refuses without a Message or a notice and uses the same outward failure for hidden and absent targets
+- **AND** when the CLI refuses a Team-addressed send, it explains that Members can message their own Team and offers a command to contact their own coordinator
 - **AND** an ambiguous source seat stops before dispatch and the CLI never substitutes Operator credentials
 
 #### Scenario: Destination changes before commit
@@ -63,7 +76,7 @@ closure with submission so a delayed submission cannot reopen a preparation.
 - **WHEN** the original authorized actor looks up a recorded Message whose notice has since expired or been suppressed
 - **THEN** the result reports the Message as recorded and the present notice state separately
 - **AND** the CLI explains that the authorized recipient can use `azami message read` within the body's retention period
-- **AND** the CLI reports notice expiry independently of body retention and whether the recipient read the Message
+- **AND** the CLI explains that the recipient can still read the recorded Message until body retention ends when the notice expires
 
 #### Scenario: Reuse a command with a different intent
 
@@ -172,16 +185,27 @@ diagnostics, and commands SHALL omit the body.
 
 ### Requirement: Send an optional native pointer with verified admission
 
-The Server and Worker SHALL reuse verified native Delivery and Receipt
-handling with a distinct Message notice purpose. The notice SHALL include a
-Message ID and a scoped `message read` command. Admission SHALL recheck the
-pinned recipient, current placement and authority, and the Node generation.
+The Server and Worker SHALL reuse verified native Delivery and Receipt handling
+for Message notices. The notice SHALL identify the recorded sender and give one
+scoped `message read` command with the Message ID. Admission SHALL recheck the
+pinned recipient, placement, authority and Node generation.
+
+#### Scenario: Read a notice during a Task
+
+- **WHEN** the Worker renders a Message notice
+- **THEN** it puts the read command on its own line and tells the recipient to continue their Task unless the Message changes it, reply by Message when needed, and use Task Results for work outcomes
 
 #### Scenario: Lose the native route or change the destination
 
 - **WHEN** the recorded recipient loses the verified native route or their captured placement changes before admission
 - **THEN** no notice is submitted to another endpoint and the Message remains recorded
 - **AND** while the route is temporarily unavailable before binding, the Server backs off and offers the same Delivery again within its original deadline, even on the same Worker connection. An invalidated pinned endpoint suppresses the notice.
+
+#### Scenario: Overflow the Worker notice slot before native input
+
+- **WHEN** a reserved notice exceeds the connected Worker’s pending notice slot before input starts
+- **THEN** the Worker reports capacity for that attempt and the Server may reoffer the same Delivery on the same connection within its original deadline
+- **AND** an attempt that may already have sent native input is ineligible for that retry
 
 #### Scenario: Lose confirmation after possible input
 

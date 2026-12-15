@@ -608,7 +608,8 @@ cli-command-team-abandon-input = Record an unknown Delivery input outcome after 
 
 cli-command-member-show = Inspect a Member; omit the target to list your verified seats. coordinator selects the coordinator, never the actor.
 
-cli-command-member-list = List authorized Members in the selected Team.
+cli-command-member-list = List Members. From a seated pane, use --team to list Message recipient IDs in that active Team.
+cli-member-message-recipients = Message recipient IDs
 
 cli-command-member-add = Fill vacant Roles or create Roles with --new-role. Use team show for vacant Roles from the Formation and later additions. Use pane list for window labels.
 
@@ -793,11 +794,12 @@ cli-command-message = Exchange private text between verified Member seats.
 cli-command-message-write = Send up to 16 KiB of UTF-8 text from standard input, or look up an earlier write.
 cli-command-message-read = Read received Messages or one Message you sent or received. Read output may remain in transcripts and saved files after the server deletes the body.
 cli-example-message-write =
-    Get the destination from the team_name or team_id column of azami team list.
+    Coordinators can find other Team coordinators using the team_name or team_id column of azami team list.
     Pass the recipient Team name or ID as the positional argument. --team selects your own source Team.
     Send: cat message.txt | azami message write target --team source
     Use a Team ID for a saved address or a Team named coordinator or member: cat message.txt | azami message write run:target --team run:source
-    Send to a Member on your own Team: cat reply.txt | azami message write member --team run:source --member MEMBER_ID
+    Any seated Member can send to another seated Member on the same active Team: cat reply.txt | azami message write member --team run:source --member MEMBER_ID
+    Use azami member list --team run:source to find recipient IDs, or use the sender ID shown by azami message read for a reply.
     Check a previous write: azami message write --team run:source --command-id COMMAND </dev/null
 cli-example-message-read =
     To reply across Teams, pass the source Team ID shown on the left as the destination:
@@ -822,9 +824,10 @@ cli-message-body-too-large = The Message body exceeds 16 KiB. Shorten the UTF-8 
 cli-message-body-encoding = The Message body is not valid UTF-8. Convert it before sending.
 cli-message-body-unreadable = Could not read the Message body. Check the file or pipe supplying standard input.
 cli-message-secret = The Message matches a credential pattern. Remove the credential before sending.
-cli-message-source-required = The command needs one verified Member seat. Use a seated pane and specify the Team if several seats are available.
-cli-message-destination-unavailable = The destination is unavailable to this sender. Inspect the authorized scope before selecting a destination.
+cli-message-source-required = This command needs a verified Member seat in an active Team. Use a seated pane and specify the Team if several seats are available.
+cli-message-destination-unavailable = The recipient may be missing, unseated, or in a closed or inaccessible Team. Check the current address within your authorized scope.
 cli-message-destination-changed = The pinned destination changed before the write. Check the current destination before deciding to send.
+cli-message-team-address-advice = Ask your own Team's coordinator to contact another Team. You can message seated Members of your own Team directly.
 cli-message-conflict = The Command ID conflicts with the recorded intent. Look up the original outcome.
 cli-message-unknown = The server did not confirm whether the Message was recorded. Look up the outcome before deciding to send again.
 cli-message-unavailable-outcome = The original outcome could not be verified. A commit is still possible. Confirm with the intended recipient through an authorized channel before deciding whether to send again.
@@ -843,11 +846,13 @@ cli-message-recipient-can-read = The recipient can use azami message read from t
 cli-message-none = No received Messages.
 cli-message-expired = The server-managed Message body has expired.
 cli-message-continue = Continue with
+worker-team-message-sender = From { $team } / { $member }
 worker-team-message = A private Team message is available for { $member } on { $run }.
-    Message { $message }: Read it with { $command }.
+    { $command }
+    After reading, continue your current task unless the Message changes it. Reply by Message only when needed. Use Task Results for work outcomes.
 cli-message-notice-pending = Waiting to notify the recipient.
 cli-message-notice-capacity = Skipped because the notice queue is full.
-cli-message-notice-expired = The notice expired.
+cli-message-notice-expired = The notice expired. The recipient can still read the recorded Message until its body expires.
 cli-message-notice-suppressed = Skipped because the selected seat is no longer current.
 cli-message-notice-deferred = The Worker could not submit the notice.
 cli-message-notice-received = The Worker confirmed handoff.

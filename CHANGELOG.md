@@ -4,12 +4,19 @@
 
 ## Unreleased
 
+- **Identify private Message senders**: The notice shows the sending Team ID and Member ID before you open the Message.
+
+- **Clarify private Message notices**: Copy one read command, reply by Message when needed, and find recorded Messages even if their notices expire.
+
+- **Retry notices when the Worker is busy**: Private Message notices that overflow the Worker’s waiting slot can be offered again before their deadline.
+
 - **Keep report pages on the selected Task**: Reject a page token from a different Task and show how to start again.
 - **Explain invalid report page tokens**: Restart the same Task read with a command that keeps its Team and page size.
 - **Show matching Progress once**: A Progress report that ends a Task wait appears once in the terminal.
 - **Clarify Task wait resume**: Help explains that `--after` works with or without `--progress`.
 - **Keep the Message page size when continuing**: The next-page command preserves the requested number of Messages.
 - **Recover hook receipts without a runtime directory**: Receipt hooks can use the per-user socket when `XDG_RUNTIME_DIR` is unset, including for Claude Code sessions on macOS.
+- **Message a teammate directly**: Seated Members can use `member list --team TEAM` to find recipient IDs and `message write member --member MEMBER_ID` to contact another seated Member on the same active Team.
 
 - **Deliver to Claude Code alongside MCP and language servers**: On macOS the Worker selects one verified Claude socket even when other processes share its foreground group. Native deferral logs identify the Delivery, and Message write receipts show how to check notice status.
 

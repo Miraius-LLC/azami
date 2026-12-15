@@ -325,6 +325,8 @@ pub struct MessageNoticeOffer {
     pub team: RunId,
     pub member: MemberId,
     pub message_id: String,
+    pub source_team_id: String,
+    pub source_member_id: String,
     pub attempt: u32,
     pub destination: SeatBinding,
 }
@@ -351,16 +353,17 @@ impl Storage {
         let result = async {
             let rows = db!(
                 &mut tx,
-                |c| sqlx::query_as::<_, (String, String, String, String)>(
-                    "SELECT command_id, delivery_id, team_id, member_id FROM azami_message_notices
-                 WHERE node_id = $1 AND state = 'pending' ORDER BY deadline_ms, delivery_id"
+                |c| sqlx::query_as::<_, (String, String, String, String, String, String)>(
+                    "SELECT n.command_id, n.delivery_id, n.team_id, n.member_id, m.source_team, m.source_member
+                 FROM azami_message_notices n JOIN azami_messages m USING (command_id)
+                 WHERE n.node_id = $1 AND n.state = 'pending' ORDER BY n.deadline_ms, n.delivery_id"
                 )
                 .bind(node)
                 .fetch_all(c),
                 LedgerError::Read
             )?;
             let mut candidates = Vec::new();
-            for (command, delivery, team, member) in rows {
+            for (command, delivery, team, member, source_team_id, source_member_id) in rows {
                 let team = RunId(team);
                 let delivery = DeliveryId(delivery);
                 let Some((run, _, _)) =
@@ -374,6 +377,8 @@ impl Storage {
                 {
                     candidates.push(MessageNoticeOffer {
                         message_id: messages::message_id(&command),
+                        source_team_id,
+                        source_member_id,
                         attempt,
                         delivery,
                         team,
