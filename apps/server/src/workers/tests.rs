@@ -3304,6 +3304,189 @@ async fn the_wrong_scope_does_not_consume_a_worker_pairing_link() {
 }
 
 #[tokio::test]
+async fn handshake_held_before_drain_cannot_replace_an_admitted_reads_observation() {
+    use azami_protocol::azami::v1::{ObservationSnapshot, WorkerHandshake};
+    use tokio::sync::{Notify, RwLock};
+
+    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    storage
+        .migrate(azami_storage::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let credential = "fixture-reconnect-worker";
+    storage
+        .create_worker_pairing("node", &origin, &[51; 32], Duration::from_secs(30))
+        .await
+        .unwrap();
+    storage
+        .redeem_worker_pairing(&origin, &[51; 32], &digest(credential))
+        .await
+        .unwrap();
+    let (phase, view) = watch::channel(ServerPhase::Ready);
+    let active = Arc::new(RwLock::new(()));
+    let transport = Arc::new(
+        WorkerTransport::new(
+            storage,
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: None,
+                worker: None,
+            },
+        )
+        .with_server_phase(view.clone()),
+    );
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "pane".into(),
+        session_id: "session".into(),
+    };
+    transport.connections.connect(
+        "node",
+        "old",
+        WorkerResources::default(),
+        vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+    );
+    transport
+        .connections
+        .report_observations(
+            "node",
+            ReportObservationsRequest {
+                connection_generation: "old".into(),
+                sequence: 1,
+                report: Some(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: binding.pane_id.clone(),
+                            session: ObservedSession {
+                                session_id: binding.session_id.clone(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let read_entered = Arc::new(Notify::new());
+    let release_read = Arc::new(Notify::new());
+    let router = Arc::clone(&transport)
+        .router(false)
+        .route(
+            "/held-read",
+            axum::routing::get({
+                let transport = Arc::clone(&transport);
+                let read_entered = Arc::clone(&read_entered);
+                let release_read = Arc::clone(&release_read);
+                let binding = binding.clone();
+                move || async move {
+                    let original = discovery_revision(&transport.connections, &binding).unwrap();
+                    read_entered.notify_one();
+                    release_read.notified().await;
+                    assert_eq!(
+                        discovery_revision(&transport.connections, &binding),
+                        Some(original)
+                    );
+                    StatusCode::OK
+                }
+            }),
+        )
+        .layer(middleware::from_fn_with_state(
+            crate::ApiAdmission {
+                reader,
+                phase: view,
+                active: Arc::clone(&active),
+            },
+            crate::admit_api,
+        ));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+    let read = tokio::spawn(http.get(format!("{origin}/held-read")).send());
+    tokio::time::timeout(Duration::from_secs(1), read_entered.notified())
+        .await
+        .unwrap();
+    let observation_lock = transport.connections.create_observations.read().await;
+    let handshake = tokio::spawn(
+        http.post(format!("{origin}/azami.v1.HandshakeService/Handshake"))
+            .bearer_auth(credential)
+            .header("content-type", "application/proto")
+            .header("connect-protocol-version", "1")
+            .body(
+                connectrpc::codec::encode_proto(&HandshakeRequest {
+                    peer: PeerCompatibility {
+                        version: 1,
+                        minimum_supported_version: 1,
+                        capabilities: vec![WORKER_CONNECTION_CAPABILITY.into()],
+                        ..Default::default()
+                    }
+                    .into(),
+                    worker: WorkerHandshake {
+                        heartbeat_interval_ms: 500,
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send(),
+    );
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while transport.admission.try_lock().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the reconnect entered before the gate closed");
+    let quiesced = crate::quiesce_api(
+        &phase,
+        &active,
+        Instant::now() + crate::REQUEST_DRAIN,
+        std::future::pending(),
+        std::future::pending(),
+    );
+    drop(observation_lock);
+    let rejected = handshake.await.unwrap().unwrap();
+    assert_eq!(rejected.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        rejected
+            .text()
+            .await
+            .unwrap()
+            .contains(azami_protocol::LEDGER_READER_UNAVAILABLE)
+    );
+    let Err(subscribe) = transport.subscribe_node_deliveries(
+        "node",
+        "old",
+        (&origin, digest(credential)),
+        Duration::ZERO,
+    ) else {
+        panic!("subscription installed after admission closed");
+    };
+    assert_eq!(subscribe.code, connectrpc::ErrorCode::Unavailable);
+    assert_eq!(
+        subscribe.message.as_deref(),
+        Some(azami_protocol::LEDGER_READER_UNAVAILABLE)
+    );
+    release_read.notify_one();
+    assert_eq!(read.await.unwrap().unwrap().status(), StatusCode::OK);
+    assert!(quiesced.await.is_none());
+    server.abort();
+}
+
+#[tokio::test]
 async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
     use azami_application::{InitialSeating, SeatingCommand};
     use azami_formation::{FormationDefinition, RunStart, SeatingActor, SeatingChange};

@@ -272,11 +272,18 @@ fn quiesce_api<'a>(
     phase: &'a watch::Sender<ServerPhase>,
     active: &'a RwLock<()>,
     deadline: Instant,
-) -> impl Future<Output = ()> + 'a {
+    api: impl Future<Output = io::Result<()>> + 'a,
+    probe: impl Future<Output = io::Result<()>> + 'a,
+) -> impl Future<Output = Option<io::Result<()>>> + 'a {
     phase.send_replace(ServerPhase::Quiescing);
     async move {
-        let _ = tokio::time::timeout_at(deadline, active.write()).await;
+        tokio::select! {
+            _ = tokio::time::timeout_at(deadline, active.write()) => {},
+            result = api => return Some(result),
+            result = probe => return Some(result),
+        }
         phase.send_replace(ServerPhase::Draining);
+        None
     }
 }
 
@@ -774,7 +781,6 @@ async fn serve_inner(
 
         let drain_started = Instant::now();
         let deadline = drain_started + REQUEST_DRAIN;
-        let quiesced = quiesce_api(&phase, &active_api, deadline);
         tracing::info!(
             event = "server_drain_started",
             api_connections = api_handle.connection_count(),
@@ -783,11 +789,17 @@ async fn serve_inner(
             "Server draining"
         );
         let drain = timeout(SHUTDOWN_BUDGET, async {
+            let quiesced = quiesce_api(
+                &phase,
+                &active_api,
+                deadline,
+                &mut api_server,
+                &mut probe_server,
+            );
             // Keep accepting connections while the outer gate rejects new
             // commands. Already admitted unary handlers keep their Worker.
-            tokio::select! {
-                () = quiesced => {},
-                result = &mut api_server => return result,
+            if let Some(result) = quiesced.await {
+                return result;
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             api_handle.graceful_shutdown(Some(remaining));
@@ -1201,7 +1213,13 @@ mod tests {
         let old = tokio::spawn(client.post(format!("{base}{procedure}")).send());
         entered.notified().await;
         let deadline = Instant::now() + REQUEST_DRAIN;
-        let quiesced = quiesce_api(&phase, &active, deadline);
+        let quiesced = quiesce_api(
+            &phase,
+            &active,
+            deadline,
+            std::future::pending(),
+            std::future::pending(),
+        );
         let new_requests = async {
             for path in [procedure, subscribe] {
                 let response = client.post(format!("{base}{path}")).send().await.unwrap();
@@ -1222,10 +1240,46 @@ mod tests {
             release.notify_one();
             assert_eq!(old.await.unwrap().unwrap().status(), StatusCode::OK);
         };
-        tokio::join!(quiesced, new_requests);
+        assert!(tokio::join!(quiesced, new_requests).0.is_none());
         assert!(*view.borrow() == ServerPhase::Draining);
         assert!(Instant::now() < deadline);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn quiescing_serves_readiness_on_a_new_connection_while_a_read_is_held() {
+        let (phase, view) = watch::channel(ServerPhase::Ready);
+        let active = RwLock::new(());
+        let admitted_read = active.read().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let probe = axum_server::from_tcp(listener.into_std().unwrap())
+            .unwrap()
+            .serve(probes(view, || async { true }, || true).into_make_service());
+        let quiesced = quiesce_api(
+            &phase,
+            &active,
+            Instant::now() + REQUEST_DRAIN,
+            std::future::pending(),
+            probe,
+        );
+        let fresh_probe = async {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(1))
+                .build()
+                .unwrap();
+            let response = client
+                .get(format!("http://{address}/readyz"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(response.headers()[READINESS_REASON_HEADER], "draining");
+            assert!(*phase.borrow() == ServerPhase::Quiescing);
+            drop(admitted_read);
+        };
+        assert!(tokio::join!(quiesced, fresh_probe).0.is_none());
     }
 
     #[tokio::test]
