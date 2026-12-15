@@ -38,6 +38,7 @@ async fn loads_a_run_from_stored_start_and_seating_events() {
         definition_digest: "fixture-digest".into(),
         azami_version: "0.0.1".into(),
         policy_version: "1".into(),
+        enrolled_create: None,
     };
     for (event_id, transition) in [
         ("start", RunTransition::Start(start.clone())),
@@ -181,6 +182,7 @@ async fn exercise_atomic_swap(
         definition_digest: "fixture-digest".into(),
         azami_version: "0.0.1".into(),
         policy_version: "1".into(),
+        enrolled_create: None,
     };
     let actor = SeatingActor::Operator {
         operator_id: "operator".into(),
@@ -356,6 +358,7 @@ async fn commits_initial_seats_and_rejects_a_stale_plan() {
         definition_digest: "fixture-digest".into(),
         azami_version: "0.0.1".into(),
         policy_version: "1".into(),
+        enrolled_create: None,
     };
     let begin = SeatingCommand {
         run: &run,
@@ -635,6 +638,7 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
                     definition_digest: "fixture-digest".into(),
                     azami_version: "0.0.2".into(),
                     policy_version: "1".into(),
+                    enrolled_create: None,
                 },
                 operator_id: "operator".into(),
                 communication_tag: None,

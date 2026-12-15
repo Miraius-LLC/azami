@@ -122,6 +122,13 @@ create authority through a rejected Member request. An explicit
 `--operator` keeps the existing Operator path. Neither client tries
 another authority after a refusal.
 
+The unseated CLI reads the Worker origin remembered by enrollment when no
+origin is configured. That uses the saved Worker credential at its own
+origin. An explicit `--operator` requires a client origin selected by the user.
+If it is missing and the local Worker has a saved enrollment, report the
+original command prefixed by an explicit `AZAMI_SERVER_URL` assignment and
+send nothing. The suggested command does not include a credential.
+
 For an explicit Command ID with no authority selectors, first allow the
 authenticated Node and recorded source to reconcile an exact prior Worker
 create. This read cannot create anything. It runs before the CLI chooses
@@ -464,8 +471,9 @@ credential material.
 ## Verification
 
 Stage 1 builds on named Teams and ships Server and unseated CLI creation,
-including scoped recovery and purpose. Stage 2 wires Picker creation to that
-path and integrates automatic notice after Team Message and its temporary
+including scoped CLI recovery and the saved Worker origin. Stage 2 adds the
+purpose and wires Picker creation to that path. It integrates automatic notice
+after Team Message and its temporary
 native route recovery are available. A stage 1 create produces no notice.
 
 Keep the existing draft, localization and seating fixtures. Add checks

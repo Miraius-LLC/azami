@@ -33,6 +33,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
             definition_digest: "fixture-digest".into(),
             azami_version: "0.0.1".into(),
             policy_version: "1".into(),
+            enrolled_create: None,
         },
     )
     .unwrap();
@@ -257,6 +258,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
                 definition_digest: "fixture-digest".into(),
                 azami_version: "0.0.2".into(),
                 policy_version: "1".into(),
+                enrolled_create: None,
             },
             operator_id: "operator-1".into(),
             communication_tag: None,

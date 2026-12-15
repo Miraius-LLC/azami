@@ -688,6 +688,14 @@ message StartRunRequest {
   // The same Formation's current Run when a coordinator starts a follow-on.
   optional string source_run_id = 4;
   string team_name = 5;
+  WorkerCreateSource worker_create = 6;
+}
+
+message WorkerCreateSource {
+  string pane_id = 1;
+  string session_id = 2;
+  // Stable digest of the caller's complete draft, used for scoped reconciliation.
+  bytes intent_digest = 3;
 }
 
 // Identifies the new Run and its recorded start facts.
@@ -1137,6 +1145,8 @@ message ReadPickerViewRequest {
   optional string seating_command_id = 2;
   optional bytes seating_intent = 3;
   optional string team_name = 4;
+  WorkerCreateSource worker_create = 5;
+  optional string worker_create_command_id = 6;
 }
 
 message ReadPickerViewResponse {
@@ -1149,6 +1159,7 @@ message ReadPickerViewResponse {
 
   // Present only when the caller's seating command was already committed.
   optional string committed_seating_run_id = 3;
+  StartRunResponse committed_worker_create = 4;
 }
 
 message PickerPaneObservation {

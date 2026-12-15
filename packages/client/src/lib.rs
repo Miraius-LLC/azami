@@ -37,9 +37,9 @@ pub use azami_protocol::azami::v1::{
     ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat,
     SeatTarget, SeatTransfer, SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason,
     SeatingRecoveryAction, StartRunRequest, StartRunResponse, SubmitReportRequest,
-    SubmitReportResponse, TaskCreateDeliveryStatus, WorkerHandshake, WorkerResources,
-    report_observations_request::Report as WorkerObservationReport, seating_change,
-    worker_retirement::Action as WorkerRetirementAction,
+    SubmitReportResponse, TaskCreateDeliveryStatus, WorkerCreateSource, WorkerHandshake,
+    WorkerResources, report_observations_request::Report as WorkerObservationReport,
+    seating_change, worker_retirement::Action as WorkerRetirementAction,
 };
 use azami_protocol::azami::v1::{
     BeginDeliveryInputRequest, EnrollRequest, EnrollmentScope, EnrollmentServiceClient,

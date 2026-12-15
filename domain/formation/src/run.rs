@@ -25,6 +25,16 @@ pub struct RunStart {
     pub definition_digest: String,
     pub azami_version: String,
     pub policy_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrolled_create: Option<EnrolledCreate>,
+}
+
+/// Verified origin of an enrolled Team creation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrolledCreate {
+    pub node_id: String,
+    pub pane_id: String,
+    pub intent_digest: [u8; 32],
 }
 
 /// Identifier of a report within a Run.
