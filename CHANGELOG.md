@@ -8,6 +8,7 @@
 - **Clarify explicit Operator setup**: When the server address is missing, Team creation with `--operator` shows a command using the address saved for the Worker. Operator credentials are still required.
 - **Shorten the first Task walkthrough**: Follow the [getting-started guide](docs/getting-started.md) to register a machine, seat two panes, and read the first Result.
 - **Reuse the CLI built by nextest**: Check rendered English and Japanese help without a separate Cargo build.
+- **Wait through a brief server replacement**: In-flight Team and Task commands wait for the server to return when it is safe to continue, using the same seat and Command ID where applicable.
 
 - **Name Teams**: Use `team create NAME` and select active Teams by name. The Team list and Herdr popup show names alongside IDs. Use a Team ID to rename, close, or abandon input. A resumed Task wait keeps the original Team ID.
 
