@@ -118,6 +118,7 @@ pub enum Failure {
         observed_progress: Vec<crate::task_wait::TaskProgress>,
         next_cursor: String,
         rejected_task: Option<(String, Option<String>)>,
+        resume: Option<Box<str>>,
     },
     Skills(#[from] crate::skills::SkillsError),
     MemberAddRoleUnknown {
@@ -551,6 +552,7 @@ impl Failure {
             observed_progress,
             next_cursor,
             rejected_task,
+            resume,
         } = self
         {
             let mut report = error.terminal_report(language);
@@ -568,6 +570,16 @@ impl Failure {
                     report.message.push(' ');
                     report.message.push_str(&guidance);
                 }
+            } else if let Some(resume) = resume
+                && matches!(
+                    report.code,
+                    "client_member_credential_rejected"
+                        | "team_actor_required"
+                        | "member_selection_no_match"
+                        | "member_pane_unseated"
+                )
+            {
+                report.next_commands.push(resume);
             }
             return report;
         }

@@ -2,7 +2,7 @@
 
 use azami_protocol::{
     FORMATION_ENTRY_CAPABILITY, FORMATION_ISSUER_HEADER, FORMATION_PREPARATION_HEADER,
-    FORMATION_REPORT_READER_HEADER,
+    FORMATION_REPORT_READER_HEADER, FORMATION_REPORT_READER_TTL_HEADER,
     azami::v1::{
         OpenPreparedReportReader, execute_formation_entry_request::Command,
         execute_formation_entry_response::Result as WireResult,
@@ -69,6 +69,7 @@ pub struct PreparedReportReader {
     issuer: Option<HeaderValue>,
     response_failed: Arc<AtomicBool>,
     placement_event_id: String,
+    expires_at: Option<Instant>,
 }
 
 impl Client {
@@ -248,6 +249,8 @@ impl PreparedFormationEntry {
             return Err(ClientError::MemberCredentialRejected);
         }
         let placement_event_id = actor.placement_event_id.clone();
+        // Count from before the open RPC so transit time cannot extend the lifetime.
+        let started = Instant::now();
         let (headers, result) = self
             .send(Command::from(OpenPreparedReportReader::default()))
             .await?;
@@ -255,6 +258,18 @@ impl PreparedFormationEntry {
             return Err(ClientError::ProtocolIncompatible);
         }
         let reader = protected_header(&headers, FORMATION_REPORT_READER_HEADER)?;
+        let expires_at = headers
+            .get(FORMATION_REPORT_READER_TTL_HEADER)
+            .map(|value| {
+                value
+                    .to_str()
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .filter(|ttl| *ttl > 0)
+                    .and_then(|ttl| started.checked_add(Duration::from_millis(ttl)))
+                    .ok_or(ClientError::ProtocolIncompatible)
+            })
+            .transpose()?;
         Ok(PreparedReportReader {
             owner: self.owner,
             client: self.client,
@@ -263,6 +278,7 @@ impl PreparedFormationEntry {
             issuer: self.issuer,
             response_failed: self.response_failed,
             placement_event_id,
+            expires_at,
         })
     }
 
@@ -395,8 +411,15 @@ impl PreparedReportReader {
         command: Command,
         deadline: Instant,
     ) -> Result<WireResult, ClientError> {
+        let (deadline, timeout_error) = match self.expires_at {
+            Some(expiry) if expiry < deadline => {
+                (expiry, ClientError::FormationReportReaderExpired)
+            }
+            _ => (deadline, ClientError::DeadlineExceeded),
+        };
         self.response_failed.store(false, Ordering::Relaxed);
-        let options = call_options(&self.bearer, deadline)?
+        let options = call_options(&self.bearer, deadline)
+            .map_err(|_| timeout_error)?
             .with_header(FORMATION_REPORT_READER_HEADER, self.reader.clone());
         timeout_at(
             deadline,
@@ -409,8 +432,11 @@ impl PreparedReportReader {
             ),
         )
         .await
-        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map_err(|_| timeout_error)?
         .map_err(|error| {
+            if error.code == ErrorCode::DeadlineExceeded && Instant::now() >= deadline {
+                return timeout_error;
+            }
             if error.code == ErrorCode::Internal && self.response_failed.load(Ordering::Relaxed) {
                 return ClientError::Unavailable;
             }
