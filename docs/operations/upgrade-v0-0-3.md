@@ -56,6 +56,11 @@ Require `installed: false`, `loaded: false`, and `pid: null` in JSON
 before continuing. Resolve uninstall errors with that same executable.
 ### Back up the Ledger for every cutover or replacement
 
+For a source that implements the Ledger startup guard, also
+[capture its recovery record](server.md#back-up-an-admitted-ledger) before
+resuming writes. The commands below create the database backup and trial
+restore for that procedure as well as for the v0.0.2 archive.
+
 For a direct SQLite deployment, in the server's working directory, set
 `ledger_file` to the file selected by the existing database configuration.
 Use a new backup directory. If `mkdir` fails, choose another name before

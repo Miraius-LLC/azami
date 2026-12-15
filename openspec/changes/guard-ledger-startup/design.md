@@ -137,21 +137,48 @@ existing schema, codec, and migration checks at both boundaries.
    Machine checks cover evidence collection and comparison. The human
    decision is whether to adopt that target with that candidate.
 
+### Capture recovery evidence during backups
+
+Use the normal SQLite backup or PostgreSQL dump procedure. Stop writers
+before copying the Ledger and keep them stopped through evidence capture.
+Run the admitted executable with the original deployment configuration
+and state directory:
+
+```sh
+azami --json server migrate --check --config "$source_config" --record-backup "$backup"
+```
+
+The read-only check requires the matching marker and serving state on the
+source. It emits a JSON record tying the completed artifact's SHA-256 to
+the source's logical snapshot digest, admission ID, executable digest,
+and backup cutoff captured in that same stopped interval. A copied
+marker or a source with missing admission state cannot produce a record.
+The backup procedure saves successful output in the protected backup
+archive alongside the artifact and exact executable or pinned image
+reference, separate from the serving state. Before treating the backup as
+recoverable, restore it to a disposable target and run the recovery check
+below to verify that the artifact actually contains the recorded snapshot.
+No approval is needed for backup capture or verification.
+
 ### Re-admit a verified backup with its original executable
 
-At backup time, retain the original admitted executable or image and a
-protected backup record separate from the serving state directory. The
-record ties the backup checksum, logical snapshot digest, and Ledger
-admission ID to the original executable digest captured from the admitted
-deployment. A marker inside the restored data is insufficient evidence.
-
 Stop the writers and restore to a separate target. For same-target recovery,
-invalidate the old outside admission record first. The read-only check
-verifies the backup evidence against the restored marker and snapshot,
-checks replay using the original executable, and produces a draft for the
-new target and storage incarnation. The deployment owner approves it,
-including the backup cutoff. Use a distinct `same_build_restore` approval
-kind under the protected approval setting. Require the exact original
+invalidate the old outside admission record first. Pass the archived
+artifact and record explicitly to the original executable:
+
+```sh
+azami --json server migrate --check --config "$restore_config" \
+  --backup-artifact "$backup" --backup-record "$backup_record"
+```
+
+The check hashes the artifact, verifies the record against the original
+executable, restored marker and logical snapshot, checks replay, and
+produces a draft for the restored target and storage incarnation. It
+does not need the source's serving state. Both recovery inputs are
+required together. They and `--record-backup` are check-only options, and
+capture and recovery cannot be combined. The deployment owner approves
+the draft, including the backup cutoff. Use a distinct `same_build_restore`
+approval kind under the protected approval setting. Require the exact original
 executable digest at inspection and admission, including for RC and stable
 builds. A newly made backup of an unrecognized Ledger is insufficient.
 This path cannot import v0.0.2 history or adopt a development Ledger into
@@ -171,7 +198,7 @@ Ledger admission stopped and give the next action for its reason.
 | Reason | Next action |
 | --- | --- |
 | Unrecognized existing Ledger or a release executable targeting another build's Ledger | Select a separate empty database. |
-| Missing admission state after a restore | Check the same configuration and match the verified backup with its original executable before requesting recovery approval. |
+| Missing admission state after a restore | Run the read-only check with the same configuration, original executable, archived backup artifact and backup record before requesting recovery approval. |
 | Approval, snapshot, or destination mismatch | Run the read-only check against the same deployment configuration and reconcile the approval. |
 | Ambiguous PostgreSQL schema path | Select one isolated application schema and verify the intended database with the read-only check. |
 | Live reader blocks replacement or admission changed before registration | Verify and stop the other server where appropriate, then check the same configuration before retrying. |
