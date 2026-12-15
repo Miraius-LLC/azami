@@ -1104,24 +1104,25 @@ struct QueuedOffers {
 
 impl QueuedOffers {
     fn push(&mut self, offer: Delivery) -> Option<Delivery> {
-        if offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage) {
-            // Leave unadmitted overflow in the durable notice queue. It can
-            // be offered to a later Worker generation until its deadline.
-            if self.notice.is_none() {
-                self.notice = Some(offer);
-            }
-            return None;
-        }
-        if self.work.is_some() {
+        let slot = if is_message_notice_offer(&offer) {
+            &mut self.notice
+        } else {
+            &mut self.work
+        };
+        if slot.is_some() {
             return Some(offer);
         }
-        self.work = Some(offer);
+        *slot = Some(offer);
         None
     }
 
     fn take(&mut self) -> Option<Delivery> {
         self.work.take().or_else(|| self.notice.take())
     }
+}
+
+fn is_message_notice_offer(offer: &Delivery) -> bool {
+    offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage)
 }
 
 // Hold one next work offer and one optional notice. After a work deferral,
@@ -1142,23 +1143,27 @@ async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(
     let mut capacity_report = None;
     let interrupted = loop {
         if let Some(offer) = overflow.take() {
-            let mut report = Box::pin(defer_overflow(offer));
-            let mut started = false;
-            let result = tokio::select! {
-                biased;
-                result = &mut stop => {
-                    if started && result.is_ok() {
-                        capacity_report = Some(report);
+            // Optional overflow stays unadmitted. A later generation can
+            // recover the durable notice until its deadline.
+            if !is_message_notice_offer(&offer) {
+                let mut report = Box::pin(defer_overflow(offer));
+                let mut started = false;
+                let result = tokio::select! {
+                    biased;
+                    result = &mut stop => {
+                        if started && result.is_ok() {
+                            capacity_report = Some(report);
+                        }
+                        break result;
                     }
-                    break result;
+                    result = poll_fn(|cx| {
+                        started = true;
+                        report.as_mut().poll(cx)
+                    }) => result,
+                };
+                if let Err(error) = result {
+                    break Err(error);
                 }
-                result = poll_fn(|cx| {
-                    started = true;
-                    report.as_mut().poll(cx)
-                }) => result,
-            };
-            if let Err(error) = result {
-                break Err(error);
             }
             if let Some(result) = completed {
                 return DeliveryStep::Completed(result);
