@@ -1,4 +1,4 @@
-use super::member_entry::{MemberEntryQuery, MemberReadScope};
+use super::member_entry::{MemberEntryAccess, MemberEntryQuery, MemberReadScope};
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -193,6 +193,7 @@ async fn contract(storage: Storage) {
         placement: &ending_placement,
         binding: &binding,
         credential: (origin, &digest),
+        proof_access: None,
         confirm_live: &|| {
             tokio::task::block_in_place(|| {
                 tokio::runtime::Handle::current().block_on(async {
@@ -214,6 +215,28 @@ async fn contract(storage: Storage) {
             Ok(())
         },
     };
+    let consumed = std::sync::atomic::AtomicBool::new(false);
+    let proof = MemberReadScope {
+        proof_access: Some(MemberEntryAccess::ReadSnapshot),
+        confirm_live: &|| {
+            if consumed.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                Err(LedgerError::SeatBindingChanged)
+            } else {
+                Ok(())
+            }
+        },
+        ..ending
+    };
+    assert!(
+        storage
+            .read_member_entry_history(&ending_team, proof)
+            .await
+            .is_ok()
+    );
+    assert!(matches!(
+        storage.read_member_entry_history(&ending_team, proof).await,
+        Err(LedgerError::FormationPreparationRejected)
+    ));
     let (snapshot, _) = storage
         .read_member_entry_history(&ending_team, ending)
         .await
@@ -231,10 +254,23 @@ async fn contract(storage: Storage) {
             .await,
         Err(LedgerError::SeatBindingChanged)
     ));
+    assert!(matches!(
+        storage
+            .read_member_entry_history(
+                &ending_team,
+                MemberReadScope {
+                    confirm_live: &|| panic!("stale proof must fail before it is consumed"),
+                    ..proof
+                }
+            )
+            .await,
+        Err(LedgerError::FormationPreparationRejected)
+    ));
     let scope = MemberReadScope {
         placement: &placement,
         binding: &binding,
         credential: (origin, &digest),
+        proof_access: None,
         confirm_live: &|| {
             // Commit independently while the authorization snapshot is still open.
             tokio::task::block_in_place(|| {
@@ -264,6 +300,18 @@ async fn contract(storage: Storage) {
     assert!(matches!(
         storage.read_member_entry_history(&team, next).await,
         Err(LedgerError::WorkerCredentialRejected)
+    ));
+    assert!(matches!(
+        storage
+            .read_member_entry_history(
+                &team,
+                MemberReadScope {
+                    proof_access: Some(MemberEntryAccess::ReadSnapshot),
+                    ..next
+                }
+            )
+            .await,
+        Err(LedgerError::FormationPreparationRejected)
     ));
     assert!(matches!(
         read().await,
@@ -842,6 +890,35 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
     assert_eq!(returned.len(), 1);
     assert_eq!(returned[0].seat, first[0].seat);
     assert_eq!(returned[0].event_id, "placement-return-1");
+    for access in [
+        MemberEntryAccess::ReadSnapshot,
+        MemberEntryAccess::WriterFence,
+    ] {
+        let old = MemberReadScope {
+            placement: &first[0],
+            binding: &binding,
+            credential: (origin, digest),
+            proof_access: Some(access),
+            confirm_live: &|| panic!("returned seat must fail before old proof consumption"),
+        };
+        assert!(matches!(
+            storage.read_member_entry_history(&run, old).await,
+            Err(LedgerError::FormationPreparationRejected)
+        ));
+        assert!(
+            storage
+                .read_member_entry_history(
+                    &run,
+                    MemberReadScope {
+                        placement: &returned[0],
+                        confirm_live: &|| Ok(()),
+                        ..old
+                    }
+                )
+                .await
+                .is_ok()
+        );
+    }
 
     let replacement = SeatBinding {
         pane_id: "replacement-pane".into(),

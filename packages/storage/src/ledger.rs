@@ -302,6 +302,7 @@ pub enum LedgerError {
     InvalidSeatingPlan(SeatingPlanError),
     RunActorRequired,
     SeatBindingChanged,
+    FormationPreparationRejected,
     MemberObservationUnavailable,
     WorkerCredentialRejected,
     WorkerDeliveryConnectionExpired,
@@ -337,6 +338,7 @@ impl LedgerError {
             Self::InvalidSeatingPlan(error) => error.reason.code(),
             Self::RunActorRequired => "run_actor_required",
             Self::SeatBindingChanged => "seat_binding_changed",
+            Self::FormationPreparationRejected => "formation_preparation_rejected",
             Self::MemberObservationUnavailable => "member_observation_unavailable",
             Self::WorkerCredentialRejected => "worker_credential_rejected",
             Self::WorkerDeliveryConnectionExpired => "worker_delivery_connection_expired",
@@ -413,6 +415,9 @@ impl std::fmt::Display for LedgerError {
             }
             Self::SeatBindingChanged => {
                 f.write_str("The Member's current seating binding changed.")
+            }
+            Self::FormationPreparationRejected => {
+                f.write_str("The Formation preparation is no longer current.")
             }
             Self::MemberObservationUnavailable => {
                 f.write_str("The current Member observation is temporarily unavailable.")

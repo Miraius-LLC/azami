@@ -5290,9 +5290,9 @@ mod worker_connection {
                 ("task create", 19, 2),
                 ("task write", 14, 2),
                 ("task read", 12, 4),
-                ("task list", 9, 3),
+                ("task list", 7, 2),
                 ("member show", 9, 3),
-                ("team show", 7, 3),
+                ("team show", 5, 2),
                 ("team show --operator", 1, 1),
                 ("task wait", 14, 5),
             ];
@@ -10043,6 +10043,22 @@ mod worker_connection {
         let status = operator_status().await;
         assert!(status.contains(r#""after_run_end":true"#), "{status}");
         assert!(status.contains(&late), "{status}");
+        let seated = invoke_seated("lead-pane", &["team", "show", "--team", run])
+            .await
+            .unwrap();
+        assert!(seated.status.success(), "{seated:?}");
+        let seated: serde_json::Value = serde_json::from_slice(&seated.stdout).unwrap();
+        let contexts = seated["result"]["contexts"].as_array().unwrap();
+        let [context] = contexts.as_slice() else {
+            panic!("expected one seated Team context: {seated}");
+        };
+        let receipts = context["result"]["delivery_receipts"].as_array().unwrap();
+        assert!(receipts.iter().any(|receipt| receipt["event_id"] == late));
+        assert!(
+            receipts
+                .iter()
+                .all(|receipt| receipt["after_run_end"] == true)
+        );
         for field in [
             r#""stage_code":"received""#,
             r#""source_code":"worker""#,

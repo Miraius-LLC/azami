@@ -129,6 +129,9 @@ pub(super) fn read_error(error: ReadRunError) -> ConnectError {
         ReadRunError::Load(LoadRunError::Ledger(LedgerError::SeatBindingChanged)) => {
             ConnectError::permission_denied("Member binding is no longer current")
         }
+        ReadRunError::Load(LoadRunError::Ledger(
+            error @ LedgerError::FormationPreparationRejected,
+        )) => ConnectError::permission_denied(error.code()),
         ReadRunError::Load(LoadRunError::Ledger(LedgerError::MemberObservationUnavailable)) => {
             ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
         }
