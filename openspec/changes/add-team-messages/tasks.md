@@ -23,7 +23,13 @@
   contention to test pending, sealed non-commit, commit before sealing, a
   late submission after sealing or cleanup, Server restart, and missing or
   foreign outcomes. Test changed intent, source seat changes, preparation
-  caps, and receipt survival after body expiry. Assert that lookup is read-only
+  caps, and receipt survival after body expiry. Fill the sender and Server
+  open caps separately. Seal an attempt and verify immediate admission of
+  a new preparation and authorized lookup of the old Command ID without
+  advancing the clock 24 hours. Saturate both terminal caps to verify that
+  sealing still frees open slots, the latest outcome remains available, and
+  evicted outcomes return unavailable and cannot accept delayed submissions.
+  Assert that lookup is read-only
   and never offers a resend for an unknown or terminal outcome.
 
 ## 2. Read and command surface
@@ -32,7 +38,9 @@
   pagination under concurrent inserts, page token misuse, private reads
   after role transfer, authorized same-Member reseating, expired content,
   and retrieval when no native notice is available. Race both inbox and
-  exact reads with seat or Node revocation before the authorization snapshot.
+  exact reads with seat or Node revocation on both sides of the authorization
+  snapshot. Verify that an earlier invalidation denies the read and a later
+  one applies to the next read, including the next page.
 - [ ] 2.2 Wire the two verbs, help, completion, and bilingual typed failures.
   Update the command and failure conventions. Verify body-free write output,
   safe terminal rendering and JSON, help for transcript retention, explicit
