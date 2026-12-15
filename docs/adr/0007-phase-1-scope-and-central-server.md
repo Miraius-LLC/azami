@@ -1,5 +1,10 @@
 # 0007 — Phase 1 scope and central server
 
+[ADR 0014](0014-keep-checks-and-shipping-outside-core.md) supersedes the
+planned check scheduling, resource reservations for checks, and shipping
+requirements below. See the [v0.0.3 roadmap](../roadmap/v0-0-3.md) for
+current release criteria.
+
 ## Context
 
 A team can work across several computers and still need one view of who is
@@ -78,14 +83,13 @@ this milestone.
 | Deliver work and report back | Deliver a Task across Nodes and verify both Claude Code and Codex native routes. For each route, the ledger records dispatch and matching agent-hook evidence of turn start. Record a pane-handoff Receipt when Worker evidence establishes it. A Member's report reaches the coordinator and is recorded against the Task. |
 | Observe from a second client | An independently connected client sees the same Team, Member placements, Task state, Receipts, and report. |
 | Recover from either restart | Restart the server and a Worker in separate trials while work is in flight. The Team continues after reconnect, and each Task, Delivery, and report retains its identity and recorded evidence. Complete handoff once when prior evidence proves no input occurred. Reconcile a confirmed handoff without resubmitting. If input may have occurred and evidence is inconclusive, keep the outcome visibly unconfirmed and submit no additional input. |
-| Record shipping evidence | A Candidate and its review evidence can be retrieved from the Ledger. Recording them leaves the repository refs at their previous commits. This criterion belongs to the planned [manual Integration work](../../openspec/changes/record-manual-integration/tasks.md). |
 
 #### Public release audit
 
 Azami becomes public with v0.0.2. The full Phase 1 acceptance Team remains a
 separate milestone. Its open checks are listed in the
-[Phase 1 tasks](../../openspec/changes/establish-formation-run-lifecycle/tasks.md#5-phase-1-acceptance)
-and tracked as follow-up work in the [v0.0.3 roadmap](../roadmap/v0-0-3.md).
+[Phase 1 tasks](../../openspec/changes/establish-formation-run-lifecycle/tasks.md#5-phase-1-acceptance).
+The [v0.0.3 roadmap](../roadmap/v0-0-3.md) gives the current release criteria.
 See the [v0.0.2 known limitations](../release/v0-0-2.md#known-limitations)
 for the checks still pending at release.
 

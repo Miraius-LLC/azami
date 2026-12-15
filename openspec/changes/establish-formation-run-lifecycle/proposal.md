@@ -51,6 +51,6 @@ None. This proposal includes the requirements previously developed in
 The Formation domain, application use cases, storage adapter, protocol and
 client packages, server, CLI, Worker, and bundled Herdr plugin gain work in
 the implementation phase. [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md)
-defines their dependency boundaries. [Manual Integration](../record-manual-integration/proposal.md)
-owns Candidate and review evidence and the verified Git workflow. Pane
-spawning and recycling are outside this change.
+defines their dependency boundaries. [ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
+leaves Git integration to repository tools. Pane spawning and recycling
+are outside this change.
