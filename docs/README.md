@@ -60,6 +60,7 @@
   - [Homebrew tap credential research](research/tap-credential.md)
   - [Same-Task questions and answers: research only](research/task-questions-and-replies.md)
   - [Rust CI and test speedups in other repositories](research/rust-ci-and-test-speed-in-other-repositories.md)
+  - [CLI and client command-path audit](research/cli-pattern-sweep.md)
   - [Whole-system review, 2026-12-15: decisions](research/whole-system-review-2026-12-15.md)
     - [Boundary audit A](research/boundary-audit-a.md) and [B](research/boundary-audit-b.md)
     - [Bug survey A](research/bug-survey-a.md) and [B](research/bug-survey-b.md)
