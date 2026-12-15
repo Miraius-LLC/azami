@@ -519,10 +519,18 @@ mod tests {
         };
         migrate(&fresh, startup()).await.unwrap();
         migrate_with(&upgrade, &formation, startup()).await.unwrap();
-        assert!(matches!(
-            migrate(&upgrade, startup()).await,
-            Err(MigrationFailure::RequiresMigration)
-        ));
+        for mode in [startup(), None] {
+            assert_eq!(
+                migrate(&upgrade, mode).await,
+                Err(MigrationFailure::FreshLedgerRequired)
+            );
+        }
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM azami_active_team_names")
+                .fetch_one(&upgrade)
+                .await
+                .is_err()
+        );
         let version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
             .fetch_one(&upgrade)
             .await

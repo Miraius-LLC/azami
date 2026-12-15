@@ -48,6 +48,13 @@ struct Policy {
     minimum: i64,
 }
 
+fn requires_fresh_ledger(backend: Backend, version: i64) -> bool {
+    matches!(
+        (backend, version),
+        (Backend::Sqlite, 8) | (Backend::Postgres, 4)
+    )
+}
+
 fn policy(backend: Backend, version: i64) -> Option<Policy> {
     match (backend, version) {
         // The baseline runs SELECT 1 in both adapters. Allow one second for
@@ -103,7 +110,7 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
         }),
         // Team naming starts with the fresh v0.0.3 ledger. The projection
         // has no backfill and is not an automatic upgrade on a populated ledger.
-        (Backend::Sqlite, 8) | (Backend::Postgres, 4) => Some(Policy {
+        (backend, version) if requires_fresh_ledger(backend, version) => Some(Policy {
             fresh_bound: Duration::from_secs(1),
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
@@ -299,6 +306,14 @@ pub(super) async fn plan<'a>(
             .any(|entry| entry.version == event_table_version)
     {
         return Err(MigrationFailure::IncompleteSchema);
+    }
+    if !fresh
+        && known
+            .iter()
+            .skip(applied.len())
+            .any(|(migration, _)| requires_fresh_ledger(backend, migration.version))
+    {
+        return Err(MigrationFailure::FreshLedgerRequired);
     }
     let initialize = if fresh {
         Some(SERVER_GENERATION)

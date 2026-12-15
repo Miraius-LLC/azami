@@ -2310,6 +2310,7 @@ fn classify_storage_failure(
                 MigrationRemediation::RetryStartup => {
                     return Failure::ServerMigrationTimedOut { retry_command };
                 }
+                MigrationRemediation::UseFreshLedger => "use_fresh_ledger",
                 MigrationRemediation::UseCompatibleRelease => "use_compatible_release",
                 MigrationRemediation::RecoverLedger => "recover_ledger",
                 MigrationRemediation::UseReleaseWithMigrationPolicy => {
@@ -2366,6 +2367,12 @@ mod config_environment_tests {
                 "run_migration",
                 false,
                 migrate,
+            ),
+            (
+                MigrationFailure::FreshLedgerRequired,
+                "use_fresh_ledger",
+                false,
+                "azami server start --help",
             ),
             (
                 MigrationFailure::StartupTimeout,

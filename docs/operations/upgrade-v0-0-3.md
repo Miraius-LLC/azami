@@ -154,8 +154,8 @@ original user and XDG data context.
   override in the service or container. Resolve relative paths in that
   process's working directory. Compare the effective destination with
   the archived deployment and stop if the destinations match. Startup
-  currently validates the schema and Event formats, so a v0.0.2 Ledger
-  can pass those checks. Readiness alone cannot verify this separation.
+  and explicit migration reject an existing Ledger with pre-naming migration
+  history. Verify the destination even when another v0.0.3 Ledger is present.
 
 Install the staged server artifact and the matching Worker and CLI on
 every client host. Update launchers to `server start` and `worker start`
@@ -175,7 +175,7 @@ New commands and JSON use the names in the
 
 | Earlier command | Stage 1 replacement |
 | --- | --- |
-| run start/status/end | team create/show/close |
+| run start/status/end | `team create NAME` / `team show NAME-OR-ID` / `team close TEAM-ID` |
 | run seat --add | member add ROLE@LABEL |
 | run seat --vacate / --reseat | member delete MEMBER / member move ROLE=MEMBER |
 | member current | member show |
@@ -207,8 +207,10 @@ Check that the running build reported in the startup log matches the staged
 artifact.
 
 [Set the effective client origin](#verify-client-destinations) to the new
-deployment in every Worker and CLI context, then enroll Workers with fresh
-pairing inputs.
+deployment in every Worker and CLI context. In the Operator terminal, run
+`azami worker pairing NEW_ORIGIN` with the new deployment's credentials. In the
+Worker context, run `azami worker join NEW_ORIGIN` and enter the fresh pairing
+input when prompted.
 Follow [Worker enrollment](../getting-started.md#enroll-and-start-a-worker) and the
 [replacement rules](../conventions/cli.md#setup-and-remote-access) if the
 client already holds an enrollment. Verify the saved server origin and
@@ -223,8 +225,9 @@ Install hooks and refresh bundled skills on each client. Use the
 pane readiness and seating. Confirm the new server logs a connection for
 each Node ID reported by pairing and that `azami --json pane list --operator`
 in the configured Operator terminal shows the expected Nodes and panes.
-Create new Teams from the updated Formation definitions for the new
-deployment. Resume agents with the new instructions and confirmed seats.
+Create new Teams with `azami team create NAME` using the updated Formation
+definitions. Use the new Team IDs and seats before resuming agents. Keep the old
+origin, Worker configuration and credentials for rollback to the old deployment.
 
 ## Verify client destinations
 

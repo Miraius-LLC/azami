@@ -3779,6 +3779,44 @@ mod worker_connection {
         assert!(renamed.status.success(), "{renamed:?}");
         assert!(String::from_utf8_lossy(&renamed.stdout).contains("renamed-team"));
 
+        let conflict = invoke(&[
+            "team",
+            "rename",
+            run,
+            "--name",
+            "different-name",
+            "--command-id",
+            "rename-fixture",
+        ])
+        .await
+        .unwrap();
+        assert_eq!(conflict.status.code(), Some(5));
+        let diagnostic: serde_json::Value = serde_json::from_slice(&conflict.stderr).unwrap();
+        assert_eq!(diagnostic["code"], "ledger_command_conflict");
+        let next = diagnostic["next_commands"][0].as_str().unwrap();
+        assert_eq!(next, inspection);
+        let mut command = fixture.directory.azami();
+        command
+            .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
+            .arg("--json");
+        let argv = std::process::Command::new("sh")
+            .args([
+                "-c",
+                &format!("set -- {next}; shift; printf '%s\\0' \"$@\""),
+            ])
+            .output()
+            .unwrap();
+        assert!(argv.status.success());
+        let argv = String::from_utf8(argv.stdout).unwrap();
+        command.args(argv.trim_end_matches('\0').split('\0'));
+        let checked = tokio::task::spawn_blocking(move || command.output().unwrap())
+            .await
+            .unwrap();
+        assert!(checked.status.success(), "{checked:?}");
+        let result: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+        assert_eq!(result["result"]["team_id"], run);
+        assert_eq!(result["result"]["team_name"], "renamed-team");
+
         let b = invoke(&[
             "team",
             "create",
@@ -9308,4 +9346,63 @@ async fn irreversible_team_names_dispatch_inspection_only() {
         .repeat(4)
     );
     peer.abort();
+}
+
+#[test]
+fn team_selectors_explain_invalid_input_and_conflicting_spellings() {
+    let fixture = ServerConfigFixture::new("team-selector-diagnostics");
+    for (args, code, help) in [
+        (
+            &["show", "not a name"][..],
+            "invalid_arguments",
+            "azami team show --help",
+        ),
+        (
+            &["show", "first", "--team", "second"][..],
+            "conflicting_target",
+            "azami team show --help",
+        ),
+        (
+            &[
+                "rename",
+                "first",
+                "--team",
+                "second",
+                "--name",
+                "new",
+                "--command-id",
+                "command",
+            ][..],
+            "conflicting_target",
+            "azami team rename --help",
+        ),
+    ] {
+        let output = fixture
+            .azami()
+            .args(["--json", "team"])
+            .args(args)
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(report["code"], code);
+        assert_eq!(report["next_commands"][0], help);
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("not a name"));
+    }
+    for (action, placeholder) in [
+        ("show", "NAME-OR-ID"),
+        ("create", "NAME-OR-ID"),
+        ("close", "TEAM-ID"),
+        ("rename", "TEAM-ID"),
+    ] {
+        let output = fixture
+            .azami()
+            .args(["team", action, "--help"])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(placeholder),
+            "{output:?}"
+        );
+    }
 }

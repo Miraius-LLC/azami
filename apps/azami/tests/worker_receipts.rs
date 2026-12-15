@@ -534,7 +534,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
     let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
         .await
         .unwrap();
-    let run = RunId(format!("oversized-payload:{}", enrollment.node_id));
+    let run = RunId(format!("run:oversized-payload:{}", enrollment.node_id));
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     seed_receipt_run(&lifecycle, &run, &enrollment.node_id, DELIVERY).await;

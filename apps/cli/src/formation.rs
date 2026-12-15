@@ -238,7 +238,7 @@ pub async fn write_run_status(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    let command = team_inspection_command(&run, true);
+    let command = status_command(&run);
     write_status(client, run, None, command, output, json, language).await
 }
 
@@ -996,10 +996,10 @@ fn render_status(
 /// Select the logical Member context that the Worker must verify.
 #[derive(Args, Clone, Debug, Serialize)]
 pub struct MemberArgs {
-    /// Select the Team by its ID.
+    /// Select the active Team by name or immutable ID.
     #[arg(
         long = "team",
-        value_name = "TEAM",
+        value_name = "NAME-OR-ID",
         default_value = "",
         hide_default_value = true
     )]
@@ -1442,10 +1442,10 @@ pub struct CancelArgs {
     /// Select the same target using a named option.
     #[arg(long = "task", value_name = "TASK")]
     task_option: Option<String>,
-    /// Select the Team by its ID.
+    /// Select the active Team by name or immutable ID.
     #[arg(
         long = "team",
-        value_name = "TEAM",
+        value_name = "NAME-OR-ID",
         default_value = "",
         hide_default_value = true
     )]
@@ -2395,11 +2395,11 @@ pub enum RunSubcommand {
     /// Inspect the current state of a Team.
     #[command(name = "show")]
     Status {
-        /// Select the Team by its ID.
-        #[arg(long = "team", value_name = "TEAM")]
+        /// Select the active Team by name or immutable ID.
+        #[arg(long = "team", value_name = "NAME-OR-ID")]
         run: Option<String>,
         /// Select the Team using its positional spelling.
-        #[arg(value_name = "TEAM")]
+        #[arg(value_name = "NAME-OR-ID")]
         team_positional: Option<String>,
         /// Select a Member context verified by the local Worker.
         #[arg(skip)]
@@ -2414,8 +2414,8 @@ pub enum RunSubcommand {
         /// A unique active name within the owning Operator's Teams.
         #[arg(value_name = "NAME")]
         name: String,
-        /// Select the source Team for an explicit Member follow-on.
-        #[arg(long = "team", value_name = "TEAM", conflicts_with = "operator")]
+        /// Select the source Team by name or ID for a Member follow-on.
+        #[arg(long = "team", value_name = "NAME-OR-ID", conflicts_with = "operator")]
         run: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
@@ -2435,11 +2435,11 @@ pub enum RunSubcommand {
     },
     /// Rename a Team by its immutable ID.
     Rename {
-        /// Select the Team by ID.
-        #[arg(long = "team", value_name = "TEAM")]
+        /// Supply the immutable Team ID.
+        #[arg(long = "team", value_name = "TEAM-ID")]
         run: Option<String>,
-        /// Select the Team by ID.
-        #[arg(value_name = "TEAM")]
+        /// Supply the immutable Team ID.
+        #[arg(value_name = "TEAM-ID")]
         team_positional: Option<String>,
         #[arg(skip)]
         as_member: Option<String>,
@@ -2455,8 +2455,8 @@ pub enum RunSubcommand {
     /// Internal atomic membership operation; exposed through Member verbs.
     #[command(skip)]
     Seat {
-        /// Select the Team by its ID.
-        #[arg(long = "team", value_name = "TEAM")]
+        /// Select the active Team by name or immutable ID.
+        #[arg(long = "team", value_name = "NAME-OR-ID")]
         run: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
@@ -2487,16 +2487,16 @@ pub enum RunSubcommand {
     /// Record an unknown Delivery input outcome after its lease and grace period expire.
     #[command(hide = true)]
     AbandonInput {
-        /// Select the Team by its ID.
+        /// Supply the immutable Team ID.
         #[arg(
             long = "team",
-            value_name = "TEAM",
+            value_name = "TEAM-ID",
             default_value = "",
             hide_default_value = true
         )]
         run: String,
-        /// Select the Team using its positional spelling.
-        #[arg(value_name = "TEAM")]
+        /// Supply the immutable Team ID as a positional argument.
+        #[arg(value_name = "TEAM-ID")]
         team_positional: Option<String>,
         /// Use Operator authority for this recovery action.
         #[arg(long, required = true)]
@@ -2519,11 +2519,11 @@ pub enum RunSubcommand {
     /// Close a Team that satisfies the lifecycle's closure conditions.
     #[command(name = "close")]
     End {
-        /// Select the Team by its ID.
-        #[arg(long = "team", value_name = "TEAM")]
+        /// Supply the immutable Team ID.
+        #[arg(long = "team", value_name = "TEAM-ID")]
         run: Option<String>,
-        /// Select the Team using its positional spelling.
-        #[arg(value_name = "TEAM")]
+        /// Supply the immutable Team ID as a positional argument.
+        #[arg(value_name = "TEAM-ID")]
         team_positional: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
@@ -2840,7 +2840,7 @@ impl RunSubcommand {
                 azami_formation::TeamName::parse(&name).map_err(|_| Failure::TeamNameInvalid {
                     subcommand: "rename",
                 })?;
-                let inspect = team_inspection_command(&run, operator);
+                let inspect = status_command(&run);
                 let result = client
                     .rename_team(azami_client::RenameTeamRequest {
                         team_id: run.clone(),

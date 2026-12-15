@@ -509,6 +509,17 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
         if supplied.windows(2).any(|pair| pair[0] != pair[1]) && !symbolic_show {
             return Err(Failure::ConflictingTarget { flag, help: help() });
         }
+        if flag == "--team"
+            && supplied.iter().flatten().any(|value| {
+                value.to_str().is_none_or(|value| {
+                    TeamName::parse(value).is_err()
+                        && !(value.strip_prefix("run:").is_some_and(|id| !id.is_empty())
+                            && !value.chars().any(char::is_control))
+                })
+            })
+        {
+            return Err(Failure::InvalidTeamSelector { help: help() });
+        }
         if flag == "--task"
             && supplied.iter().flatten().any(|value| {
                 value.to_str().is_some_and(|id| {

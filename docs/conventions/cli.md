@@ -151,6 +151,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `server_failed` | 1 | No | Check the server log and see `azami server --help`. |
 | `ledger_migration_required` | 1 | No | Back up the Ledger and run the suggested explicit migration with the original server settings. |
 | `ledger_migration_timeout` | 1 | When the original command is supplied | Check availability and wait for competing Ledger operations to finish before repeating the original command. |
+| `ledger_fresh_required` | 1 | No | Select a new SQLite file or empty PostgreSQL database for v0.0.3. Keep the prior Ledger with its original release. |
 | `ledger_generation_incompatible`, `ledger_migration_policy_missing` | 1 | No | Use a release compatible with the Ledger or a release that declares a policy for every migration. |
 | `ledger_metadata_invalid`, `ledger_history_invalid`, `ledger_schema_incomplete`, `ledger_migration_failed` | 1 | No | Follow the recovery guidance in the diagnostic and the [server deployment guide](../operations/server.md#startup-migrations). |
 | `ledger_unavailable` | 1 | Depends on `cause` | Check the Ledger settings or retry the supplied server command according to the cause. JSON diagnostics and server logs include the cause without exposing the URL or driver message. |
@@ -579,7 +580,13 @@ positional/flag inputs agree, conflicting ones fail before mutation.
 `team list` and `pane list` reject `--team`. Their authorized scope spans Nodes;
 `--machine` filters by immutable Node ID. Team list is limited to active Teams
 of the same Operator owner and is denied to ordinary Members. Member list is
-same-Team only. `member show coordinator` is a read, not communication.
+same-Team only. `member show coordinator` reads the current seat.
+
+A coordinator can use `azami team list` from their verified seat to record
+another Team's immutable ID. The listed coordinator Node ID identifies a
+machine. For future communication, a Team ID is an unambiguous destination,
+including for Teams named `coordinator` or `member`. The messaging feature will
+resolve the destination Team's current coordinator.
 
 Membership batches are add (`ROLE@LABEL`), delete (Member IDs), or move
 (`ROLE=MEMBER`). They are atomic within one verb; mixing operations or a plan
