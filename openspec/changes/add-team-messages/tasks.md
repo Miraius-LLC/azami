@@ -14,8 +14,11 @@
 - [x] Exercise immutable-ID discovery, cross-Node CLI write, restart before
   reservation, body-free native socket handoff, scoped read, and lookup
   after unconfirmed input on SQLite and PostgreSQL.
-- [ ] Attach the Team name resolver after its migrations land and verify the
-  documented migration prefix and saved name on both databases.
+- [x] Use the shared Team name resolver and pin its allocation Event.
+  On both databases, upgrade an active unnamed Team from each side of the
+  Team naming migration, preserve its history, and send and reply by name
+  and immutable ID. Reject a preparation if its destination name is
+  released and reacquired.
 
 ## 1. Authorization and durable write
 
