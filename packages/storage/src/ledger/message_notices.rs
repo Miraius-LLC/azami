@@ -181,7 +181,7 @@ pub(super) async fn register(
 }
 
 pub(super) async fn state(
-    tx: &mut LedgerWriteTx,
+    tx: &mut LedgerTransaction,
     command: &str,
 ) -> Result<&'static str, LedgerError> {
     let row = db!(
@@ -203,7 +203,7 @@ pub(super) async fn state(
         "suppressed" => return Ok("suppressed"),
         _ => {}
     }
-    let run = load_reoffer_run(tx, &RunId(team)).await?;
+    let run = load_reoffer_run_from(tx.connection(), &RunId(team)).await?;
     let delivery = DeliveryId(delivery);
     if let Some(receipt) = run.delivery_receipts(&delivery).last() {
         return Ok(match receipt.stage {
@@ -217,7 +217,7 @@ pub(super) async fn state(
     if status == "admitted" {
         return Ok("input_unknown");
     }
-    if deadline <= database_time_ms(tx).await? {
+    if deadline <= transaction_time_ms(tx).await? {
         return Ok("expired");
     }
     if run.message_notice_destination(&delivery).is_none() || !node_available(tx, &node).await? {
@@ -226,7 +226,7 @@ pub(super) async fn state(
     Ok("pending")
 }
 
-async fn node_available(tx: &mut LedgerWriteTx, node: &str) -> Result<bool, LedgerError> {
+async fn node_available(tx: &mut LedgerTransaction, node: &str) -> Result<bool, LedgerError> {
     db!(
         tx,
         |c| sqlx::query_scalar::<_, bool>(
@@ -290,7 +290,8 @@ pub(super) async fn sweep(tx: &mut LedgerWriteTx, now: i64) -> Result<(), Ledger
             current = Some(load_reoffer_run(tx, &RunId(team)).await?);
         }
         let run = current.as_ref().expect("loaded notice Team");
-        if run.message_notice_destination(&delivery).is_none() || !node_available(tx, &node).await?
+        if run.message_notice_destination(&delivery).is_none()
+            || !node_available(&mut tx.0, &node).await?
         {
             set_disposition(tx, &delivery, "suppressed").await?;
         } else if run.delivery_deferral_reason(&delivery).is_some()

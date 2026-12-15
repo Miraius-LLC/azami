@@ -1,0 +1,9 @@
+postgres (PostgreSQL) 19.0 (Homebrew)
+load average before control:
+ 35.55 30.96 25.33
+00e43f3125c304bc43b90d995c6282b142c83756ec5ac20d1b02acf1408bc18e  cli_smoke-090b9b7ba0eabe07
+ede6049bbbb5da2b041b9d77eec766fa415b2cf04619e64c210007eb0f2d7958  azami
+load average after control:
+ 32.78 30.58 25.30
+load average after measured:
+ 29.27 29.92 25.15
