@@ -56,10 +56,8 @@
     Verify coordinator authority, matching retries, and Run end ordering.
   - [x] 3.4.2 Expose closure in the CLI and verify the coordinator workflow.
 
-Task 3.5 moved to [manual Integration tasks 1.1 and 1.4](../record-manual-integration/tasks.md#1-resolve-candidate-policy-and-authorize-handoff),
-which retain the fixed revisions, review evidence, authorized reads, and
-unchanged repository refs. The v0.0.2 result-only workflow retains
-coordinator visibility of Member reports in tasks 3.3 and 4.1.
+Closed task 3.5 under [ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
+because repository tools own Git evidence and Integration.
 
 ## 4. Observation and recovery
 
@@ -99,15 +97,13 @@ The MCP lifecycle entry points are tracked in
 - [x] 6.4 Exercise replay, command retries, plan failures, swaps, and final seating invariants. Make start, apply-plan, and session observation available in the application independently of Delivery results and candidate Events.
 
 Popup integration is tracked in
-[Herdr picker tasks 1.2 and 1.3](../add-herdr-formation-picker/tasks.md#1-connect-the-picker-to-formation-runs).
+[Herdr picker tasks 1.2 and 1.3](../add-herdr-formation-picker/tasks.md#1-create-teams-through-enrolled-workers).
 
 ## 7. Candidate and Run completion
 
 - [x] 7.3 Add ledger commands to record tagged Run termination and to write Assignments and reports against an expected Member seat binding. Check the binding and open Assignments in the write transaction.
 - [x] 7.3.1 Connect the Assignment, Report, and Run termination ledger commands to the shared authorization policy in the application layer.
 - [x] 7.3.2 Fence old Deliveries with a one-time input admission and verify terminal and unresolved-input cases.
-
-Integration admission is verified in [manual Integration task 2.5](../record-manual-integration/tasks.md#2-verify-and-record-manual-integration).
 
 - [x] 7.3.2g Retain accepted hook Receipts through subscription disconnects and resume pending submissions with their original command IDs after reconnecting.
 - [x] 7.3.2h Retain Receipts while the reader registry temporarily blocks their Event kind. Allow unrelated Receipts and heartbeats to proceed.
@@ -123,8 +119,7 @@ Integration admission is verified in [manual Integration task 2.5](../record-man
 - [ ] 8.4.1 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks)
   for interrupted Delivery, Receipt reconciliation, and deferral. The
   [isolated recovery retest](../../../docs/experiments/formation/single-host-acceptance.md#isolated-recovery-retest-at-11179531)
-  records the four SQLite recovery cases. Verify Git Integration separately
-  in manual Integration task 2.5.
+  records the four SQLite recovery cases.
 
 The controlled measurements are specified in the
 [Run lifecycle measurement plan](../measure-formation-workflow/tasks.md#5-measure-run-lifecycle).
@@ -146,8 +141,3 @@ archive attempt.
 - [ ] 7.3.2d (Post-release Worker shutdown) Finish reading already accepted local hook connections before disconnecting.
 - [ ] 7.3.2e (Post-release concurrency) Isolate Worker heartbeat processing from other Nodes waiting for the Delivery writer.
 - [ ] 7.3.2f (Post-release reader registry) Keep reader codec gating conservative when the database wall clock jumps forward.
-
-Shipper declaration, start and replay, and host workflow validation are
-tracked in
-[repository shipping policy task 1.2](../configure-repository-shipping-policy/tasks.md#1-wire-formation-policy-inputs).
-Candidate and Integration work is tracked in [manual Integration](../record-manual-integration/tasks.md).

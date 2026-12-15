@@ -14,7 +14,7 @@ are marked below. MCP tools are planned after v0.0.2.
    the behavior of the executable.
 4. On every failure, return an enum code, whether retrying is safe, and the
    next command or commands to run. Use distinct exit codes for different
-   kinds of failure. See the [CLI failure contract](../../openspec/changes/define-cli-failures/specs/cli-failures/spec.md)
+   kinds of failure. See the [CLI failure contract](../../openspec/specs/cli-failures/spec.md)
    for stable codes and exit statuses.
 5. Add commands for distinct useful operations, not to meet a command-count target.
    Use the defined configuration layers
@@ -34,6 +34,11 @@ Provide a JSON output mode. Keep secrets out of argv. Non-interactive
 Operator Team commands use `AZAMI_TOKEN`. Member commands use a Member token
 obtained through the local Worker. Worker enrollment and administration
 use the standard-input forms described under [Setup and remote access](#setup-and-remote-access).
+
+A verified unseated agent pane on an enrolled machine can run
+`azami team create NAME --formation FILE --seat 'lead=lead-member@Lead pane'`
+without an Operator token. Seat the coordinator Role from the Formation file in
+the invoking pane. The CLI can use the Worker origin recorded at enrollment.
 
 ### Human-readable output
 
@@ -164,6 +169,10 @@ Ask these three questions in every review of a failure or refusal path:
 | `ledger_generation_incompatible`, `ledger_migration_policy_missing` | 1 | No | Use a release compatible with the Ledger or a release that declares a policy for every migration. |
 | `ledger_metadata_invalid`, `ledger_history_invalid`, `ledger_schema_incomplete`, `ledger_migration_failed` | 1 | No | Follow the recovery guidance in the diagnostic and the [server deployment guide](../operations/server.md#startup-migrations). |
 | `ledger_unavailable` | 1 | Depends on `cause` | Check the Ledger settings or retry the supplied server command according to the cause. JSON diagnostics and server logs include the cause without exposing the URL or driver message. |
+| `team_target_id_required` | 2 | No | Inspect the Team by immutable ID. Recover an earlier command using only that attempt's original Team ID and Command ID. |
+| `team_name_conflict` | 5 | No | Choose a name available among this Operator's active Teams. See create or rename help. |
+| `team_name_not_found` | 5 | No | Inspect verified own seats with `azami member show` or the Operator directory with `azami team list --operator`. |
+| `team_name_ambiguous` | 5 | No | Replace the existing Team selector with one of the authorized candidate IDs. Make simultaneous target forms agree. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Team help is available through `azami pane list --help`, `azami team create --help`, `azami member add --help`, and `azami team close --help`. Status uses `azami team show --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
 | `task_id_prefix_required` | 2 | No | Use the complete Task ID returned by the current deployment, such as `task:example`. See the supplied Task command help. |
 | `source_formation_mismatch` | 5 | No | Inspect the source Team with the supplied `azami team show` command. Supply a Formation file with the source Team's Formation ID. |
@@ -402,18 +411,9 @@ unavailable. Report metadata remains visible to authorized readers. See
 
 ### Load and failure classification
 
-The [work and check failure follow-up](../../openspec/changes/define-work-check-failures/tasks.md)
-tracks four classifications that currently have report-level coverage
-and await executable command paths. A failed check uses `check_failed`
-(exit status 3, retry safety false), a timeout uses `timeout` (124, true),
-and resource exhaustion uses `resource_exhausted` (75, true). A check
-handler supplies its next command. A retry uses the existing candidate
-and work item. A recognized but unavailable command uses
-`not_implemented` (69, false) with that command's help invocation.
-
-Node resource reservations for general builds, tests, and checks are
-planned. The [Nodes and checks design](../architecture/nodes-and-checks.md)
-describes the proposed concurrency limits and queueing.
+[ADR 0014](../adr/0014-keep-checks-and-shipping-outside-core.md) leaves check
+execution, scheduling, and failure classification to repository tools. The
+existing CLI failure contract still applies to Azami commands.
 
 ## Configuration
 
@@ -580,8 +580,8 @@ commands have no compatibility redirect or special migration hint.
 ### Selectors and authority
 
 The shared selectors are `--team`, `--member`, `--task`, `--machine` and
-`--operator`. Stage 1 uses immutable IDs; readable Team/machine names, rename,
-Task titles and independent messages are Stage 2, absent from executable help.
+`--operator`. Team names are available on the v0.0.3 Team surface. Machine names,
+Task titles and independent messages have separate changes.
 Existing `run:` Team IDs remain unchanged, including newly created Team IDs.
 
 Member authority is the default. The Worker verifies the acting pane;
@@ -602,7 +602,13 @@ positional/flag inputs agree, conflicting ones fail before mutation.
 `team list` and `pane list` reject `--team`. Their authorized scope spans Nodes;
 `--machine` filters by immutable Node ID. Team list is limited to active Teams
 of the same Operator owner and is denied to ordinary Members. Member list is
-same-Team only. `member show coordinator` is a read, not communication.
+same-Team only. `member show coordinator` reads the current seat.
+
+A coordinator can use `azami team list` from their verified seat to record
+another Team's immutable ID. The listed coordinator Node ID identifies a
+machine. For future communication, a Team ID is an unambiguous destination,
+including for Teams named `coordinator` or `member`. The messaging feature will
+resolve the destination Team's current coordinator.
 
 Membership batches are add (`ROLE@LABEL`), delete (Member IDs), or move
 (`ROLE=MEMBER`). They are atomic within one verb; mixing operations or a plan
@@ -619,3 +625,22 @@ deferred or unconfirmed. Check the supplied `azami team show` command for
 current evidence. The same Command ID and inputs identify the same Task and
 can reoffer eligible Delivery. JSON retains `task_id` and `command_id`
 and adds `delivery` and `next_commands` to the result.
+
+### Team Messages
+
+An authorized read reports `message_body_missing` with exit 1 when the ledger
+contains a live Message but has lost its body. Ask the Server operator to
+check the ledger and backup before trying again. Expired bodies are displayed
+as expired. Unavailable Message IDs use the separate `message_not_found` code.
+
+Use `azami message write coordinator` for the current Team's coordinator,
+`azami message write member --member MEMBER_ID` for a Member on the same Team,
+or `azami message write TEAM_ID` as coordinator to contact another Team's
+coordinator. Write the private body on standard input. Use `--team` to select
+your own verified seat when needed. Use `azami message read` for the mailbox
+or `azami message read MESSAGE_ID` for one Message. Reading can place the body
+in your terminal or agent transcript.
+
+If a write's outcome is uncertain, run the supplied lookup command with the
+original Command ID and standard input redirected from `/dev/null`. A lookup
+reports the recorded or pending outcome without resubmitting the body.

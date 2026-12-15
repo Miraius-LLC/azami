@@ -14,6 +14,9 @@ pub struct OpenTaskSelectionError;
 /// Authenticated principal captured before a seating command changes authority.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeatingActor {
+    EnrolledWorker {
+        node_id: String,
+    },
     Operator {
         operator_id: String,
     },
@@ -175,6 +178,7 @@ impl Run {
         }
         match actor {
             SeatingActor::Operator { operator_id } => self.operator_id() == Some(operator_id),
+            SeatingActor::EnrolledWorker { .. } => false,
             SeatingActor::Member {
                 member,
                 role,

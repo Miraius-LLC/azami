@@ -32,6 +32,8 @@ pub(crate) enum TargetSelectionError {
     Invalid,
     #[error("the agent session has not been reported")]
     IdentityPending,
+    #[error("the selected window observation is stale")]
+    Stale,
 }
 
 /// Resolve an exact label against the same observed targets the picker uses.
@@ -49,6 +51,9 @@ pub(crate) fn target_by_label(
     let observation = matches.next().ok_or(TargetSelectionError::Invalid)?;
     if matches.next().is_some() {
         return Err(TargetSelectionError::Invalid);
+    }
+    if observation.freshness == ObservationFreshness::Stale {
+        return Err(TargetSelectionError::Stale);
     }
     let target = observed_target(observation).ok_or(TargetSelectionError::Invalid)?;
     if observation.freshness == ObservationFreshness::Current
@@ -125,8 +130,8 @@ mod tests {
                 vec![pending.clone(), current.clone()],
                 "invalid",
             ),
-            ("stale before pending", vec![stale_pending], "invalid"),
-            ("stale with revision", vec![stale.clone()], "invalid"),
+            ("stale before pending", vec![stale_pending], "stale"),
+            ("stale with revision", vec![stale.clone()], "stale"),
             (
                 "pending before missing verified binding",
                 vec![pending],
@@ -145,6 +150,7 @@ mod tests {
             let outcome = match target_by_label(&view, "Editor") {
                 Err(TargetSelectionError::Invalid) => "invalid",
                 Err(TargetSelectionError::IdentityPending) => "pending",
+                Err(TargetSelectionError::Stale) => "stale",
                 Ok(_) => "accepted",
             };
             assert_eq!(outcome, expected, "{name}");

@@ -1,6 +1,42 @@
 //! Fault injection for disposable storage fixtures.
 
+use azami_formation::RunId;
+
 use crate::{LedgerError, Storage, ledger::LedgerConnection};
+
+/// Replace the first Event's schema version in a disposable SQLite Team and return its prior value.
+///
+/// # Errors
+/// Returns a storage error for a missing Team or a non-SQLite fixture.
+pub async fn replace_first_event_schema(
+    storage: &Storage,
+    team: &RunId,
+    version: i64,
+) -> Result<i64, LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    let outcome = async {
+        let LedgerConnection::Sqlite(connection) = tx.connection() else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        let (sequence, previous): (i64, i64) = sqlx::query_as(
+            "SELECT sequence, schema_version FROM azami_ledger_events
+             WHERE run_id = ? ORDER BY sequence LIMIT 1",
+        )
+        .bind(&team.0)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| LedgerError::Read)?;
+        sqlx::query("UPDATE azami_ledger_events SET schema_version = ? WHERE sequence = ?")
+            .bind(version)
+            .bind(sequence)
+            .execute(connection)
+            .await
+            .map_err(|_| LedgerError::Write)?;
+        Ok(previous)
+    }
+    .await;
+    tx.finish(outcome).await
+}
 
 /// Toggle a fault after SQLite inserts a replacement Delivery reservation.
 ///

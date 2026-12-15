@@ -81,17 +81,19 @@ impl Client {
         request: PrepareFormationEntryRequest,
     ) -> Result<Option<PreparedFormationEntry>, ClientError> {
         let deadline = deadline_after(self.unary_budget)?;
-        self.prepare_formation_entry_until(request, deadline).await
+        self.prepare_formation_entry_until_with_candidates(request, deadline, |_| {})
+            .await
     }
 
-    /// Prepare a command within its caller's original deadline.
+    /// Prepare within the caller's deadline and pass authorized candidate IDs on ambiguity.
     ///
     /// # Errors
-    /// Returns transport, configuration, authentication or compatibility errors.
-    pub async fn prepare_formation_entry_until(
+    /// Returns transport, authorization or a classified selection failure.
+    pub async fn prepare_formation_entry_until_with_candidates(
         self,
         request: PrepareFormationEntryRequest,
         deadline: Instant,
+        mut candidates: impl FnMut(Vec<String>) + Send,
     ) -> Result<Option<PreparedFormationEntry>, ClientError> {
         let (transport, config, bearer) = self.prepare()?;
         let client = WorkerServiceClient::new(transport.clone(), config.clone());
@@ -145,7 +147,31 @@ impl Client {
             Err(error) if error.message.as_deref() == Some("formation_outcome_unknown") => {
                 return Err(ClientError::OutcomeUnknown);
             }
-            Err(error) => return Err(self.classify_formation_read_error(error)),
+            Err(error) => {
+                if error.message.as_deref() == Some("team_name_ambiguous") {
+                    use azami_protocol::azami::v1::TeamNameCandidates;
+                    use buffa::Message as _;
+                    if let Some(found) = error.details.iter().find_map(|detail| {
+                        if !matches!(
+                            detail.type_url.as_str(),
+                            "azami.v1.TeamNameCandidates"
+                                | "type.googleapis.com/azami.v1.TeamNameCandidates"
+                        ) {
+                            return None;
+                        }
+                        use base64::Engine as _;
+                        let value = detail.value.as_ref()?;
+                        let raw = base64::engine::general_purpose::STANDARD_NO_PAD
+                            .decode(value)
+                            .or_else(|_| base64::engine::general_purpose::STANDARD.decode(value))
+                            .ok()?;
+                        TeamNameCandidates::decode_from_slice(&raw).ok()
+                    }) {
+                        candidates(found.team_ids);
+                    }
+                }
+                return Err(self.classify_formation_read_error(error));
+            }
         };
         let (headers, scope, _) = reply.into_owned_parts();
         let proof = protected_header(&headers, FORMATION_PREPARATION_HEADER)?;

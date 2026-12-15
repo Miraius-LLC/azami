@@ -80,7 +80,17 @@ fn main() -> ExitCode {
     ) {
         (Some("trial"), None, None, None) => trial::run(),
         (Some("check-command-surface"), None, None, None) => {
-            if command_surface::check(workspace_root()) {
+            if command_surface::check(workspace_root())
+                && run(&[
+                    "nextest",
+                    "run",
+                    "--locked",
+                    "-p",
+                    "azami",
+                    "--test",
+                    "rendered_help",
+                ])
+            {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
@@ -249,6 +259,10 @@ const POSTGRES_TEST_ARGS: &[&str] = &[
 ];
 // Every other ignored case must be accounted for by its exact nextest identity.
 const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
+    (
+        "azami-config::credentials",
+        "disposable_native_credential_round_trip",
+    ),
     (
         "azami::bin/azami",
         "worker_service::tests::disposable_launchd_lifecycle_and_binary_replacement",

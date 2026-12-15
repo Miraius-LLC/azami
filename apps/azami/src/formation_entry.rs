@@ -2,7 +2,7 @@ use std::io::Write as _;
 
 use azami_client::formation_entry::Intent;
 use azami_client::formation_entry::{
-    PrepareFormationEntryRequest, PreparedFormationEntry,
+    FormationEntryActor, PrepareFormationEntryRequest, PreparedFormationEntry,
     execute_formation_entry_request::Command as WireCommand,
     execute_formation_entry_response::Result as WireResult,
 };
@@ -37,12 +37,19 @@ async fn prepare(
         Targets::Recipient(id) | Targets::Task(Some(id)) => vec![id.to_owned()],
         Targets::Wait(tasks) => tasks.to_vec(),
     };
+    let mut candidates = Vec::new();
+    let use_name = team_selector_is_name(&actor.run);
     let prepared = client
-        .prepare_formation_entry_until(
+        .prepare_formation_entry_until_with_candidates(
             PrepareFormationEntryRequest {
                 version: 1,
                 route: i32::from(intent.route() as u8).into(),
-                team_id: actor.run.clone(),
+                team_id: if use_name {
+                    String::new()
+                } else {
+                    actor.run.clone()
+                },
+                team_name: use_name.then(|| actor.run.clone()),
                 pane_id: selected.pane.0.clone(),
                 session_id: selected.session.0.clone(),
                 target_ids: targets,
@@ -52,11 +59,14 @@ async fn prepare(
                 ..Default::default()
             },
             deadline,
+            |ids| candidates = ids,
         )
         .await
         .map_err(|error| {
             use azami_cli::{member_selection, task_selection};
             match error.code() {
+                "team_name_not_found" => Failure::TeamNameNotFound { operator: false },
+                "team_name_ambiguous" => ambiguous_team_ids(candidates),
                 "member_selection_no_match" => {
                     Failure::MemberSelection(member_selection::SelectionError::NoMatch)
                 }
@@ -92,6 +102,15 @@ pub(super) fn actor(prepared: &PreparedFormationEntry) -> Result<MemberArgs, Fai
         run: seat.team_id.clone(),
         as_member: seat.member_id.clone(),
     })
+}
+
+fn same_seats(current: &[FormationEntryActor], previous: &[FormationEntryActor]) -> bool {
+    current.len() == previous.len()
+        && current.iter().zip(previous).all(|(current, previous)| {
+            current.team_id == previous.team_id
+                && current.member_id == previous.member_id
+                && current.placement_event_id == previous.placement_event_id
+        })
 }
 
 pub(super) fn incompatible() -> Failure {
@@ -144,7 +163,8 @@ async fn execute_write(
                 })?;
                 prepared = fresh
                     .filter(|proof| {
-                        proof.scope.actors == actors && proof.scope.target_ids == targets
+                        same_seats(&proof.scope.actors, &actors)
+                            && proof.scope.target_ids == targets
                     })
                     .ok_or(ClientError::MemberCredentialRejected)?;
             }
@@ -165,7 +185,7 @@ async fn execute_write(
     .await;
     let proof = match lookup {
         Ok(Ok(Some(proof)))
-            if proof.scope.actors == actors && proof.scope.target_ids == targets =>
+            if same_seats(&proof.scope.actors, &actors) && proof.scope.target_ids == targets =>
         {
             proof
         }
@@ -206,7 +226,7 @@ async fn execute_read(
         .await
         .map_err(|_| Failure::MemberConnection(ClientError::DeadlineExceeded))??;
         prepared = next.ok_or_else(incompatible)?;
-        if prepared.scope.actors != actors || prepared.scope.target_ids != targets {
+        if !same_seats(&prepared.scope.actors, &actors) || prepared.scope.target_ids != targets {
             return Err(Failure::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::BindingChanged,
             )));
@@ -675,21 +695,38 @@ pub(super) async fn contexts(
             as_member: actor.member_id.clone(),
         })
         .collect::<Vec<_>>();
+    let scoped_team = if team.is_some_and(team_selector_is_name) {
+        actors.first().ok_or_else(incompatible)?.run.clone()
+    } else {
+        selector.run.clone()
+    };
+    let retry_selector = MemberArgs {
+        run: scoped_team.clone(),
+        as_member: selector.as_member,
+    };
     let request = match intent {
         Intent::TaskList { cursor } => WireCommand::from(azami_client::ReadInboxRequest {
-            run_id: selector.run.clone(),
+            run_id: scoped_team,
             cursor: cursor.map(str::to_owned),
             ..Default::default()
         }),
         Intent::MemberShow | Intent::TeamShow => {
             WireCommand::from(azami_client::ReadRunStatusRequest {
-                run_id: selector.run.clone(),
+                run_id: scoped_team,
                 ..Default::default()
             })
         }
         _ => return Err(Failure::InvalidArguments),
     };
-    let result = execute_read(prepared, &selector, request, intent, binding, deadline).await?;
+    let result = execute_read(
+        prepared,
+        &retry_selector,
+        request,
+        intent,
+        binding,
+        deadline,
+    )
+    .await?;
     let views = match (intent, result) {
         (Intent::TaskList { .. }, WireResult::TaskList(pages))
             if pages.contexts.len() == actors.len()
@@ -740,7 +777,9 @@ pub(super) async fn wait_reader(
         return Ok(None);
     };
     let selected = actor(&prepared)?;
-    if (!args.actor.run.is_empty() && args.actor.run != selected.run)
+    if (!args.actor.run.is_empty()
+        && !team_selector_is_name(&args.actor.run)
+        && args.actor.run != selected.run)
         || (!args.actor.as_member.is_empty() && args.actor.as_member != selected.as_member)
     {
         return Err(Failure::MemberConnection(
@@ -765,7 +804,7 @@ pub(super) async fn wait_reader(
         }
         let next = prepare(&selected, intent, None, false, binding, deadline).await?;
         prepared = next.ok_or_else(incompatible)?;
-        if prepared.scope.actors != pinned || prepared.scope.target_ids != targets {
+        if !same_seats(&prepared.scope.actors, &pinned) || prepared.scope.target_ids != targets {
             return Err(Failure::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::BindingChanged,
             )));

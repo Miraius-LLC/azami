@@ -231,8 +231,7 @@ for command names and consent behavior.
 The proposed setup installs local skills for the chosen provider, registers
 MCP when available, and offers a shell startup change. A planned
 `azami doctor` would diagnose PATH and completion. The
-[v0.0.3 roadmap](../roadmap/v0-0-3.md#user-interaction-and-policy)
-tracks completion work.
+[backlog](../../TODO.md#later-releases) tracks this after v0.0.3.
 
 ## Herdr Formation picker
 
@@ -269,8 +268,8 @@ Receipts are recorded by the existing Worker and agent hook path.
 
 Top-level `azami --help` explains Task reporting and links to the optional
 role guides. The delivery includes the commands needed to begin work from
-a verified seat. See the [guarded stdin example](../getting-started.md#create-write-read-and-close-a-task)
-when you need a complete report invocation.
+a verified seat. See the [first Task walkthrough](../getting-started.md#create-write-read-and-close-a-task)
+for the receiving pane's steps.
 
 ## Bundled role skills
 
@@ -289,8 +288,12 @@ credentials, hooks, server, or Worker are configured.
 Use `/azami-member` or `/azami-coordinator` in Claude Code, or `$azami-member` or
 `$azami-coordinator` in Codex, explicitly after checking your assigned role. The
 skills request responses in your language; command names remain unchanged.
-An unseated agent must stop rather than search for Operator credentials. Reinvoke
-the role or reread `skills show` after losing context or conversation compaction.
+When the user explicitly delegates an Operator-authorized Team start, the
+coordinator runs `azami team create NAME --operator` with the Formation file and
+initial seats. Azami resolves its configured credential. If that credential is
+unavailable, give the Operator the complete command and ask them once to run it.
+Never look for, request, display or transfer credentials. Reinvoke the role or
+reread `skills show` after losing context or conversation compaction.
 
 Run `azami skills install` again to update unchanged owned files. Keep local edits
 by leaving them installed without updating; to update, move the edited directory

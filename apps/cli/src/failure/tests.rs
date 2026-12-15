@@ -264,8 +264,8 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             false,
             "azami worker join --help",
             78,
-            "Use an owner-only Worker credential file and directory, or enroll this Worker again.",
-            "Worker の資格ファイルと保存先を所有者だけがアクセスできる状態にするか、Worker を再登録してください。",
+            "The Worker credential store could not be accessed. Check the Worker account's HOME or XDG_DATA_HOME and ensure that the credential file and directory are owner-only.",
+            "Worker の資格情報の保存先にアクセスできませんでした。Worker の実行ユーザーの HOME または XDG_DATA_HOME を確認し、資格ファイルと保存先を所有者だけがアクセスできる状態にしてください。",
         ),
     ] {
         for (language, message) in [(Language::English, english), (Language::Japanese, japanese)] {
@@ -566,6 +566,8 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::WorkerEnrollmentBusy,
         Failure::WorkerInputFailed,
         Failure::WorkerCredentialStore,
+        Failure::WorkerEnrollmentMissing,
+        Failure::WorkerSavedCredentialRejected,
         Failure::HookInstallFailed,
         Failure::CodexHookInstallFailedAfterClaude,
         Failure::HookUninstallFailed,
@@ -861,6 +863,84 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
 }
 
 #[test]
+fn team_name_errors_point_to_verified_ids_and_original_authority() {
+    let ambiguous = Failure::TeamNameAmbiguous {
+        candidates: "run:first, run:second".into(),
+    };
+    let english = ambiguous.report();
+    let japanese = ambiguous.terminal_report(Language::Japanese);
+    assert_eq!(english.code, "team_name_ambiguous");
+    assert_eq!(english.exit_code, 5);
+    assert!(!english.retry_safe);
+    assert!(english.message.contains("If both are present"));
+    assert!(japanese.message.contains("両方を書く場合"));
+    for report in [english, japanese] {
+        assert!(report.message.contains("run:first, run:second"));
+        assert_eq!(report.next_commands, ["azami member show"]);
+    }
+
+    let team = "run:space and 'punctuation";
+    let operator_inspection = crate::team_inspection_command(team, true);
+    let uncertain = Failure::RunWrite {
+        error: ClientError::OutcomeUnknown,
+        subcommand: "rename",
+        command_id: Some("rename-original".into()),
+        inspect_command: Some(operator_inspection.clone()),
+    };
+    let uncertain = uncertain.report();
+    assert_eq!(uncertain.next_commands, [operator_inspection.as_str()]);
+    assert!(!uncertain.retry_safe);
+    assert!(uncertain.message.contains("rename-original"));
+    assert!(uncertain.message.contains("name alone"));
+    let lost = Failure::TeamRenameAuthorityLost {
+        inspect: operator_inspection.clone(),
+    };
+    let lost = lost.report();
+    assert_eq!(lost.next_commands, [operator_inspection.as_str()]);
+    assert!(lost.message.contains("in their own terminal"));
+}
+
+#[test]
+fn team_create_unknown_keeps_its_new_id_in_member_mode() {
+    let source = crate::MemberArgs {
+        run: "run:source".into(),
+        as_member: "coordinator".into(),
+    };
+    let failure = Failure::RunWrite {
+        error: ClientError::OutcomeUnknown,
+        subcommand: "start",
+        command_id: Some("new-team".into()),
+        inspect_command: Some(crate::team_inspection_command("run:new-team", false)),
+    }
+    .for_member(&source);
+    let report = failure.report();
+    assert_eq!(report.actor.unwrap()["team_id"], "run:source");
+    assert_eq!(
+        report.next_commands,
+        ["azami team show --team='run:new-team'"]
+    );
+    assert!(report.message.contains("owning Operator"));
+    assert!(report.message.contains("same Team ID"));
+
+    let japanese = failure.terminal_report(Language::Japanese);
+    assert!(japanese.message.contains("同じ Team ID"));
+}
+
+#[test]
+fn retirement_refusal_reports_the_confirmed_release_and_checks_worker_status() {
+    let failure = Failure::Service(ServiceFailure::ActivationRetirementRefused {
+        reason: WorkerRetirementReason::PendingEvidence,
+        released: true,
+    });
+    let report = failure.report();
+    assert_eq!(report.code, "worker_retirement_pending");
+    assert!(!report.retry_safe);
+    assert_eq!(report.next_commands, ["azami worker status"]);
+    assert!(report.message.contains("The pause was released"));
+    assert!(report.message.contains("pending Receipt"));
+}
+
+#[test]
 fn unverified_install_pane_explains_how_to_select_the_socket() {
     let failure = Failure::Service(ServiceFailure::ProviderPaneUnverified);
     let en = failure.report();
@@ -911,6 +991,134 @@ fn confirmed_enrollment_save_failures_report_node_and_recovery_in_both_languages
             assert!(report.message.contains("node-example"));
             assert!(report.message.contains(expected));
             assert!(!report.to_string().contains("private write failure detail"));
+        }
+    }
+}
+
+#[test]
+fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
+    for (language, wait, retry) in [
+        (
+            Language::English,
+            "Check the Receipt with the command below",
+            "run the same command again once it is recorded",
+        ),
+        (
+            Language::Japanese,
+            "下のコマンドで Receipt を確かめ",
+            "記録されていたら同じコマンドをもう一度",
+        ),
+    ] {
+        let failure = Failure::TaskInputUnresolved {
+            delivery_id: "delivery:fixture".into(),
+            inspect_command: "azami team show --team=run:fixture".into(),
+            closing: true,
+        };
+        let baseline = Failure::TaskInputUnresolved {
+            delivery_id: "delivery:fixture".into(),
+            inspect_command: "azami team show --team=run:fixture".into(),
+            closing: false,
+        };
+        let report = failure.terminal_report(language);
+        println!("Before: {}", baseline.terminal_report(language).message);
+        println!("After: {}", report.message);
+        assert_eq!(report.code, "delivery_input_unresolved");
+        assert_eq!(report.exit_code, 5);
+        assert!(!report.retry_safe);
+        assert_eq!(report.unresolved_delivery_id, Some("delivery:fixture"));
+        assert_eq!(report.next_commands, ["azami team show --team=run:fixture"]);
+        assert!(report.message.contains(wait), "{}", report.message);
+        assert!(report.message.contains(retry), "{}", report.message);
+        assert!(
+            report.message.contains("azami team abandon-input --help"),
+            "{}",
+            report.message
+        );
+    }
+}
+
+#[test]
+fn exhausted_reader_wait_keeps_readiness_guidance_when_seat_preparation_has_no_retry_command() {
+    let failure = Failure::MemberConnection(ClientError::LedgerReaderDeadlineExceeded);
+    let report = failure.report();
+    assert_eq!(report.code, "client_ledger_reader_deadline_exceeded");
+    assert!(report.retry_safe);
+    assert_eq!(report.next_commands, ["azami server check-ready"]);
+}
+
+#[test]
+fn unsupported_worker_replacement_guides_the_install_and_status_screens() {
+    let failure = Failure::Service(ServiceFailure::ActivationReplacementUnsupported);
+    assert!(
+        failure
+            .report()
+            .message
+            .ends_with("Check Worker status with azami worker status.")
+    );
+    for (language, phrases) in [
+        (
+            Language::English,
+            [
+                "Delivery is paused.",
+                "safe Worker replacement",
+                "Use the commands below to inspect the Worker logs.",
+            ],
+        ),
+        (
+            Language::Japanese,
+            [
+                "配送受付を一時停止",
+                "安全な入れ替えに必要な機能",
+                "下に表示されたコマンドで Worker ログを確認",
+            ],
+        ),
+    ] {
+        let message = crate::service_message(language, "admission-retirement-unsupported");
+        for phrase in phrases {
+            assert!(message.contains(phrase), "{message}");
+        }
+        assert!(!message.contains("azami worker status"), "{message}");
+    }
+}
+
+#[test]
+fn readiness_guidance_points_to_the_target_server_environment() {
+    for (language, phrases) in [
+        (
+            Language::English,
+            [
+                "where the target server is running",
+                "inside its container",
+                "effective configuration and health port",
+            ],
+        ),
+        (
+            Language::Japanese,
+            [
+                "対象サーバーが動いている場所",
+                "コンテナならその中",
+                "実効設定・ヘルスポート",
+            ],
+        ),
+    ] {
+        for code in [
+            "ledger_read",
+            "ledger_history_unreadable",
+            "ledger_event_kind_unavailable",
+            "ledger_reader_lease_expired",
+            "ledger_reader_renewal_failed",
+            ClientError::LedgerReaderUnavailable.code(),
+            ClientError::LedgerReaderDeadlineExceeded.code(),
+        ] {
+            let message = product_message(language, &message_key_for_code(code)).unwrap();
+            assert!(
+                message.contains("azami server check-ready"),
+                "{code}: {message}"
+            );
+            assert!(message.contains("Operator"), "{code}: {message}");
+            for phrase in phrases {
+                assert!(message.contains(phrase), "{code}: {message}");
+            }
         }
     }
 }

@@ -333,6 +333,7 @@ async fn installer_disconnect_before_commit_leaves_the_old_child() {
                 &FromChild::Prepared {
                     transition,
                     ok: true,
+                    refusal: None,
                 },
             )
             .await
@@ -415,7 +416,7 @@ async fn unknown_commit_blocks_reconnecting_old_child_with_a_pending_receipt() {
     assert!(matches!(
         finish_retirement(
             "test-transition",
-            RetirementOutcome::Unknown,
+            (RetirementOutcome::Unknown, None),
             &mut child,
             &mut recovery,
             &activation,
@@ -451,4 +452,164 @@ async fn unknown_commit_blocks_reconnecting_old_child_with_a_pending_receipt() {
     );
     assert!(!current.opened && current.committing.is_some());
     assert!(fixture.receipts.claim(&identity).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn install_reports_the_acknowledged_outcome() {
+    let fixture = Fixture::new();
+    let receipt = fixture.plan.state.join("receipt.sock");
+    let installer = Socket::bind(installer_socket(&receipt)).unwrap();
+    let executable = Path::new("/bin/sh");
+    for (reply, expected) in [
+        (InstallResult::Unchanged, InstallOutcome::Unchanged),
+        (InstallResult::Activated, InstallOutcome::Switched),
+    ] {
+        let peer = async {
+            let mut stream = installer.accept().await.unwrap();
+            let request = recv::<Install>(&mut stream).await.unwrap();
+            assert_eq!(request.host_pid, std::process::id());
+            assert!(!request.inspect);
+            send(&mut stream, &reply).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(install(&receipt, std::process::id(), executable), peer);
+        assert_eq!(result.unwrap(), expected);
+    }
+}
+
+#[tokio::test]
+async fn pending_receipt_reports_a_confirmed_release_without_replacing_the_child() {
+    let fixture = Fixture::new();
+    let activation = fixture.activation();
+    let (mut current, _peer) = fixture.child();
+    let old = current.identity.clone().unwrap();
+    current.committing = Some(Recovery {
+        transition: "pending-receipt".into(),
+        target: "next-build".into(),
+        old: old.clone(),
+    });
+    current.opened = false;
+    let mut child = Some(current);
+    let mut recovery = None;
+    let reason = WorkerRetirementReason::PendingEvidence;
+    let result = finish_retirement(
+        "pending-receipt",
+        (RetirementOutcome::Released, Some(reason)),
+        &mut child,
+        &mut recovery,
+        &activation,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result,
+        InstallResult::RetirementRefused {
+            reason,
+            released: true
+        }
+    );
+    let child = child.unwrap();
+    assert_eq!(child.identity.as_ref(), Some(&old));
+    assert!(child.opened);
+    assert!(child.committing.is_none());
+    assert!(recovery.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn replacement_admission_waits_without_opening_on_missing_confirmation() {
+    let fixture = Fixture::new();
+    let (mut child, mut peer) = fixture.child();
+    child.opened = false;
+    child
+        .admission
+        .observe(AdmissionProgress::RetirementCheckWaiting);
+    let activation = fixture.activation();
+
+    let result = await_replacement_ready(&mut child, &activation)
+        .await
+        .unwrap();
+    assert_eq!(result, InstallResult::ReplacementWaiting);
+    assert!(!child.opened);
+    assert_eq!(
+        child.admission.snapshot().state,
+        AdmissionState::RetirementCheckWaiting
+    );
+    assert!(
+        timeout(Duration::from_millis(50), recv::<ToChild>(&mut peer))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn replacement_admission_opens_after_a_short_wait_and_verified_check() {
+    let fixture = Fixture::new();
+    let (mut child, mut peer) = fixture.child();
+    child.opened = false;
+    child
+        .admission
+        .observe(AdmissionProgress::RetirementCheckWaiting);
+    let activation = fixture.activation();
+
+    let (result, ()) = tokio::join!(await_replacement_ready(&mut child, &activation), async {
+        assert!(
+            timeout(Duration::from_millis(20), recv::<ToChild>(&mut peer))
+                .await
+                .is_err()
+        );
+        send(
+            &mut peer,
+            &FromChild::Ready {
+                origin: fixture.origin.clone(),
+                node: "test-node".into(),
+                generation: "new-generation".into(),
+                retirement_ready: true,
+            },
+        )
+        .await
+        .unwrap();
+        let ToChild::Open { generation } = recv(&mut peer).await.unwrap() else {
+            panic!("expected Open after readiness");
+        };
+        assert_eq!(generation, "new-generation");
+        send(&mut peer, &FromChild::Opened { generation })
+            .await
+            .unwrap();
+    },);
+    assert_eq!(result.unwrap(), InstallResult::Activated);
+    assert!(child.opened);
+}
+
+#[tokio::test]
+async fn replacement_admission_surfaces_a_definitive_refusal_without_opening() {
+    let fixture = Fixture::new();
+    let (mut child, mut peer) = fixture.child();
+    child.opened = false;
+    let activation = fixture.activation();
+    send(
+        &mut peer,
+        &FromChild::Ready {
+            origin: fixture.origin.clone(),
+            node: "test-node".into(),
+            generation: "new-generation".into(),
+            retirement_ready: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    let result = await_replacement_ready(&mut child, &activation)
+        .await
+        .unwrap();
+    assert_eq!(result, InstallResult::ReplacementUnsupported);
+    assert!(!child.opened);
+    assert_eq!(
+        child.admission.snapshot().state,
+        AdmissionState::RetirementUnsupported
+    );
+    assert!(
+        timeout(Duration::from_millis(20), recv::<ToChild>(&mut peer))
+            .await
+            .is_err()
+    );
 }

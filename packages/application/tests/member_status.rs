@@ -76,6 +76,7 @@ async fn canceled_work_reports_and_multiple_tasks_have_authorized_owners() {
                     definition_digest: "digest".into(),
                     azami_version: "0.0.2".into(),
                     policy_version: "1".into(),
+                    enrolled_create: None,
                 },
                 operator_id: "operator".into(),
                 communication_tag: None,
@@ -230,6 +231,7 @@ async fn legacy_unowned_runs_retain_their_authorization_rejection() {
                     definition_digest: "digest".into(),
                     azami_version: "0.0.2".into(),
                     policy_version: "1".into(),
+                    enrolled_create: None,
                 }),
             },
         })

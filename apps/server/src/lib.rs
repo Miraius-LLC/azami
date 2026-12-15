@@ -49,6 +49,7 @@ const REQUEST_DRAIN: Duration = Duration::from_secs(2);
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(10);
 const REPORT_PURGE_INTERVAL: Duration = Duration::from_secs(60);
 const REPORT_PURGE_BUDGET: Duration = Duration::from_secs(2);
+const MESSAGE_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 
 /// The server reached its time budget while registering a ledger reader.
 #[derive(Debug, thiserror::Error)]
@@ -85,7 +86,7 @@ async fn authorize(
     State(hashes): State<TokenHashes>,
     mut request: Request,
     next: Next,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, Response> {
     let headers = request.headers();
     let extensions = request.extensions();
     let principal = if request.uri().path()
@@ -94,26 +95,50 @@ async fn authorize(
         match bearer_principal(hashes, headers) {
             Ok(principal) => principal,
             Err(_) => workers_for_member(extensions)
-                .map_err(workers::MemberAuthFailure::status)?
+                .map_err(member_authorization_response)?
                 .authenticate_member(headers, true)
                 .await
-                .map_err(workers::MemberAuthFailure::status)?,
+                .map_err(member_authorization_response)?,
         }
     } else {
         match authenticated_principal(hashes, headers, extensions).await {
             Ok(principal) => principal,
             Err(workers::MemberAuthFailure::RunEnded)
                 if request.uri().path()
-                    == azami_protocol::azami::v1::FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC.procedure =>
+                    == azami_protocol::azami::v1::FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC
+                        .procedure
+                    || request.uri().path()
+                        == azami_protocol::azami::v1::FORMATION_SERVICE_READ_INBOX_SPEC
+                            .procedure =>
             {
-                request.extensions_mut().insert(formation_reads::EndedMember);
+                request
+                    .extensions_mut()
+                    .insert(formation_reads::EndedMember);
                 return Ok(next.run(request).await);
             }
-            Err(error) => return Err(error.status()),
+            Err(error) => return Err(member_authorization_response(error)),
         }
     };
     request.extensions_mut().insert(principal);
     Ok(next.run(request).await)
+}
+
+fn connect_unary_error(status: StatusCode, error: connectrpc::ConnectError) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/json")],
+        error.to_json(),
+    )
+        .into_response()
+}
+
+fn member_authorization_response(error: workers::MemberAuthFailure) -> Response {
+    let status = error.status();
+    if matches!(error, workers::MemberAuthFailure::RunEnded) {
+        connect_unary_error(status, error.rpc_error())
+    } else {
+        status.into_response()
+    }
 }
 
 async fn authenticated_principal(
@@ -215,15 +240,17 @@ async fn renew_ledger_reader(reader: &LedgerReaderLease) -> io::Result<()> {
     loop {
         tokio::time::sleep(reader.renewal_interval()).await;
         let started = Instant::now();
-        if let Err(failure) = reader.renew_with_evidence().await {
+        if let Err(failure) = reader.renew_with_retry().await {
             tracing::error!(
                 event = "ledger_reader_renewal_failed",
                 code = failure.code(),
+                reason = failure.error.code(),
                 stage = failure.stage.code(),
                 elapsed_ms = failure.elapsed.as_secs_f64() * 1_000.0,
                 budget_ms = failure.budget.map(|budget| budget.as_secs_f64() * 1_000.0),
                 transaction_error = failure.transaction_error,
-                "Ledger reader renewal failed"
+                next_action = failure.next_action(),
+                "Ledger reader renewal failed; stopping server"
             );
             return Err(io::Error::other(failure));
         }
@@ -244,6 +271,20 @@ async fn purge_expired_reports(storage: &Storage) -> ! {
             Ok(Ok(deleted)) => tracing::debug!(deleted, "Expired report bodies deleted"),
             Ok(Err(error)) => tracing::warn!(%error, "Could not delete expired report bodies"),
             Err(_) => tracing::warn!("Expired report body cleanup reached its deadline"),
+        }
+    }
+}
+
+async fn sweep_expired_messages(storage: &Storage) -> ! {
+    let mut interval = tokio::time::interval(MESSAGE_SWEEP_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        match timeout(REPORT_PURGE_BUDGET, storage.sweep_messages()).await {
+            Ok(Ok((0, 0))) => {}
+            Ok(Ok((sealed, deleted))) => tracing::debug!(sealed, deleted, "Expired Messages swept"),
+            Ok(Err(error)) => tracing::warn!(%error, "Could not sweep expired Messages"),
+            Err(_) => tracing::warn!("Expired Message cleanup reached its deadline"),
         }
     }
 }
@@ -456,20 +497,14 @@ fn database_url(config: &mut Config, remote: bool) -> io::Result<SecretString> {
 }
 
 async fn migrate_at_startup(database_url: SecretString) -> io::Result<Storage> {
-    let deadline = Instant::now() + STARTUP_BUDGET;
-    let storage = Storage::connect_with_timeout(
+    Storage::open_ledger(
         database_url.expose_secret(),
-        deadline.saturating_duration_since(Instant::now()),
+        MigrationMode::Startup {
+            budget: STARTUP_BUDGET,
+        },
     )
     .await
-    .map_err(io::Error::other)?;
-    storage
-        .migrate(MigrationMode::Startup {
-            budget: deadline.saturating_duration_since(Instant::now()),
-        })
-        .await
-        .map_err(io::Error::other)?;
-    Ok(storage)
+    .map_err(io::Error::other)
 }
 
 /// Apply pending ledger migrations without starting either listener.
@@ -482,11 +517,9 @@ pub async fn migrate(mut config: Config) -> io::Result<()> {
             .iter()
             .any(|address| !address.ip().is_loopback());
     let database_url = database_url(&mut config, remote)?;
-    Storage::connect(database_url.expose_secret())
+    Storage::open_ledger(database_url.expose_secret(), MigrationMode::Explicit)
         .await
-        .map_err(io::Error::other)?
-        .migrate(MigrationMode::Explicit)
-        .await
+        .map(|_| ())
         .map_err(io::Error::other)
 }
 
@@ -629,10 +662,13 @@ async fn serve_inner(
     let api_service = api(config.token_hashes)
         .merge(reads)
         .merge(Arc::clone(&workers).router(tls.is_some()))
-        .merge(run_commands::router(
-            Arc::clone(&lifecycle),
-            Arc::clone(&workers.connections),
-            config.token_hashes,
+        .merge(workers::with_request_origin(
+            run_commands::router(
+                Arc::clone(&lifecycle),
+                Arc::clone(&workers.connections),
+                config.token_hashes,
+            ),
+            tls.is_some(),
         ))
         .layer(middleware::from_fn_with_state(
             reader.clone(),
@@ -671,13 +707,15 @@ async fn serve_inner(
         tokio::pin!(api_server, renew_reader);
         let (signal_result, renewal_stopped) = {
             let purge_reports = purge_expired_reports(&storage);
-            tokio::pin!(purge_reports);
+            let sweep_messages = sweep_expired_messages(&storage);
+            tokio::pin!(purge_reports, sweep_messages);
             tokio::select! {
                 result = &mut api_server => return result,
                 result = &mut probe_server => return result,
                 result = &mut signal => (result, false),
                 result = &mut renew_reader => (result, true),
                 never = &mut purge_reports => match never {},
+                never = &mut sweep_messages => match never {},
             }
         };
 
@@ -1006,6 +1044,38 @@ mod tests {
         assert_eq!(
             response.headers()[READINESS_REASON_HEADER],
             "ledger_reader_lease_expired"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn team_read_reports_an_unavailable_ledger_reader_without_dispatch() {
+        use azami_protocol::azami::v1::FORMATION_SERVICE_READ_RUN_STATUS_SPEC;
+
+        let storage = migrate_at_startup(SecretString::from("sqlite://:memory:"))
+            .await
+            .unwrap();
+        let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
+        let procedure = FORMATION_SERVICE_READ_RUN_STATUS_SPEC.procedure;
+        let router = Router::new()
+            .route(procedure, axum::routing::post(|| async { StatusCode::OK }))
+            .layer(middleware::from_fn_with_state(
+                Arc::clone(&reader),
+                require_current_reader,
+            ));
+        let (base, task) = start_router(router).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let read = || client.post(format!("{base}{procedure}")).send();
+        assert_eq!(read().await.unwrap().status(), StatusCode::OK);
+
+        reader.retire().await.unwrap();
+        let response = read().await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(
+            response.bytes().await.unwrap(),
+            connectrpc::ConnectError::unavailable(azami_protocol::LEDGER_READER_UNAVAILABLE)
+                .to_json()
         );
         task.abort();
     }

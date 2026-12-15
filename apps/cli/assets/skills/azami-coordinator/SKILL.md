@@ -1,17 +1,19 @@
 ---
 name: azami-coordinator
 description: >-
-  Coordinate an active Azami Team as its seated coordinator: define bounded Tasks, review evidence and manage authorized membership. Select explicitly for coordination, not recipient work.
+  Start a Team when asked, then coordinate from its verified seat. Define bounded Tasks, review evidence and manage authorized membership. Select explicitly for coordination.
 disable-model-invocation: true
 ---
 
 # Coordinate an Azami Team
 
-Use this skill explicitly. If already loaded, do not reread it unnecessarily. Confirm your Team, Member and Role with `azami member show`. For zero seats, ask to be seated; for multiple seats, select the intended Team with `--team`. If that Team still has multiple seats, use the intended pane. Verify coordinator authority from the Team definition, not its name. Never seek Operator credentials or use `--operator` as fallback. Recipients use azami-member. If Azami is unavailable, ask the user in this conversation.
+Create the Team yourself when asked. With Operator authorization, use `azami team create '[TEAM NAME]' --operator --formation '[FORMATION FILE]' --seat '[ROLE]=[MEMBER]@[PANE LABEL]'`. Replace placeholders and repeat --seat for each initial seat. See `azami team create --help`. Let Azami resolve configured credentials. Never look for, request, display, or transfer them. If unavailable, give the Operator the complete command once for their configured terminal.
+
+For existing Team work, use `azami member show`. If unseated, ask to be seated. Select the intended Team with `--team` or use its pane if still ambiguous. Verify coordinator authority from the Team definition. Keep Member authority for seated work, including same-Formation follow-ons. Recipients use azami-member.
 
 ## Define bounded work
 
-Read `azami team show` and your assigned work with `azami task list`. Use returned immutable IDs, not inferred names. Specify reviewable scope, allowed paths and acceptance. Separate implementation and review where required; give parallel writers disjoint scopes.
+Read `azami team show` and your assigned work with `azami task list`. Use a Team name from authorized output to select an active Team. Use the returned immutable Team ID for rename, close, and abandon-input. Specify reviewable scope, allowed paths and acceptance. Separate implementation and review where required; give parallel writers disjoint scopes.
 
 Write courteously. When evidence supports it, acknowledge one specific strength of the previous work; never invent praise.
 
@@ -43,7 +45,7 @@ azami task close '[TASK ID]' --team '[TEAM ID]'
 
 Always identify Tasks for wait/close/cancel explicitly. Task read/write omission refers only to one currently held open Task, not work you created. Team closure also requires an explicit Team.
 
-Use team create or member add/delete/move only with authorization and installed help. This skill grants no extra permission for communications, parallel agents or environment changes. Preserve the requested language and exact IDs. Pin continuing work with --team; another Team ending can change inferred context.
+Use member add/delete/move only with authorization and installed help. This skill grants no extra permission for communications, parallel agents or environment changes. Preserve the requested language and exact IDs. Pin continuing work with --team; another Team ending can change inferred context.
 
 Missing work: check task list, member show, then team show for unread requests, seats and cancellation. Ask the coordinator if blocked; unresolved delivery goes to a human for worker status or help setup. Never change services without authorization.
 

@@ -1,6 +1,7 @@
 //! Worker generations, observation projections, and Delivery subscriptions.
 
 mod cancellation;
+mod messages;
 mod recovery;
 use recovery::{DeferredRecovery, RecoveryCheck};
 
@@ -39,6 +40,7 @@ use super::{delivery_receipt_error, now_ms};
 
 /// Keeps the active generation and its observation view together for each Node.
 pub struct WorkerConnections {
+    pub(crate) create_observations: tokio::sync::RwLock<()>,
     nodes: Mutex<HashMap<String, Node>>,
     input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
     recovery_checks: Mutex<HashMap<String, RecoveryCheck>>,
@@ -57,7 +59,9 @@ pub struct WorkerConnections {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SeatingBindingRejection {
     IdentityPending,
-    Ineligible,
+    NoUsableSeat,
+    ObservationStale,
+    SelectionChanged,
 }
 
 impl SeatingBindingRejection {
@@ -68,7 +72,9 @@ impl SeatingBindingRejection {
                 "azami.v1.SeatingIssue",
                 &identity_pending_issue(),
             )),
-            Self::Ineligible => error,
+            Self::NoUsableSeat => ConnectError::failed_precondition("target_seat_unavailable"),
+            Self::ObservationStale => ConnectError::failed_precondition("target_observation_stale"),
+            Self::SelectionChanged => ConnectError::failed_precondition("target_selection_changed"),
         }
     }
 }
@@ -155,6 +161,7 @@ fn require_retirement_capability(connection: &Connection) -> Result<(), ConnectE
 impl WorkerConnections {
     pub(crate) fn new(lease_timeout: Duration) -> Self {
         Self {
+            create_observations: tokio::sync::RwLock::new(()),
             nodes: Mutex::default(),
             recovery_checks: Mutex::default(),
             #[cfg(test)]
@@ -346,6 +353,7 @@ impl WorkerConnections {
             deferred: DeferredRecovery::default(),
             cancellation_cursor: 0,
             next_cancellation_scan: Instant::now(),
+            next_message_scan: Instant::now(),
         };
         Box::pin(futures_util::stream::try_unfold(
             recovery,
@@ -386,6 +394,18 @@ impl WorkerConnections {
             return Some(false);
         }
         Some(nodes.get(node)?.projection.is_current())
+    }
+
+    pub(super) fn confirm_message_notice_binding(
+        &self,
+        destination: &SeatBinding,
+        generation: &str,
+    ) -> Result<(), LedgerError> {
+        self.recovery_binding(destination, generation)
+            .map(|_| ())
+            .ok_or(LedgerError::DeliveryTransition(
+                azami_formation::TransitionError::InvalidDeliveryDestination,
+            ))
     }
 
     fn recovery_binding(
@@ -727,9 +747,11 @@ impl WorkerConnections {
         for (binding, expected) in targets {
             let node = nodes
                 .get(&binding.node_id)
-                .filter(|node| node.has_live_connection(now))
-                .ok_or(SeatingBindingRejection::Ineligible)?;
+                .ok_or(SeatingBindingRejection::NoUsableSeat)?;
             match node.projection.pane(&binding.pane_id) {
+                PaneView::Current(_) if !node.has_live_connection(now) => {
+                    return Err(SeatingBindingRejection::ObservationStale);
+                }
                 PaneView::Current(pane) if pane.observation.session.is_none() => {
                     return Err(SeatingBindingRejection::IdentityPending);
                 }
@@ -742,7 +764,9 @@ impl WorkerConnections {
                             &binding.session_id,
                         )
                         .is_some_and(|revision| revision.opaque_token() == *expected) => {}
-                _ => return Err(SeatingBindingRejection::Ineligible),
+                PaneView::Current(_) => return Err(SeatingBindingRejection::SelectionChanged),
+                PaneView::Stale(_) => return Err(SeatingBindingRejection::ObservationStale),
+                PaneView::Unavailable => return Err(SeatingBindingRejection::NoUsableSeat),
             }
         }
         Ok(())
@@ -864,7 +888,7 @@ impl WorkerConnections {
                 .any(|capability| capability == WORKER_DELIVERY_RECEIPTS_CAPABILITY)
         {
             return Err(ConnectError::failed_precondition(
-                "Worker Delivery receipt capability required",
+                "worker_delivery_receipts_unsupported",
             ));
         }
         Ok(())
@@ -884,7 +908,7 @@ impl WorkerConnections {
             .any(|capability| capability == WORKER_OBSERVATIONS_CAPABILITY)
         {
             return Err(ConnectError::failed_precondition(
-                "Worker observation capability required",
+                "worker_observations_unsupported",
             ));
         }
 
@@ -917,7 +941,7 @@ impl WorkerConnections {
 
         use report_observations_response::Outcome;
         let node = nodes.get_mut(node_id).ok_or_else(|| {
-            ConnectError::failed_precondition("Worker connection is no longer current")
+            ConnectError::failed_precondition(LedgerError::WorkerDeliveryConnectionExpired.code())
         })?;
         let outcome = match node
             .projection
@@ -927,7 +951,7 @@ impl WorkerConnections {
             ReportOutcome::SnapshotRequired => Outcome::SnapshotRequired(Box::default()),
             ReportOutcome::WrongConnection => {
                 return Err(ConnectError::failed_precondition(
-                    "Worker connection is no longer current",
+                    LedgerError::WorkerDeliveryConnectionExpired.code(),
                 ));
             }
             ReportOutcome::Superseded | ReportOutcome::ConflictingSequence => {
@@ -991,7 +1015,8 @@ fn current<'a>(
     node_id: &str,
     generation: &str,
 ) -> Result<&'a mut Connection, ConnectError> {
-    let fenced = || ConnectError::failed_precondition("Worker connection is no longer current");
+    let fenced =
+        || ConnectError::failed_precondition(LedgerError::WorkerDeliveryConnectionExpired.code());
     let node = nodes.get_mut(node_id).ok_or_else(fenced)?;
     let connection = node.connection.as_ref().ok_or_else(fenced)?;
     if connection.generation != generation {
@@ -1033,6 +1058,7 @@ struct DeliveryRecovery {
     deferred: DeferredRecovery,
     cancellation_cursor: i64,
     next_cancellation_scan: Instant,
+    next_message_scan: Instant,
 }
 
 impl DeliveryRecovery {
@@ -1109,6 +1135,9 @@ impl DeliveryRecovery {
                 .recovery_check_pending(&self.node, &self.generation)
                 || self.candidates.is_empty()
             {
+                if let Some(offer) = self.next_message_notice().await {
+                    return Ok(Some(offer));
+                }
                 if !self.wait_for_scan_or_observation().await {
                     return Ok(None);
                 }
@@ -1218,6 +1247,9 @@ impl DeliveryRecovery {
                     Err(error) => return Err(recovery_error(error)),
                 }
             }
+            if let Some(offer) = self.next_message_notice().await {
+                return Ok(Some(offer));
+            }
             if self.gate_retry.is_none() && !self.wait_for_scan_or_observation().await {
                 return Ok(None);
             }
@@ -1265,7 +1297,17 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        self.owner.disconnect(&self.node_id, &self.generation);
+        if let Ok(_guard) = self.owner.create_observations.try_write() {
+            self.owner.disconnect(&self.node_id, &self.generation);
+        } else {
+            let owner = Arc::clone(&self.owner);
+            let node = self.node_id.clone();
+            let generation = self.generation.clone();
+            tokio::spawn(async move {
+                let _guard = owner.create_observations.write().await;
+                owner.disconnect(&node, &generation);
+            });
+        }
     }
 }
 
@@ -1319,7 +1361,7 @@ mod tests {
             .send_replace(Instant::now());
         assert_eq!(
             connections.check_seating_bindings(&targets),
-            Err(SeatingBindingRejection::Ineligible)
+            Err(SeatingBindingRejection::ObservationStale)
         );
         let retained = connections.picker_observations();
         assert_eq!(

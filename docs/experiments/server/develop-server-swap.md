@@ -178,6 +178,43 @@ not a fallback for this in-place replacement, even when the workload
 only uses shared writes. These results do not establish whether a
 different compatible rollback binary can read that Ledger.
 
+### Rollback evidence
+
+The [rollback extract](develop-server-swap-rollback.json) preserves the
+original `server_failed` diagnostic with `retryable: false` and the
+complete active Event registry and stored Event counts for both cohorts.
+The extract retains only diagnostic fields and Event data. Its SHA-256
+is `1060d2cb7cc5057de4dd4318e875e715c04bf687c4c13b58cd441447943d50fe`.
+
+The registry and row counts came from read-only queries against the same
+disposable trial Ledgers after replacement and rollback had ended:
+
+```sql
+SELECT event_type, schema_version
+FROM azami_ledger_active_events
+ORDER BY event_type, schema_version;
+
+SELECT event_type, schema_version, COUNT(*)
+FROM azami_ledger_events
+GROUP BY event_type, schema_version
+ORDER BY event_type, schema_version;
+```
+
+| Event type | Version | Active in A/A | Active in A/B | A/B stored rows |
+| --- | ---: | --- | --- | ---: |
+| `delivery_deferred` | 3 | No | Yes | 0 |
+| `run_roles_added` | 1 | No | Yes | 0 |
+
+The original local artifacts had these SHA-256 values:
+
+| Source | SHA-256 |
+| --- | --- |
+| A/A active registry | `e8a1f5672f6b03bdff030db4617ad810c66b451e8e5f85ea82248ba21d68a369` |
+| A/B active registry | `81aa045c27b69e80506d6ad361af0b595a7fce127818b7f27583d54a6571aa2a` |
+| A/A stored Event counts | `0ffabdbad071a62f97acd7cd4d29f91dad9868517fa1de4ae44028f422f6846c` |
+| A/B stored Event counts | `d6963d573785966645432faaa15a49fc50d42811bd0efdf81f4e57da9a9ff4c4` |
+| A/B rollback Server log before extraction | `750d356e485af3afdece760736ba2cd4b9a50cc60d5dd8e5597cfa6dc59860d4` |
+
 The first collection stopped at compile time because the Worker future
 required a local executor. The second reached baseline readiness and
 stopped at Receipt socket setup because the fixture had created a

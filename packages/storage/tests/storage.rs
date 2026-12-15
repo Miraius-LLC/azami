@@ -120,6 +120,7 @@ async fn rebuilds_run_and_assignment_from_reopened_sqlite_ledger() {
         definition_digest: "fixture-digest".into(),
         azami_version: "0.1.0".into(),
         policy_version: "1".into(),
+        enrolled_create: None,
     };
     let mut live = Run::start(run_id.clone(), start.clone()).unwrap();
     let transitions = [
@@ -440,6 +441,7 @@ fn start() -> NewLedgerEvent {
             definition_digest: "test-definition".into(),
             azami_version: "0.0.1".into(),
             policy_version: "1".into(),
+            enrolled_create: None,
         }),
     )
 }
@@ -714,6 +716,7 @@ fn credential_test_start() -> RunTransition {
         definition_digest: "fixture-digest".into(),
         azami_version: "0.0.1".into(),
         policy_version: "1".into(),
+        enrolled_create: None,
     })
 }
 
