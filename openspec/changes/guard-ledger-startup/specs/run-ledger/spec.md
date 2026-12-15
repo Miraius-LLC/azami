@@ -3,8 +3,9 @@
 ### Requirement: Admit the Ledger before startup changes
 
 On SQLite and PostgreSQL, the server SHALL admit only an empty destination,
-a Ledger already admitted for the exact server build, or a development
-Ledger with verified reuse approval. Startup and explicit migration SHALL
+a Ledger instance already admitted for the exact server build, or a
+development Ledger with verified reuse approval for another development
+build. Startup and explicit migration SHALL
 apply the same admission check before persistent changes. A successful
 initialization or approved migration SHALL record admission atomically.
 Neither path SHALL clear a database or replace existing Ledger records.
@@ -13,7 +14,18 @@ Neither path SHALL clear a database or replace existing Ledger records.
 
 - **WHEN** the server starts with an independently empty database
 - **THEN** it initializes the Ledger and records admission for that build
-- **AND** a restart of the same build preserves its Events and command results
+- **AND** a restart of the same build on that instance needs no manual approval and preserves its Events and command results
+
+#### Scenario: An empty PostgreSQL schema precedes a Ledger on the search path
+
+- **WHEN** the first application schema is empty and a later schema on the effective search path contains a Ledger
+- **THEN** the server refuses before modifying either schema
+
+#### Scenario: Serve an admitted PostgreSQL schema
+
+- **WHEN** PostgreSQL startup admits a destination
+- **THEN** admission, migration, reader registration, and runtime Ledger access use the same selected schema
+- **AND** runtime SQL cannot fall through to another schema
 
 #### Scenario: Reject a released Ledger with a known schema
 
@@ -27,14 +39,46 @@ Neither path SHALL clear a database or replace existing Ledger records.
 - **WHEN** the inspected database or approved snapshot changes before the first persistent write
 - **THEN** the server refuses the stale decision and leaves the database unchanged
 
+### Requirement: Bind admission to the database instance
+
+Same-build admission SHALL require a matching Ledger marker and protected
+deployment record outside the database backup. Their identity SHALL bind
+the target, storage incarnation, and exact executable. A restored Ledger
+SHALL require readmission. Restore procedures SHALL use a separate target
+or invalidate the deployment record before restoring in place.
+
+#### Scenario: Reopen a copy or restore using the same executable
+
+- **WHEN** the Operator opens a copy at another destination or restores the database at its original destination
+- **THEN** the copied marker alone cannot authorize admission
+- **AND** a supported restore requires a new decision even if the executable and Ledger contents match the previous installation
+
+### Requirement: Serialize admission changes with reader registration
+
+The Ledger writer lock SHALL protect both marker advancement and reader
+registration. Advancement SHALL refuse while a live reader belongs to
+another build or admission, or its identity is unknown. Registration SHALL
+verify the exact expected admission under that lock before inserting a
+reader or activating Event versions.
+
+#### Scenario: Reader registration wins the race
+
+- **WHEN** a reader registers under the current admission before another build advances it
+- **THEN** the competing startup or migration refuses the advance without changing the marker
+
+#### Scenario: Marker advancement wins the race
+
+- **WHEN** another startup or explicit migration advances admission after an earlier process checked it but before that process registers
+- **THEN** the earlier process stays unready and adds no reader or activation records
+
 ### Requirement: Require evidence for development Ledger reuse
 
 The storage admission boundary SHALL require an Operator approval backed
 by verified development provenance, a restorable backup, and candidate
-replay evidence for cross-build development Ledger reuse. It SHALL bind the
-approval to the selected database identity, its inspected contents, and the
-candidate build. It SHALL provide a read-only inspection path for gathering
-this evidence. A matching schema by itself SHALL NOT confer approval.
+replay evidence. Approval SHALL bind the database instance, its inspected
+contents, and the exact development candidate. Read-only inspection SHALL
+provide structured evidence for a reusable approval draft without manual
+transcription. A matching schema by itself SHALL NOT confer approval.
 
 #### Scenario: Reuse an approved development Ledger
 
@@ -44,9 +88,15 @@ this evidence. A matching schema by itself SHALL NOT confer approval.
 #### Scenario: Preserve the database after read-only inspection
 
 - **WHEN** the Operator checks a database to gather reuse evidence
-- **THEN** the check returns the observed compatibility and snapshot evidence without initializing, migrating, or registering a reader
+- **THEN** the check returns structured target, compatibility, and snapshot evidence without initializing, migrating, registering a reader, or granting approval
+
+#### Scenario: A release attempts to adopt a development Ledger
+
+- **WHEN** a stable or release-candidate build targets a development Ledger, even with a matching build digest in the approval
+- **THEN** startup and explicit migration refuse before writing and direct the Operator to a separate empty database
 
 #### Scenario: Reject a mismatched reuse approval
 
 - **WHEN** the approval is missing or names a different database, contents, or build
 - **THEN** startup and explicit migration refuse it before writing
+- **AND** for a mismatched approval the next action uses read-only inspection with the same configuration

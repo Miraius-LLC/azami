@@ -7,10 +7,11 @@ positive admission check before it can change an existing database.
 ## What Changes
 
 - **BREAKING**: Refuse an unrecognized existing Ledger before migration or
-  serving. Allow an empty database, a Ledger already admitted for this
-  build, or a development Ledger with verified reuse approval.
-- Give the Operator a way to record a deployment-specific reuse decision
-  after verifying development provenance, a backup, and candidate replay.
+  serving. Allow an empty destination, the same Ledger instance already
+  admitted for this build, or an approved development-to-development reuse.
+- Produce a structured approval draft from verified development provenance,
+  backup, and replay evidence so the Operator can approve the target and
+  candidate without copying identifiers by hand.
 - Explain refusals with a typed reason and a safe next action.
 
 ## Capabilities
