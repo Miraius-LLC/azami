@@ -827,6 +827,7 @@ cli-message-secret = The Message matches a credential pattern. Remove the creden
 cli-message-source-required = This command needs a verified Member seat in an active Team. Use a seated pane and specify the Team if several seats are available.
 cli-message-destination-unavailable = The recipient may be missing, unseated, or in a closed or inaccessible Team. Check the current address within your authorized scope.
 cli-message-destination-changed = The pinned destination changed before the write. Check the current destination before deciding to send.
+cli-message-team-address-advice = Ask your own Team's coordinator to contact another Team. You can message seated Members of your own Team directly.
 cli-message-conflict = The Command ID conflicts with the recorded intent. Look up the original outcome.
 cli-message-unknown = The server did not confirm whether the Message was recorded. Look up the outcome before deciding to send again.
 cli-message-unavailable-outcome = The original outcome could not be verified. A commit is still possible. Confirm with the intended recipient through an authorized channel before deciding whether to send again.

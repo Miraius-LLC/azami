@@ -42,6 +42,7 @@ in the sender's authorized scope and verify both endpoints at commit.
 
 - **WHEN** an address is missing, foreign, inactive, or outside the sender's authorized scope
 - **THEN** the Server refuses without a Message or a notice and uses the same outward failure for hidden and absent targets
+- **AND** when the CLI refuses a Team-addressed send, it explains that Members can message their own Team and offers a command to contact their own coordinator
 - **AND** an ambiguous source seat stops before dispatch and the CLI never substitutes Operator credentials
 
 #### Scenario: Destination changes before commit
