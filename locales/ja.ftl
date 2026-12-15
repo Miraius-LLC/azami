@@ -762,7 +762,6 @@ cli-error-team-target-id-required = 書き込みは送信されていません�
 cli-error-team-rename-authority-lost = 元の司令塔の席では認可できません。所有する Operator に、ご自身の端末で確認するよう依頼してください。
 cli-error-team-rename-unknown = Command ID { $command } の結果は未確認です。元の Team ID、Command ID、資格の種類、新しい名前で照合してください。現在の名前だけでは確定を判断できません。
 cli-team-name = Team 名: { $name }
-cli-error-operator-create-origin-required = この Operator コマンドの接続先が未設定です。登録済み Worker のサーバーを使う場合は、案内のコマンドで接続先を明示してください。
 cli-run-renamed = Team { $run } の名前を変更しました（Command ID { $command }）。
 cli-named-team-recorded = Team { $name }（{ $run }）を Command ID { $command } で記録しました。
 worker-delivery-input-refused = Worker は { $stage }（{ $reason }）で入力前に停止しました。次の操作の前に { $command } で配送記録を確認してください。

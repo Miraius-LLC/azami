@@ -927,8 +927,7 @@ async fn run_command(
                         }
                     })?
             } else {
-                configured_operator_client()
-                    .map_err(|error| operator_create_origin(error, &action))?
+                configured_operator_client()?
             };
             *recorded = action
                 .execute(&client, &mut *output, json, language)
@@ -1504,36 +1503,6 @@ fn configured_operator_client() -> Result<Client, Failure> {
         std::env::var_os(CLIENT_TOKEN_ENV),
         io::stdin().is_terminal(),
     )
-}
-
-fn operator_create_origin(error: Failure, action: &azami_cli::RunSubcommand) -> Failure {
-    if !matches!(error, Failure::MissingFormationServerOrigin)
-        || !matches!(
-            action,
-            azami_cli::RunSubcommand::Start { operator: true, .. }
-        )
-    {
-        return error;
-    }
-    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let Some(origin) = worker_origin_path(xdg.as_deref(), home.as_deref())
-        .and_then(|path| load_worker_origin(&path).ok())
-    else {
-        return error;
-    };
-    let Ok(target) = CredentialTarget::new(&origin, CredentialScope::Worker) else {
-        return error;
-    };
-    if !matches!(
-        CredentialStore::from_environment().resolve(&target, None, None, false),
-        Ok(Some(_))
-    ) {
-        return error;
-    }
-    action.operator_create_at(&origin).map_or(error, |command| {
-        Failure::OperatorCreateOriginRequired { command }
-    })
 }
 
 #[cfg(unix)]

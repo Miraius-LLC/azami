@@ -762,7 +762,6 @@ cli-error-team-target-id-required = The write was not submitted. Inspect the Tea
 cli-error-team-rename-authority-lost = The original coordinator placement is no longer authorized. Ask the owning Operator to run the inspection in their own terminal.
 cli-error-team-rename-unknown = The outcome of Command ID { $command } is unconfirmed. Use its original Team ID, Command ID, actor mode, and new name to reconcile. The current Team name alone does not confirm this command committed.
 cli-team-name = Team name: { $name }
-cli-error-operator-create-origin-required = No Server origin is configured for this Operator command. If you intend to use the enrolled Worker's Server, run the suggested command to select it explicitly.
 cli-run-renamed = Team { $run } renamed (command { $command }).
 cli-named-team-recorded = Team { $name } ({ $run }) recorded with Command ID { $command }.
 worker-delivery-input-refused = The Worker stopped before submitting input at { $stage } ({ $reason }). Check Delivery evidence with { $command } before taking further action.
