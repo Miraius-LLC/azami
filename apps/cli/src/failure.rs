@@ -1057,7 +1057,29 @@ impl Failure {
             Self::RunWrite { error, .. } => error.delivery_input_abandon_after_unix_ms(),
             _ => None,
         };
+        let mut message = self.message(task_code(code), language);
         let next_note = abandon_after_unix_ms.and_then(|deadline| {
+            if matches!(
+                self,
+                Self::RunWrite {
+                    subcommand: "close",
+                    ..
+                }
+            ) {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()?;
+                let minutes = u128::try_from(deadline)
+                    .ok()?
+                    .saturating_sub(now.as_millis())
+                    .div_ceil(60_000)
+                    .to_string();
+                if let Some(note) = task_close_wait_note(language, &minutes) {
+                    message.push(' ');
+                    message.push_str(&note);
+                }
+                return None;
+            }
             let deadline = deadline.to_string();
             let values = [("unix_ms", MessageValue::Text(&deadline))];
             let render = |language| {
@@ -1079,7 +1101,7 @@ impl Failure {
             failed_task_id: None,
             code,
             log_code,
-            message: self.message(code, language),
+            message,
             cause: match self {
                 Self::LedgerUnavailable { cause, .. } => Some(cause),
                 Self::ReadinessCheckFailed { cause, .. } => *cause,
@@ -1196,6 +1218,12 @@ impl Failure {
             }
             Self::TaskInputUnresolved { closing: true, .. } => {
                 "cli-error-task-close-input-unresolved".to_owned()
+            }
+            Self::RunWrite {
+                subcommand: "close",
+                ..
+            } if code == "delivery_input_lease_active" => {
+                "cli-error-task-close-input-active".to_owned()
             }
             Self::PairingOperatorTokenRejected => "cli-worker-pairing-operator-rejected".to_owned(),
             Self::PairingOperatorTokenInvalid { reference: true } => {
@@ -1450,6 +1478,14 @@ impl Failure {
             _ => message,
         }
     }
+}
+
+fn task_close_wait_note(language: Language, minutes: &str) -> Option<String> {
+    crate::formation::render_run_message(
+        language,
+        "cli-next-task-close-input-wait",
+        &[("minutes", MessageValue::Text(minutes))],
+    )
 }
 
 fn message_key_for_code(code: &str) -> String {

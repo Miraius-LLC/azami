@@ -1,8 +1,9 @@
 Keep the Operator-only `team abandon-input` transition and its existing
 admission lease and grace period. A Result does not establish input outcome.
-After abandonment, the coordinator can close the same Task through the
-existing command. The ledger keeps the Result and records abandonment
-without creating a Receipt or permitting a successor.
+The coordinator's existing close command checks the current assignment's
+Result and the same lease under the writer lock. It records abandonment
+before closure in one transaction. The ledger keeps the Result and any
+late Receipt, and abandonment cannot authorize a successor.
 
 Emit a reason-coded diagnostic at cause priority through the existing Worker
 output path. Include the parsed Delivery ID for session and persistence

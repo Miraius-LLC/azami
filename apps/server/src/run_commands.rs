@@ -152,9 +152,11 @@ pub(crate) fn router(
                 close.method(),
                 FnHandler::new({
                     let lifecycle = Arc::clone(&lifecycle);
+                    let workers = Arc::clone(&workers);
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
-                        async move { close_task(&lifecycle, hashes, context, request).await }
+                        let workers = Arc::clone(&workers);
+                        async move { close_task(&lifecycle, &workers, hashes, context, request).await }
                     }
                 }),
             )
@@ -874,6 +876,7 @@ pub(super) fn task_offer(
 
 async fn close_task(
     lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
     hashes: TokenHashes,
     context: RequestContext,
     request: CloseAssignmentRequest,
@@ -887,6 +890,7 @@ async fn close_task(
     }
     let run = RunId(request.run_id);
     let task = TaskId(request.assignment_id);
+    let abandoned = std::sync::Mutex::new(Vec::new());
     lifecycle
         .close_task(
             &RunCommand {
@@ -896,9 +900,26 @@ async fn close_task(
             },
             &principal,
             &task,
+            |delivery, admitted_at, deadline, now| {
+                workers.confirm_input_lease(
+                    delivery,
+                    admitted_at,
+                    deadline,
+                    now,
+                    tokio::time::Instant::now(),
+                )?;
+                abandoned
+                    .lock()
+                    .expect("Task close lease mutex")
+                    .push(delivery.clone());
+                Ok(())
+            },
         )
         .await
         .map_err(command_error)?;
+    for delivery in abandoned.into_inner().expect("Task close lease mutex") {
+        workers.forget_input_admission(&delivery);
+    }
     Ok(Response::new(CloseAssignmentResponse {
         run_id: run.0,
         assignment_id: task.0,

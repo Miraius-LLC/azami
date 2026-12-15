@@ -239,7 +239,7 @@ and Member reports.
 | `ledger_event_kind_unavailable` | 5 | No | Check server readiness with `azami server check-ready` and verify that the Ledger supports the required event. |
 | `ledger_command_conflict` | 5 | No | Use the supplied `azami team show --team` command to inspect the requested Team before deciding what to do next. |
 | `delivery_input_unresolved` | 5 | No | Check the supplied `azami team show` for a matching Receipt. If the outcome remains unknown after the input lease and grace period, ask the owning Operator to record it with `azami team abandon-input --operator`. |
-| `delivery_input_lease_active` | 5 | No | The input lease is still active. Wait until the earliest abandonment time in the diagnostic, then check the supplied `azami team show` again before asking the owning Operator to run `azami team abandon-input --operator`. |
+| `delivery_input_lease_active` | 5 | No | Wait until the lease and grace period expire. For `task close`, retry the close. For `team abandon-input`, check the supplied `azami team show` again before retrying as the owning Operator. |
 | `team_ended`, `team_has_open_tasks` | 5 | No | Inspect the recorded state or outstanding work before choosing a new action. Follow the help command supplied with the diagnostic. |
 
 Use `azami team abandon-input --operator --team <TEAM> --delivery <DELIVERY> --reason <REASON> --command-id <COMMAND>`
@@ -252,12 +252,12 @@ An active lease diagnostic supplies the same status command. When the server
 supplies the deadline, the terminal shows the earliest abandonment time and
 JSON reports it as `abandon_after_unix_ms`.
 
-`azami task close` reports `delivery_input_unresolved` with the blocking
-Delivery ID when the server supplies it. Use the suggested `azami team show`
-command to check for a matching Receipt. If the outcome is still unknown after
-the input lease and grace period, the owning Operator can record it with
-`azami team abandon-input`. Retry the close after the input is resolved. Closing
-still requires a Result.
+`azami task close` requires a Result from the current assignment. When that
+Result is recorded and the input lease and grace period have expired, close
+records any unresolved Delivery input as unknown and closes the Task in one
+write. An active lease advises when to retry. Without a current Result, the
+existing `delivery_input_unresolved` guidance identifies the blocking Delivery
+when available and explains Operator abandonment.
 
 The Team Operator or current coordinator can cancel an open Task
 without a Result Report. The Operator runs

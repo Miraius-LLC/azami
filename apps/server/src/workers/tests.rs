@@ -2978,7 +2978,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
             .unwrap();
         transport
             .lifecycle
-            .close_task(&command("close"), &coordinator, &task)
+            .close_task(&command("close"), &coordinator, &task, |_, _, _, _| Ok(()))
             .await
             .unwrap();
         let closed = begin("session").await.unwrap();

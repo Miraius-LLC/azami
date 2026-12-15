@@ -63,12 +63,13 @@ pub struct DeliveryDeferralNotice {
     pub non_submission: Option<DeliveryNonSubmission>,
 }
 
-/// An Operator's durable record of an unknown input outcome.
+/// A durable record of an unknown input outcome.
 #[derive(Debug, PartialEq, Eq)]
 pub struct DeliveryAbandonmentNotice {
     pub delivery: DeliveryId,
     pub task: TaskId,
     pub detail: String,
+    pub operator_reported: bool,
 }
 
 /// The recorded lifecycle fact that placed work in a Member's inbox.
@@ -282,7 +283,7 @@ impl RunLifecycle {
         let pending_deliveries = usize::from(latest_pending_delivery.is_some()) + pending.count();
         let mut abandoned = events.iter().filter_map(|event| {
             can_see_delivery_state
-                .then(|| delivery_abandonment(&run, &event.entry.event.transition))
+                .then(|| delivery_abandonment(&run, event))
                 .flatten()
         });
         let latest_delivery_abandonment = abandoned.next_back();
@@ -678,13 +679,10 @@ fn delivery_deferral(run: &Run, transition: &RunTransition) -> Option<DeliveryDe
     })
 }
 
-fn delivery_abandonment(
-    run: &Run,
-    transition: &RunTransition,
-) -> Option<DeliveryAbandonmentNotice> {
+fn delivery_abandonment(run: &Run, event: &LedgerEvent) -> Option<DeliveryAbandonmentNotice> {
     let RunTransition::AbandonDeliveryInput {
         delivery, reason, ..
-    } = transition
+    } = &event.entry.event.transition
     else {
         return None;
     };
@@ -693,6 +691,10 @@ fn delivery_abandonment(
         delivery: delivery.clone(),
         task: task.clone(),
         detail: reason.clone(),
+        operator_reported: matches!(
+            event.seating_actor,
+            Some(azami_formation::SeatingActor::Operator { .. })
+        ),
     })
 }
 
@@ -874,7 +876,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
         }
         let deferred = delivery_deferral(run, transition);
         let pending = delivery_pending(run, transition);
-        let abandoned = delivery_abandonment(run, transition);
+        let abandoned = delivery_abandonment(run, event);
         let entry = deferred
             .as_ref()
             .map(|notice| (&notice.task, InboxKind::DeliveryDeferred))
