@@ -39,10 +39,36 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         confirm: impl FnOnce(Vec<MemberPlacement>) -> Result<T, LedgerError> + Send,
     ) -> Result<T, LedgerError> {
+        self.with_member_entry_presence(query, credential, false, |placements, _| {
+            confirm(placements)
+        })
+        .await
+    }
+
+    /// Check for other active seats only when an explicit Team has no match.
+    /// Both checks use the same verified binding and ledger writer fence.
+    ///
+    /// # Errors
+    /// Returns a storage, registration, or observation failure.
+    pub async fn with_member_entry_presence<T: Send>(
+        &self,
+        query: MemberEntryQuery<'_>,
+        credential: (&str, &[u8; 32]),
+        distinguish_unseated: bool,
+        confirm: impl FnOnce(Vec<MemberPlacement>, bool) -> Result<T, LedgerError> + Send,
+    ) -> Result<T, LedgerError> {
         let mut transaction = self.begin_ledger_write().await?;
-        let result = read_member_placements(&mut transaction, query, credential)
-            .await
-            .and_then(confirm);
+        let result = async {
+            let placements = read_member_placements(&mut transaction, query, credential).await?;
+            let unseated = distinguish_unseated
+                && query.team.is_some()
+                && placements.is_empty()
+                && read_discovery_seats(transaction.connection(), query.binding)
+                    .await?
+                    .is_empty();
+            confirm(placements, unseated)
+        }
+        .await;
         transaction.finish(result).await
     }
 }

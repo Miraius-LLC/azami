@@ -9,12 +9,15 @@ use azami_protocol::{
 };
 
 use super::*;
-pub use azami_protocol::formation_entry::{Intent, Targets};
+pub use azami_protocol::formation_entry::{
+    Intent, Targets, WAIT_BATCH_CAPABILITY, WAIT_BATCH_SIZE,
+};
 
 pub use azami_protocol::azami::v1::{
     ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, FormationEntryActor,
-    PrepareFormationEntryRequest, PrepareFormationEntryResponse, execute_formation_entry_request,
-    execute_formation_entry_response,
+    PrepareFormationEntryRequest, PrepareFormationEntryResponse, ReadWaitReportBatch,
+    WaitReportBatch, WaitReportRejection, WaitReportVisit, WaitReportVisitResult,
+    execute_formation_entry_request, execute_formation_entry_response, wait_report_visit_result,
 };
 
 /// A pending command on the issuing server's connection.
@@ -197,7 +200,11 @@ impl PreparedFormationEntry {
                 };
             }
             let unsent = connect_failed_before_dispatch(&error);
-            let failure = self.owner.classify_run_rpc_error(error);
+            let failure = if write {
+                self.owner.classify_ledger_write_rpc_error(error, report)
+            } else {
+                self.owner.classify_run_rpc_error(error)
+            };
             if write
                 && !unsent
                 && failure.retry_safe()
@@ -236,14 +243,35 @@ impl PreparedReportReader {
         &self,
         request: ListAssignmentReportsRequest,
     ) -> Result<ListAssignmentReportsResponse, ClientError> {
+        match self.read_command(Command::from(request)).await? {
+            WireResult::TaskReports(page) => Ok(*page),
+            _ => Err(ClientError::ProtocolIncompatible),
+        }
+    }
+
+    /// Read one bounded batch under the already pinned report authority.
+    ///
+    /// # Errors
+    /// Returns request-wide transport, authority or protocol errors.
+    pub async fn read_batch(
+        &self,
+        request: azami_protocol::azami::v1::ReadWaitReportBatch,
+    ) -> Result<azami_protocol::azami::v1::WaitReportBatch, ClientError> {
+        match self.read_command(Command::from(request)).await? {
+            WireResult::WaitBatch(batch) => Ok(*batch),
+            _ => Err(ClientError::ProtocolIncompatible),
+        }
+    }
+
+    async fn read_command(&self, command: Command) -> Result<WireResult, ClientError> {
         let deadline = deadline_after(self.owner.unary_budget)?;
         let options = call_options(&self.bearer, deadline)?
             .with_header(FORMATION_REPORT_READER_HEADER, self.reader.clone());
-        let response = timeout_at(
+        timeout_at(
             deadline,
             self.client.execute_formation_entry_with_options(
                 ExecuteFormationEntryRequest {
-                    command: Some(Command::from(request)),
+                    command: Some(command),
                     ..Default::default()
                 },
                 options,
@@ -258,11 +286,9 @@ impl PreparedReportReader {
                 self.owner.classify_run_rpc_error(error)
             }
         })?
-        .into_owned();
-        match response.result {
-            Some(WireResult::TaskReports(page)) => Ok(*page),
-            _ => Err(ClientError::ProtocolIncompatible),
-        }
+        .into_owned()
+        .result
+        .ok_or(ClientError::ProtocolIncompatible)
     }
 }
 
@@ -277,6 +303,16 @@ fn protected_header(
         .ok_or(ClientError::ProtocolIncompatible)?;
     value.set_sensitive(true);
     Ok(value)
+}
+
+/// Classify a per-Task refusal without exposing the existence of the Task.
+pub fn wait_report_denied() -> ClientError {
+    ClientError::RunRejected(
+        RunRejection::from_rpc(&ConnectError::permission_denied(
+            "Formation read is not authorized",
+        ))
+        .expect("known report refusal"),
+    )
 }
 
 #[cfg(test)]

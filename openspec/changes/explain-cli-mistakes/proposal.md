@@ -10,6 +10,7 @@ A survey of 15 invocations in Japanese, English and JSON (45 executions) found t
 - Explain equals syntax for values beginning with a hyphen without repeating supplied values.
 - Explain Member binding rejection without revealing whether a Run exists or belongs to another Member. Retain available Worker help until identity discovery ships.
 - Distinguish missing local credentials from credentials rejected by the server.
+- Identify rejected standard-input Operator tokens in Worker pairing and explain when the input was a secret reference. Explain absent local seats on Member reads and offer explicit Operator forms where supported.
 - Put command-specific parser help first in next_commands; never advertise an unavailable command.
 - Add minimal structured JSON cause and argument information while retaining existing fields, public codes, exit statuses and retry safety. Terminal guidance is localized; JSON remains English.
 
