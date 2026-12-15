@@ -651,9 +651,7 @@ mod tests {
 
         let pool = schema_pool(&options, "azami_migration_contract").await;
         crate::migration_tests::ledger_cases!(&pool, &MIGRATIONS, migrate_with);
-        let storage = Storage {
-            pool: crate::Pool::Postgres(pool),
-        };
+        let storage = Storage::from_pool(crate::Pool::Postgres(pool));
         storage
             .migrate(MigrationMode::Startup {
                 budget: Duration::from_secs(10),

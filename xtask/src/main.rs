@@ -267,6 +267,18 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "worker_connection::worker_connect_latency",
     ),
     (
+        "azami::shared_entry_compat",
+        "shared_entry_interoperates_with_preceding_binaries",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "shared_entry_sqlite_process_matrix_and_rollback",
+    ),
+    (
+        "azami::shared_entry_compat",
+        "shared_entry_postgres_process_matrix_and_rollback",
+    ),
+    (
         "azami::cli_smoke",
         "worker_connection::previous_cli_reads_team_after_stage_b_role_additions",
     ),
