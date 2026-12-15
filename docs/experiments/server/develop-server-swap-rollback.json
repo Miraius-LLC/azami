@@ -1,0 +1,343 @@
+{
+  "rollback": [
+    {
+      "code": "server_failed",
+      "error": "Use a server that can read the activated ledger Events.",
+      "retryable": false
+    }
+  ],
+  "aa": {
+    "active": [
+      {
+        "event_type": "assignment_canceled",
+        "schema_version": 1
+      },
+      {
+        "event_type": "assignment_handed_over_by_operator",
+        "schema_version": 1
+      },
+      {
+        "event_type": "assignment_reported",
+        "schema_version": 2
+      },
+      {
+        "event_type": "cancellation_notice_registered",
+        "schema_version": 1
+      },
+      {
+        "event_type": "cancellation_notice_unsupported",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_capacity_deferred",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_deferred",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_deferred",
+        "schema_version": 2
+      },
+      {
+        "event_type": "delivery_fenced_offer_reserved",
+        "schema_version": 2
+      },
+      {
+        "event_type": "delivery_input_abandoned",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_input_admitted",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_input_not_sent",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_offer_reserved",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_receipt_after_end",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_receipt_recorded",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_recovery_observed",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_registered",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_session_bound",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_session_bound",
+        "schema_version": 2
+      },
+      {
+        "event_type": "delivery_successor_registered",
+        "schema_version": 1
+      },
+      {
+        "event_type": "member_reseated",
+        "schema_version": 1
+      },
+      {
+        "event_type": "member_seated_with_actor",
+        "schema_version": 1
+      },
+      {
+        "event_type": "member_transferred",
+        "schema_version": 1
+      },
+      {
+        "event_type": "member_unseated",
+        "schema_version": 1
+      },
+      {
+        "event_type": "run_ended",
+        "schema_version": 1
+      },
+      {
+        "event_type": "run_started_with_communication",
+        "schema_version": 1
+      },
+      {
+        "event_type": "seating_plan_applied",
+        "schema_version": 1
+      },
+      {
+        "event_type": "seating_plan_applied",
+        "schema_version": 3
+      }
+    ],
+    "events": [
+      {
+        "event_type": "assignment_issued",
+        "schema_version": 1,
+        "rows": 14
+      },
+      {
+        "event_type": "assignment_reported",
+        "schema_version": 2,
+        "rows": 13
+      },
+      {
+        "event_type": "delivery_fenced_offer_reserved",
+        "schema_version": 2,
+        "rows": 14
+      },
+      {
+        "event_type": "delivery_input_admitted",
+        "schema_version": 1,
+        "rows": 14
+      },
+      {
+        "event_type": "delivery_receipt_recorded",
+        "schema_version": 1,
+        "rows": 14
+      },
+      {
+        "event_type": "delivery_registered",
+        "schema_version": 1,
+        "rows": 14
+      },
+      {
+        "event_type": "delivery_session_bound",
+        "schema_version": 2,
+        "rows": 14
+      },
+      {
+        "event_type": "member_seated_with_actor",
+        "schema_version": 1,
+        "rows": 1
+      },
+      {
+        "event_type": "run_started_with_communication",
+        "schema_version": 1,
+        "rows": 1
+      }
+    ]
+  },
+  "ab": {
+    "active": [
+      {
+        "event_type": "assignment_canceled",
+        "schema_version": 1
+      },
+      {
+        "event_type": "assignment_handed_over_by_operator",
+        "schema_version": 1
+      },
+      {
+        "event_type": "assignment_reported",
+        "schema_version": 2
+      },
+      {
+        "event_type": "cancellation_notice_registered",
+        "schema_version": 1
+      },
+      {
+        "event_type": "cancellation_notice_unsupported",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_capacity_deferred",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_deferred",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_deferred",
+        "schema_version": 2
+      },
+      {
+        "event_type": "delivery_deferred",
+        "schema_version": 3
+      },
+      {
+        "event_type": "delivery_fenced_offer_reserved",
+        "schema_version": 2
+      },
+      {
+        "event_type": "delivery_input_abandoned",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_input_admitted",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_input_not_sent",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_offer_reserved",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_receipt_after_end",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_receipt_recorded",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_recovery_observed",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_registered",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_session_bound",
+        "schema_version": 1
+      },
+      {
+        "event_type": "delivery_session_bound",
+        "schema_version": 2
+      },
+      {
+        "event_type": "delivery_successor_registered",
+        "schema_version": 1
+      },
+      {
+        "event_type": "member_reseated",
+        "schema_version": 1
+      },
+      {
+        "event_type": "member_seated_with_actor",
+        "schema_version": 1
+      },
+      {
+        "event_type": "member_transferred",
+        "schema_version": 1
+      },
+      {
+        "event_type": "member_unseated",
+        "schema_version": 1
+      },
+      {
+        "event_type": "run_ended",
+        "schema_version": 1
+      },
+      {
+        "event_type": "run_roles_added",
+        "schema_version": 1
+      },
+      {
+        "event_type": "run_started_with_communication",
+        "schema_version": 1
+      },
+      {
+        "event_type": "seating_plan_applied",
+        "schema_version": 1
+      },
+      {
+        "event_type": "seating_plan_applied",
+        "schema_version": 3
+      }
+    ],
+    "events": [
+      {
+        "event_type": "assignment_issued",
+        "schema_version": 1,
+        "rows": 14
+      },
+      {
+        "event_type": "assignment_reported",
+        "schema_version": 2,
+        "rows": 14
+      },
+      {
+        "event_type": "delivery_fenced_offer_reserved",
+        "schema_version": 2,
+        "rows": 14
+      },
+      {
+        "event_type": "delivery_input_admitted",
+        "schema_version": 1,
+        "rows": 14
+      },
+      {
+        "event_type": "delivery_receipt_recorded",
+        "schema_version": 1,
+        "rows": 14
+      },
+      {
+        "event_type": "delivery_registered",
+        "schema_version": 1,
+        "rows": 14
+      },
+      {
+        "event_type": "delivery_session_bound",
+        "schema_version": 2,
+        "rows": 14
+      },
+      {
+        "event_type": "member_seated_with_actor",
+        "schema_version": 1,
+        "rows": 1
+      },
+      {
+        "event_type": "run_started_with_communication",
+        "schema_version": 1,
+        "rows": 1
+      }
+    ]
+  }
+}

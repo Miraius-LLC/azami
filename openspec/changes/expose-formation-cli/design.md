@@ -52,7 +52,7 @@ server view. A change to an affected binding, seating, or an affected
 Member's open Assignments invalidates the plan without a partial write.
 Standalone commands can resolve a single authorized context from the
 system. If several contexts are eligible, require selection of the
-intended logical Run or Assignment. Follow the [CLI organization change](../organize-cli-by-noun/proposal.md)
+intended logical Run or Assignment. Follow the [CLI organization change](../archive/2026-12-15-organize-cli-by-noun/proposal.md)
 for object groups, short agent operations, and Advanced help presentation.
 
 ### Explain pane readiness from existing observations

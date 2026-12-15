@@ -30,23 +30,35 @@ pub(super) async fn prepare(
         Targets::Recipient(id) | Targets::Task(Some(id)) => vec![id.to_owned()],
         Targets::Wait(tasks) => tasks.to_vec(),
     };
+    let mut candidates = Vec::new();
+    let use_name = team_selector_is_name(&actor.run);
     let prepared = client
-        .prepare_formation_entry(PrepareFormationEntryRequest {
-            version: 1,
-            route: i32::from(intent.route() as u8).into(),
-            team_id: actor.run.clone(),
-            pane_id: selected.pane.0.clone(),
-            session_id: selected.session.0.clone(),
-            target_ids: targets,
-            command_id: command_id.unwrap_or_default().to_owned(),
-            payload_digest: intent.payload_digest().to_vec(),
-            reconcile_only,
-            ..Default::default()
-        })
+        .prepare_formation_entry_with_candidates(
+            PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: if use_name {
+                    String::new()
+                } else {
+                    actor.run.clone()
+                },
+                team_name: use_name.then(|| actor.run.clone()),
+                pane_id: selected.pane.0.clone(),
+                session_id: selected.session.0.clone(),
+                target_ids: targets,
+                command_id: command_id.unwrap_or_default().to_owned(),
+                payload_digest: intent.payload_digest().to_vec(),
+                reconcile_only,
+                ..Default::default()
+            },
+            |ids| candidates = ids,
+        )
         .await
         .map_err(|error| {
             use azami_cli::{member_selection, task_selection};
             match error.code() {
+                "team_name_not_found" => Failure::TeamNameNotFound { operator: false },
+                "team_name_ambiguous" => ambiguous_team_ids(candidates),
                 "member_selection_no_match" => {
                     Failure::MemberSelection(member_selection::SelectionError::NoMatch)
                 }
@@ -548,15 +560,20 @@ pub(super) async fn contexts(
             as_member: actor.member_id.clone(),
         })
         .collect::<Vec<_>>();
+    let scoped_team = if team.is_some_and(team_selector_is_name) {
+        actors.first().ok_or_else(incompatible)?.run.clone()
+    } else {
+        selector.run
+    };
     let request = match intent {
         Intent::TaskList { cursor } => WireCommand::from(azami_client::ReadInboxRequest {
-            run_id: selector.run,
+            run_id: scoped_team,
             cursor: cursor.map(str::to_owned),
             ..Default::default()
         }),
         Intent::MemberShow | Intent::TeamShow => {
             WireCommand::from(azami_client::ReadRunStatusRequest {
-                run_id: selector.run,
+                run_id: scoped_team,
                 ..Default::default()
             })
         }
@@ -620,7 +637,9 @@ pub(super) async fn wait_reader(
         return Ok(None);
     };
     let selected = actor(&prepared)?;
-    if (!args.actor.run.is_empty() && args.actor.run != selected.run)
+    if (!args.actor.run.is_empty()
+        && !team_selector_is_name(&args.actor.run)
+        && args.actor.run != selected.run)
         || (!args.actor.as_member.is_empty() && args.actor.as_member != selected.as_member)
     {
         return Err(Failure::MemberConnection(

@@ -225,6 +225,7 @@ cli-error-ledger-connect-permission-denied = 台帳へのアクセスが拒否�
 cli-error-ledger-connect-unknown = 台帳への接続に失敗しました。再試行の前に database_url とデータベースサービスを確認してください。 { -cli-ledger-deployment-source }
 cli-error-ledger-migration-required = 台帳に明示的なマイグレーションが必要です。台帳のバックアップを取り、同じサーバー設定でマイグレーションを実行してください。 { -cli-server-repeat-environment }
 cli-error-ledger-migration-timeout = 台帳のマイグレーションが時間切れになりました。データベースの稼働を確認し、競合する操作が終わったら、同じサーバー設定で元のコマンドを再実行してください。 { -cli-server-repeat-environment }
+cli-error-ledger-fresh-required = v0.0.3 は新しい台帳から始めます。新しい SQLite ファイルまたは空の PostgreSQL データベースを指定し、既存の台帳は元のリリースで保管してください。
 cli-error-ledger-generation-incompatible = このサーバーのリリースでは台帳の世代を扱えません。互換性のあるリリースへ切り替えてから、同じ設定でサーバーを起動するかマイグレーションを実行してください。
 cli-error-ledger-metadata-invalid = 台帳の互換性メタデータが無効です。台帳の復旧手順に従い、メタデータを確認してからサーバーを再起動してください。
 cli-error-ledger-history-invalid = 台帳のマイグレーション履歴が無効です。台帳の復旧手順に従い、履歴を確認してからサーバーを再起動してください。
@@ -245,7 +246,9 @@ cli-error-readiness-listener-unreachable = 準備状態の確認先に接続で�
 cli-service-readiness-ready = サーバーは準備完了です。有効な台帳 reader の lease とデータベース応答を確認しました。
 cli-service-connection-log-evidence = Worker のログで worker_connection_lost と worker_reconnected を確認し、同じプロセスと障害の時刻に対応付けてください。
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
-cli-error-worker-credential-store = Worker の資格ファイルと保存先を所有者だけがアクセスできる状態にするか、Worker を再登録してください。
+cli-error-worker-credential-store = Worker の資格情報の保存先にアクセスできませんでした。Worker の実行ユーザーの HOME または XDG_DATA_HOME を確認し、資格ファイルと保存先を所有者だけがアクセスできる状態にしてください。
+cli-error-worker-enrollment-missing = 起動に使える保存済みの Worker 登録がありません。設定されたサーバーと実行ユーザーの HOME または XDG_DATA_HOME を確認し、Operator から新しいペアリング入力を受け取って azami worker join SERVER を実行してください。
+cli-error-worker-saved-credential-rejected = サーバーがこの Worker の保存済み資格情報を拒否しました。切り替え中ならサーバー側の切り替えを終え、Worker の環境で設定されたサーバーを確認してください。正しいサーバーで Operator から新しいペアリング入力を受け取って azami worker join SERVER を実行してください。既存の登録を置き換える場合は azami worker join --help を参照してください。
 cli-error-worker-credential-save-failed = サーバーは Node { $node_id } を登録しましたが、この端末で新しい Worker の資格情報を保存できませんでした。ペアリング入力は使用済みです。この端末の資格情報の保存先を直し、Operator に標準入力でトークンを渡してその Node を取り消してもらってから、新しいペアリング入力を発行してください。
 cli-error-worker-enrollment-origin-save-failed = サーバーは Node { $node_id } を登録し、Worker の資格情報も保存しましたが、この端末でサーバーの origin を保存できませんでした。Worker の設定ディレクトリを直し、案内された復旧コマンドを同じサーバーに対して実行してください。
 cli-error-worker-origin-save-failed = Worker の資格は保存されていますが、サーバーの origin を保存できませんでした。Worker の設定ディレクトリを直し、同じサーバーを指定して azami worker recover を実行してください。
@@ -392,7 +395,7 @@ cli-repair-value = 引数に有効な値が必要です: { $arguments }。
 cli-repair-integer = { $option } には{ $minimum }以上{ $maximum }以下の整数を指定してください。
 cli-repair-equals = 値がハイフンで始まる場合は、{ $option }='--example' のように = で渡してください（例の文字は実際の本文に置き換えてください）。別の引数を引用符で囲むだけでは渡せません。
 cli-repair-candidate = 候補: { $candidate }。
-cli-repair-local-credential = 手元にOperatorの資格情報が設定されていません。Memberの席からOperatorの資格情報は得られません。Operatorに、資格情報を設定した端末からこの操作を行うよう依頼してください。手元の設定は設定ヘルプで確認できます。資格情報をagentの会話に貼らないでください。
+cli-repair-local-credential = Azami がこの端末で設定済みの Operator 資格情報を見つけられませんでした。Member の席から Operator 資格情報は得られません。準備したコマンドを渡し、設定済みの端末での実行を Operator に一度だけ頼んでください。Team 作成なら名前・Formation ファイル・初期配席を含めます。資格情報を探す、聞く、表示する、移すことはしないでください。
 cli-repair-remote-credential = サーバーが指定された資格情報を拒否しました。Operatorに、設定済みの端末で登録と権限を確認するよう依頼してください。
 cli-worker-pairing-operator-rejected = サーバーが標準入力で渡された Operator トークンを拒否しました。このサーバー用の Operator トークンか確認し、標準入力で渡してください。
 cli-worker-pairing-operator-reference = 標準入力で渡された Operator トークンはサーバーに送信されませんでした。1Password の参照が解決されないまま渡されています。参照を解決し、トークンの値を標準入力で渡してください。
@@ -563,10 +566,15 @@ cli-self-default = 省いたら自分。席が2つ以上なら --team（team lis
 
 cli-command-team = Team を管理します。
 
-cli-command-team-create = Team を初期配席とともに作ります。
+cli-command-team-create = 名前付きの Team を初期配席とともに作ります。
+cli-example-team-create =
+    利用者から Operator 権限での Team 作成を任されたら、自分で実行してください。Azami が設定済みの Operator 資格情報を使います。
+    例: azami team create example --operator --formation formation.toml --seat lead=lead@lead
+    Team 名・Formation ファイル・必要な初期配席を指定します。この端末で資格情報を使えない場合は、完成したコマンドを Operator に一度だけ渡してください。資格情報を探す、聞く、表示する、移すことはしないでください。
 
 cli-command-team-show = Team の状態と、閲覧できる Member ごとの未完了 Task ID を確認します。
 
+cli-command-team-rename = 不変の Team ID を指定して Team の名前を変更します。
 cli-command-team-close = 対象を明示し、終了条件を満たした Team を終えます。
 
 cli-command-team-list = 同じ Operator の動いている Team を機械をまたいで一覧表示します。
@@ -670,7 +678,7 @@ cli-error-conflicting-target = 位置引数と { $flag } の対象が一致し�
 
 cli-error-task-create-stdin-not-supported = Task の詳細は --summary に書き、標準入力は空にしてください。
 
-cli-option-team = Team を ID で選びます。
+cli-option-team = 稼働中の Team の正確な名前か、不変の Team ID で選びます。
 
 cli-option-move-entry = ROLE=MEMBER の形で Member を移動先の Role に移します。
 
@@ -681,7 +689,7 @@ cli-option-machine = 不変の機械 ID で絞り込みます。
 cli-repair-missing-subcommand = このコマンドのヘルプから動詞を選んでください。
 
 cli-root-shape = azami <物> <動詞>
-cli-details-team = 対象と権限: --team は Team ID を選びます。Member 操作は自分の席が既定で、close は対象の明示が必要です。--operator は対応する操作だけで使います。list は閲覧できる Team を機械 ID で絞れます。
+cli-details-team = 対象と権限: --team は稼働中の Team の名前か不変 ID を受け付けます。Member 操作の既定は自分の席です。rename、close、abandon-input には対象の不変 Team ID が必要です。--operator は対応する操作だけで使います。list は閲覧できる Team を機械 ID で絞れます。
 cli-details-member = 対象と権限: --member は相手を選び、実行する席は選びません。show の既定は自分の席です。--team で Team を絞り、add、delete、move の対象は明示してください。
 cli-details-task = 対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。write と read の --task 省略は自分の未完了 Task が1つの場合だけです。create の宛先、wait、close、cancel の Task は明示してください。
 cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓を一覧表示します。--machine で機械 ID を選べます。管理者として見るには --operator を使います。
@@ -751,6 +759,19 @@ cli-delivery-check-socket = 届け先の機械で { $command } から Worker ロ
 cli-hook-settings-removed = { $provider }: 管理対象の受領フックを削除しました。
 cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見つかりませんでした。
 
+cli-error-invalid-team-selector = 稼働中の Team の正確な名前か、run: で始まる不変の Team ID を指定してください。
+cli-error-team-create-inspect-owner = 新しい Team に確認済みの席がない場合は、所有する Operator に、本人の端末から同じ Team ID を --operator 付きで確認するよう依頼してください。
+cli-error-team-name-invalid = 名前は小文字の ASCII 英数字で1〜63バイトとし、区切りにはハイフンを1個ずつ使ってください。
+cli-error-team-name-conflict = この Operator の別の稼働中の Team が同じ名前を使用しています。別の名前を選んでください。
+cli-error-team-name-not-found = この名前に一致する、参照可能な稼働中の Team がありません。
+cli-error-team-name-ambiguous = 参照可能な Team が複数あります。位置引数か --team を候補の ID に置き換えてください。両方を書く場合は同じ ID にそろえてください。
+cli-error-team-name-ambiguous-candidates = 参照可能な Team が複数あります。位置引数か --team を候補の ID に置き換えてください。両方を書く場合は同じ ID にそろえてください。候補: { $candidates }
+cli-error-team-target-id-required = 書き込みは送信されていません。Team を ID で確認してください。以前の試行を調べる場合は、その試行の Team ID と Command ID を使ってください。元の ID が分からなければ記録を確認してください。
+cli-error-team-rename-authority-lost = 元の司令塔の席では認可できません。所有する Operator に、ご自身の端末で確認するよう依頼してください。
+cli-error-team-rename-unknown = Command ID { $command } の結果は未確認です。元の Team ID、Command ID、資格の種類、新しい名前で照合してください。現在の名前だけでは確定を判断できません。
+cli-team-name = Team 名: { $name }
+cli-run-renamed = Team { $run } の名前を変更しました（Command ID { $command }）。
+cli-named-team-recorded = Team { $name }（{ $run }）を Command ID { $command } で記録しました。
 worker-delivery-input-refused = Worker は { $stage }（{ $reason }）で入力前に停止しました。次の操作の前に { $command } で配送記録を確認してください。
 worker-delivery-admission-unconfirmed = 再送せず、{ $command } で確認してください。{ $stage }（{ $reason }）で入力の許可を確認できませんでした。
 worker-delivery-outcome-recorded = 再送せず、{ $command } で確認してください。この配送の結果は記録済みです。
@@ -826,3 +847,11 @@ herdr-picker-operator = Operator
 herdr-picker-operator-missing = Operator の準備が必要
 herdr-picker-keyless = キーなしで開く: herdr plugin action invoke azami.open
 herdr-picker-binding = キーを割り当てる場合は Herdr で未使用のキーに azami.open を指定してください。
+cli-error-task-close-input-unresolved =
+    まだ閉じられません。この Task がメンバーの窓に届いたかを確認できていません。下のコマンドで Receipt を確かめ、記録されていたら同じコマンドをもう一度実行してください。
+    記録されないままなら、Operator に azami team abandon-input --help の手順を頼んでください。
+cli-delivery-deferral-history = 過去の延期記録。Task { $assignment }、Delivery { $delivery }。{ cli-delivery-reason }。
+cli-service-install-unchanged = Worker は選択済みの実行ファイルで動作しています。
+cli-service-install-switched = Worker を選択した実行ファイルに切り替えました。
+cli-service-install-unconfirmed = Worker の切り替えを確認できませんでした。azami worker status を実行してください。
+cli-service-install-left-stopped = Worker は停止したままです。

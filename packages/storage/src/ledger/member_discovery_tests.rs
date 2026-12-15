@@ -158,6 +158,8 @@ async fn contract(storage: Storage) {
             MemberEntryQuery {
                 binding: &binding,
                 team: Some(&team),
+                team_name: None,
+                authorize: None,
                 allow_ended_coordinator: false,
                 infer_task: false,
             },
@@ -172,6 +174,8 @@ async fn contract(storage: Storage) {
             MemberEntryQuery {
                 binding: &binding,
                 team: Some(&ending_team),
+                team_name: None,
+                authorize: None,
                 allow_ended_coordinator: false,
                 infer_task: false,
             },
@@ -279,6 +283,7 @@ async fn seed_owned(storage: &Storage, id: &str, owner: &str, binding: &SeatBind
     };
     let mut transitions = vec![
         RunTransition::StartWithSeating {
+            name: None,
             start,
             operator_id: owner.into(),
             communication_tag: None,
@@ -587,6 +592,7 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
 
     let initial = [
         RunTransition::StartWithSeating {
+            name: None,
             start,
             operator_id: "operator".into(),
             communication_tag: None,
@@ -610,6 +616,8 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
 
     let query = MemberEntryQuery {
         binding: &binding,
+        team_name: None,
+        authorize: None,
         team: Some(&run),
         allow_ended_coordinator: false,
         infer_task: false,

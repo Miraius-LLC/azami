@@ -29,6 +29,7 @@ use std::{
     path::PathBuf,
 };
 
+pub use azami_formation::TeamName;
 pub use azami_i18n::Language;
 pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
@@ -38,9 +39,9 @@ pub use failure::{Failure, FailureReport, OperatorRead, ServiceFailure};
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, RecordedWrite, ReportArgs,
     RunSubcommand, TaskReportsArgs, end_run, list_member_panes, list_panes, member_client,
-    operator_client, read_report_input, write_member_status, write_prepared_member_status,
-    write_run_end_result, write_run_status, write_task_create_result, write_task_report_result,
-    write_task_reports,
+    operator_client, read_report_input, team_inspection_command, write_member_status,
+    write_prepared_member_status, write_run_end_result, write_run_status, write_task_create_result,
+    write_task_report_result, write_task_reports,
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};
@@ -512,6 +513,17 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
         if supplied.windows(2).any(|pair| pair[0] != pair[1]) && !symbolic_show {
             return Err(Failure::ConflictingTarget { flag, help: help() });
         }
+        if flag == "--team"
+            && supplied.iter().flatten().any(|value| {
+                value.to_str().is_none_or(|value| {
+                    TeamName::parse(value).is_err()
+                        && !(value.strip_prefix("run:").is_some_and(|id| !id.is_empty())
+                            && !value.chars().any(char::is_control))
+                })
+            })
+        {
+            return Err(Failure::InvalidTeamSelector { help: help() });
+        }
         if flag == "--task"
             && supplied.iter().flatten().any(|value| {
                 value.to_str().is_some_and(|id| {
@@ -896,6 +908,7 @@ mod tests {
                 "azami",
                 "team",
                 "create",
+                "test-team",
                 "--formation",
                 "team.toml",
                 "--seat",
@@ -916,6 +929,7 @@ mod tests {
                 "azami",
                 "team",
                 "create",
+                "test-team",
                 "--operator",
                 "--team",
                 "run:x",

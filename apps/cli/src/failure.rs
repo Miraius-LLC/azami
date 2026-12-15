@@ -42,11 +42,31 @@ impl OperatorRead {
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    TeamNameInvalid {
+        subcommand: &'static str,
+    },
+    TeamNameNotFound {
+        operator: bool,
+    },
+    TeamNameAmbiguous {
+        candidates: String,
+    },
+    TeamTargetIdRequired {
+        inspect: String,
+    },
+    TeamRenameAuthorityLost {
+        inspect: String,
+    },
+
     #[error("Member IDs self and coordinator are reserved.")]
     ReservedMemberId,
     #[error("Provide a nonempty target using {flag}.")]
     MissingTarget {
         flag: &'static str,
+        help: String,
+    },
+    #[error("The Team selector must be a name or an immutable Team ID.")]
+    InvalidTeamSelector {
         help: String,
     },
     #[error("The positional target conflicts with {flag}.")]
@@ -130,6 +150,7 @@ pub enum Failure {
     TaskInputUnresolved {
         delivery_id: String,
         inspect_command: String,
+        closing: bool,
     },
     TaskReportsRead {
         error: ClientError,
@@ -218,6 +239,8 @@ pub enum Failure {
     },
     WorkerEnrollmentBusy,
     WorkerCredentialStore,
+    WorkerEnrollmentMissing,
+    WorkerSavedCredentialRejected,
     WorkerEnrollmentCredentialSaveFailed {
         node_id: String,
         revoke_command: String,
@@ -333,7 +356,7 @@ pub struct FailureReport<'a> {
     /// Earliest server-confirmed time at which the input may be abandoned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub abandon_after_unix_ms: Option<i64>,
-    /// Delivery blocking a Task cancellation.
+    /// Delivery blocking a Task closure or cancellation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unresolved_delivery_id: Option<&'a str>,
     /// Node confirmed enrolled by the server before a local save failed.
@@ -398,14 +421,12 @@ impl Failure {
                 inspect_command: Some(command),
                 ..
             } => {
-                *command = if error.code() == "assignment_already_closed" {
-                    format!(
+                if error.code() == "assignment_already_closed" {
+                    *command = format!(
                         "azami task list --team={}",
                         crate::quote_shell_word(&actor.run)
-                    )
-                } else {
-                    inspect
-                };
+                    );
+                }
             }
             Self::RunEnd {
                 inspect_command, ..
@@ -477,6 +498,22 @@ impl Failure {
         }
         if let Self::SelectedMember { run, member, error } = self {
             let mut report = error.terminal_report(language);
+            if let Self::RunWrite {
+                error:
+                    ClientError::OutcomeUnknown
+                    | ClientError::DeadlineExceeded
+                    | ClientError::Unavailable,
+                subcommand: "start",
+                ..
+            } = &**error
+            {
+                report.message.push(' ');
+                report.message.push_str(&crate::diagnostics::render(
+                    language,
+                    "cli-error-team-create-inspect-owner",
+                    &[],
+                ));
+            }
             report.actor = Some(
                 serde_json::json!({"mode":"member", "selection":"selected", "team_id":run, "member_id":member}),
             );
@@ -513,8 +550,34 @@ impl Failure {
             return report;
         }
         let (code, retry_safe, next_command, exit_code) = match self {
+            Self::TeamNameInvalid { subcommand } => (
+                "invalid_arguments",
+                false,
+                formation_write_help(subcommand),
+                2,
+            ),
+            Self::TeamNameNotFound { operator } => (
+                "team_name_not_found",
+                false,
+                if *operator {
+                    "azami team list --operator"
+                } else {
+                    "azami member show"
+                },
+                5,
+            ),
+            Self::TeamNameAmbiguous { .. } => {
+                ("team_name_ambiguous", false, "azami member show", 5)
+            }
+            Self::TeamTargetIdRequired { inspect } => {
+                ("team_target_id_required", false, inspect.as_str(), 2)
+            }
+            Self::TeamRenameAuthorityLost { inspect } => {
+                ("seat_binding_changed", false, inspect.as_str(), 5)
+            }
             Self::HookSettings { .. } => unreachable!("handled above"),
             Self::MissingTarget { help, .. } => ("missing_target", false, help.as_str(), 2),
+            Self::InvalidTeamSelector { help } => ("invalid_arguments", false, help.as_str(), 2),
             Self::ConflictingTarget { help, .. } => ("conflicting_target", false, help.as_str(), 2),
             Self::TaskIdPrefixRequired { help } => {
                 ("task_id_prefix_required", false, help.as_str(), 2)
@@ -666,6 +729,15 @@ impl Failure {
                 retry_command.as_deref().unwrap_or("azami server --help"),
                 1,
             ),
+            Self::ServerMigrationFailed {
+                code: "ledger_fresh_required",
+                ..
+            } => (
+                "ledger_fresh_required",
+                false,
+                "azami server start --help",
+                1,
+            ),
             Self::ServerMigrationFailed { code, .. } => (*code, false, "azami server --help", 1),
             Self::LedgerReaderRegistrationTimedOut { retry_command, .. } => (
                 "ledger_reader_registration_timeout",
@@ -732,6 +804,12 @@ impl Failure {
                 false,
                 "azami worker join --help",
                 78,
+            ),
+            Self::WorkerEnrollmentMissing | Self::WorkerSavedCredentialRejected => (
+                ClientError::AuthenticationFailed.code(),
+                false,
+                "azami worker join --help",
+                ClientError::AuthenticationFailed.exit_code(),
             ),
             Self::WorkerEnrollmentCredentialSaveFailed { revoke_command, .. } => (
                 "worker_credential_save_failed",
@@ -1025,6 +1103,9 @@ impl Failure {
                 Self::PairingOperatorTokenRejected => Some(crate::Diagnostic::credential(
                     crate::DiagnosticReason::RemoteCredentialRejected,
                 )),
+                Self::WorkerSavedCredentialRejected => Some(crate::Diagnostic::credential(
+                    crate::DiagnosticReason::RemoteCredentialRejected,
+                )),
                 _ if self.remote_credential_rejected() => Some(crate::Diagnostic::credential(
                     crate::DiagnosticReason::RemoteCredentialRejected,
                 )),
@@ -1097,6 +1178,14 @@ impl Failure {
         }
         match self {
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
+            Self::InvalidTeamSelector { .. } => "cli-error-invalid-team-selector".to_owned(),
+            Self::TeamNameInvalid { .. } => "cli-error-team-name-invalid".to_owned(),
+            Self::TeamRenameAuthorityLost { .. } => {
+                "cli-error-team-rename-authority-lost".to_owned()
+            }
+            Self::TaskInputUnresolved { closing: true, .. } => {
+                "cli-error-task-close-input-unresolved".to_owned()
+            }
             Self::PairingOperatorTokenRejected => "cli-worker-pairing-operator-rejected".to_owned(),
             Self::PairingOperatorTokenInvalid { reference: true } => {
                 "cli-worker-pairing-operator-reference".to_owned()
@@ -1158,6 +1247,10 @@ impl Failure {
                 ..
             } => "cli-error-client-role-addition-unsupported".to_owned(),
             Self::WorkerCredentialStore => "cli-error-worker-credential-store".to_owned(),
+            Self::WorkerEnrollmentMissing => "cli-error-worker-enrollment-missing".to_owned(),
+            Self::WorkerSavedCredentialRejected => {
+                "cli-error-worker-saved-credential-rejected".to_owned()
+            }
             Self::RunEnd {
                 error: ClientError::OutcomeUnknown,
                 ..
@@ -1184,6 +1277,23 @@ impl Failure {
 
     fn contextual_message(&self) -> Option<(&'static str, Vec<(&'static str, MessageValue<'_>)>)> {
         match self {
+            Self::TeamNameAmbiguous { candidates } => Some((
+                "cli-error-team-name-ambiguous-candidates",
+                vec![("candidates", MessageValue::Text(candidates))],
+            )),
+            Self::RunWrite {
+                error:
+                    ClientError::OutcomeUnknown
+                    | ClientError::DeadlineExceeded
+                    | ClientError::Unavailable,
+                subcommand: "rename",
+                command_id: Some(id),
+                ..
+            } => Some((
+                "cli-error-team-rename-unknown",
+                vec![("command", MessageValue::Text(id))],
+            )),
+
             Self::RunWrite {
                 error: ClientError::OutcomeUnknown,
                 subcommand: "assign",
@@ -1365,6 +1475,7 @@ fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
         "member-add" => "azami member add --help",
         "start" => "azami team create --help",
+        "rename" => "azami team rename --help",
         "abandon-input" => "azami team abandon-input --help",
         "assign" => "azami task create --help",
         "report" => "azami task write --help",
