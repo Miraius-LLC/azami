@@ -14,7 +14,12 @@ impl DeliveryRecovery {
         }
         let (cursor, candidates) = self
             .storage
-            .cancellation_offer_candidates(&self.node, &self.generation, self.cancellation_cursor)
+            .cancellation_offer_candidates(
+                &self.node,
+                &self.generation,
+                self.cancellation_cursor,
+                &mut self.unreadable_teams,
+            )
             .await
             .map_err(recovery_error)?;
         // Revisit skipped/unavailable candidates on the next bounded sweep.

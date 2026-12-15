@@ -7,6 +7,8 @@ use azami_protocol::azami::v1::{
 };
 use futures_util::StreamExt as _;
 
+mod unreadable_team;
+
 #[test]
 fn worker_clock_error_is_unavailable() {
     let epoch = std::time::UNIX_EPOCH;
@@ -2599,7 +2601,12 @@ id = 'lead'
     // The open subscription already scanned this Delivery. A different
     // connection can replace its fence before the subscription uses it.
     let (_, candidates) = storage
-        .pending_delivery_reoffers(node, "competing-generation", 0)
+        .pending_delivery_reoffers(
+            node,
+            "competing-generation",
+            0,
+            &mut std::collections::HashSet::new(),
+        )
         .await
         .unwrap();
     let candidate = candidates
@@ -2656,7 +2663,12 @@ id = 'lead'
     );
 
     let (_, candidates) = storage
-        .pending_delivery_reoffers(node, "next-generation", 0)
+        .pending_delivery_reoffers(
+            node,
+            "next-generation",
+            0,
+            &mut std::collections::HashSet::new(),
+        )
         .await
         .unwrap();
     let candidate = candidates
@@ -2683,7 +2695,12 @@ id = 'lead'
         "a stale scan must not overwrite a newer reservation"
     );
     let (_, candidates) = storage
-        .pending_delivery_reoffers(node, "new-generation", 0)
+        .pending_delivery_reoffers(
+            node,
+            "new-generation",
+            0,
+            &mut std::collections::HashSet::new(),
+        )
         .await
         .unwrap();
     assert!(
@@ -4005,7 +4022,7 @@ id = 'lead'
     let mut candidates = Vec::new();
     loop {
         let (next, page) = storage
-            .deferred_delivery_candidates(node, cursor)
+            .deferred_delivery_candidates(node, cursor, &mut std::collections::HashSet::new())
             .await
             .unwrap();
         candidates.extend(page);
@@ -4310,7 +4327,12 @@ id = 'lead'
     );
     if leave_first_unresolved {
         let (_, candidates) = storage
-            .pending_delivery_reoffers(node, "replacement-generation", 0)
+            .pending_delivery_reoffers(
+                node,
+                "replacement-generation",
+                0,
+                &mut std::collections::HashSet::new(),
+            )
             .await
             .unwrap();
         assert_eq!(candidates.len(), 1);
@@ -4677,7 +4699,12 @@ id = 'lead'
         // Updating the Worker does not revive this definitively deferred notice.
         assert!(
             storage
-                .cancellation_offer_candidates(node, "updated-worker", 0)
+                .cancellation_offer_candidates(
+                    node,
+                    "updated-worker",
+                    0,
+                    &mut std::collections::HashSet::new()
+                )
                 .await
                 .unwrap()
                 .1

@@ -10,7 +10,11 @@ impl DeliveryRecovery {
         self.next_message_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
         let candidates = match self
             .storage
-            .message_notice_candidates(&self.node, &self.generation)
+            .scan_message_notice_candidates(
+                &self.node,
+                &self.generation,
+                &mut self.unreadable_teams,
+            )
             .await
         {
             Ok(candidates) => candidates,

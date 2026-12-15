@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use azami_formation::{
     DeliveryDeferralReason, DeliveryId, DeliveryInputAdmission, DeliveryInputBinding,
     DeliveryNonSubmissionReport, MemberId, ReplayError, RoleId, Run, RunEvent, RunId,
@@ -1657,12 +1659,13 @@ impl Storage {
     /// the next one.
     ///
     /// # Errors
-    /// Returns an error when the ledger snapshot cannot be read or replayed.
+    /// Returns an error when the ledger snapshot cannot be read.
     pub async fn pending_delivery_reoffers(
         &self,
         node: &str,
         generation: &str,
         after: i64,
+        skipped: &mut HashSet<RunId>,
     ) -> Result<(i64, Vec<DeliveryReoffer>), LedgerError> {
         let mut transaction = self.begin_ledger_read().await?;
         let result = async {
@@ -1719,13 +1722,9 @@ impl Storage {
             }
             .map_err(|_| LedgerError::Read)?;
             for run in runs.into_iter().map(RunId) {
-                let (sequences, history): (Vec<_>, Vec<_>) =
-                    read_run_events_through(transaction.connection(), &run, through)
-                        .await?
-                        .into_iter()
-                        .map(|row| (row.sequence, row.entry.event))
-                        .unzip();
-                let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+                let Some((projection, history, sequences)) =
+                    scan_delivery_history(transaction.connection(), &run, through, skipped).await?
+                else { continue };
                 let mut seen = std::collections::HashSet::new();
                 candidates.extend(
                     history
@@ -4220,6 +4219,34 @@ pub(crate) async fn read_run_events_through(
     last_sequence: i64,
 ) -> Result<Vec<LedgerEvent>, LedgerError> {
     read_run_events_range(connection, run, i64::MIN, last_sequence).await
+}
+
+async fn scan_delivery_history(
+    connection: LedgerConnection<'_>,
+    team: &RunId,
+    through: i64,
+    skipped: &mut HashSet<RunId>,
+) -> Result<Option<(Run, Vec<RunEvent>, Vec<i64>)>, LedgerError> {
+    let history = read_run_events_through(connection, team, through)
+        .await
+        .and_then(|rows| {
+            let (events, sequences): (Vec<_>, Vec<_>) = rows
+                .into_iter()
+                .map(|row| (row.entry.event, row.sequence))
+                .unzip();
+            let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+            Ok((projection, events, sequences))
+        });
+    match history {
+        Ok(history) => Ok(Some(history)),
+        Err(error @ (LedgerError::UnsupportedSchemaVersion(_) | LedgerError::InvalidEvent)) => {
+            if skipped.insert(team.clone()) {
+                tracing::warn!(team_id = %team.0, reason = error.code(), "Skipping unreadable Team during delivery scan");
+            }
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 async fn read_run_events_range(
