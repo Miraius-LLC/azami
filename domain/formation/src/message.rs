@@ -48,10 +48,16 @@ impl MessageRoute {
 
     /// Resolve the allowed role before looking up its current occupant.
     #[must_use]
-    pub fn allows(&self, same_team: bool, same_owner: bool, source_is_coordinator: bool) -> bool {
+    pub fn allows(
+        &self,
+        same_team: bool,
+        same_owner: bool,
+        source_is_coordinator: bool,
+        sender: &MemberId,
+    ) -> bool {
         match self {
             Self::OwnCoordinator => same_team,
-            Self::OwnMember(_) => same_team && source_is_coordinator,
+            Self::OwnMember(member) => same_team && (source_is_coordinator || member != sender),
             Self::TeamCoordinator(_) => same_team || (same_owner && source_is_coordinator),
         }
     }
@@ -88,14 +94,18 @@ mod tests {
 
     #[test]
     fn only_coordinators_can_address_other_teams_under_the_same_owner() {
+        let sender = MemberId("sender".into());
         let route = MessageRoute::TeamCoordinator(RunId("run:other".into()));
-        assert!(route.allows(true, true, false));
-        assert!(route.allows(false, true, true));
-        assert!(!route.allows(false, true, false));
-        assert!(!route.allows(false, false, true));
-        let own = MessageRoute::OwnMember(MemberId("member".into()));
-        assert!(!own.allows(true, true, false));
-        assert!(own.allows(true, true, true));
+        assert!(route.allows(true, true, false, &sender));
+        assert!(route.allows(false, true, true, &sender));
+        assert!(!route.allows(false, true, false, &sender));
+        assert!(!route.allows(false, false, true, &sender));
+        let peer = MessageRoute::OwnMember(MemberId("peer".into()));
+        assert!(peer.allows(true, true, false, &sender));
+        assert!(!peer.allows(false, true, true, &sender));
+        let own = MessageRoute::OwnMember(sender.clone());
+        assert!(!own.allows(true, true, false, &sender));
+        assert!(own.allows(true, true, true, &sender));
     }
 
     #[test]

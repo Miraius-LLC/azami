@@ -23,7 +23,7 @@ pub struct MessageWriteArgs {
     /// Choose the acting Team by name or ID.
     #[arg(long, value_name = "TEAM")]
     pub team: Option<String>,
-    /// Select a recipient Member in your own Team.
+    /// Select a seated recipient Member in your active Team.
     #[arg(long, value_name = "MEMBER", requires = "destination")]
     pub member: Option<String>,
     /// Check an earlier write. Use the original Team ID and redirect stdin from the null device.

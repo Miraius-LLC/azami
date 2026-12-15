@@ -15,11 +15,16 @@ and SHALL reject a destination or supplied body. The sender's Team SHALL be sele
 default to their sole eligible Team. The Server SHALL resolve the destination
 in the sender's authorized scope and verify both endpoints at commit.
 
-#### Scenario: Ask the coordinator or reply to a Member
+#### Scenario: Address a Member in the same Team
 
-- **WHEN** a Member writes to `coordinator`, or their coordinator writes to `member --member MEMBER`
-- **THEN** the Server addresses the Message to the selected Member in the sender's own Team
+- **WHEN** a seated Member addresses the coordinator or another seated Member by ID in their active Team
+- **THEN** the Server addresses the Message to the selected seat
 - **AND** the Message grants no permission and creates no Task or obligation to reply
+
+#### Scenario: Address the sender's own seat by ID
+
+- **WHEN** a Member addresses their own Member ID
+- **THEN** the Server allows the existing coordinator self-address and refuses an ordinary Member self-address
 
 #### Scenario: Reach a coordinator on another machine
 

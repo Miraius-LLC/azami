@@ -25,7 +25,7 @@ receipts, and federation are outside this change.
 | --- | --- |
 | `azami message write coordinator` | Address the current coordinator of the sender's Team. |
 | `azami message write TEAM-NAME-OR-ID` | Address the current coordinator of an explicitly selected Team. A cross-Team sender must be a coordinator. |
-| `azami message write member --member MEMBER-ID` | Address a specific Member in the sender's Team. The sender must be that Team's coordinator. |
+| `azami message write member --member MEMBER-ID` | Address another seated Member in the sender's active Team. The coordinator can also address their own seat. |
 | `azami message read [MESSAGE-ID]` | Read the current Member's received Messages. An exact ID can also read a Message the current Member sent. |
 | `azami message write --team SOURCE-TEAM-ID --command-id ID` | Check an earlier write's outcome. This form accepts neither a destination nor a body. |
 
@@ -336,8 +336,8 @@ leave automatic submission disabled once control returns to the caller.
 | --- | --- | ---: | --- | --- |
 | Missing or conflicting destination, invalid text, or body supplied to lookup | `invalid_arguments` | 2 | false | `azami message write --help`. Explain the supported input without echoing it. |
 | Recognized credential in the body | `ledger_contains_secret` | 2 | false | `azami message write --help`. Explain that the supplied text was rejected without quoting it. |
-| No verified source seat or several eligible source seats | `message_source_seat_required` | 6 | false | `azami member show`. Explain how to select a verified seat. |
-| Destination missing or unavailable to this caller | `message_destination_unavailable` | 5 | false | `azami team list` for authorized cross-Team discovery, `azami member list --team SOURCE-TEAM-ID` for own-Team Member discovery, or `azami member show` for an own-coordinator address. |
+| No verified active source seat or several eligible source seats | `message_source_seat_required` | 6 | false | `azami member show`. Explain how to select a verified seat. |
+| Destination missing, unseated, inactive or unavailable to this caller | `message_destination_unavailable` | 5 | false | Keep hidden targets opaque. Use `azami team list` for authorized cross-Team discovery. For a peer, check the sender ID of a received Message or ask the coordinator for the current Member ID. |
 | Authorized destination or name allocation changed | `message_destination_changed` | 5 | false | Use the same scoped inspection commands. Explain that the pinned write was rejected. |
 | Pinned command conflicts with recorded intent | `ledger_command_conflict` | 5 | false | Lookup for the original verified actor, without suggesting a new write. |
 | Write rate exceeded | `message_rate_limited` | 5 | false | Empty. Explain that nothing was sent and give the Server's retry-after interval for a new, deliberate action. |

@@ -9,6 +9,7 @@
 - **Show matching Progress once**: A Progress report that ends a Task wait appears once in the terminal.
 - **Clarify Task wait resume**: Help explains that `--after` works with or without `--progress`.
 - **Keep the Message page size when continuing**: The next-page command preserves the requested number of Messages.
+- **Message a teammate directly**: Seated Members can use `message write member --member MEMBER_ID` to contact another seated Member on the same active Team.
 
 - **Deliver to Claude Code alongside MCP and language servers**: On macOS the Worker selects one verified Claude socket even when other processes share its foreground group. Native deferral logs identify the Delivery, and Message write receipts show how to check notice status.
 
