@@ -7,6 +7,8 @@
   - [x] 1.2.1 Open the picker through the shared client and exercise the projection at the picker boundary with fixture responses. Keep Role order, pane and session identity, and revision checks in the view.
   - [ ] 1.2.2 Verify refresh and stale placement rejection in the native popup. Carry binding revisions for selected panes and require renewed confirmation after a relevant change.
 - [ ] 1.3 Accept one explicit Formation TOML and the required Team name. Under the existing Operator authority, submit one create request with all confirmed initial seats after review. Verify no partial effect, verified authority, policy restrictions, and recovery by original Team ID and Command ID after an uncertain response.
+- [ ] 1.4 Persist one owner-only pending create record before dispatch, with original server, authority and IDs. Test state-write failure, mismatched authority and inconclusive reads. Close and reopen the popup with the response withheld both before and after commit. Verify no second create, exact retry when possible, and no retry if the original intent cannot be reproduced.
+- [ ] 1.5 Test committed-result lookup before live validation. Withhold the reply after commit, change the observation and reuse the former name on another Team, then verify the original Command ID returns its result. Test that a definitive name conflict preserves the form and seating and a definitive stale rejection preserves unaffected choices. Edits require renewed confirmation.
 
 ## 2. Implement keyboard selection and confirmation
 
@@ -19,10 +21,11 @@
 
 - [ ] 3.1 Use the typed Team directory and status reads. Verify authoritative names, pagination, detail fetched only for the selected ID, authorization, and the distinct empty and unavailable states.
 - [ ] 3.2 Render English and Japanese controls and actionable failures through the shared catalog. Verify display preference precedence, fallback and narrow layouts.
-- [ ] 3.3 Reuse public configuration resolution for endpoint, language, mode and correction locations. Verify credentials never render and Settings changes no files or Herdr configuration. Document the unused-key and Auto Title guidance.
+- [ ] 3.3 Reuse public configuration resolution for endpoint, language, mode and correction locations. Verify credentials never render and Settings changes no files or Herdr configuration. Document the unused-key guidance and put Auto Title in a separate coexistence note.
 
 ## 4. Verify native integration
 
 - [ ] 4.1 Keep the existing fixtures and add coverage for creation confirmation, cancellation, stale bindings, authorization boundaries, unknown outcomes and read-only tabs. Verify recovery commands against the current parser.
 - [ ] 4.2 Run an isolated native Herdr smoke check for action launch, tab navigation, busy popup, focus restoration, key choice and unchanged pane labels. Verify the matched v0.0.3 release and Team naming prerequisite.
 - [ ] 4.3 If measuring latency, preregister action-to-frame, key-to-frame or observation refresh timing as appropriate and record conditions, results and any adoption decision according to the experiment contract.
+- [ ] 4.4 Publish one first-install guide outside the popup with the verified Herdr version, pinned manifest source and install command, qualified keyless launch, existing Operator and Worker setup, and sample TOML. Follow it end to end in an isolated environment with neither plugin nor keybinding installed. Verify the first named Team and initial seat in Teams and the recovery directions for installation and launch failures.
