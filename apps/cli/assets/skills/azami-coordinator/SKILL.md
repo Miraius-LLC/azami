@@ -11,7 +11,7 @@ Use this skill explicitly. If already loaded, do not reread it unnecessarily. Co
 
 ## Define bounded work
 
-Read `azami team show` and your assigned work with `azami task list`. Use returned immutable IDs, not inferred names. Specify reviewable scope, allowed paths and acceptance. Separate implementation and review where required; give parallel writers disjoint scopes.
+Read `azami team show` and your assigned work with `azami task list`. Use a Team name from authorized output to select an active Team. Use the returned immutable Team ID for rename, close, and abandon-input. Specify reviewable scope, allowed paths and acceptance. Separate implementation and review where required; give parallel writers disjoint scopes.
 
 Write courteously. When evidence supports it, acknowledge one specific strength of the previous work; never invent praise.
 
@@ -43,7 +43,7 @@ azami task close '[TASK ID]' --team '[TEAM ID]'
 
 Always identify Tasks for wait/close/cancel explicitly. Task read/write omission refers only to one currently held open Task, not work you created. Team closure also requires an explicit Team.
 
-Use team create or member add/delete/move only with authorization and installed help. This skill grants no extra permission for communications, parallel agents or environment changes. Preserve the requested language and exact IDs. Pin continuing work with --team; another Team ending can change inferred context.
+Use `team create NAME` or member add/delete/move only with authorization and installed help. This skill grants no extra permission for communications, parallel agents or environment changes. Preserve the requested language and exact IDs. Pin continuing work with --team; another Team ending can change inferred context.
 
 Missing work: check task list, member show, then team show for unread requests, seats and cancellation. Ask the coordinator if blocked; unresolved delivery goes to a human for worker status or help setup. Never change services without authorization.
 

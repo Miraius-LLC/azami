@@ -12,6 +12,22 @@ use crate::output::product_message;
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    TeamNameInvalid {
+        subcommand: &'static str,
+    },
+    TeamNameNotFound {
+        operator: bool,
+    },
+    TeamNameAmbiguous {
+        candidates: String,
+    },
+    TeamTargetIdRequired {
+        inspect: String,
+    },
+    TeamRenameAuthorityLost {
+        inspect: String,
+    },
+
     #[error("Member IDs self and coordinator are reserved.")]
     ReservedMemberId,
     #[error("Provide a nonempty target using {flag}.")]
@@ -363,6 +379,31 @@ impl Failure {
             return report;
         }
         let (code, retry_safe, next_command, exit_code) = match self {
+            Self::TeamNameInvalid { subcommand } => (
+                "invalid_arguments",
+                false,
+                formation_write_help(subcommand),
+                2,
+            ),
+            Self::TeamNameNotFound { operator } => (
+                "team_name_not_found",
+                false,
+                if *operator {
+                    "azami team list --operator"
+                } else {
+                    "azami member show"
+                },
+                5,
+            ),
+            Self::TeamNameAmbiguous { .. } => {
+                ("team_name_ambiguous", false, "azami member show", 5)
+            }
+            Self::TeamTargetIdRequired { inspect } => {
+                ("team_target_id_required", false, inspect.as_str(), 2)
+            }
+            Self::TeamRenameAuthorityLost { inspect } => {
+                ("seat_binding_changed", false, inspect.as_str(), 5)
+            }
             Self::MissingTarget { help, .. } => ("missing_target", false, help.as_str(), 2),
             Self::ConflictingTarget { help, .. } => ("conflicting_target", false, help.as_str(), 2),
             Self::TaskIdPrefixRequired { help } => {
@@ -841,6 +882,10 @@ impl Failure {
         }
         match self {
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
+            Self::TeamNameInvalid { .. } => "cli-error-team-name-invalid".to_owned(),
+            Self::TeamRenameAuthorityLost { .. } => {
+                "cli-error-team-rename-authority-lost".to_owned()
+            }
             Self::InvalidTaskCommandId => "cli-error-invalid-task-command-id".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::LedgerUnavailable { cause, .. } => {
@@ -903,6 +948,23 @@ impl Failure {
 
     fn contextual_message(&self) -> Option<(&'static str, Vec<(&'static str, MessageValue<'_>)>)> {
         match self {
+            Self::TeamNameAmbiguous { candidates } => Some((
+                "cli-error-team-name-ambiguous-candidates",
+                vec![("candidates", MessageValue::Text(candidates))],
+            )),
+            Self::RunWrite {
+                error:
+                    ClientError::OutcomeUnknown
+                    | ClientError::DeadlineExceeded
+                    | ClientError::Unavailable,
+                subcommand: "rename",
+                command_id: Some(id),
+                ..
+            } => Some((
+                "cli-error-team-rename-unknown",
+                vec![("command", MessageValue::Text(id))],
+            )),
+
             Self::RunWrite {
                 error: ClientError::OutcomeUnknown,
                 subcommand: "assign",
@@ -1042,6 +1104,7 @@ fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
         "member-add" => "azami member add --help",
         "start" => "azami team create --help",
+        "rename" => "azami team rename --help",
         "abandon-input" => "azami team abandon-input --help",
         "assign" => "azami task create --help",
         "report" => "azami task write --help",

@@ -376,9 +376,39 @@ async fn read_picker_view(
     workers: &WorkerConnections,
     hashes: TokenHashes,
     context: RequestContext,
-    request: ReadPickerViewRequest,
+    mut request: ReadPickerViewRequest,
 ) -> ServiceResult<ReadPickerViewResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
+    let named = if let Some(name) = request.team_name.take() {
+        if request.run_id.is_some() {
+            return Err(ConnectError::invalid_argument("invalid_arguments"));
+        }
+        let name = azami_formation::TeamName::parse(&name)
+            .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
+        let (run, _) = lifecycle
+            .load_operator_named_team(&principal, &name)
+            .await
+            .map_err(load_error)?
+            .ok_or_else(|| ConnectError::failed_precondition("team_name_not_found"))?;
+        request.run_id = Some(run.id().0.clone());
+        if let Some(intent) = &mut request.seating_intent {
+            let mut value: serde_json::Value = serde_json::from_slice(intent)
+                .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
+            if let Some(items) = value.as_array_mut()
+                && items.get(1).and_then(serde_json::Value::as_str) == Some("member-add")
+            {
+                if items.get(2).and_then(serde_json::Value::as_str) != Some(name.as_str()) {
+                    return Err(ConnectError::invalid_argument("invalid_arguments"));
+                }
+                items[2] = serde_json::Value::String(run.id().0.clone());
+                *intent = serde_json::to_vec(&value)
+                    .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
+            }
+        }
+        Some(run)
+    } else {
+        None
+    };
     let lookup = match (
         request.run_id.as_ref(),
         request.seating_command_id.as_deref(),
@@ -434,7 +464,12 @@ async fn read_picker_view(
             ..Default::default()
         }));
     }
-    let seating = if let Some(run_id) = request.run_id {
+    let seating = if let Some(run) = named {
+        principal
+            .authorize(&run, RunIntent::Seat)
+            .map_err(authorization_error)?;
+        Some(picker_seating(&run))
+    } else if let Some(run_id) = request.run_id {
         let run = lifecycle
             .load_authorized_run(&principal, &RunId(run_id), RunIntent::Seat)
             .await
@@ -473,6 +508,7 @@ fn picker_seating(run: &Run) -> PickerSeating {
         .collect();
     PickerSeating {
         run_id: run.id().0.clone(),
+        team_name: run.name().map(|name| name.as_str().to_owned()),
         seating_plan_revision: picker_revision(run),
         role_ids: roles.map(|role| role.id.0.clone()).collect(),
         added_role_ids: run
@@ -720,33 +756,48 @@ async fn cancel_task(
     request: CancelAssignmentRequest,
 ) -> ServiceResult<CancelAssignmentResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
-    if request.run_id.trim().is_empty()
+    if (request.run_id.trim().is_empty() == request.team_name.is_none())
         || request.assignment_id.trim().is_empty()
         || request.command_id.trim().is_empty()
         || request.reason.trim().is_empty()
     {
         return Err(ConnectError::invalid_argument("invalid_arguments"));
     }
-    let run = RunId(request.run_id);
     let task = TaskId(request.assignment_id);
-    let result = lifecycle
-        .cancel_task(
-            &RunCommand {
-                run: &run,
-                command_id: &request.command_id,
-                occurred_at: now()?,
-            },
-            &principal,
-            task.clone(),
-            request.reason,
-        )
-        .await
-        .map_err(|error| match error {
-            RunCommandError::Authorization(RunAuthorizationError::Denied) => {
-                ledger_error(LedgerError::RunActorRequired)
-            }
-            other => command_error(other),
-        })?;
+    let result = if let Some(name) = request.team_name {
+        let name = azami_formation::TeamName::parse(&name)
+            .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
+        lifecycle
+            .cancel_named_task(
+                &principal,
+                &name,
+                &request.command_id,
+                now()?,
+                task.clone(),
+                request.reason,
+            )
+            .await
+    } else {
+        lifecycle
+            .cancel_task(
+                &RunCommand {
+                    run: &RunId(request.run_id),
+                    command_id: &request.command_id,
+                    occurred_at: now()?,
+                },
+                &principal,
+                task.clone(),
+                request.reason,
+            )
+            .await
+    }
+    .map_err(|error| match error {
+        RunCommandError::Authorization(RunAuthorizationError::Denied) => {
+            ledger_error(LedgerError::RunActorRequired)
+        }
+        RunCommandError::Load(error) => load_error(error),
+        other => command_error(other),
+    })?;
     let notice = result
         .projection
         .cancellation_notice_summaries()
@@ -756,7 +807,7 @@ async fn cancel_task(
         notice: notice
             .map(crate::formation_reads::wire_cancellation_notice)
             .into(),
-        run_id: run.0,
+        run_id: result.projection.id().0.clone(),
         assignment_id: task.0,
         ..Default::default()
     }))
@@ -1142,6 +1193,9 @@ fn command_error(error: RunCommandError) -> ConnectError {
     match error {
         RunCommandError::Authorization(error) => authorization_error(error),
         RunCommandError::MissingRun => run_not_found(),
+        RunCommandError::TeamNameNotFound => {
+            ConnectError::failed_precondition("team_name_not_found")
+        }
         RunCommandError::Ledger(error) => ledger_error(error),
         _ => ConnectError::internal("The Run operation could not be recorded"),
     }
@@ -1287,7 +1341,7 @@ pub(crate) mod tests {
         let assign_procedure = "FormationService/CreateAssignment";
         let assign_body = connectrpc::codec::encode_proto(&CreateAssignmentRequest {
             command_id: "assign-fixture".into(),
-            run_id: "run".into(),
+            run_id: "run:member-fixture".into(),
             member_id: "other-member".into(),
             summary: "Review the fixture".into(),
             acceptance_criteria: vec!["Confirm the fixture".into()],
@@ -1330,7 +1384,7 @@ pub(crate) mod tests {
         let close_procedure = "FormationService/CloseAssignment";
         let close_request = connectrpc::codec::encode_proto(&CloseAssignmentRequest {
             command_id: "close-assignment-fixture".into(),
-            run_id: "run".into(),
+            run_id: "run:member-fixture".into(),
             assignment_id: assigned.assignment_id.clone(),
             ..Default::default()
         })
@@ -1383,7 +1437,7 @@ pub(crate) mod tests {
             connectrpc::codec::decode_proto(&already_reported.bytes().await.unwrap()).unwrap();
         assert_eq!(reported.report_id, already_reported.report_id);
 
-        let run_id = RunId("run".into());
+        let run_id = RunId("run:member-fixture".into());
         let events = storage.read_run_events(&run_id).await.unwrap();
         let tasks = events
             .iter()
@@ -1463,7 +1517,7 @@ pub(crate) mod tests {
 
         for (token, run) in [
             (assignee_token, run_id.0.as_str()),
-            (coordinator_token, "another-run"),
+            (coordinator_token, "run:another-run"),
         ] {
             let request = connectrpc::codec::encode_proto(&EndRunRequest {
                 run_id: run.into(),
@@ -1488,7 +1542,7 @@ pub(crate) mod tests {
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let _reader = storage.register_ledger_reader().await.unwrap();
         let lifecycle = Arc::new(RunLifecycle::new(Arc::clone(&storage)));
-        let run = RunId("run-fixture".into());
+        let run = RunId("run:run-fixture".into());
         let actor = SeatingActor::Operator {
             operator_id: "operator".into(),
         };

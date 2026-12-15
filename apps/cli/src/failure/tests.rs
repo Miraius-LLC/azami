@@ -779,3 +779,41 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
         }
     }
 }
+
+#[test]
+fn team_name_errors_point_to_verified_ids_and_original_authority() {
+    let ambiguous = Failure::TeamNameAmbiguous {
+        candidates: "run:first, run:second".into(),
+    };
+    let english = ambiguous.report();
+    let japanese = ambiguous.terminal_report(Language::Japanese);
+    assert_eq!(english.code, "team_name_ambiguous");
+    assert_eq!(english.exit_code, 5);
+    assert!(!english.retry_safe);
+    assert!(english.message.contains("If both are present"));
+    assert!(japanese.message.contains("両方を書く場合"));
+    for report in [english, japanese] {
+        assert!(report.message.contains("run:first, run:second"));
+        assert_eq!(report.next_commands, ["azami member show"]);
+    }
+
+    let team = "run:space and 'punctuation";
+    let operator_inspection = crate::team_inspection_command(team, true);
+    let uncertain = Failure::RunWrite {
+        error: ClientError::OutcomeUnknown,
+        subcommand: "rename",
+        command_id: Some("rename-original".into()),
+        inspect_command: Some(operator_inspection.clone()),
+    };
+    let uncertain = uncertain.report();
+    assert_eq!(uncertain.next_commands, [operator_inspection.as_str()]);
+    assert!(!uncertain.retry_safe);
+    assert!(uncertain.message.contains("rename-original"));
+    assert!(uncertain.message.contains("name alone"));
+    let lost = Failure::TeamRenameAuthorityLost {
+        inspect: operator_inspection.clone(),
+    };
+    let lost = lost.report();
+    assert_eq!(lost.next_commands, [operator_inspection.as_str()]);
+    assert!(lost.message.contains("in their own terminal"));
+}

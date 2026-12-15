@@ -237,25 +237,10 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         name: &azami_formation::TeamName,
     ) -> Result<RunStatus, ReadRunError> {
-        let RunPrincipal::Operator { operator_id } = principal else {
-            return Err(ReadRunError::TeamNameNotFound);
-        };
-        let events = self
-            .storage
-            .read_operator_team_by_name(operator_id, name)
-            .await
-            .map_err(LoadRunError::from)?;
-        if events.is_empty() {
-            return Err(ReadRunError::TeamNameNotFound);
-        }
-        let history: Vec<_> = events.iter().map(|row| row.entry.event.clone()).collect();
-        let run = Run::replay(&history).map_err(LoadRunError::from)?;
-        if run.is_ended()
-            || run.operator_id() != Some(operator_id.as_str())
-            || run.name() != Some(name)
-        {
-            return Err(ReadRunError::TeamNameNotFound);
-        }
+        let (run, events) = self
+            .load_operator_named_team(principal, name)
+            .await?
+            .ok_or(ReadRunError::TeamNameNotFound)?;
         self.project_status(principal, run, events)
     }
 
