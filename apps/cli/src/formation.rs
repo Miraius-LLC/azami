@@ -937,6 +937,11 @@ fn write_task_create_result(
             Some(deferral_reason),
             "cli-task-create-deferral-unconfirmed",
         ),
+        Some(TaskCreateDeliveryStatus::ReofferUnconfirmed) => (
+            "not_confirmed",
+            Some("reoffer_unconfirmed"),
+            "cli-task-create-reoffer-unconfirmed",
+        ),
         Some(TaskCreateDeliveryStatus::Unspecified) | None => {
             ("not_confirmed", None, "cli-task-create-not-confirmed")
         }
@@ -2887,6 +2892,13 @@ mod tests {
                 "not_confirmed",
                 "does not confirm Delivery",
                 "この応答では配送を確認できません",
+            ),
+            (
+                TaskCreateDeliveryStatus::ReofferUnconfirmed,
+                DeliveryDeferralReason::Unspecified,
+                "not_confirmed",
+                "could not confirm a new reservation",
+                "再提示予約を確認できません",
             ),
         ] {
             let response = CreateAssignmentResponse {

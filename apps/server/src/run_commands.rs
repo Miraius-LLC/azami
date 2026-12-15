@@ -526,6 +526,17 @@ async fn create_task(
         .0
         .0
         .clone();
+    if let Some(error) = result.delivery_reoffer_error {
+        tracing::warn!(
+            code = error.code(),
+            "Unable to confirm Task Delivery reoffer"
+        );
+        return Ok(Response::new(CreateAssignmentResponse {
+            assignment_id: id,
+            delivery_status: TaskCreateDeliveryStatus::ReofferUnconfirmed.into(),
+            ..Default::default()
+        }));
+    }
     let dispatch = if let Some((reserved, destination)) = reservation
         && result.projection.delivery_is_pending(&delivery)
     {

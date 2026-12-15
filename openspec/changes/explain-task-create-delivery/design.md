@@ -19,3 +19,8 @@ Report the matching Task ID when the same authorized Command ID and intent
 are reconciled. Existing fenced recovery may reoffer eligible work. It
 does not create another Task or bypass input admission. Avoid additional
 database reads just to render the reply.
+
+If retry reservation fails, roll back that transaction and retain the
+earlier committed Task. If the new reservation's commit acknowledgement
+is lost, report it as unconfirmed and send no offer from the request.
+The first creation still requires a confirmed write.

@@ -903,6 +903,7 @@ pub enum TaskCreateDeliveryStatus {
     TASK_CREATE_DELIVERY_STATUS_DEFERRED = 2i32,
     TASK_CREATE_DELIVERY_STATUS_WORKER_CONNECTION_ENDED = 3i32,
     TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED = 4i32,
+    TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED = 5i32,
 }
 impl TaskCreateDeliveryStatus {
     ///Idiomatic alias for [`Self::TASK_CREATE_DELIVERY_STATUS_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -920,6 +921,9 @@ impl TaskCreateDeliveryStatus {
     ///Idiomatic alias for [`Self::TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const DeferralUnconfirmed: Self = Self::TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED;
+    ///Idiomatic alias for [`Self::TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const ReofferUnconfirmed: Self = Self::TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED;
 }
 impl ::core::default::Default for TaskCreateDeliveryStatus {
     fn default() -> Self {
@@ -950,6 +954,11 @@ impl ::buffa::Enumeration for TaskCreateDeliveryStatus {
                     Self::TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED,
                 )
             }
+            5i32 => {
+                ::core::option::Option::Some(
+                    Self::TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -972,6 +981,9 @@ impl ::buffa::Enumeration for TaskCreateDeliveryStatus {
             }
             Self::TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED => {
                 "TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED"
+            }
+            Self::TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED => {
+                "TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED"
             }
         }
     }
@@ -998,6 +1010,11 @@ impl ::buffa::Enumeration for TaskCreateDeliveryStatus {
                     Self::TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED,
                 )
             }
+            "TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED" => {
+                ::core::option::Option::Some(
+                    Self::TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -1008,6 +1025,7 @@ impl ::buffa::Enumeration for TaskCreateDeliveryStatus {
             Self::TASK_CREATE_DELIVERY_STATUS_DEFERRED,
             Self::TASK_CREATE_DELIVERY_STATUS_WORKER_CONNECTION_ENDED,
             Self::TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED,
+            Self::TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED,
         ]
     }
 }
