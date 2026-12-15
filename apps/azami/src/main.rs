@@ -724,15 +724,15 @@ async fn run_with_context(
     }
     let inferred = match &mut command {
         Command::Task(TaskCommand::Write(args)) if args.task.is_empty() => {
-            Some((&args.actor, &mut args.task))
+            Some((&args.actor, &mut args.task, MemberAccess::Write))
         }
         Command::Task(TaskCommand::Reports(args)) if args.task.is_empty() => {
-            Some((&args.actor, &mut args.task))
+            Some((&args.actor, &mut args.task, MemberAccess::Read))
         }
         _ => None,
     };
-    if let Some((actor, task)) = inferred {
-        let client = configured_member_client(actor, &mut binding)
+    if let Some((actor, task, access)) = inferred {
+        let client = configured_member_client(actor, &mut binding, access)
             .await
             .map_err(|error| error.for_member(actor))?;
         let status = client
@@ -1032,7 +1032,7 @@ async fn run_command(
                 run: run.ok_or(Failure::InvalidArguments)?,
                 as_member,
             };
-            let client = configured_member_client(&actor, &mut binding).await?;
+            let client = configured_member_client(&actor, &mut binding, MemberAccess::Read).await?;
             write_member_status(&client, actor, &mut *output, json, language).await
         }
         Command::Run {
@@ -1082,7 +1082,7 @@ async fn run_command(
                     run: anchor.run_id.clone(),
                     as_member: anchor.member_id.clone(),
                 };
-                let client = configured_member_client(&actor, &mut binding)
+                let client = configured_member_client(&actor, &mut binding, MemberAccess::Read)
                     .await
                     .map_err(|error| error.for_member(&actor))?;
                 let contexts:Vec<_> = seats.iter().map(|seat|serde_json::json!({"team_id":seat.run_id,"member_id":seat.member_id})).collect();
@@ -1099,7 +1099,7 @@ async fn run_command(
         }
         Command::Run { action } => {
             let client = if let Some(actor) = action.member_actor() {
-                configured_member_client(&actor, &mut binding)
+                configured_member_client(&actor, &mut binding, MemberAccess::Write)
                     .await
                     .map_err(|error| {
                         if matches!(action, azami_cli::RunSubcommand::Rename { .. })
@@ -1127,7 +1127,8 @@ async fn run_command(
             Ok(())
         }
         Command::Task(TaskCommand::Create(args)) => {
-            let client = configured_member_client(&args.actor, &mut binding).await?;
+            let client =
+                configured_member_client(&args.actor, &mut binding, MemberAccess::Write).await?;
             *recorded = Some(args.execute(&client, &mut *output, json, language).await?);
             Ok(())
         }
@@ -1153,6 +1154,7 @@ async fn run_command(
                                     &configuration.pane,
                                     &settings,
                                     &mut binding,
+                                    MemberAccess::Write,
                                 )
                                 .await
                             },
@@ -1182,13 +1184,14 @@ async fn run_command(
             ClientError::MemberCredentialRejected,
         )),
         Command::Task(TaskCommand::Close(args)) => {
-            let client = configured_member_client(&args.actor, &mut binding).await?;
+            let client =
+                configured_member_client(&args.actor, &mut binding, MemberAccess::Write).await?;
             *recorded = Some(args.execute(&client, &mut *output, json, language).await?);
             Ok(())
         }
         Command::Task(TaskCommand::Cancel(args)) => {
             let client = if let Some(actor) = args.member_actor() {
-                configured_member_client(&actor, &mut binding).await?
+                configured_member_client(&actor, &mut binding, MemberAccess::Write).await?
             } else {
                 configured_operator_client()?
             };
@@ -1196,7 +1199,8 @@ async fn run_command(
             Ok(())
         }
         Command::Task(TaskCommand::Reports(args)) => {
-            let client = configured_member_client(&args.actor, &mut binding).await?;
+            let client =
+                configured_member_client(&args.actor, &mut binding, MemberAccess::Read).await?;
             args.execute(&client, &mut *output, json, language).await
         }
         Command::Worker { config, action } => {
@@ -1316,7 +1320,7 @@ async fn run_scoped_read(
             run: seat.run_id,
             as_member: seat.member_id,
         };
-        let client = configured_member_client(&actor, &mut binding)
+        let client = configured_member_client(&actor, &mut binding, MemberAccess::Read)
             .await
             .map_err(|error| error.for_member(&actor))?;
         let mut bytes = Vec::new();
@@ -1497,7 +1501,7 @@ async fn write_member_contexts(
             let client = if operator {
                 configured_operator_client()
             } else {
-                configured_member_client(&actor, &mut binding).await
+                configured_member_client(&actor, &mut binding, MemberAccess::Read).await
             }
             .map_err(classify)?;
             let team_name = operator
@@ -1621,7 +1625,7 @@ async fn write_pane_contexts(
                 run: seat.run_id,
                 as_member: seat.member_id,
             };
-            let client = configured_member_client(&actor, &mut binding)
+            let client = configured_member_client(&actor, &mut binding, MemberAccess::Read)
                 .await
                 .map_err(|error| error.for_member(&actor))?;
             let mut bytes = Vec::new();
@@ -1838,10 +1842,17 @@ impl MemberConfiguration {
     }
 }
 
+#[derive(Clone, Copy)]
+enum MemberAccess {
+    Read,
+    Write,
+}
+
 #[cfg(unix)]
 async fn configured_member_client(
     actor: &MemberArgs,
     binding: &mut Option<MemberConnectionBinding>,
+    access: MemberAccess,
 ) -> Result<Client, Failure> {
     let configuration = MemberConfiguration::capture()?;
     configured_member_connection(
@@ -1849,6 +1860,7 @@ async fn configured_member_client(
         &configuration.pane,
         &configuration.resolve()?,
         binding,
+        access,
     )
     .await
 }
@@ -1857,6 +1869,7 @@ async fn configured_member_client(
 async fn configured_member_client(
     _: &MemberArgs,
     _: &mut Option<MemberConnectionBinding>,
+    _: MemberAccess,
 ) -> Result<Client, Failure> {
     Err(Failure::MemberConnection(
         ClientError::MemberCredentialRejected,
@@ -1869,6 +1882,7 @@ async fn configured_member_connection(
     pane: &TargetId,
     settings: &ResolvedSettings<'_>,
     verified_binding: &mut Option<MemberConnectionBinding>,
+    access: MemberAccess,
 ) -> Result<Client, Failure> {
     let (host, binding) = configured_member_binding(pane, settings, verified_binding).await?;
     formation_member_client(
@@ -1878,6 +1892,7 @@ async fn configured_member_connection(
         &actor.as_member,
         &binding.pane,
         &binding.session,
+        access,
     )
     .await
 }
@@ -2450,13 +2465,14 @@ fn hook_accept_errors_distinguish_retryable_and_fatal_failures() {
 /// # Errors
 ///
 /// Returns a configuration, Worker enrollment, or Member exchange failure.
-pub async fn formation_member_client(
+async fn formation_member_client(
     settings: &ResolvedSettings<'_>,
     host: &dyn WorkerHost,
     run_id: &str,
     member_id: &str,
     pane: &TargetId,
     session: &SessionId,
+    access: MemberAccess,
 ) -> Result<Client, Failure> {
     let server = settings
         .server_url
@@ -2467,29 +2483,45 @@ pub async fn formation_member_client(
         settings.non_replayable_unary_deadline_ms().get(),
     )?;
     let deadline = member_phase_deadline(settings)?;
-    let exchange = tokio::time::timeout_at(
-        deadline,
-        azami_worker::exchange_member_credential(
-            host,
-            &worker,
-            run_id,
-            member_id,
-            pane,
-            session,
-            deadline.saturating_duration_since(tokio::time::Instant::now()),
-        ),
-    )
-    .await
-    .map_err(|_| Failure::MemberPreparationTimedOut)?
-    .map_err(|error| match error {
-        azami_worker::MemberCredentialExchangeError::ObservationTimedOut => {
-            Failure::MemberPreparationTimedOut
+    let exchange = async || {
+        tokio::time::timeout_at(
+            deadline,
+            azami_worker::exchange_member_credential(
+                host,
+                &worker,
+                run_id,
+                member_id,
+                pane,
+                session,
+                deadline.saturating_duration_since(tokio::time::Instant::now()),
+            ),
+        )
+        .await
+        .map_err(|_| Failure::MemberPreparationTimedOut)?
+        .map_err(|error| match error {
+            azami_worker::MemberCredentialExchangeError::ObservationTimedOut => {
+                Failure::MemberPreparationTimedOut
+            }
+            azami_worker::MemberCredentialExchangeError::Client(error) => {
+                Failure::MemberConnection(error)
+            }
+        })
+    };
+    let credential = match access {
+        MemberAccess::Read => {
+            azami_client::retry_unavailable(deadline, async |_| match exchange().await {
+                Err(Failure::MemberConnection(error @ ClientError::Unavailable)) => Err(error),
+                result => Ok(result),
+            })
+            .await
+            .map_err(|error| match error {
+                ClientError::DeadlineExceeded => Failure::MemberPreparationTimedOut,
+                error => Failure::MemberConnection(error),
+            })??
         }
-        azami_worker::MemberCredentialExchangeError::Client(error) => {
-            Failure::MemberConnection(error)
-        }
-    })?;
-    member_client(settings, Ok(exchange))
+        MemberAccess::Write => exchange().await?,
+    };
+    member_client(settings, Ok(credential))
 }
 
 #[cfg(unix)]
@@ -3049,6 +3081,7 @@ mod formation_tests {
             "member",
             &TargetId("pane".into()),
             &SessionId("session".into()),
+            MemberAccess::Read,
         )
         .await
         .err()
@@ -3134,11 +3167,14 @@ async fn run_task_wait(
                             &configuration.pane,
                             &configuration.resolve()?,
                             &mut binding,
+                            MemberAccess::Read,
                         )
                         .await?
                     };
                     #[cfg(not(unix))]
-                    let client = configured_member_client(&args.actor, &mut binding).await?;
+                    let client =
+                        configured_member_client(&args.actor, &mut binding, MemberAccess::Read)
+                            .await?;
                     let reader = client
                         .into_report_reader()
                         .await

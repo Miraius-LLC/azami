@@ -71,7 +71,12 @@ pub(super) async fn run(
             &selected.origin,
             settings.non_replayable_unary_deadline_ms().get(),
         )?;
-        let member = configured_member_client(&actor, &mut binding)
+        let access = if matches!(command, MessageCommand::Read(_)) {
+            MemberAccess::Read
+        } else {
+            MemberAccess::Write
+        };
+        let member = configured_member_client(&actor, &mut binding, access)
             .await
             .map_err(message_seat_failure)?;
         let call = |action| {
