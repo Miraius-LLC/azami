@@ -27,3 +27,20 @@ observations from a verified change of destination.
 - **THEN** the Delivery remains eligible for a later check of the original destination
 - **AND** a verified change of the target pane, binding, or native session still blocks recovery
 - **AND** the check obtains no input admission and submits no input
+
+### Requirement: Distinguish pre-write deadlines after admission
+
+The Worker SHALL report a deadline as definitive non-submission when
+macOS socket setup or final observation expires after admission and before
+any input could have been sent. The report SHALL identify the original
+input admission.
+
+#### Scenario: The deadline expires before the macOS socket can receive input
+
+- **WHEN** socket connection, write readiness, or the final socket observation expires before any input can be sent
+- **THEN** the Worker reports the existing deadline non-submission reason for the original admission
+
+#### Scenario: The deadline expires after partial socket input
+
+- **WHEN** the deadline expires after the Worker may have sent some input
+- **THEN** the Worker leaves the outcome uncertain and reconciles the original attempt without sending again
