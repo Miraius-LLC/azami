@@ -11,7 +11,7 @@ Use this skill explicitly; do not reread it if loaded. Azami Tasks differ from r
 
 ## Confirm before working
 
-Read `azami task list` with the delivered Team context. It shows your work and cancellation notices. Read the original request, allowed paths and acceptance before working. Follow paging with the same explicit --team. Preserve exact Team, Member and Task IDs, including historical IDs; never guess them.
+Read `azami task list --json` with the delivered Team context for the original request, allowed paths and acceptance. Use `azami task list --all` to check cancellation notices. Follow paging with the same explicit --team and view. Preserve exact Team, Member and Task IDs, including historical IDs; never guess them.
 
 If identity is unclear, use `azami member show`. Match the delivered Team and Member to a verified seat. For several Teams, use --team with a verified name or unambiguous ID; if multiple seats remain within it, use the intended pane or ask the coordinator. --member selects a target, never the actor. Displayed state grants no authority.
 

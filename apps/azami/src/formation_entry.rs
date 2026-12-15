@@ -705,11 +705,14 @@ pub(super) async fn contexts(
         as_member: selector.as_member,
     };
     let request = match intent {
-        Intent::TaskList { cursor } => WireCommand::from(azami_client::ReadInboxRequest {
-            run_id: scoped_team,
-            cursor: cursor.map(str::to_owned),
-            ..Default::default()
-        }),
+        Intent::TaskList { cursor, open_only } => {
+            WireCommand::from(azami_client::ReadInboxRequest {
+                run_id: scoped_team,
+                cursor: cursor.map(str::to_owned),
+                open_only,
+                ..Default::default()
+            })
+        }
         Intent::MemberShow | Intent::TeamShow => {
             WireCommand::from(azami_client::ReadRunStatusRequest {
                 run_id: scoped_team,
@@ -728,12 +731,10 @@ pub(super) async fn contexts(
     )
     .await?;
     let views = match (intent, result) {
-        (Intent::TaskList { .. }, WireResult::TaskList(pages))
+        (Intent::TaskList { cursor, .. }, WireResult::TaskList(pages))
             if pages.contexts.len() == actors.len()
                 && pages.contexts.iter().all(|page| {
-                    page.scoped_cursors
-                        || !matches!(intent, Intent::TaskList { cursor: Some(_) })
-                            && page.next_after.is_none()
+                    page.scoped_cursors || cursor.is_none() && page.next_after.is_none()
                 }) =>
         {
             ContextViews::Inbox(pages.contexts)
@@ -814,6 +815,7 @@ pub(super) async fn wait_reader(
 
 pub(super) fn write_prepared_scoped_read(
     prepared: PreparedContexts,
+    inbox: Option<&azami_cli::InboxArgs>,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -834,11 +836,9 @@ pub(super) fn write_prepared_scoped_read(
     for actor in prepared.actors {
         let mut body = Vec::new();
         if let Some(page) = pages.next() {
-            let restart = format!(
-                "azami task list --team={}",
-                azami_cli::quote_shell_word(&actor.run)
-            );
-            azami_cli::InboxArgs::render_page(page, &restart, &mut body, json, language)?;
+            let args = inbox.ok_or_else(incompatible)?;
+            let restart = args.team_command(&actor.run);
+            azami_cli::InboxArgs::render_page(page, &restart, args.all, &mut body, json, language)?;
         } else {
             let status = statuses.next().ok_or_else(incompatible)?;
             azami_cli::write_prepared_member_status(

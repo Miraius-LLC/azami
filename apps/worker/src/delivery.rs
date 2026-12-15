@@ -2394,7 +2394,7 @@ pub mod native_input {
                 let catalog = crate::product_catalog(language).unwrap();
                 let text = render_delivery_text(&offer, &"a".repeat(64), &catalog).unwrap();
                 assert!(text.contains(reason));
-                assert!(text.contains("azami task list"));
+                assert!(text.contains("azami task list") && text.contains(" --all"));
                 assert!(!text.contains("azami task write"));
                 assert!(!text.contains("--kind result"));
                 assert_eq!(
@@ -2955,7 +2955,7 @@ exit 1
             let frame = DeliveryFrame::parse(text.strip_suffix('\n').unwrap()).unwrap();
             assert_eq!(frame.delivery_id(), "delivery");
             assert!(text.starts_with(
-                "Team: run:fixture | Member: reviewer | Azami Task: assignment:fixture\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture'\n"
+                "Team: run:fixture | Member: reviewer | Azami Task: assignment:fixture\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture' --json\n"
             ), "unexpected Codex delivery header");
             assert!(
                 text.split_once("\n\n")
@@ -3147,7 +3147,7 @@ exit 1
                 "delivery"
             );
             assert!(body.starts_with(
-                "Team: run:fixture | メンバー: reviewer | Azami の Task: assignment:fixture\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture'\n"
+                "Team: run:fixture | メンバー: reviewer | Azami の Task: assignment:fixture\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture' --json\n"
             ), "unexpected Claude delivery header");
             assert!(
                 body.split_once("\n\n")

@@ -395,4 +395,60 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
             .iter()
             .all(|entry| entry.delivery_receipts.is_empty())
     );
+
+    let canceled = TaskId("task-0".into());
+    lifecycle
+        .cancel_task(
+            &RunCommand {
+                run: &run,
+                command_id: "cancel-lead-task",
+                occurred_at: 60,
+            },
+            &coordinator,
+            canceled.clone(),
+            "No longer needed".into(),
+        )
+        .await
+        .unwrap();
+    let first = lifecycle
+        .read_inbox_with_entry(&coordinator, &run, &lead, None, true, None)
+        .await
+        .unwrap();
+    assert_eq!(first.entries.len(), 50);
+    assert!(!first.task_details.contains_key(&canceled));
+    assert_eq!(first.task_details[&task], ("open", successor.clone()));
+    let second = lifecycle
+        .read_inbox_with_entry(
+            &coordinator,
+            &run,
+            &lead,
+            first.next_cursor().as_deref(),
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.entries.len(), 2);
+    assert!(second.next_cursor().is_none());
+    let mut ids = std::collections::HashSet::new();
+    let mut previous = 0;
+    for entry in first.entries.iter().chain(&second.entries) {
+        assert!(ids.insert(&entry.task), "duplicate Task in open list");
+        assert!(entry.sequence > previous);
+        previous = entry.sequence;
+    }
+    let member_page = lifecycle
+        .read_inbox_with_entry(&principal, &run, &successor, None, true, None)
+        .await
+        .unwrap();
+    assert!(
+        !member_page
+            .task_details
+            .contains_key(&TaskId("task-51".into()))
+    );
+    let history = lifecycle
+        .read_inbox(&coordinator, &run, &lead, None)
+        .await
+        .unwrap();
+    assert_eq!(history.task_details[&canceled], ("canceled", lead));
 }

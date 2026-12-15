@@ -115,6 +115,8 @@ pub struct InboxEntry {
 pub struct InboxPage {
     pub entries: Vec<InboxEntry>,
     pub next_after: Option<i64>,
+    /// Current status and assignee for each Task represented on the page.
+    pub task_details: HashMap<TaskId, (&'static str, MemberId)>,
     cursor_scope: String,
 }
 
@@ -396,7 +398,7 @@ impl RunLifecycle {
         recipient: &MemberId,
         cursor: Option<&str>,
     ) -> Result<InboxPage, ReadRunError> {
-        self.read_inbox_with_entry(principal, id, recipient, cursor, None)
+        self.read_inbox_with_entry(principal, id, recipient, cursor, false, None)
             .await
     }
 
@@ -410,6 +412,7 @@ impl RunLifecycle {
         id: &RunId,
         recipient: &MemberId,
         cursor: Option<&str>,
+        open_only: bool,
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<InboxPage, ReadRunError> {
         let (run, events) = self
@@ -417,10 +420,34 @@ impl RunLifecycle {
             .await?;
         let cursor_scope = inbox_cursor_scope(id, recipient, &events);
         let after = inbox_cursor_sequence(cursor, &cursor_scope)?;
+        let coordinator =
+            run.occupant(&run.start_facts().definition.coordinator) == Some(recipient);
+        let assignments: HashMap<_, _> = if open_only {
+            events
+                .iter()
+                .filter_map(|event| {
+                    let (task, _, _) = inbox_assignment(&event.entry.event.transition)?;
+                    let state = run.task(task)?;
+                    (!state.is_closed() && (coordinator || &state.task().member == recipient))
+                        .then_some((task, event.sequence))
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let mut entries = events
             .iter()
             .filter(|event| event.sequence > after)
-            .filter_map(|event| inbox_entry(&run, event, recipient));
+            .filter_map(|event| {
+                if open_only {
+                    let (task, _, kind) = inbox_assignment(&event.entry.event.transition)?;
+                    (assignments.get(task) == Some(&event.sequence))
+                        .then(|| inbox_assignment_entry(&run, event, recipient, task, kind))
+                        .flatten()
+                } else {
+                    inbox_entry(&run, event, recipient)
+                }
+            });
         let mut page: Vec<_> = entries.by_ref().take(INBOX_PAGE_SIZE).collect();
         let next_after = entries
             .next()
@@ -458,6 +485,25 @@ impl RunLifecycle {
             }
         }
         Ok(InboxPage {
+            task_details: page
+                .iter()
+                .filter_map(|entry| {
+                    let task = run.task(&entry.task)?;
+                    if !coordinator && &task.task().member != recipient {
+                        return None;
+                    }
+                    let status = if task.cancellation_reason().is_some() {
+                        "canceled"
+                    } else if task.is_closed() {
+                        "closed"
+                    } else if task.has_current_result() {
+                        "result_submitted"
+                    } else {
+                        "open"
+                    };
+                    Some((entry.task.clone(), (status, task.task().member.clone())))
+                })
+                .collect(),
             entries: page,
             next_after,
             cursor_scope,
@@ -909,21 +955,40 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
             });
         }
     }
-    let (task, kind) = match &event.entry.event.transition {
-        RunTransition::IssueTask { task, .. } if &task.member == recipient => {
-            (&task.id, InboxKind::TaskIssued)
+    let (task, assignee, kind) = inbox_assignment(&event.entry.event.transition)?;
+    (is_coordinator || assignee == recipient)
+        .then(|| inbox_assignment_entry(run, event, recipient, task, kind))
+        .flatten()
+}
+
+fn inbox_assignment(transition: &RunTransition) -> Option<(&TaskId, &MemberId, InboxKind)> {
+    match transition {
+        RunTransition::IssueTask { task, .. } => {
+            Some((&task.id, &task.member, InboxKind::TaskIssued))
         }
         RunTransition::HandoverTask {
             task, successor, ..
         }
         | RunTransition::SeatingHandover {
             task, successor, ..
-        } if successor == recipient => (task, InboxKind::TaskHandedOver),
-        _ => return None,
-    };
+        } => Some((task, successor, InboxKind::TaskHandedOver)),
+        _ => None,
+    }
+}
+
+fn inbox_assignment_entry(
+    run: &Run,
+    event: &LedgerEvent,
+    recipient: &MemberId,
+    task: &TaskId,
+    kind: InboxKind,
+) -> Option<InboxEntry> {
     let state = run.task(task)?;
     let work = state.task();
-    let task_cancellation = if is_coordinator || &work.member == recipient {
+    let task_cancellation = if run.occupant(&run.start_facts().definition.coordinator)
+        == Some(recipient)
+        || &work.member == recipient
+    {
         state.cancellation_reason().map(|reason| TaskCancellation {
             task: task.clone(),
             reason: reason.to_owned(),
