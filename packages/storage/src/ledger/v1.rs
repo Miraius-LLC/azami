@@ -379,6 +379,8 @@ struct Start {
     definition_digest: String,
     azami_version: String,
     policy_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enrolled_create: Option<azami_formation::EnrolledCreate>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -447,6 +449,8 @@ impl From<&RunStart> for Start {
             definition_digest: start.definition_digest.clone(),
             azami_version: start.azami_version.clone(),
             policy_version: start.policy_version.clone(),
+
+            enrolled_create: start.enrolled_create.clone(),
         }
     }
 }
@@ -473,6 +477,8 @@ impl From<Start> for RunStart {
             definition_digest: start.definition_digest,
             azami_version: start.azami_version,
             policy_version: start.policy_version,
+
+            enrolled_create: start.enrolled_create,
         }
     }
 }

@@ -3739,6 +3739,180 @@ mod worker_connection {
         assert!(server.await.unwrap_err().is_cancelled());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn enrolled_team_create_uses_saved_origin_and_operator_requires_explicit_selection() {
+        use azami_client::{
+            ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationReport,
+        };
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let fixture = ServerFixture::new("enrolled-team-create");
+        fixture.directory.write(
+            "formation.toml",
+            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+        );
+        let server = fixture.start().await;
+        let operator =
+            Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+        let grant = operator.grant_worker_pairing().await.unwrap();
+        let enrolled = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
+            .await
+            .unwrap();
+        let target = azami_config::CredentialTarget::new(
+            &fixture.origin,
+            azami_config::CredentialScope::Worker,
+        )
+        .unwrap();
+        azami_config::CredentialStore::new(
+            Some(fixture.directory.0.join("data/azami/credentials")),
+            azami_config::OsKeyring,
+        )
+        .save_enrollment(&target, Ok(enrolled.credential))
+        .unwrap();
+        azami_config::save_worker_origin(
+            &fixture.directory.0.join("xdg/azami/worker-origin"),
+            &fixture.origin,
+        )
+        .unwrap();
+        let worker_client = fixture.worker_client();
+        let worker = worker_client
+            .connect_observing_worker(report())
+            .await
+            .unwrap();
+        let _delivery = worker.subscribe_deliveries().await.unwrap();
+        worker
+            .report_observations(
+                1,
+                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                    panes: vec![ObservedPane {
+                        pane_id: "lead-pane".into(),
+                        label: Some("lead desk".into()),
+                        session: ObservedSession {
+                            session_id: r#"["fixture","claude","lead-session"]"#.into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })),
+            )
+            .await
+            .unwrap();
+
+        let socket = fixture.database_directory.join("herdr.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let herdr = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut stream = BufReader::new(stream);
+                    let mut request = String::new();
+                    stream.read_line(&mut request).await.unwrap();
+                    let reply = if request.contains("events.subscribe") {
+                        r#"{"id":"observations","result":{"type":"subscription_started"}}"#
+                    } else {
+                        assert!(request.contains("session.snapshot"), "{request}");
+                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}}]}}}"#
+                    };
+                    stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                    stream.get_mut().write_all(b"\n").await.unwrap();
+                });
+            }
+        });
+        let invoke = |as_operator: bool| {
+            let mut command = fixture.directory.azami();
+            command
+                .env_remove("AZAMI_SERVER_URL")
+                .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .env("HERDR_PANE_ID", "lead-pane")
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .args([
+                    "--json",
+                    "team",
+                    "create",
+                    "enrolled-team",
+                    "--formation",
+                    "formation.toml",
+                    "--seat",
+                    "lead=lead-member@lead desk",
+                    "--command-id",
+                    "enrolled-start",
+                ]);
+            if as_operator {
+                command
+                    .arg("--operator")
+                    .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR);
+            }
+            tokio::task::spawn_blocking(move || command.output().unwrap())
+        };
+
+        let denied = invoke(true).await.unwrap();
+        assert_eq!(denied.status.code(), Some(78), "{denied:?}");
+        let error: serde_json::Value = serde_json::from_slice(&denied.stderr).unwrap();
+        let next = error["next_commands"][0].as_str().unwrap();
+        assert!(
+            next.contains(&fixture.origin) && next.contains("--operator"),
+            "{next}"
+        );
+        assert!(!next.contains(OPERATOR));
+        let created = invoke(false).await.unwrap();
+        assert!(created.status.success(), "{created:?}");
+        let replay = invoke(false).await.unwrap();
+        assert!(replay.status.success(), "{replay:?}");
+        assert_eq!(created.stdout, replay.stdout);
+
+        let run = azami_client::start_run_id("enrolled-start");
+        assert!(
+            worker_client
+                .read_run_status(azami_client::ReadRunStatusRequest {
+                    run_id: run.clone(),
+                    ..Default::default()
+                })
+                .await
+                .is_err()
+        );
+        assert!(
+            worker_client
+                .rename_team(azami_client::RenameTeamRequest {
+                    team_id: run.clone(),
+                    name: "should-not-change".into(),
+                    command_id: "forbidden-rename".into(),
+                    ..Default::default()
+                })
+                .await
+                .is_err()
+        );
+        assert!(
+            worker_client
+                .revoke_worker(&enrolled.node_id)
+                .await
+                .is_err()
+        );
+        let denied_ledger_write = worker_client
+            .abandon_delivery_input(azami_client::AbandonDeliveryInputRequest {
+                run_id: run.clone(),
+                command_id: "forbidden-ledger-write".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(denied_ledger_write.code(), "run_actor_required");
+        let status = operator
+            .read_run_status(azami_client::ReadRunStatusRequest {
+                run_id: run,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(status.team_name.as_deref(), Some("enrolled-team"));
+        assert_eq!(status.seated_roles, 1);
+        assert_eq!(status.ledger_sequence, 2);
+        herdr.abort();
+        server.abort();
+    }
+
     #[tokio::test]
     async fn operator_starts_seats_and_ends_a_run_using_observed_labels() {
         use azami_client::{

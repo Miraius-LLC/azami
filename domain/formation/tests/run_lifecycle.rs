@@ -54,6 +54,7 @@ id = "writer"
             definition_digest: "example-digest".into(),
             azami_version: "0.1.0".into(),
             policy_version: "1".into(),
+            enrolled_create: None,
         })),
         seat("coordinator", "lead"),
         seat("writer", "writer"),

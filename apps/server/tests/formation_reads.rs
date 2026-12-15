@@ -54,6 +54,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                     definition_digest: "fixture-digest".into(),
                     azami_version: "0.0.2".into(),
                     policy_version: "1".into(),
+                    enrolled_create: None,
                 },
                 operator_id: "operator".into(),
                 communication_tag: None,

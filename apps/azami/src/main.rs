@@ -486,6 +486,18 @@ async fn run(
     match &mut command {
         Command::Run { action } => {
             action.validate_proposed_name()?;
+            #[cfg(unix)]
+            if matches!(
+                action,
+                azami_cli::RunSubcommand::Start {
+                    operator: false,
+                    run: None,
+                    ..
+                }
+            ) && create_from_enrolled_pane(action, &mut binding, json, language).await?
+            {
+                return Ok(());
+            }
             if let Some((team, operator)) = action.unconfirmed_target() {
                 return inspect_unconfirmed_team(team, operator).await;
             }
@@ -915,7 +927,8 @@ async fn run_command(
                         }
                     })?
             } else {
-                configured_operator_client()?
+                configured_operator_client()
+                    .map_err(|error| operator_create_origin(error, &action))?
             };
             *recorded = action
                 .execute(&client, &mut *output, json, language)
@@ -1491,6 +1504,74 @@ fn configured_operator_client() -> Result<Client, Failure> {
         std::env::var_os(CLIENT_TOKEN_ENV),
         io::stdin().is_terminal(),
     )
+}
+
+fn operator_create_origin(error: Failure, action: &azami_cli::RunSubcommand) -> Failure {
+    if !matches!(error, Failure::MissingFormationServerOrigin)
+        || !matches!(
+            action,
+            azami_cli::RunSubcommand::Start { operator: true, .. }
+        )
+    {
+        return error;
+    }
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let Some(origin) = worker_origin_path(xdg.as_deref(), home.as_deref())
+        .and_then(|path| load_worker_origin(&path).ok())
+    else {
+        return error;
+    };
+    let Ok(target) = CredentialTarget::new(&origin, CredentialScope::Worker) else {
+        return error;
+    };
+    if !matches!(
+        CredentialStore::from_environment().resolve(&target, None, None, false),
+        Ok(Some(_))
+    ) {
+        return error;
+    }
+    action.operator_create_at(&origin).map_or(error, |command| {
+        Failure::OperatorCreateOriginRequired { command }
+    })
+}
+
+#[cfg(unix)]
+async fn create_from_enrolled_pane(
+    action: &azami_cli::RunSubcommand,
+    verified_binding: &mut Option<MemberConnectionBinding>,
+    json: bool,
+    language: Language,
+) -> Result<bool, Failure> {
+    let configuration = MemberConfiguration::capture()?;
+    let settings = configuration.resolve()?;
+    let (_, binding) =
+        configured_member_binding(&configuration.pane, &settings, verified_binding).await?;
+    let client = enrolled_worker_client(
+        &binding.origin,
+        settings.non_replayable_unary_deadline_ms().get(),
+    )?;
+    let source = (binding.pane.0.as_str(), binding.session.0.as_str());
+    let mut output = Vec::new();
+    if !action
+        .execute_enrolled_create(&client, source, true, &mut output, json, language)
+        .await?
+    {
+        if !configured_member_seats_with_binding(verified_binding)
+            .await?
+            .is_empty()
+        {
+            return Ok(false);
+        }
+        action
+            .execute_enrolled_create(&client, source, false, &mut output, json, language)
+            .await?;
+    }
+    io::stdout()
+        .lock()
+        .write_all(&output)
+        .map_err(Failure::OutputFailed)?;
+    Ok(true)
 }
 
 #[cfg(not(unix))]

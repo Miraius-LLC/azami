@@ -2244,6 +2244,7 @@ async fn seed_receipt_run(
                     definition_digest: "fixture-digest".into(),
                     azami_version: env!("CARGO_PKG_VERSION").into(),
                     policy_version: "1".into(),
+                    enrolled_create: None,
                 },
                 operator_id: "operator".into(),
                 communication_tag: None,

@@ -876,7 +876,9 @@ impl RunCommand<'_> {
                 role: Some(role.clone()),
                 session_id: Some(session_id.clone()),
             },
-            SeatingActor::Operator { .. } => LedgerActor::default(),
+            SeatingActor::Operator { .. } | SeatingActor::EnrolledWorker { .. } => {
+                LedgerActor::default()
+            }
         };
 
         NewLedgerEvent {

@@ -117,6 +117,10 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
         .into_iter()
         .map(|kind| (kind.name(), SCHEMA_VERSION))
         .chain([
+            (
+                GatedEventKind::RunStartedWithName.name(),
+                super::ENROLLED_CREATE_VERSION,
+            ),
             (report_content::KIND, report_content::VERSION),
             (
                 GatedEventKind::DeliveryFencedOfferReserved.name(),

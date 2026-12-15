@@ -233,33 +233,14 @@ impl WorkerTransport {
                 .with_state(Arc::clone(&self)),
             self.hashes,
         );
-        Router::new()
-            .route_service("/azami.v1.HandshakeService/Handshake", service.clone())
-            .route_service("/azami.v1.EnrollmentService/Enroll", service.clone())
-            .route_service("/azami.v1.WorkerService/{method}", service)
-            .merge(manager)
-            .layer(middleware::from_fn(
-                move |mut request: Request, next: Next| async move {
-                    let authority = request.uri().authority().cloned().or_else(|| {
-                        request
-                            .headers()
-                            .get(header::HOST)?
-                            .to_str()
-                            .ok()?
-                            .parse()
-                            .ok()
-                    });
-                    if let Some(authority) = authority {
-                        let scheme = if tls { "https" } else { "http" };
-                        if let Some(origin) = azami_config::canonical_worker_origin(&format!(
-                            "{scheme}://{authority}"
-                        )) {
-                            request.extensions_mut().insert(RequestOrigin(origin));
-                        }
-                    }
-                    next.run(request).await
-                },
-            ))
+        with_request_origin(
+            Router::new()
+                .route_service("/azami.v1.HandshakeService/Handshake", service.clone())
+                .route_service("/azami.v1.EnrollmentService/Enroll", service.clone())
+                .route_service("/azami.v1.WorkerService/{method}", service)
+                .merge(manager),
+            tls,
+        )
     }
 
     pub(crate) async fn grant_pairing(
@@ -297,6 +278,7 @@ impl WorkerTransport {
             .await
             .map_err(|_| registry_unavailable())?;
         if changed {
+            let _observations = self.connections.create_observations.write().await;
             self.connections.revoke(node_id);
         }
         Ok(changed)
@@ -597,6 +579,7 @@ impl HandshakeService for WorkerTransport {
                 ));
             }
             let generation = random_identifier()?;
+            let _observations = self.connections.create_observations.write().await;
             self.connections.connect(
                 &node_id,
                 &generation,
@@ -1024,6 +1007,7 @@ impl WorkerService for WorkerTransport {
     ) -> ServiceResult<impl Encodable<ReportObservationsResponse> + Send + use<'a>> {
         let _admission = self.admission.lock().await;
         let node = self.authenticate(&ctx).await?;
+        let _observations = self.connections.create_observations.write().await;
         Response::ok(
             self.connections
                 .report_observations(&node, request.to_owned_message())?,
@@ -1503,7 +1487,32 @@ fn worker_manager(
         .ok_or_else(|| ConnectError::permission_denied("Worker management requires an Operator"))
 }
 
-fn request_credential(ctx: &RequestContext) -> Result<(&str, [u8; 32]), ConnectError> {
+pub(crate) fn with_request_origin(router: Router, tls: bool) -> Router {
+    router.layer(middleware::from_fn(
+        move |mut request: Request, next: Next| async move {
+            let authority = request.uri().authority().cloned().or_else(|| {
+                request
+                    .headers()
+                    .get(header::HOST)?
+                    .to_str()
+                    .ok()?
+                    .parse()
+                    .ok()
+            });
+            if let Some(authority) = authority {
+                let scheme = if tls { "https" } else { "http" };
+                if let Some(origin) =
+                    azami_config::canonical_worker_origin(&format!("{scheme}://{authority}"))
+                {
+                    request.extensions_mut().insert(RequestOrigin(origin));
+                }
+            }
+            next.run(request).await
+        },
+    ))
+}
+
+pub(crate) fn request_credential(ctx: &RequestContext) -> Result<(&str, [u8; 32]), ConnectError> {
     let rejected = || ConnectError::unauthenticated("Worker or pairing credential required");
     let origin = ctx
         .extensions()

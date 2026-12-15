@@ -211,6 +211,7 @@ mod tests {
                 definition_digest: "fixture".into(),
                 azami_version: "test".into(),
                 policy_version: "1".into(),
+                enrolled_create: None,
             },
         )
         .unwrap();

@@ -622,10 +622,13 @@ async fn serve_inner(
     let api_service = api(config.token_hashes)
         .merge(reads)
         .merge(Arc::clone(&workers).router(tls.is_some()))
-        .merge(run_commands::router(
-            Arc::clone(&lifecycle),
-            Arc::clone(&workers.connections),
-            config.token_hashes,
+        .merge(workers::with_request_origin(
+            run_commands::router(
+                Arc::clone(&lifecycle),
+                Arc::clone(&workers.connections),
+                config.token_hashes,
+            ),
+            tls.is_some(),
         ))
         .layer(middleware::from_fn_with_state(
             reader.clone(),
