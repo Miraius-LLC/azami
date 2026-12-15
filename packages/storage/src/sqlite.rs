@@ -527,41 +527,22 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     };
     migrate_with(&pool, &previous, None).await.unwrap();
     let startup_deadline = || Some(Instant::now() + std::time::Duration::from_secs(10));
-    assert!(matches!(
-        migrate(&pool, startup_deadline()).await,
-        Err(MigrationFailure::RequiresMigration)
-    ));
-    let before: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        before, 7,
-        "refusing the Message migrations must leave the naming migration unapplied"
-    );
-
-    let naming = Migrator {
-        migrations: MIGRATIONS
-            .iter()
-            .filter(|migration| migration.version <= 8)
-            .cloned()
-            .collect::<Vec<_>>()
-            .into(),
-        ..Migrator::DEFAULT
-    };
-    migrate_with(&pool, &naming, startup_deadline())
-        .await
-        .unwrap();
+    migrate(&pool, startup_deadline()).await.unwrap();
     let history: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(history, 8);
+    assert_eq!(history, 10);
     let allocated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM azami_active_team_names")
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(allocated, 0);
+    let message_notices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM azami_message_notices")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(message_notices, 0);
 
     migrate(&pool, None).await.unwrap();
     migrate(&pool, startup_deadline()).await.unwrap();

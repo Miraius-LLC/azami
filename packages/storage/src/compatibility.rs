@@ -101,19 +101,17 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
-        // Private Message tables start empty. The MessageRecorded event has
-        // its own reader gate. On a fresh database these two migrations
-        // create empty tables and indexes, leaving time inside the shared
-        // startup deadline for work before and after the schema changes.
+        // Add empty Message tables and indexes and seed the quota counter.
+        // Existing Events are not scanned. MessageRecorded has its own reader gate.
         (Backend::Sqlite, 9) | (Backend::Postgres, 5) => Some(Policy {
             fresh_bound: Duration::from_millis(500),
-            additive_upgrade_bound: None,
+            additive_upgrade_bound: Some(Duration::from_millis(500)),
             minimum: BASELINE_GENERATION,
         }),
-        // Optional Message notices add an empty table and a separately gated event.
+        // Add an empty notice table and its index without scanning existing Events.
         (Backend::Sqlite, 10) | (Backend::Postgres, 6) => Some(Policy {
             fresh_bound: Duration::from_millis(500),
-            additive_upgrade_bound: None,
+            additive_upgrade_bound: Some(Duration::from_millis(500)),
             minimum: BASELINE_GENERATION,
         }),
         // Team names add an empty projection and triggers, with no backfill.
