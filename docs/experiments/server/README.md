@@ -40,7 +40,6 @@ Experiments for `apps/server` and its interfaces with Workers.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-15 | Latency | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
-| 2026-12-15 | Latency | Verify seat discovery recovery in repeated TLS swaps | In progress | Repeat the pinned HTTPS workload with the discovery-specific typed observation recovery. | [Record](../server/develop-server-swap-stage-one.md#tls-seat-discovery-repeat) |
 
 ## Stopped
 
@@ -48,6 +47,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-15 | Latency | Qualify command recovery with 67-operation Server swaps | Stopped | Three local samples passed. The isolated TLS runner stopped before its workload because PostgreSQL Server executables were absent. | [Record](../server/develop-server-swap-stage-one.md#67-operation-qualification) |
 | 2026-12-15 | Latency | Run the isolated TLS Server replacement sample | Stopped | The isolated HTTPS workload stopped after one sample with three Member credential refusals during replacement. | [Record](../server/develop-server-swap-stage-one.md#isolated-tls-resume) |
+| 2026-12-15 | Latency | Verify seat discovery recovery in repeated TLS swaps | Stopped | The first updated TLS sample still had four failed commands during the old Server drain. | [Record](../server/develop-server-swap-stage-one.md#tls-seat-discovery-repeat) |
 
 ## Unmeasurable
 
@@ -60,6 +60,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 - **Qualify command recovery with 67-operation Server swaps** — Provide PostgreSQL 19 in disposable storage and run the registered 67-operation HTTPS sample with zero failed operations, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap-stage-one.md#67-operation-qualification))
 - **Run the isolated TLS Server replacement sample** — Instrument the preparation and dispatch boundaries to identify the refusals, then rerun the same 67-operation HTTPS workload with zero failed operations, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap-stage-one.md#isolated-tls-resume))
+- **Verify seat discovery recovery in repeated TLS swaps** — Attribute the failure by RPC on the HTTP drain fixture, then rerun the registered HTTPS repeat series once the drain failure is fixed. ([Record](../server/develop-server-swap-stage-one.md#tls-seat-discovery-repeat))
 - **Replace a development Server under active PostgreSQL work** — Repeat the same SCRAM workload with bounded pre-dispatch recovery and a tested compatible fallback. Require zero failed commands, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap.md))
 - **Diagnose reader expiry after slow SQL** — If expiry recurs, correlate renewal stage and recorded termination with same-workload write counts and host observations before comparing builds. ([Record](../server/ledger-reader-expiry-incident.md#preregistration))
 - **Six-second idle SQLite subscription cross-check** — Repeat the six-second empty-ledger comparison on Linux with one or ten live subscriptions, idle timed CPUs, and one-minute load below the logical CPU count. Investigate an increase of at least 1 CPU ms/s at ten subscriptions if it exceeds the largest A/A pair difference. Also investigate more than three extra recovery statements per subscription per second or growth beyond the subscription count. ([Record](../server/idle-delivery-recovery-cost.md#trial-sqlite-cross-check))
