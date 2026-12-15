@@ -242,7 +242,83 @@ fn pairing_rejects_json_and_redirected_stdout_before_reading_operator_input() {
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
         assert!(terminal.output().is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("needs terminal standard output"));
+        assert!(stderr.contains("azami worker pairing --help"));
+        if json {
+            let report: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+            assert_eq!(report["code"], "invalid_arguments");
+            assert_eq!(report["exit_code"], 2);
+            assert_eq!(report["retry_safe"], false);
+            assert_eq!(report["next_commands"][0], "azami worker pairing --help");
+        }
     }
+}
+
+#[test]
+fn revoke_distinguishes_local_input_problems_before_contacting_the_server() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let private = "private-fixture";
+    for (node, input, code, exit, retry_safe, message) in [
+        (
+            private,
+            b"fixture-token\n".to_vec(),
+            "invalid_configuration",
+            78,
+            false,
+            "only hexadecimal digits",
+        ),
+        (
+            private,
+            Vec::new(),
+            "worker_input_empty",
+            2,
+            true,
+            "The input is empty",
+        ),
+        (
+            "a01b",
+            private.repeat(350).into_bytes(),
+            "client_authentication_failed",
+            12,
+            false,
+            "exceeds the 4 KiB limit",
+        ),
+        (
+            "a01b",
+            [private.as_bytes(), &[0xff]].concat(),
+            "invalid_configuration",
+            78,
+            false,
+            "is not valid UTF-8",
+        ),
+    ] {
+        let mut child = command(root.path(), "ja")
+            .args(["--json", "worker", "revoke", &origin, node])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&input).unwrap();
+        let output = finish(child);
+        assert_eq!(output.status.code(), Some(exit));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(message), "{stderr}");
+        assert!(!stderr.contains(private));
+        assert!(!stderr.contains("fixture-token"));
+        let report: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+        assert_eq!(report["code"], code);
+        assert_eq!(report["exit_code"], exit);
+        assert_eq!(report["retry_safe"], retry_safe);
+        assert_eq!(report["next_commands"][0], "azami worker revoke --help");
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]

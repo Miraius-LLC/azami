@@ -622,6 +622,165 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
         ]
     }
 }
+/// Additional context for an existing reason. Unknown details do not change
+/// the deferral or the proof that no input was submitted.
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
+pub enum DeliveryWaitingDetail {
+    DELIVERY_WAITING_DETAIL_UNSPECIFIED = 0i32,
+    DELIVERY_WAITING_DETAIL_WORKER_OFFLINE = 1i32,
+    DELIVERY_WAITING_DETAIL_WORKER_MAINTENANCE = 2i32,
+    DELIVERY_WAITING_DETAIL_WORKER_INCOMPATIBLE = 3i32,
+    DELIVERY_WAITING_DETAIL_NATIVE_EXECUTABLE_MISSING = 4i32,
+    DELIVERY_WAITING_DETAIL_NATIVE_AGENT_UNSUPPORTED = 5i32,
+    DELIVERY_WAITING_DETAIL_NATIVE_SOCKET_MISSING = 6i32,
+}
+impl DeliveryWaitingDetail {
+    ///Idiomatic alias for [`Self::DELIVERY_WAITING_DETAIL_UNSPECIFIED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Unspecified: Self = Self::DELIVERY_WAITING_DETAIL_UNSPECIFIED;
+    ///Idiomatic alias for [`Self::DELIVERY_WAITING_DETAIL_WORKER_OFFLINE`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const WorkerOffline: Self = Self::DELIVERY_WAITING_DETAIL_WORKER_OFFLINE;
+    ///Idiomatic alias for [`Self::DELIVERY_WAITING_DETAIL_WORKER_MAINTENANCE`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const WorkerMaintenance: Self = Self::DELIVERY_WAITING_DETAIL_WORKER_MAINTENANCE;
+    ///Idiomatic alias for [`Self::DELIVERY_WAITING_DETAIL_WORKER_INCOMPATIBLE`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const WorkerIncompatible: Self = Self::DELIVERY_WAITING_DETAIL_WORKER_INCOMPATIBLE;
+    ///Idiomatic alias for [`Self::DELIVERY_WAITING_DETAIL_NATIVE_EXECUTABLE_MISSING`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const NativeExecutableMissing: Self = Self::DELIVERY_WAITING_DETAIL_NATIVE_EXECUTABLE_MISSING;
+    ///Idiomatic alias for [`Self::DELIVERY_WAITING_DETAIL_NATIVE_AGENT_UNSUPPORTED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const NativeAgentUnsupported: Self = Self::DELIVERY_WAITING_DETAIL_NATIVE_AGENT_UNSUPPORTED;
+    ///Idiomatic alias for [`Self::DELIVERY_WAITING_DETAIL_NATIVE_SOCKET_MISSING`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const NativeSocketMissing: Self = Self::DELIVERY_WAITING_DETAIL_NATIVE_SOCKET_MISSING;
+}
+impl ::core::default::Default for DeliveryWaitingDetail {
+    fn default() -> Self {
+        Self::DELIVERY_WAITING_DETAIL_UNSPECIFIED
+    }
+}
+impl ::buffa::Enumeration for DeliveryWaitingDetail {
+    fn from_i32(value: i32) -> ::core::option::Option<Self> {
+        match value {
+            0i32 => {
+                ::core::option::Option::Some(Self::DELIVERY_WAITING_DETAIL_UNSPECIFIED)
+            }
+            1i32 => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_WAITING_DETAIL_WORKER_OFFLINE,
+                )
+            }
+            2i32 => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_WAITING_DETAIL_WORKER_MAINTENANCE,
+                )
+            }
+            3i32 => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_WAITING_DETAIL_WORKER_INCOMPATIBLE,
+                )
+            }
+            4i32 => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_WAITING_DETAIL_NATIVE_EXECUTABLE_MISSING,
+                )
+            }
+            5i32 => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_WAITING_DETAIL_NATIVE_AGENT_UNSUPPORTED,
+                )
+            }
+            6i32 => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_WAITING_DETAIL_NATIVE_SOCKET_MISSING,
+                )
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn to_i32(&self) -> i32 {
+        *self as i32
+    }
+    fn proto_name(&self) -> &'static str {
+        match self {
+            Self::DELIVERY_WAITING_DETAIL_UNSPECIFIED => {
+                "DELIVERY_WAITING_DETAIL_UNSPECIFIED"
+            }
+            Self::DELIVERY_WAITING_DETAIL_WORKER_OFFLINE => {
+                "DELIVERY_WAITING_DETAIL_WORKER_OFFLINE"
+            }
+            Self::DELIVERY_WAITING_DETAIL_WORKER_MAINTENANCE => {
+                "DELIVERY_WAITING_DETAIL_WORKER_MAINTENANCE"
+            }
+            Self::DELIVERY_WAITING_DETAIL_WORKER_INCOMPATIBLE => {
+                "DELIVERY_WAITING_DETAIL_WORKER_INCOMPATIBLE"
+            }
+            Self::DELIVERY_WAITING_DETAIL_NATIVE_EXECUTABLE_MISSING => {
+                "DELIVERY_WAITING_DETAIL_NATIVE_EXECUTABLE_MISSING"
+            }
+            Self::DELIVERY_WAITING_DETAIL_NATIVE_AGENT_UNSUPPORTED => {
+                "DELIVERY_WAITING_DETAIL_NATIVE_AGENT_UNSUPPORTED"
+            }
+            Self::DELIVERY_WAITING_DETAIL_NATIVE_SOCKET_MISSING => {
+                "DELIVERY_WAITING_DETAIL_NATIVE_SOCKET_MISSING"
+            }
+        }
+    }
+    fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+        match name {
+            "DELIVERY_WAITING_DETAIL_UNSPECIFIED" => {
+                ::core::option::Option::Some(Self::DELIVERY_WAITING_DETAIL_UNSPECIFIED)
+            }
+            "DELIVERY_WAITING_DETAIL_WORKER_OFFLINE" => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_WAITING_DETAIL_WORKER_OFFLINE,
+                )
+            }
+            "DELIVERY_WAITING_DETAIL_WORKER_MAINTENANCE" => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_WAITING_DETAIL_WORKER_MAINTENANCE,
+                )
+            }
+            "DELIVERY_WAITING_DETAIL_WORKER_INCOMPATIBLE" => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_WAITING_DETAIL_WORKER_INCOMPATIBLE,
+                )
+            }
+            "DELIVERY_WAITING_DETAIL_NATIVE_EXECUTABLE_MISSING" => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_WAITING_DETAIL_NATIVE_EXECUTABLE_MISSING,
+                )
+            }
+            "DELIVERY_WAITING_DETAIL_NATIVE_AGENT_UNSUPPORTED" => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_WAITING_DETAIL_NATIVE_AGENT_UNSUPPORTED,
+                )
+            }
+            "DELIVERY_WAITING_DETAIL_NATIVE_SOCKET_MISSING" => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_WAITING_DETAIL_NATIVE_SOCKET_MISSING,
+                )
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn values() -> &'static [Self] {
+        &[
+            Self::DELIVERY_WAITING_DETAIL_UNSPECIFIED,
+            Self::DELIVERY_WAITING_DETAIL_WORKER_OFFLINE,
+            Self::DELIVERY_WAITING_DETAIL_WORKER_MAINTENANCE,
+            Self::DELIVERY_WAITING_DETAIL_WORKER_INCOMPATIBLE,
+            Self::DELIVERY_WAITING_DETAIL_NATIVE_EXECUTABLE_MISSING,
+            Self::DELIVERY_WAITING_DETAIL_NATIVE_AGENT_UNSUPPORTED,
+            Self::DELIVERY_WAITING_DETAIL_NATIVE_SOCKET_MISSING,
+        ]
+    }
+}
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(i32)]
@@ -890,6 +1049,142 @@ impl ::buffa::Enumeration for DeliveryAbandonmentReason {
         &[
             Self::DELIVERY_ABANDONMENT_REASON_UNSPECIFIED,
             Self::DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME,
+        ]
+    }
+}
+/// Evidence available when the server replies to a recorded Assignment.
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
+pub enum TaskCreateDeliveryStatus {
+    TASK_CREATE_DELIVERY_STATUS_UNSPECIFIED = 0i32,
+    TASK_CREATE_DELIVERY_STATUS_QUEUED = 1i32,
+    TASK_CREATE_DELIVERY_STATUS_DEFERRED = 2i32,
+    TASK_CREATE_DELIVERY_STATUS_WORKER_CONNECTION_ENDED = 3i32,
+    TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED = 4i32,
+    TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED = 5i32,
+}
+impl TaskCreateDeliveryStatus {
+    ///Idiomatic alias for [`Self::TASK_CREATE_DELIVERY_STATUS_UNSPECIFIED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Unspecified: Self = Self::TASK_CREATE_DELIVERY_STATUS_UNSPECIFIED;
+    ///Idiomatic alias for [`Self::TASK_CREATE_DELIVERY_STATUS_QUEUED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Queued: Self = Self::TASK_CREATE_DELIVERY_STATUS_QUEUED;
+    ///Idiomatic alias for [`Self::TASK_CREATE_DELIVERY_STATUS_DEFERRED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Deferred: Self = Self::TASK_CREATE_DELIVERY_STATUS_DEFERRED;
+    ///Idiomatic alias for [`Self::TASK_CREATE_DELIVERY_STATUS_WORKER_CONNECTION_ENDED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const WorkerConnectionEnded: Self = Self::TASK_CREATE_DELIVERY_STATUS_WORKER_CONNECTION_ENDED;
+    ///Idiomatic alias for [`Self::TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const DeferralUnconfirmed: Self = Self::TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED;
+    ///Idiomatic alias for [`Self::TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const ReofferUnconfirmed: Self = Self::TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED;
+}
+impl ::core::default::Default for TaskCreateDeliveryStatus {
+    fn default() -> Self {
+        Self::TASK_CREATE_DELIVERY_STATUS_UNSPECIFIED
+    }
+}
+impl ::buffa::Enumeration for TaskCreateDeliveryStatus {
+    fn from_i32(value: i32) -> ::core::option::Option<Self> {
+        match value {
+            0i32 => {
+                ::core::option::Option::Some(
+                    Self::TASK_CREATE_DELIVERY_STATUS_UNSPECIFIED,
+                )
+            }
+            1i32 => {
+                ::core::option::Option::Some(Self::TASK_CREATE_DELIVERY_STATUS_QUEUED)
+            }
+            2i32 => {
+                ::core::option::Option::Some(Self::TASK_CREATE_DELIVERY_STATUS_DEFERRED)
+            }
+            3i32 => {
+                ::core::option::Option::Some(
+                    Self::TASK_CREATE_DELIVERY_STATUS_WORKER_CONNECTION_ENDED,
+                )
+            }
+            4i32 => {
+                ::core::option::Option::Some(
+                    Self::TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED,
+                )
+            }
+            5i32 => {
+                ::core::option::Option::Some(
+                    Self::TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED,
+                )
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn to_i32(&self) -> i32 {
+        *self as i32
+    }
+    fn proto_name(&self) -> &'static str {
+        match self {
+            Self::TASK_CREATE_DELIVERY_STATUS_UNSPECIFIED => {
+                "TASK_CREATE_DELIVERY_STATUS_UNSPECIFIED"
+            }
+            Self::TASK_CREATE_DELIVERY_STATUS_QUEUED => {
+                "TASK_CREATE_DELIVERY_STATUS_QUEUED"
+            }
+            Self::TASK_CREATE_DELIVERY_STATUS_DEFERRED => {
+                "TASK_CREATE_DELIVERY_STATUS_DEFERRED"
+            }
+            Self::TASK_CREATE_DELIVERY_STATUS_WORKER_CONNECTION_ENDED => {
+                "TASK_CREATE_DELIVERY_STATUS_WORKER_CONNECTION_ENDED"
+            }
+            Self::TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED => {
+                "TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED"
+            }
+            Self::TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED => {
+                "TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED"
+            }
+        }
+    }
+    fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+        match name {
+            "TASK_CREATE_DELIVERY_STATUS_UNSPECIFIED" => {
+                ::core::option::Option::Some(
+                    Self::TASK_CREATE_DELIVERY_STATUS_UNSPECIFIED,
+                )
+            }
+            "TASK_CREATE_DELIVERY_STATUS_QUEUED" => {
+                ::core::option::Option::Some(Self::TASK_CREATE_DELIVERY_STATUS_QUEUED)
+            }
+            "TASK_CREATE_DELIVERY_STATUS_DEFERRED" => {
+                ::core::option::Option::Some(Self::TASK_CREATE_DELIVERY_STATUS_DEFERRED)
+            }
+            "TASK_CREATE_DELIVERY_STATUS_WORKER_CONNECTION_ENDED" => {
+                ::core::option::Option::Some(
+                    Self::TASK_CREATE_DELIVERY_STATUS_WORKER_CONNECTION_ENDED,
+                )
+            }
+            "TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED" => {
+                ::core::option::Option::Some(
+                    Self::TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED,
+                )
+            }
+            "TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED" => {
+                ::core::option::Option::Some(
+                    Self::TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED,
+                )
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn values() -> &'static [Self] {
+        &[
+            Self::TASK_CREATE_DELIVERY_STATUS_UNSPECIFIED,
+            Self::TASK_CREATE_DELIVERY_STATUS_QUEUED,
+            Self::TASK_CREATE_DELIVERY_STATUS_DEFERRED,
+            Self::TASK_CREATE_DELIVERY_STATUS_WORKER_CONNECTION_ENDED,
+            Self::TASK_CREATE_DELIVERY_STATUS_DEFERRAL_UNCONFIRMED,
+            Self::TASK_CREATE_DELIVERY_STATUS_REOFFER_UNCONFIRMED,
         ]
     }
 }
@@ -8100,6 +8395,10 @@ pub struct ReportDeliveryDeferralRequest {
         DeliveryNonSubmission,
         ::buffa::Inline<DeliveryNonSubmission>,
     >,
+    /// Only native route selection details, with NO_ELIGIBLE_NATIVE_ROUTE.
+    ///
+    /// Field 7: `waiting_detail`
+    pub waiting_detail: ::buffa::EnumValue<DeliveryWaitingDetail>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -8112,6 +8411,7 @@ impl ::core::fmt::Debug for ReportDeliveryDeferralRequest {
             .field("reason", &self.reason)
             .field("admission_event_id", &self.admission_event_id)
             .field("non_submission", &self.non_submission)
+            .field("waiting_detail", &self.waiting_detail)
             .finish()
     }
 }
@@ -8174,6 +8474,12 @@ impl ::buffa::Message for ReportDeliveryDeferralRequest {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        {
+            let val = self.waiting_detail.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -8209,6 +8515,12 @@ impl ::buffa::Message for ReportDeliveryDeferralRequest {
                 buf,
             );
             self.non_submission.write_to(__cache, buf);
+        }
+        {
+            let val = self.waiting_detail.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(7u32, val, buf);
+            }
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -8271,6 +8583,15 @@ impl ::buffa::Message for ReportDeliveryDeferralRequest {
                     ctx,
                 )?;
             }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.waiting_detail = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -8285,6 +8606,7 @@ impl ::buffa::Message for ReportDeliveryDeferralRequest {
         self.reason = ::buffa::EnumValue::from(0);
         self.admission_event_id.clear();
         self.non_submission = ::buffa::MessageField::none();
+        self.waiting_detail = ::buffa::EnumValue::from(0);
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -8525,6 +8847,8 @@ pub struct DeliveryDeferralNotice {
         DeliveryNonSubmission,
         ::buffa::Inline<DeliveryNonSubmission>,
     >,
+    /// Field 5: `waiting_detail`
+    pub waiting_detail: ::buffa::EnumValue<DeliveryWaitingDetail>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -8535,6 +8859,7 @@ impl ::core::fmt::Debug for DeliveryDeferralNotice {
             .field("assignment_id", &self.assignment_id)
             .field("reason", &self.reason)
             .field("non_submission", &self.non_submission)
+            .field("waiting_detail", &self.waiting_detail)
             .finish()
     }
 }
@@ -8586,6 +8911,12 @@ impl ::buffa::Message for DeliveryDeferralNotice {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        {
+            let val = self.waiting_detail.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -8615,6 +8946,12 @@ impl ::buffa::Message for DeliveryDeferralNotice {
                 buf,
             );
             self.non_submission.write_to(__cache, buf);
+        }
+        {
+            let val = self.waiting_detail.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(5u32, val, buf);
+            }
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -8663,6 +9000,15 @@ impl ::buffa::Message for DeliveryDeferralNotice {
                     ctx,
                 )?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.waiting_detail = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -8675,6 +9021,7 @@ impl ::buffa::Message for DeliveryDeferralNotice {
         self.assignment_id.clear();
         self.reason = ::buffa::EnumValue::from(0);
         self.non_submission = ::buffa::MessageField::none();
+        self.waiting_detail = ::buffa::EnumValue::from(0);
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -9424,6 +9771,14 @@ pub struct CreateAssignmentResponse {
     ///
     /// Field 1: `assignment_id`
     pub assignment_id: ::buffa::alloc::string::String,
+    /// Queueing does not establish a Receipt. Missing evidence is unspecified.
+    ///
+    /// Field 2: `delivery_status`
+    pub delivery_status: ::buffa::EnumValue<TaskCreateDeliveryStatus>,
+    /// Set when deferral was recorded or attempted.
+    ///
+    /// Field 3: `delivery_deferral_reason`
+    pub delivery_deferral_reason: ::buffa::EnumValue<DeliveryDeferralReason>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -9431,6 +9786,8 @@ impl ::core::fmt::Debug for CreateAssignmentResponse {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("CreateAssignmentResponse")
             .field("assignment_id", &self.assignment_id)
+            .field("delivery_status", &self.delivery_status)
+            .field("delivery_deferral_reason", &self.delivery_deferral_reason)
             .finish()
     }
 }
@@ -9465,6 +9822,18 @@ impl ::buffa::Message for CreateAssignmentResponse {
             size
                 += 1u64 + ::buffa::types::string_encoded_len(&self.assignment_id) as u64;
         }
+        {
+            let val = self.delivery_status.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        {
+            let val = self.delivery_deferral_reason.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -9477,6 +9846,18 @@ impl ::buffa::Message for CreateAssignmentResponse {
         use ::buffa::Enumeration as _;
         if !self.assignment_id.is_empty() {
             ::buffa::types::put_string_field(1u32, &self.assignment_id, buf);
+        }
+        {
+            let val = self.delivery_status.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(2u32, val, buf);
+            }
+        }
+        {
+            let val = self.delivery_deferral_reason.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(3u32, val, buf);
+            }
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -9498,6 +9879,24 @@ impl ::buffa::Message for CreateAssignmentResponse {
                 )?;
                 ::buffa::types::merge_string(&mut self.assignment_id, buf)?;
             }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.delivery_status = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.delivery_deferral_reason = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -9507,6 +9906,8 @@ impl ::buffa::Message for CreateAssignmentResponse {
     }
     fn clear(&mut self) {
         self.assignment_id.clear();
+        self.delivery_status = ::buffa::EnumValue::from(0);
+        self.delivery_deferral_reason = ::buffa::EnumValue::from(0);
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -18161,6 +18562,10 @@ pub struct DeliveryRecoverySummary {
     pub proof_kind: ::buffa::alloc::string::String,
     /// Field 8: `next_retry_at_unix_ms`
     pub next_retry_at_unix_ms: ::core::option::Option<i64>,
+    /// Optional detail for waiting; reason_code remains readable by older clients.
+    ///
+    /// Field 9: `waiting_detail`
+    pub waiting_detail: ::buffa::EnumValue<DeliveryWaitingDetail>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -18175,6 +18580,7 @@ impl ::core::fmt::Debug for DeliveryRecoverySummary {
             .field("reason_code", &self.reason_code)
             .field("proof_kind", &self.proof_kind)
             .field("next_retry_at_unix_ms", &self.next_retry_at_unix_ms)
+            .field("waiting_detail", &self.waiting_detail)
             .finish()
     }
 }
@@ -18243,6 +18649,12 @@ impl ::buffa::Message for DeliveryRecoverySummary {
         if let Some(v) = self.next_retry_at_unix_ms {
             size += 1u64 + ::buffa::types::int64_encoded_len(v) as u64;
         }
+        {
+            let val = self.waiting_detail.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -18276,6 +18688,12 @@ impl ::buffa::Message for DeliveryRecoverySummary {
         }
         if let Some(v) = self.next_retry_at_unix_ms {
             ::buffa::types::put_int64_field(8u32, v, buf);
+        }
+        {
+            let val = self.waiting_detail.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(9u32, val, buf);
+            }
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -18348,6 +18766,15 @@ impl ::buffa::Message for DeliveryRecoverySummary {
                     ::buffa::types::decode_int64(buf)?,
                 );
             }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.waiting_detail = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -18364,6 +18791,7 @@ impl ::buffa::Message for DeliveryRecoverySummary {
         self.reason_code.clear();
         self.proof_kind.clear();
         self.next_retry_at_unix_ms = ::core::option::Option::None;
+        self.waiting_detail = ::buffa::EnumValue::from(0);
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -32417,6 +32845,10 @@ pub mod __buffa {
             pub non_submission: ::buffa::MessageFieldView<
                 super::super::__buffa::view::DeliveryNonSubmissionView<'a>,
             >,
+            /// Only native route selection details, with NO_ELIGIBLE_NATIVE_ROUTE.
+            ///
+            /// Field 7: `waiting_detail`
+            pub waiting_detail: ::buffa::EnumValue<super::super::DeliveryWaitingDetail>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReportDeliveryDeferralRequestView<'a> {
@@ -32519,6 +32951,15 @@ pub mod __buffa {
                             }
                         }
                     }
+                    7u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.waiting_detail = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -32562,6 +33003,7 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    waiting_detail: self.waiting_detail,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -32616,6 +33058,12 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                {
+                    let val = self.waiting_detail.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -32660,6 +33108,12 @@ pub mod __buffa {
                         buf,
                     );
                     self.non_submission.write_to(__cache, buf);
+                }
+                {
+                    let val = self.waiting_detail.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(7u32, val, buf);
+                    }
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -32802,6 +33256,15 @@ pub mod __buffa {
                 super::super::__buffa::view::DeliveryNonSubmissionView<'_>,
             > {
                 &self.0.reborrow().non_submission
+            }
+            /// Only native route selection details, with NO_ELIGIBLE_NATIVE_ROUTE.
+            ///
+            /// Field 7: `waiting_detail`
+            #[must_use]
+            pub fn waiting_detail(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::DeliveryWaitingDetail> {
+                self.0.reborrow().waiting_detail
             }
         }
         impl ::core::convert::From<
@@ -33356,6 +33819,8 @@ pub mod __buffa {
             pub non_submission: ::buffa::MessageFieldView<
                 super::super::__buffa::view::DeliveryNonSubmissionView<'a>,
             >,
+            /// Field 5: `waiting_detail`
+            pub waiting_detail: ::buffa::EnumValue<super::super::DeliveryWaitingDetail>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for DeliveryDeferralNoticeView<'a> {
@@ -33442,6 +33907,15 @@ pub mod __buffa {
                             }
                         }
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.waiting_detail = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -33483,6 +33957,7 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    waiting_detail: self.waiting_detail,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -33523,6 +33998,12 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                {
+                    let val = self.waiting_detail.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -33553,6 +34034,12 @@ pub mod __buffa {
                         buf,
                     );
                     self.non_submission.write_to(__cache, buf);
+                }
+                {
+                    let val = self.waiting_detail.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(5u32, val, buf);
+                    }
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -33674,6 +34161,13 @@ pub mod __buffa {
                 super::super::__buffa::view::DeliveryNonSubmissionView<'_>,
             > {
                 &self.0.reborrow().non_submission
+            }
+            /// Field 5: `waiting_detail`
+            #[must_use]
+            pub fn waiting_detail(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::DeliveryWaitingDetail> {
+                self.0.reborrow().waiting_detail
             }
         }
         impl ::core::convert::From<
@@ -35124,6 +35618,18 @@ pub mod __buffa {
             ///
             /// Field 1: `assignment_id`
             pub assignment_id: &'a str,
+            /// Queueing does not establish a Receipt. Missing evidence is unspecified.
+            ///
+            /// Field 2: `delivery_status`
+            pub delivery_status: ::buffa::EnumValue<
+                super::super::TaskCreateDeliveryStatus,
+            >,
+            /// Set when deferral was recorded or attempted.
+            ///
+            /// Field 3: `delivery_deferral_reason`
+            pub delivery_deferral_reason: ::buffa::EnumValue<
+                super::super::DeliveryDeferralReason,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for CreateAssignmentResponseView<'a> {
@@ -35169,6 +35675,24 @@ pub mod __buffa {
                         )?;
                         view.assignment_id = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.delivery_status = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.delivery_deferral_reason = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -35199,6 +35723,8 @@ pub mod __buffa {
                 let _ = __buffa_src;
                 ::core::result::Result::Ok(super::super::CreateAssignmentResponse {
                     assignment_id: self.assignment_id.to_string(),
+                    delivery_status: self.delivery_status,
+                    delivery_deferral_reason: self.delivery_deferral_reason,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -35219,6 +35745,18 @@ pub mod __buffa {
                             + ::buffa::types::string_encoded_len(&self.assignment_id)
                                 as u64;
                 }
+                {
+                    let val = self.delivery_status.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                {
+                    let val = self.delivery_deferral_reason.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -35232,6 +35770,18 @@ pub mod __buffa {
                 use ::buffa::Enumeration as _;
                 if !self.assignment_id.is_empty() {
                     ::buffa::types::put_string_field(1u32, &self.assignment_id, buf);
+                }
+                {
+                    let val = self.delivery_status.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(2u32, val, buf);
+                    }
+                }
+                {
+                    let val = self.delivery_deferral_reason.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(3u32, val, buf);
+                    }
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -35336,6 +35886,24 @@ pub mod __buffa {
             #[must_use]
             pub fn assignment_id(&self) -> &'_ str {
                 self.0.reborrow().assignment_id
+            }
+            /// Queueing does not establish a Receipt. Missing evidence is unspecified.
+            ///
+            /// Field 2: `delivery_status`
+            #[must_use]
+            pub fn delivery_status(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::TaskCreateDeliveryStatus> {
+                self.0.reborrow().delivery_status
+            }
+            /// Set when deferral was recorded or attempted.
+            ///
+            /// Field 3: `delivery_deferral_reason`
+            #[must_use]
+            pub fn delivery_deferral_reason(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::DeliveryDeferralReason> {
+                self.0.reborrow().delivery_deferral_reason
             }
         }
         impl ::core::convert::From<
@@ -52702,6 +53270,10 @@ pub mod __buffa {
             pub proof_kind: &'a str,
             /// Field 8: `next_retry_at_unix_ms`
             pub next_retry_at_unix_ms: ::core::option::Option<i64>,
+            /// Optional detail for waiting; reason_code remains readable by older clients.
+            ///
+            /// Field 9: `waiting_detail`
+            pub waiting_detail: ::buffa::EnumValue<super::super::DeliveryWaitingDetail>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for DeliveryRecoverySummaryView<'a> {
@@ -52798,6 +53370,15 @@ pub mod __buffa {
                             ::buffa::types::decode_int64(&mut cur)?,
                         );
                     }
+                    9u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.waiting_detail = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -52835,6 +53416,7 @@ pub mod __buffa {
                     reason_code: self.reason_code.to_string(),
                     proof_kind: self.proof_kind.to_string(),
                     next_retry_at_unix_ms: self.next_retry_at_unix_ms,
+                    waiting_detail: self.waiting_detail,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -52892,6 +53474,12 @@ pub mod __buffa {
                 if let Some(v) = self.next_retry_at_unix_ms {
                     size += 1u64 + ::buffa::types::int64_encoded_len(v) as u64;
                 }
+                {
+                    let val = self.waiting_detail.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -52930,6 +53518,12 @@ pub mod __buffa {
                 }
                 if let Some(v) = self.next_retry_at_unix_ms {
                     ::buffa::types::put_int64_field(8u32, v, buf);
+                }
+                {
+                    let val = self.waiting_detail.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(9u32, val, buf);
+                    }
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -53067,6 +53661,15 @@ pub mod __buffa {
             #[must_use]
             pub fn next_retry_at_unix_ms(&self) -> ::core::option::Option<i64> {
                 self.0.reborrow().next_retry_at_unix_ms
+            }
+            /// Optional detail for waiting; reason_code remains readable by older clients.
+            ///
+            /// Field 9: `waiting_detail`
+            #[must_use]
+            pub fn waiting_detail(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::DeliveryWaitingDetail> {
+                self.0.reborrow().waiting_detail
             }
         }
         impl ::core::convert::From<

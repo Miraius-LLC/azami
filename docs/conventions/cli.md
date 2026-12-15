@@ -94,7 +94,9 @@ The optional `diagnostic` object contains only a required `reason` and either
 nonempty canonical `arguments` or a positive `input_position`, never both.
 Inapplicable fields are omitted. Reasons are `missing_argument`,
 `unknown_argument`, `unknown_command`, `invalid_value`, `missing_local_credential`,
-`remote_credential_rejected`, and `member_binding_rejected`. Unsupported failures
+`remote_credential_rejected`, `member_binding_rejected`, `member_pane_context_missing`,
+`member_observation_unavailable`, `member_binding_changed`, `member_preparation_expired`,
+`member_preparation_timed_out`, `member_exchange_timed_out`, and `member_verification_timed_out`. Unsupported failures
 omit the object. Explanations remain in `message`; actions remain in
 `next_commands`. JSON prose is always English.
 
@@ -111,8 +113,16 @@ agent conversation. A definitive remote rejection has a separate reason from
 local absence. Both retain `client_authentication_failed`, exit 12 and no retry.
 An unusable local credential is not labeled as a remote rejection.
 
-Member binding rejection remains opaque for unknown Teams and mismatched Members,
-retaining existing Worker recovery help and exit 15. Use `azami member show` to inspect verified own seats. Diagnostic rendering performs no
+Unknown Teams, mismatched Members, and unrecognized remote verification reasons
+share the opaque binding rejection, Worker recovery help and exit 15. Verified
+stages include missing pane context, unavailable observation, a changed binding,
+and an elapsed deadline or expired preparation. They retain the connection
+failure code and exit, omit binding and credential values, and point to
+`azami member show` or `azami worker status`. Check a manually started Worker's
+output directly. A response deadline indicates that the client could not
+confirm a reply. When a Report can be retried with its original Command ID,
+the diagnostic keeps the verification reason and tells the caller to supply the
+original body on standard input. Diagnostic rendering performs no
 communication, identity lookup, actor switching, or automatic retry. Uncertain
 write outcomes and report page-token recovery retain their existing guidance.
 
@@ -124,6 +134,17 @@ failure. A command in `next_commands` can provide help, diagnosis, or
 manual recovery. During a call, recoverable unary operations back off
 on temporary unavailability within the
 [configured unary deadline](../configuration.md#set-the-client-unary-deadline).
+
+Ask these three questions in every review of a failure or refusal path:
+
+1. **What happened?** Does the output name the check and the stage that
+   stopped, or does it fold several causes into one code?
+2. **Why?** Does it say what differed, using only facts the caller is
+   allowed to see, and does a known typed reason survive every boundary
+   (storage, application, server, client, CLI)?
+3. **What next?** Does it give one concrete next command, distinguish
+   recorded, refused and unknown outcomes before suggesting a retry, and
+   avoid silent success or silent stop?
 
 | CLI code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
@@ -562,3 +583,9 @@ existing protections. See [membership operations](../seated-run-commands.md).
 not another shared identity selector. That command retains `--reason` and
 requires explicit Team, Delivery and command ID. Task cancel retains `--reason`.
 No operation guesses the latest uncertain input.
+
+After a confirmed Task write, `task create` succeeds even if Delivery is
+deferred or unconfirmed. Check the supplied `azami team show` command for
+current evidence. The same Command ID and inputs identify the same Task and
+can reoffer eligible Delivery. JSON retains `task_id` and `command_id`
+and adds `delivery` and `next_commands` to the result.

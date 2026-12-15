@@ -1,6 +1,6 @@
 use std::fmt;
 
-use azami_client::{ClientError, RecoveryAction};
+use azami_client::{ClientError, MemberBindingFailure, RecoveryAction};
 use azami_i18n::{Language, MessageValue};
 use serde::Serialize;
 use thiserror::Error;
@@ -76,6 +76,8 @@ pub enum Failure {
     FormationFile(#[source] std::io::Error),
     InvalidFormation(#[source] azami_formation::FormationParseError),
     ReportInput,
+    ReportInputUnreadable,
+    ReportInputEncoding,
     InvalidTaskListCursor {
         restart: String,
     },
@@ -144,6 +146,17 @@ pub enum Failure {
     EmptyWorkerInput {
         next_command: &'static str,
     },
+    WorkerStdinUnreadable {
+        next_command: &'static str,
+    },
+    WorkerInputEncoding {
+        next_command: &'static str,
+    },
+    WorkerInputTooLong {
+        next_command: &'static str,
+    },
+    WorkerPairingTerminalRequired,
+    InvalidWorkerNodeId,
     WorkerInputCancelled,
     WorkerInputFailed,
     WorkerEnrollmentInterrupted,
@@ -398,7 +411,9 @@ impl Failure {
             Self::FormationFile(_) | Self::InvalidFormation(_) => {
                 ("invalid_arguments", false, "azami team create --help", 2)
             }
-            Self::ReportInput => ("invalid_arguments", false, "azami task write --help", 2),
+            Self::ReportInput | Self::ReportInputUnreadable | Self::ReportInputEncoding => {
+                ("invalid_arguments", false, "azami task write --help", 2)
+            }
             Self::InvalidTaskCommandId => {
                 ("invalid_arguments", false, "azami task create --help", 2)
             }
@@ -567,6 +582,21 @@ impl Failure {
             Self::EmptyWorkerInput { next_command } => {
                 ("worker_input_empty", true, *next_command, 2)
             }
+            Self::WorkerStdinUnreadable { next_command }
+            | Self::WorkerInputEncoding { next_command } => {
+                client_classification(ClientError::InvalidConfiguration, None, |_| *next_command)
+            }
+            Self::WorkerInputTooLong { next_command } => {
+                client_classification(ClientError::AuthenticationFailed, None, |_| *next_command)
+            }
+            Self::WorkerPairingTerminalRequired => {
+                ("invalid_arguments", false, "azami worker pairing --help", 2)
+            }
+            Self::InvalidWorkerNodeId => client_classification(
+                ClientError::InvalidConfiguration,
+                None,
+                |_| "azami worker revoke --help",
+            ),
             Self::WorkerInputCancelled => (
                 "worker_input_cancelled",
                 true,
@@ -608,8 +638,18 @@ impl Failure {
                 })
             }
             Self::MemberPreparationTimedOut => {
-                ("client_deadline_exceeded", false, "azami worker --help", 7)
+                ("client_deadline_exceeded", false, "azami member show", 7)
             }
+            Self::MemberConnection(error @ ClientError::MemberBinding(stage))
+            | Self::RunWrite {
+                error: error @ ClientError::MemberBinding(stage),
+                ..
+            } => (
+                error.code(),
+                false,
+                member_binding_guidance(*stage).2,
+                error.exit_code(),
+            ),
             Self::MemberConnection(error) => {
                 client_classification(*error, None, |action| match action {
                     RecoveryAction::RestoreEnrollment => "azami worker join --help",
@@ -725,6 +765,8 @@ impl Failure {
                 Self::ParseArguments(detail) if detail.help != next_command => {
                     vec![detail.help.as_str(), next_command]
                 }
+                Self::MemberConnection(ClientError::MemberBinding(_))
+                | Self::MemberPreparationTimedOut => vec![next_command, "azami worker --help"],
                 _ => vec![next_command],
             },
             diagnostic: match self {
@@ -735,10 +777,14 @@ impl Failure {
                 _ if self.remote_credential_rejected() => Some(crate::Diagnostic::credential(
                     crate::DiagnosticReason::RemoteCredentialRejected,
                 )),
-                _ if code == "client_member_credential_rejected" => Some(
-                    crate::Diagnostic::credential(crate::DiagnosticReason::MemberBindingRejected),
-                ),
-                _ => None,
+                _ => self
+                    .member_binding_stage()
+                    .map(|stage| member_binding_guidance(stage).0)
+                    .or_else(|| {
+                        (code == "client_member_credential_rejected")
+                            .then_some(crate::DiagnosticReason::MemberBindingRejected)
+                    })
+                    .map(crate::Diagnostic::credential),
             },
             exit_code,
             abandon_after_unix_ms,
@@ -790,6 +836,9 @@ impl Failure {
         if self.remote_credential_rejected() {
             return "cli-repair-remote-credential".to_owned();
         }
+        if let Some(stage) = self.member_binding_stage() {
+            return member_binding_guidance(stage).1.to_owned();
+        }
         match self {
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
             Self::InvalidTaskCommandId => "cli-error-invalid-task-command-id".to_owned(),
@@ -804,6 +853,13 @@ impl Failure {
             }
             Self::LedgerReaderRegistrationTimedOut { .. } => "cli-error-timeout".to_owned(),
             Self::ReportInput => "cli-error-report-input".to_owned(),
+            Self::ReportInputUnreadable => "cli-error-report-input-unreadable".to_owned(),
+            Self::ReportInputEncoding => "cli-error-report-input-encoding".to_owned(),
+            Self::WorkerStdinUnreadable { .. } => "cli-error-worker-stdin-unreadable".to_owned(),
+            Self::WorkerInputEncoding { .. } => "cli-error-worker-input-encoding".to_owned(),
+            Self::WorkerInputTooLong { .. } => "cli-error-worker-input-too-long".to_owned(),
+            Self::WorkerPairingTerminalRequired => "cli-error-worker-pairing-terminal".to_owned(),
+            Self::InvalidWorkerNodeId => "cli-error-worker-node-id".to_owned(),
             Self::MemberAddMixedModes => "cli-error-member-add-mixed-modes".to_owned(),
             Self::MemberAddMissingTarget => "cli-error-member-add-missing-target".to_owned(),
             Self::MissingFormationServerOrigin => {
@@ -817,7 +873,6 @@ impl Failure {
             | Self::CodexHookUninstallConflictAfterClaude => {
                 "cli-error-hook-settings-conflict-partial".to_owned()
             }
-            Self::MemberPreparationTimedOut => "cli-error-member-preparation-timeout".to_owned(),
             Self::InvalidSeatingSelection { .. } => {
                 "cli-error-invalid-seating-selection".to_owned()
             }
@@ -827,6 +882,22 @@ impl Failure {
                 ..
             } => "cli-error-run-end-outcome-unknown".to_owned(),
             _ => message_key_for_code(code),
+        }
+    }
+
+    fn member_binding_stage(&self) -> Option<MemberBindingFailure> {
+        match self {
+            Self::MemberConnection(ClientError::MemberBinding(stage))
+            | Self::ReportRetry {
+                error: ClientError::MemberBinding(stage),
+                ..
+            }
+            | Self::RunWrite {
+                error: ClientError::MemberBinding(stage),
+                ..
+            } => Some(*stage),
+            Self::MemberPreparationTimedOut => Some(MemberBindingFailure::VerificationTimedOut),
+            _ => None,
         }
     }
 
@@ -968,6 +1039,50 @@ fn formation_write_help(subcommand: &str) -> &'static str {
         "close" => "azami task close --help",
         "cancel" => "azami task cancel --help",
         _ => "azami member add --help",
+    }
+}
+
+fn member_binding_guidance(
+    stage: MemberBindingFailure,
+) -> (crate::DiagnosticReason, &'static str, &'static str) {
+    use crate::DiagnosticReason as Reason;
+    use MemberBindingFailure as Stage;
+    match stage {
+        Stage::NoPaneContext => (
+            Reason::MemberPaneContextMissing,
+            "cli-member-no-pane",
+            "azami member show",
+        ),
+        Stage::ObservationMissing | Stage::ObservationUnavailable => (
+            Reason::MemberObservationUnavailable,
+            "cli-member-observation-unavailable",
+            "azami worker status",
+        ),
+        Stage::BindingChanged => (
+            Reason::MemberBindingChanged,
+            "cli-member-binding-changed",
+            "azami member show",
+        ),
+        Stage::PreparationExpired => (
+            Reason::MemberPreparationExpired,
+            "cli-member-preparation-expired",
+            "azami member show",
+        ),
+        Stage::PreparationTimedOut => (
+            Reason::MemberPreparationTimedOut,
+            "cli-member-prepare-rpc-timeout",
+            "azami worker status",
+        ),
+        Stage::ExchangeTimedOut => (
+            Reason::MemberExchangeTimedOut,
+            "cli-member-exchange-rpc-timeout",
+            "azami worker status",
+        ),
+        Stage::VerificationTimedOut => (
+            Reason::MemberVerificationTimedOut,
+            "cli-error-member-preparation-timeout",
+            "azami member show",
+        ),
     }
 }
 

@@ -17,7 +17,7 @@ use azami_cli::{
     ServerCommand, SuccessReport, TaskCommand, WorkerCommand, explain_config, member_client,
     operator_client, quote_shell_word, write_json, write_member_status, write_run_status,
 };
-use azami_client::{Client, ClientError, Credential};
+use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
     CLIENT_TOKEN_ENV, CredentialScope, CredentialStore, CredentialTarget, Environment, FileLayer,
     Invocation, Origin, Resolved, ResolvedSettings, WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment,
@@ -1141,9 +1141,9 @@ impl MemberConfiguration {
             .ok()
             .filter(|pane| !pane.trim().is_empty())
             .map(TargetId)
-            .ok_or(Failure::MemberConnection(
-                ClientError::MemberCredentialRejected,
-            ))?;
+            .ok_or(Failure::MemberConnection(ClientError::MemberBinding(
+                MemberBindingFailure::NoPaneContext,
+            )))?;
         let ((local, origin_path), environment) = capture_config_environment(|xdg, home| {
             let local = LocalConfig::load(xdg.as_deref(), home.as_deref())
                 .map_err(worker_config_failure)?;
@@ -1235,9 +1235,9 @@ fn verify_selected_binding(
     observed: &MemberConnectionBinding,
 ) -> Result<(), Failure> {
     if expected.is_some_and(|expected| expected != observed) {
-        return Err(Failure::MemberConnection(
-            ClientError::MemberCredentialRejected,
-        ));
+        return Err(Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::BindingChanged,
+        )));
     }
     Ok(())
 }
@@ -1283,36 +1283,36 @@ async fn observe_member_connection(
     pane: &TargetId,
     settings: &ResolvedSettings<'_>,
 ) -> Result<(Box<dyn azami_plugin::WorkerHost>, MemberConnectionBinding), Failure> {
-    let no_binding = || Failure::MemberConnection(ClientError::MemberCredentialRejected);
+    let no_observation = || {
+        Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationMissing,
+        ))
+    };
+    let unavailable = || {
+        Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationUnavailable,
+        ))
+    };
     let provider = if settings.worker_provider_socket.is_none() {
         let socket = azami_worker::hook_receipts::socket_path()
             .and_then(|path| azami_worker::hook_receipts::active_provider_socket(&path))
-            .map_err(|_| Failure::MemberConnection(ClientError::Unavailable))?;
+            .map_err(|_| unavailable())?;
         socket.map(azami_plugin_herdr::HerdrWorkerProvider::new)
     } else {
         None
     }
     .unwrap_or_default();
     let host = azami_worker::activate_provider(Some(&provider), settings)
-        .map_err(|_| Failure::MemberConnection(ClientError::Unavailable))?
-        .ok_or_else(no_binding)?;
+        .map_err(|_| unavailable())?
+        .ok_or_else(no_observation)?;
     let deadline =
         std::time::Duration::from_millis(settings.non_replayable_unary_deadline_ms().get());
     let observation = tokio::time::timeout(deadline, host.observe())
         .await
         .map_err(|_| Failure::MemberPreparationTimedOut)?
-        .map_err(|_| Failure::MemberConnection(ClientError::Unavailable))?;
-    let mut matches = observation
-        .initial
-        .panes
-        .iter()
-        .filter(|item| &item.target == pane);
-    let session = matches
-        .next()
-        .and_then(|item| item.session.as_ref())
-        .filter(|session| !session.id.0.is_empty())
-        .filter(|_| matches.next().is_none())
-        .ok_or_else(no_binding)?;
+        .map_err(|_| unavailable())?;
+    let session = azami_worker::observed_member_session(&observation.initial.panes, pane)
+        .ok_or_else(no_observation)?;
     let binding = MemberConnectionBinding {
         origin: settings
             .server_url
@@ -1321,7 +1321,7 @@ async fn observe_member_connection(
             .value
             .to_string(),
         pane: pane.clone(),
-        session: session.id.clone(),
+        session: session.clone(),
     };
     Ok((host, binding))
 }
@@ -1494,14 +1494,19 @@ async fn run_worker(
                 .member_credential_exchange()
                 .await
                 .map_err(worker_failure)?;
-            save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)
+            save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)?;
+            if !json {
+                azami_cli::write_worker_recovery(io::stdout().lock(), language, &origin)
+                    .map_err(Failure::OutputFailed)?;
+            }
+            Ok(())
         }
         WorkerCommand::Pairing { .. } => {
             // This command intentionally writes the one-use secret to the terminal.
             // Machine-readable diagnostics, logs and piped output must not carry it.
             use std::io::IsTerminal as _;
             if json || !io::stdout().is_terminal() {
-                return Err(Failure::InvalidArguments);
+                return Err(Failure::WorkerPairingTerminalRequired);
             }
             let token = input_credential("azami worker pairing --help")?;
             let client = Client::new(
@@ -1531,6 +1536,9 @@ async fn run_worker(
                 Credential::Client(input_credential("azami worker revoke --help")?),
             )
             .map_err(worker_failure)?;
+            if !Client::is_worker_node_id(&node) {
+                return Err(Failure::InvalidWorkerNodeId);
+            }
             client.revoke_worker(&node).await.map_err(worker_failure)?;
             let origin = explicit_origin()?.origin().ascii_serialization();
             azami_cli::WorkerRegistrationStatus::Revoked
@@ -1874,21 +1882,27 @@ fn read_credential(
     input: impl io::BufRead,
     next_command: &'static str,
 ) -> Result<SecretString, Failure> {
-    let mut secret = zeroize::Zeroizing::new(String::new());
+    // Keep the existing first-line read limit and UTF-8 validation order.
+    const READ_LIMIT: usize = MAX_WORKER_INPUT_BYTES + 1;
+    let mut secret = zeroize::Zeroizing::new(Vec::with_capacity(READ_LIMIT));
     input
-        .take(4_097)
-        .read_line(&mut secret)
-        .map_err(worker_config_failure)?;
-    validate_credential(&secret, next_command)
+        .take(READ_LIMIT as u64)
+        .read_until(b'\n', &mut secret)
+        .map_err(|_| Failure::WorkerStdinUnreadable { next_command })?;
+    let input =
+        std::str::from_utf8(&secret).map_err(|_| Failure::WorkerInputEncoding { next_command })?;
+    validate_credential(input, next_command)
 }
+
+const MAX_WORKER_INPUT_BYTES: usize = 4_096;
 
 fn validate_credential(input: &str, next_command: &'static str) -> Result<SecretString, Failure> {
     let input = input.trim_end_matches(['\r', '\n']);
     if input.trim().is_empty() {
         return Err(Failure::EmptyWorkerInput { next_command });
     }
-    if input.len() > 4_096 {
-        return Err(worker_failure(ClientError::AuthenticationFailed));
+    if input.len() > MAX_WORKER_INPUT_BYTES {
+        return Err(Failure::WorkerInputTooLong { next_command });
     }
     Ok(SecretString::from(input))
 }
@@ -2411,11 +2425,7 @@ async fn run_task_wait(
                     let (_, observed) =
                         observe_member_connection(&configuration.pane, &configuration.resolve()?)
                             .await?;
-                    if observed != reader.binding {
-                        return Err(Failure::MemberConnection(
-                            ClientError::MemberCredentialRejected,
-                        ));
-                    }
+                    verify_selected_binding(Some(&reader.binding), &observed)?;
                 }
                 reader.reader.read(request.clone()).await.map_err(|error| {
                     Failure::TaskWaitReportsRead {
@@ -2515,14 +2525,14 @@ async fn task_wait_read<C, T>(
                 may_renew = false;
                 *cached = None;
             }
-            Err(Failure::MemberPreparationTimedOut)
-            | Err(Failure::MemberConnection(
-                ClientError::Unavailable | ClientError::DeadlineExceeded,
-            ))
-            | Err(Failure::TaskWaitReportsRead {
-                error: ClientError::Unavailable | ClientError::DeadlineExceeded,
-                ..
-            }) => {
+            Err(failure)
+                if match failure {
+                    Failure::MemberPreparationTimedOut => true,
+                    Failure::MemberConnection(error)
+                    | Failure::TaskWaitReportsRead { error, .. } => error.retry_safe(),
+                    _ => false,
+                } =>
+            {
                 *cached = None;
                 may_renew = false;
                 tokio::time::sleep(retry.delay(false)).await;
