@@ -124,18 +124,32 @@ must never intentionally reuse an ID.
 
 Reuse bounded Server maintenance to seal expired preparations as
 `not_recorded`. Run the sweep on startup and at least every 30 seconds
-while the Server is healthy. Scan by earliest deadline. Seal and submit take the same per-command fence in the
-storage transaction. Inside the fence a submission checks the deadline
-and prepared state, and sealing tests for a committed receipt before
+while the Server is healthy. Scan by earliest deadline. Seal and submit
+take the same per-command fence in the storage transaction. Inside that
+fence submission checks the deadline and prepared state, and sealing
+tests for a committed receipt before
 recording terminal non-commit. A submission that holds the fence across
 the deadline may commit first. A sealed or removed preparation can never
 accept a delayed submission, even if the clock moves backward or the
 Server restarts. A definitive refusal can seal its preparation under
-that same fence. Retain sealed records for 24 hours after sealing. Cap
-unconsumed and sealed records together at 4,096 per Server and 64 per
-source Member. On exhaustion, reject before issuing a Command ID and
-direct the caller to wait for maintenance. Reserve no body capacity
-during preparation.
+that same fence.
+
+Limit open preparations to 4,096 per Server and 64 per source Member.
+Count a preparation against these limits until it commits or is sealed.
+Release the slot in the same transaction that records either outcome, so
+a new preparation can use it as soon as that transaction commits. When the
+open quota is full, reject before issuing a Command ID. Preparation does
+not reserve body capacity.
+
+Store sealed non-commit outcomes in a separate bounded set for lookup.
+Keep them for up to 24 hours after sealing, with independent caps of 4,096
+per Server and 64 per source Member. When retaining a new outcome would
+exceed a cap, evict the oldest sealed outcome in that scope, checking the
+Member cap first, then the Server cap. Enforce both caps atomically with
+sealing and order eviction by seal sequence. A full set
+of terminal records never rejects a preparation or prevents sealing.
+Eviction leaves committed receipts intact, and a removed preparation
+cannot accept a late submission. An evicted outcome is unavailable.
 
 If submission becomes uncertain, show this command:
 
@@ -158,12 +172,15 @@ possible. This path needs no local outbox or retained body.
 
 Read using the original Member endpoint and current verified seat authority.
 Read the active Team, stable Member identity, current binding, Node
-revocation state, and requested body from one consistent snapshot. Use the
-existing authority fences for relevant state outside that snapshot. Refuse
-if a seat or Node invalidation wins before the read is authorized and
-materialized. Page tokens establish a traversal position only. A reseat of
-the same verified original Member may use the inbox. A successor gets their own inbox, even on the
-same pane. The owner credential and Worker credential have no body-read
+revocation state, and requested body from one authorization snapshot per
+read. Establish that snapshot under the existing authority fences for any
+relevant state outside it. The instant the snapshot is established is the
+revocation cutoff for the read. A seat or Node invalidation effective by
+that instant denies the request. A later invalidation applies to subsequent
+reads, including the next page. Materialize the body from that same snapshot.
+Page tokens establish a traversal position only. A reseat of the same verified
+original Member may use the inbox. A successor gets their own inbox, even
+on the same pane. The owner credential and Worker credential have no body-read
 route. A revoked seat cannot use a previously issued page token to read.
 Keep read authorization independent of native adapter availability or an
 open notification lease. A successful read establishes that the authorized
@@ -260,7 +277,7 @@ leave automatic submission disabled once control returns to the caller.
 | Authorized destination or name allocation changed | `message_destination_changed` | 5 | false | Use the same scoped inspection commands. Explain that the pinned write was rejected. |
 | Pinned command conflicts with recorded intent | `ledger_command_conflict` | 5 | false | Lookup for the original verified actor, without suggesting a new write. |
 | Write rate exceeded | `message_rate_limited` | 5 | false | Empty. Explain that nothing was sent and give the Server's retry-after interval for a new, deliberate action. |
-| Stored body or preparation budget exhausted | `message_capacity_exhausted` | 5 | false | Empty. Explain that nothing was sent and that maintenance can free capacity. |
+| Stored body or open preparation budget exhausted | `message_capacity_exhausted` | 5 | false | Empty. Explain that nothing was sent and that maintenance can free capacity. |
 | Write reply lost and outcome unknown | `client_outcome_unknown` | 9 | false | Lookup. Explain that sending again may duplicate the Message. |
 | Lookup sees an open preparation | `message_outcome_pending` | 9 | true | Lookup. Explain that the write is unsettled and give the remaining time to the preparation deadline if known. |
 | Lookup temporarily cannot reach the Server or times out | `client_unavailable` or `client_deadline_exceeded` | 8 or 7 | true | Lookup. Explain the transport failure without implying a write outcome. |

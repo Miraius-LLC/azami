@@ -75,14 +75,32 @@ expiry with submission so a terminal non-commit cannot later become a write.
 - **WHEN** the caller supplies a destination or body with `--command-id`
 - **THEN** the CLI rejects the combination before submitting or consuming the body
 
+### Requirement: Keep preparation capacity available after an attempt ends
+
+The Server SHALL release open preparation capacity atomically with either
+a committed receipt or sealed non-commit. It SHALL bound terminal
+non-commit records independently and evict old terminal records when that
+budget fills. Terminal records SHALL never block a new preparation.
+
+#### Scenario: Seal an attempt while the preparation quota is full
+
+- **WHEN** a full sender or Server preparation quota gains a slot by sealing an attempt
+- **THEN** a fresh write can prepare immediately if its other prerequisites are met
+- **AND** the original Command ID remains available for authorized lookup while its terminal record is retained
+
+#### Scenario: Look up an evicted terminal outcome
+
+- **WHEN** a terminal non-commit record has been evicted and the original actor looks it up
+- **THEN** the outcome is unavailable without claiming the Message was unsent or offering to resend
+- **AND** late submission under that Command ID cannot write
+
 ### Requirement: Read private correspondence and retain bodies for a bounded time
 
-`message read` SHALL list the selected Member's inbox in bounded, stable
-pages or fetch one Message by ID for its authorized original recipient or
-sender. Body access SHALL require current verified authority for the
-recorded endpoint in the same read snapshot as the body. The Server-managed
-body SHALL expire 30 days after its recorded time. Help SHALL explain that
-authorized output may survive in tool output or conversation history.
+`message read` SHALL page a Member's inbox or fetch one Message for its
+original sender or recipient. It SHALL check seat and Node authority and
+read the body in one snapshot. Snapshot establishment is the revocation
+cutoff for that read. Server-managed bodies SHALL expire after 30 days.
+Read help SHALL explain that authorized output can survive in transcripts.
 
 #### Scenario: Read without native notification
 
@@ -97,8 +115,14 @@ authorized output may survive in tool output or conversation history.
 
 #### Scenario: Lose seat or Node authority during read
 
-- **WHEN** seat or Node invalidation becomes effective before the read's authorization snapshot
+- **WHEN** seat or Node invalidation is effective when the read's authorization snapshot is established
 - **THEN** neither the inbox page nor the exact read returns a body from the revoked endpoint
+
+#### Scenario: Revoke authority after the read snapshot
+
+- **WHEN** seat or Node invalidation takes effect after an authorized read snapshot is established
+- **THEN** the read can complete from that snapshot
+- **AND** a subsequent read, including the next page, checks authority anew
 
 #### Scenario: Read expired content
 
