@@ -473,6 +473,7 @@ fn worker_peer(
         WORKER_CONNECTION_CAPABILITY.to_owned(),
         WORKER_OBSERVATIONS_CAPABILITY.to_owned(),
         PICKER_VIEW_CAPABILITY.to_owned(),
+        azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY.to_owned(),
         azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY.to_owned(),
         azami_protocol::RUN_MEMBER_STATUS_CAPABILITY.to_owned(),
     ];
@@ -518,6 +519,7 @@ impl HandshakeService for WorkerTransport {
             if offered.capabilities.iter().any(|capability| {
                 capability == MEMBER_CREDENTIAL_CAPABILITY
                     || capability == MEMBER_IDENTITY_CAPABILITY
+                    || capability == azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY
                     || capability == azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY
             }) {
                 self.authenticate(&ctx).await?;
