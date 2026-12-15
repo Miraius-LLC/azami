@@ -304,11 +304,25 @@ stop or an unsupported bootstrap, with its receipt limitation clear.
 
 ## Acceptance suites and release gate
 
-### Steady-state mixed-version acceptance
+### Steady-state deployment acceptance
 
-Use exact previous stable (P) and candidate (N) artifacts with recorded versions and digests. Exercise the eight server/Worker/CLI combinations on supported macOS and Linux targets with Claude Code and Codex fixtures. Run actual delivered text unchanged and verify one input, task and member association, receipts, and the report reaching the coordinator. Use `team` and `task write` in candidate guidance and retain the previous release's emitted text.
+Under [ADR 0012](../../../docs/adr/0012-fresh-ledger-release-cutover.md),
+v0.0.3 acceptance uses matching build artifacts and a fresh public Ledger.
+Record exact versions and digests. Exercise supported macOS and Linux targets
+with Claude Code and Codex fixtures. Run actual delivered text unchanged and
+verify one input, Task and Member association, receipts, and the report
+reaching the coordinator. Use `team` and `task write` in candidate guidance.
+Verify that unsupported pairings fail clearly and are ineligible for
+automatic updates.
 
-With the Worker already listening, run the actual P and N hook executables against both Worker versions. Include a retained P command that still invokes P and the same stable entry resolving to N after package replacement. Record both the stored command and effective executable. Use disposable homes, databases, provider endpoints and service managers.
+Keep the eight server/Worker/CLI combinations as a gate for a future
+release that explicitly promises full previous-stable (P) and candidate
+(N) interoperability. For each supported transition, run the actual hook
+executables with a listening Worker. Include a retained P command and a
+stable entry resolving to N wherever those paths are supported. Record the
+stored command and effective executable. Use disposable homes, databases,
+provider endpoints, and service managers. Local hook and host/child
+continuity tests remain distinct from mixed public deployment acceptance.
 
 ### Stage 2 activation acceptance
 
@@ -349,7 +363,7 @@ The matrix must not rewrite emitted commands or install compatibility aliases in
 - Durable late-receipt handling is broader than a service restart → implement and test it before claiming safe activation; retain existing delivery evidence boundaries.
 - Continuous work may exhaust the bounded drain → report busy and keep working; avoid an indefinite install command or hidden scheduled restart.
 - Content identity races with package replacement → retain startup evidence, recheck the target, and fail visibly on uncertainty.
-- Run the Stage 1 naming fixtures against actual release artifacts. Use the acceptance gate to expose incompatible old emitted commands.
+- Run the Stage 1 naming fixtures against actual release artifacts. Use unchanged delivered text for every supported combination.
 
 ## Migration Plan
 

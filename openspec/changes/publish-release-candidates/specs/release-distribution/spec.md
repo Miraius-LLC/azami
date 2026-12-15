@@ -28,12 +28,18 @@ Stable promotion SHALL require recorded daily-use evidence from Fujii on develop
 
 ### Requirement: State candidate rollback limits
 
-Every candidate SHALL document its Ledger and configuration upgrade/rollback policy, including RC-to-final and RC-to-0.0.2. An in-place downgrade SHALL be advertised only with target-specific reader evidence. Unsupported or unknown compatibility SHALL require a verified pre-upgrade backup and disclose loss of post-backup records.
+Every candidate SHALL document its Ledger and configuration cutover and rollback policy. A return to v0.0.2 SHALL use a separate Ledger and matching deployment. When restoration is required, instructions SHALL verify the backup and disclose the cutoff.
 
-#### Scenario: Old reader cannot read candidate data
+#### Scenario: Prepare a v0.0.3 candidate or final release
 
-- **WHEN** the candidate activates an unsupported Event version or raises the compatibility floor
-- **THEN** instructions refuse direct downgrade, preserve candidate data and require verified backup restoration before starting the old server
+- **WHEN** preparing an initial v0.0.3 candidate under [ADR 0012](../../../../../docs/adr/0012-fresh-ledger-release-cutover.md)
+- **THEN** the instructions require a fresh Ledger and matching builds
+- **AND** any RC-to-final reuse requires reader evidence for the exact final candidate
+
+#### Scenario: Return from a candidate to v0.0.2
+
+- **WHEN** the Operator returns from a v0.0.3 candidate to v0.0.2
+- **THEN** instructions preserve candidate data separately and start the old server only with the preserved v0.0.2 Ledger or its verified restore
 - **AND** they restore matching configuration and toolchain, resolve uncertain writes before switching, and warn that restoration does not merge new records or undo external work
 
 ### Requirement: Recover partial publication without replacing public artifacts

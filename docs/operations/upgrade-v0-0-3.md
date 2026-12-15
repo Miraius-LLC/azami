@@ -112,6 +112,13 @@ On the server host, copy the deployment configuration for v0.0.3 and
 select a **different, empty database** explicitly. Preserve the old
 configuration and database for v0.0.2.
 
+Give the public v0.0.3 deployment a different server origin. Use a new
+hostname or port and configure TLS and client trust for that origin when
+required. Worker credentials are stored by origin, including the port.
+Changing a URL path alone would reuse the same credential entry. Record
+both origins for each Worker host and retain the old enrollment and its
+original user and XDG data context.
+
 - For SQLite, use a new absolute file path in a directory owned by the
   server account, for example `sqlite:///absolute/new/azami-v0.0.3.db?mode=rwc`.
   Verify that the file does not exist before starting the server.
@@ -174,11 +181,14 @@ For containers, use the staged image and fresh database configuration to
 Check that the running build reported in the startup log matches the staged
 artifact.
 
-Enroll Workers against the new deployment with fresh pairing inputs.
+Enroll Workers against the new origin with fresh pairing inputs.
 Follow [Worker enrollment](../getting-started.md#enroll-and-start-a-worker) and the
 [replacement rules](../conventions/cli.md#setup-and-remote-access) if the
-client already holds an enrollment. Keep the old enrollment state in the
-backup. Start each Worker through exactly one of the foreground or
+client already holds an enrollment. Verify the saved server origin and
+new Node in the join confirmation. Joining updates the selected origin
+and stores a separate credential for the new origin. Keep the old Node
+registration and credential available for rollback. Start each Worker
+through exactly one of the foreground or
 [managed service](../worker-service.md#install-and-inspect) paths.
 
 Install hooks and refresh bundled skills on each client. Use the
@@ -215,5 +225,12 @@ To return to v0.0.2, use its saved configuration, Ledger, and matching
 server, Workers, and CLI. Restore its verified backup into a separate
 destination if the original Ledger is unavailable. Verify the recovery
 cutoff and obtain acceptance of any records lost since that backup before
-restoring. Check readiness with the old binary before starting the old
-Workers. Use the v0.0.2 foreground Worker command for that release.
+restoring. Start the old server on its original origin and check readiness
+with the old binary. On each Worker host, run
+`azami worker recover OLD_ORIGIN` with the v0.0.2 executable under the
+original user account and HOME/XDG settings. Require exit 0 before
+continuing. This verifies the preserved credential against the old server
+and restores the saved origin. If recovery fails, stop and inspect that
+version's diagnostics before doing any enrollment. Start the Workers with
+the v0.0.2 foreground command and verify the expected Nodes and panes in
+the original deployment before resuming agent commands.
