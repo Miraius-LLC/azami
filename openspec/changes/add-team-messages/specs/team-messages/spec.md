@@ -77,19 +77,12 @@ closure with submission so a delayed submission cannot reopen a preparation.
 - **THEN** the CLI returns the committed Message and endpoint IDs and the current durable notice state from the same authorized snapshot
 - **AND** reconciliation cannot append a Message or enqueue another notice
 
-#### Scenario: Replace the Server after the prepared ID reaches the CLI
+#### Scenario: Read or look up a Message through shared Formation entry
 
-- **WHEN** the prepared ID is known and the shared proof must be renewed
-- **THEN** the Server SHALL issue proof only against the same authorized preparation or receipt without inserting a reservation, extending a deadline, or resolving the destination again
-- **AND** an uncertain Submit SHALL be looked up using that ID, and the same invocation MAY resubmit the original body at most once after a pending lookup
-
-#### Scenario: Use the shared Formation entry
-
-- **WHEN** an uninterrupted authorized caller writes, reads, or looks up a Message
+- **WHEN** an uninterrupted authorized caller reads a Message or explicitly looks up a Command ID
 - **THEN** the CLI SHALL use Prepare and Execute on one transport
-- **AND** a fresh write SHALL select the source and reserve the prepared ID within one writer transaction, rolling back if proof is not issued
-- **AND** Submit SHALL consume proof within the writer transaction that authorizes submission
-- **AND** the shared envelope SHALL accept legal 64 KiB Reports and enforce the 16 KiB limit for Message bodies
+- **AND** preparation SHALL bind the read intent without returning a body or receipt
+- **AND** execution SHALL authorize the read in its storage snapshot and SHALL NOT submit a Message
 
 #### Scenario: The notice changes after the write returns
 

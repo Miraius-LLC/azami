@@ -11,7 +11,7 @@ pub use azami_protocol::azami::v1::{
 };
 
 /// Redacted failures from a Message call.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Copy, Debug, thiserror::Error)]
 pub enum MessageCallError {
     #[error("invalid Message inputs")]
     InvalidInput,
@@ -51,6 +51,60 @@ pub enum MessageCallError {
     Pending { remaining_ms: u64 },
     #[error(transparent)]
     Connection(#[from] ClientError),
+}
+
+impl MessageCallError {
+    /// Recover the typed Message refusal classified by shared entry.
+    #[must_use]
+    pub fn from_shared_read(error: ClientError) -> Self {
+        if error == ClientError::MemberCredentialRejected {
+            return Self::Source;
+        }
+        READ_REFUSALS
+            .iter()
+            .find(|(_, code, _, _)| *code == error.code())
+            .map_or(Self::Connection(error), |&(_, _, _, failure)| failure)
+    }
+}
+
+const READ_REFUSALS: &[(ErrorCode, &str, u8, MessageCallError)] = {
+    use ErrorCode::*;
+    use MessageCallError as Failure;
+    &[
+        (
+            InvalidArgument,
+            "message_invalid_input",
+            2,
+            Failure::InvalidInput,
+        ),
+        (InvalidArgument, "message_page_invalid", 2, Failure::Page),
+        (
+            PermissionDenied,
+            "message_source_seat_required",
+            6,
+            Failure::Source,
+        ),
+        (
+            FailedPrecondition,
+            "message_outcome_unavailable",
+            9,
+            Failure::OutcomeUnavailable,
+        ),
+        (NotFound, "message_not_found", 5, Failure::NotFound),
+        (DataLoss, "message_body_missing", 5, Failure::BodyMissing),
+    ]
+};
+
+fn read_refusal(error: &ConnectError) -> Option<(ClientError, MessageCallError)> {
+    READ_REFUSALS
+        .iter()
+        .find_map(|&(status, code, exit, failure)| {
+            RunRejection::exact(error, status, code, exit).map(|rejection| (rejection, failure))
+        })
+}
+
+pub(super) fn shared_read_rejection(error: &ConnectError) -> Option<ClientError> {
+    read_refusal(error).map(|(rejection, _)| rejection)
 }
 
 impl Client {
@@ -111,13 +165,14 @@ fn classify(
     response_failed: bool,
 ) -> MessageCallError {
     use MessageCallError as Failure;
+    if let Some((_, failure)) = read_refusal(&error) {
+        return failure;
+    }
     match (error.code, error.message.as_deref()) {
-        (ErrorCode::InvalidArgument, Some("message_invalid_input")) => Failure::InvalidInput,
         (ErrorCode::InvalidArgument, Some("message_body_blank")) => Failure::Blank,
         (ErrorCode::InvalidArgument, Some("message_body_too_large")) => Failure::TooLarge,
         (ErrorCode::InvalidArgument, Some("message_body_encoding")) => Failure::Encoding,
         (ErrorCode::InvalidArgument, Some("ledger_contains_secret")) => Failure::Secret,
-        (ErrorCode::PermissionDenied, Some("message_source_seat_required")) => Failure::Source,
         (ErrorCode::FailedPrecondition, Some("message_destination_unavailable")) => {
             Failure::DestinationUnavailable
         }
@@ -126,12 +181,6 @@ fn classify(
         }
         (ErrorCode::FailedPrecondition, Some("ledger_command_conflict")) => Failure::Conflict,
         (ErrorCode::FailedPrecondition, Some("message_commit_unknown")) => Failure::Unknown,
-        (ErrorCode::FailedPrecondition, Some("message_outcome_unavailable")) => {
-            Failure::OutcomeUnavailable
-        }
-        (ErrorCode::NotFound, Some("message_not_found")) => Failure::NotFound,
-        (ErrorCode::DataLoss, Some("message_body_missing")) => Failure::BodyMissing,
-        (ErrorCode::InvalidArgument, Some("message_page_invalid")) => Failure::Page,
         (ErrorCode::ResourceExhausted, Some("message_capacity_exhausted")) => Failure::Capacity,
         (ErrorCode::ResourceExhausted, Some("message_rate_limited")) => Failure::Rate {
             retry_after_ms: rate_detail(&error),

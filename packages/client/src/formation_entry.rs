@@ -216,7 +216,8 @@ impl Client {
         } else if transient_connect_failure(&error) || response_interrupted(&error) {
             ClientError::Unavailable
         } else {
-            self.classify_run_rpc_error(error)
+            super::team_messages::shared_read_rejection(&error)
+                .unwrap_or_else(|| self.classify_run_rpc_error(error))
         }
     }
 }

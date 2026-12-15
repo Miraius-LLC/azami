@@ -14,19 +14,23 @@ anchor = "results"
 
 ## Preregistration
 
-Compare the CLI at baseline `ec282484` with the shared-entry candidate
+Compare the CLI at baseline `3ca66512` with the shared-entry candidate
 on a disposable matching-build Server, Worker, Herdr fixture, and
 PostgreSQL ledger. Record the candidate revision, binary digests, OS,
 CPU, toolchain, build profile, limits, cache state and competing load
 when sampling. Use optimized builds with warmed server and database
-caches and one isolated CLI invocation at a time.
+caches and one isolated CLI invocation at a time. Both revisions include
+the Message storage snapshot and notice scan change. This isolates the
+CLI entry change. The earlier command census at `ec282484` supplies a
+larger-history reference, not the comparator for these paired timings.
 
 Seed one source and one recipient with stable active seats and a retained
-Message. Alternate exact `message read MESSAGE-ID`, source
-`message write --team TEAM-ID --command-id COMMAND-ID </dev/null` and
-`message write member --member MEMBER-ID` with fixed synthetic stdin.
-Use a fresh command per send, reset fixture counters outside each sample
-and retain the payload digest plus fixture setup steps. Compare exit
+Message. Alternate inbox `message read`, exact `message read MESSAGE-ID`, source
+`message write --team TEAM-ID --command-id COMMAND-ID </dev/null`.
+Set up the retained Message outside sampling. Reset fixture counters
+outside each sample and retain a body digest and setup steps. Reuse the
+shared-entry compatibility proxy and isolated CLI HOME with a two-seat,
+one-Message fixture. Compare exit
 status, endpoint IDs, payload digest and notice state. Normalize only
 newly minted IDs and timestamps. Keep bodies and credentials out of logs.
 
@@ -39,6 +43,8 @@ a 15-minute sampling budget after setup. Report median and descriptive
 p95. Claim a time improvement only if the paired median improvement
 exceeds baseline A/A spread. Preserve failed or interrupted samples with
 their reason and stop on any output or authorization discrepancy.
+New sends are setup only for this stage. Register their own comparison
+if they move to shared entry.
 
 ## Conditions
 

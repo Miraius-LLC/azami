@@ -496,6 +496,7 @@ const PREPARE_ENTRY: &str = "WorkerService/PrepareFormationEntry";
 const EXECUTE_ENTRY: &str = "WorkerService/ExecuteFormationEntry";
 const TEAM_MESSAGE: &str = "WorkerService/TeamMessage";
 const DISCOVER_SEATS: &str = "WorkerService/DiscoverMemberSeats";
+const HANDSHAKE: &str = "HandshakeService/Handshake";
 
 #[derive(Clone, Copy)]
 struct Refusal {
@@ -533,9 +534,16 @@ struct RefusalInjection {
 struct RpcTrace {
     address: SocketAddr,
     paths: Arc<Mutex<Vec<&'static str>>>,
+    requests: Arc<Mutex<Vec<(usize, &'static str)>>>,
+    execute_pause: Arc<Mutex<Option<ExecutePause>>>,
     refusal: Arc<Mutex<VecDeque<RefusalInjection>>>,
     listener: tokio::task::JoinHandle<()>,
 }
+
+type ExecutePause = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
 
 impl RpcTrace {
     async fn start(backend: SocketAddr) -> Self {
@@ -543,11 +551,19 @@ impl RpcTrace {
         let address = socket.local_addr().unwrap();
         let paths = Arc::new(Mutex::new(Vec::new()));
         let observations = Arc::clone(&paths);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let accepted = Arc::clone(&requests);
+        let execute_pause = Arc::new(Mutex::new(None::<ExecutePause>));
+        let pause = Arc::clone(&execute_pause);
         let refusal = Arc::new(Mutex::new(VecDeque::<RefusalInjection>::new()));
         let refused = Arc::clone(&refusal);
         let listener = tokio::spawn(async move {
+            let mut connection = 0;
             while let Ok((front, _)) = socket.accept().await {
+                connection += 1;
                 let observations = Arc::clone(&observations);
+                let accepted = Arc::clone(&accepted);
+                let pause = Arc::clone(&pause);
                 let refused = Arc::clone(&refused);
                 tokio::spawn(async move {
                     let Ok(upstream) = TcpStream::connect(backend).await else {
@@ -559,6 +575,7 @@ impl RpcTrace {
                     let send = async {
                         let patterns: Vec<_> = PATHS
                             .iter()
+                            .chain(std::iter::once(&HANDSHAKE))
                             .map(|path| (*path, format!("POST /azami.v1.{path} HTTP/1.1\r\n")))
                             .collect();
                         let mut tail = Vec::new();
@@ -580,7 +597,18 @@ impl RpcTrace {
                                             && bytes == pattern.as_bytes()
                                     })
                                 {
+                                    accepted.lock().unwrap().push((connection, *path));
+                                    if *path == HANDSHAKE {
+                                        continue;
+                                    }
                                     observations.lock().unwrap().push(*path);
+                                    if *path == EXECUTE_ENTRY {
+                                        let pause = pause.lock().unwrap().take();
+                                        if let Some((arrived, resume)) = pause {
+                                            let _ = arrived.send(());
+                                            let _ = resume.await;
+                                        }
+                                    }
                                     let refusal = {
                                         let mut refusal = refused.lock().unwrap();
                                         refusal
@@ -655,6 +683,8 @@ impl RpcTrace {
         Self {
             address,
             paths,
+            requests,
+            execute_pause,
             refusal,
             listener,
         }
@@ -662,6 +692,25 @@ impl RpcTrace {
 
     fn take(&self) -> Vec<&'static str> {
         std::mem::take(&mut *self.paths.lock().unwrap())
+    }
+
+    fn take_requests(&self) -> (usize, usize) {
+        let requests = std::mem::take(&mut *self.requests.lock().unwrap());
+        let connections: std::collections::HashSet<_> =
+            requests.iter().map(|(connection, _)| *connection).collect();
+        (connections.len(), requests.len())
+    }
+
+    fn pause_execute(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (arrived, wait) = tokio::sync::oneshot::channel();
+        let (resume, proceed) = tokio::sync::oneshot::channel();
+        *self.execute_pause.lock().unwrap() = Some((arrived, proceed));
+        (wait, resume)
     }
 
     async fn wait_for_calls(&self, route: &str, count: usize) {
@@ -1249,83 +1298,271 @@ async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
 }
 
 #[tokio::test]
-async fn message_write_lookup_reprepares_credentials_without_sending() {
-    let binary = Path::new(CURRENT);
-    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+async fn message_reads_and_lookup_use_shared_entry() {
+    check_message_reads(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_message_reads_and_lookup_use_shared_entry() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL").unwrap();
+    if let Some(baseline) = std::env::var_os("AZAMI_TEST_MESSAGE_BASELINE") {
+        let baseline_url =
+            azami_storage::test_postgres_url("AZAMI_TEST_MESSAGE_BASELINE_URL").unwrap();
+        assert_ne!(url, baseline_url, "use two independent databases");
+        compare_message_reads(Path::new(&baseline), &baseline_url, &url).await;
+    } else {
+        check_message_reads(Some(&url)).await;
+    }
+}
+
+async fn compare_message_reads(baseline: &Path, baseline_url: &str, candidate_url: &str) {
+    let candidate = Path::new(CURRENT);
+    let (mut old, mut old_worker, old_herdr) =
+        seated_fixture(baseline, Some(baseline_url), None).await;
+    let (mut new, mut new_worker, new_herdr) =
+        seated_fixture(candidate, Some(candidate_url), None).await;
+    let old_message = seed_message(&old, baseline).await;
+    let new_message = seed_message(&new, candidate).await;
+    for (phase, pairs) in [("warmup", 3), ("aa", 12), ("ab", 12)] {
+        for pair in 0..pairs {
+            for case in ["inbox", "exact", "lookup"] {
+                let mut notice = None;
+                for side in [pair % 2, 1 - pair % 2] {
+                    let (fixture, binary, (message, command), expected) =
+                        if phase != "aa" && side == 1 {
+                            (&new, candidate, &new_message, (1, 2))
+                        } else {
+                            (&old, baseline, &old_message, (3, 6))
+                        };
+                    let (pane, args) = match case {
+                        "inbox" => (REVIEW_PANE, vec!["message", "read", "--team", TEAM]),
+                        "exact" => (
+                            REVIEW_PANE,
+                            vec!["message", "read", message, "--team", TEAM],
+                        ),
+                        _ => (
+                            PANE,
+                            vec!["message", "write", "--team", TEAM, "--command-id", command],
+                        ),
+                    };
+                    let trace = fixture.trace.as_ref().unwrap();
+                    trace.take_requests();
+                    let started = std::time::Instant::now();
+                    let (status, result) =
+                        fixture.invoke_from(binary, pane, &args, None, false).await;
+                    let elapsed = started.elapsed().as_micros();
+                    let (connections, requests) = trace.take_requests();
+                    println!(
+                        "MESSAGE_SAMPLE {phase} {pair} {case} {side} {connections} {requests} {elapsed} {}",
+                        status.code().unwrap_or(-1)
+                    );
+                    assert!(status.success(), "{case}: {status}: {result}");
+                    assert_eq!((connections, requests), expected);
+                    assert_message_read(&result, pane, message, command);
+                    if case == "lookup" {
+                        let state = result["result"]["notice_state"].as_str().unwrap();
+                        if let Some(previous) = notice.replace(state.to_owned()) {
+                            assert_eq!(
+                                state, previous,
+                                "fixture notice state changed within a pair"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    stop(&mut old_worker).await;
+    stop(&mut new_worker).await;
+    stop(&mut old.server).await;
+    stop(&mut new.server).await;
+    old_herdr.abort();
+    new_herdr.abort();
+}
+
+const MESSAGE_BODY: &str = "Synthetic Message for the reader";
+
+async fn seed_message(fixture: &Fixture, binary: &Path) -> (String, String) {
     let sent = successful_member(
-        &fixture,
+        fixture,
         binary,
         PANE,
         &[
             "message", "write", "member", "--member", "reviewer", "--team", TEAM,
         ],
-        Some("Look up this Message"),
+        Some(MESSAGE_BODY),
     )
     .await;
-    let command_id = sent["result"]["command_id"].as_str().unwrap();
+    (
+        sent["result"]["message_id"].as_str().unwrap().to_owned(),
+        sent["result"]["command_id"].as_str().unwrap().to_owned(),
+    )
+}
+
+fn start_message_command(fixture: &Fixture, pane: &str, args: &[&str]) -> Child {
+    fixture_command(fixture.directory.path(), Path::new(CURRENT))
+        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .env("HERDR_PANE_ID", pane)
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+        .args(["--lang", "en", "--json"])
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
+async fn check_message_reads(database: Option<&str>) {
+    use azami_formation::RunTransition;
+
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let (message, command) = seed_message(&fixture, binary).await;
+    let inbox = ["message", "read", "--team", TEAM];
+    let exact = ["message", "read", &message, "--team", TEAM];
+    let lookup = ["message", "write", "--team", TEAM, "--command-id", &command];
+    let before = history(&storage).await;
     let trace = fixture.trace.as_ref().unwrap();
-    trace.take();
-    trace.refuse(PREPARE_CREDENTIAL, READER_UNAVAILABLE, false);
-    let lookup = successful_member(
+    for (pane, args) in [
+        (REVIEW_PANE, inbox.as_slice()),
+        (REVIEW_PANE, &exact),
+        (PANE, &lookup),
+    ] {
+        trace.take();
+        trace.take_requests();
+        let result = successful_member(&fixture, binary, pane, args, None).await;
+        assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+        assert_eq!(trace.take_requests(), (1, 2));
+        assert_message_read(&result, pane, &message, &command);
+    }
+    for (route, fault) in [
+        (PREPARE_ENTRY, RpcFault::Refuse(READER_UNAVAILABLE)),
+        (EXECUTE_ENTRY, RpcFault::Refuse(READER_UNAVAILABLE)),
+        (EXECUTE_ENTRY, RpcFault::Interrupted),
+    ] {
+        trace.take();
+        trace.refuse_after(route, fault, false, 0);
+        let result = successful_member(&fixture, binary, PANE, &lookup, None).await;
+        assert_message_read(&result, PANE, &message, &command);
+        let paths = trace.take();
+        assert_eq!(
+            paths.iter().filter(|path| **path == route).count(),
+            2,
+            "{paths:?}"
+        );
+    }
+
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
+    for (pane, args) in [(REVIEW_PANE, exact.as_slice()), (PANE, lookup.as_slice())] {
+        let trace = fixture.trace.as_ref().unwrap();
+        trace.take();
+        let (arrived, resume) = trace.pause_execute();
+        let output = wait_for_paused_message(&fixture, pane, args, arrived).await;
+        assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+        stop(&mut worker).await;
+        fixture.restart(binary).await;
+        (worker, _) = start_worker(&fixture, binary, &operator).await;
+        let _ = resume.send(());
+        let output = timeout(Duration::from_secs(10), output)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let result = serde_json::from_slice(&output.stdout).unwrap();
+        assert_message_read(&result, pane, &message, &command);
+        assert!(
+            fixture
+                .trace
+                .as_ref()
+                .unwrap()
+                .take()
+                .contains(&PREPARE_ENTRY)
+        );
+    }
+    // The offer scanner can independently reserve or defer the existing notice
+    // as the Worker reconnects. A read must not register another notice or Message.
+    let command_history = |events: Vec<azami_storage::LedgerEvent>| {
+        events
+            .into_iter()
+            .filter(|event| {
+                !matches!(
+                    event.entry.event.transition,
+                    RunTransition::ReserveFencedDeliveryOffer { .. }
+                        | RunTransition::RetryMessageNotice { .. }
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        command_history(history(&storage).await),
+        command_history(before)
+    );
+
+    let trace = fixture.trace.as_ref().unwrap();
+    let (arrived, resume) = trace.pause_execute();
+    let output = wait_for_paused_message(&fixture, REVIEW_PANE, &exact, arrived).await;
+    successful_member(
         &fixture,
         binary,
         PANE,
-        &[
-            "message",
-            "write",
-            "--team",
-            TEAM,
-            "--command-id",
-            command_id,
-        ],
+        &["member", "delete", "reviewer", "--team", TEAM],
         None,
     )
     .await;
-    assert_eq!(lookup["result"]["command_id"], command_id);
-    assert_eq!(lookup["result"]["message_id"], sent["result"]["message_id"]);
-    assert_eq!(
-        trace
-            .take()
-            .into_iter()
-            .filter(|path| *path != "WorkerService/DiscoverMemberSeats")
-            .collect::<Vec<_>>(),
-        [
-            PREPARE_CREDENTIAL,
-            PREPARE_CREDENTIAL,
-            EXCHANGE_CREDENTIAL,
-            TEAM_MESSAGE
-        ]
-    );
-    for fault in [RpcFault::Refuse(READER_UNAVAILABLE), RpcFault::Interrupted] {
-        trace.refuse_after(TEAM_MESSAGE, fault, false, 0);
-        let lookup = successful_member(
-            &fixture,
-            binary,
-            PANE,
-            &[
-                "message",
-                "write",
-                "--team",
-                TEAM,
-                "--command-id",
-                command_id,
-            ],
-            None,
-        )
-        .await;
-        assert_eq!(lookup["result"]["message_id"], sent["result"]["message_id"]);
-        assert_eq!(
-            trace
-                .take()
-                .into_iter()
-                .filter(|path| *path == TEAM_MESSAGE)
-                .count(),
-            2
-        );
-    }
+    resume.send(()).unwrap();
+    let output = timeout(Duration::from_secs(10), output)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(6), "{output:?}");
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(MESSAGE_BODY));
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
+}
+
+async fn wait_for_paused_message(
+    fixture: &Fixture,
+    pane: &str,
+    args: &[&str],
+    arrived: tokio::sync::oneshot::Receiver<()>,
+) -> impl Future<Output = std::io::Result<std::process::Output>> + use<> {
+    let mut output = Box::pin(start_message_command(fixture, pane, args).wait_with_output());
+    tokio::select! {
+        ready = timeout(Duration::from_secs(5), arrived) => ready.unwrap().unwrap(),
+        result = &mut output => panic!("Message exited before the proxy pause: {result:?}"),
+    }
+    output
+}
+
+fn assert_message_read(result: &serde_json::Value, pane: &str, message: &str, command: &str) {
+    let metadata = if pane == PANE {
+        assert_eq!(result["result"]["message_id"], message);
+        assert_eq!(result["result"]["command_id"], command);
+        assert!(result["result"].get("body").is_none());
+        &result["result"]
+    } else {
+        let messages = result["result"]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1, "{result}");
+        assert_eq!(messages[0]["message_id"], message);
+        assert_eq!(messages[0]["body"], MESSAGE_BODY);
+        &messages[0]
+    };
+    assert_eq!(metadata["source_team_id"], TEAM);
+    assert_eq!(metadata["recipient_team_id"], TEAM);
+    assert_eq!(metadata["source_member_id"], "leader");
+    assert_eq!(metadata["recipient_member_id"], "reviewer");
 }
 
 #[tokio::test]
@@ -1431,9 +1668,17 @@ async fn credential_fixture() -> (Fixture, Child, tokio::task::JoinHandle<()>) {
 async fn credential_fixture_with_lifetime(
     reader_lifetime_ms: Option<u64>,
 ) -> (Fixture, Child, tokio::task::JoinHandle<()>) {
-    let binary = Path::new(CURRENT);
+    seated_fixture(Path::new(CURRENT), None, reader_lifetime_ms).await
+}
+
+async fn seated_fixture(
+    binary: &Path,
+    database: Option<&str>,
+    reader_lifetime_ms: Option<u64>,
+) -> (Fixture, Child, tokio::task::JoinHandle<()>) {
     let fixture =
-        Fixture::start_with_reader_lifetime(binary, false, None, true, reader_lifetime_ms).await;
+        Fixture::start_with_reader_lifetime(binary, false, database, true, reader_lifetime_ms)
+            .await;
     let herdr = start_fake_herdr(&fixture.socket);
     let operator = Client::new(
         &fixture.origin,

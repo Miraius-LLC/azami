@@ -18,6 +18,7 @@ use azami_storage::{
     },
 };
 
+use super::formation_entry::PreparedEntry;
 use super::*;
 
 impl WorkerTransport {
@@ -27,6 +28,9 @@ impl WorkerTransport {
         request: TeamMessageRequest,
     ) -> ServiceResult<TeamMessageResponse> {
         let action = request.action.ok_or_else(invalid_input)?;
+        if matches!(action, Action::Read(_)) {
+            return Err(invalid_input());
+        }
         let (origin, worker_digest) = request_credential(&ctx)?;
         let mut headers = HeaderMap::new();
         let mut bearer = ctx
@@ -63,6 +67,45 @@ impl WorkerTransport {
             credential: (origin, &worker_digest),
             confirm_live: &confirm,
         };
+        self.message_action(scope, action).await.map(Response::new)
+    }
+
+    pub(super) async fn read_prepared_message(
+        &self,
+        proof: &PreparedEntry,
+        request: TeamMessageRequest,
+    ) -> Result<TeamMessageResponse, ConnectError> {
+        let [placement] = proof.placements.as_slice() else {
+            return Err(source_required());
+        };
+        let action = request
+            .action
+            .filter(|action| matches!(action, Action::Read(_) | Action::Lookup(_)))
+            .ok_or_else(invalid_input)?;
+        let confirm = |current: &azami_formation::message::MessagePlacement| {
+            if current.epoch != placement.event_id {
+                return Err(LedgerError::SeatBindingChanged);
+            }
+            self.confirm_entry_live(proof)
+        };
+        self.message_action(
+            MessageScope {
+                team: &placement.seat.run,
+                member: &placement.seat.member,
+                binding: &proof.binding,
+                credential: (&proof.origin, &proof.worker_digest),
+                confirm_live: &confirm,
+            },
+            action,
+        )
+        .await
+    }
+
+    async fn message_action(
+        &self,
+        scope: MessageScope<'_>,
+        action: Action,
+    ) -> Result<TeamMessageResponse, ConnectError> {
         let result = match action {
             Action::Prepare(request) => {
                 let route = match request.destination {
@@ -92,7 +135,7 @@ impl WorkerTransport {
                     .map_err(message_error)?;
                 WireResult::Prepared(Box::new(TeamMessagePrepared {
                     command_id: prepared.command_id,
-                    source_team_id: run.0,
+                    source_team_id: scope.team.0.clone(),
                     recipient_team_id: prepared.recipient.team.0,
                     recipient_member_id: prepared.recipient.member.0,
                     ..Default::default()
@@ -136,7 +179,7 @@ impl WorkerTransport {
                 WireResult::Page(Box::new(self.read_team_messages(scope, *request).await?))
             }
         };
-        Response::ok(TeamMessageResponse {
+        Ok(TeamMessageResponse {
             result: Some(result),
             ..Default::default()
         })

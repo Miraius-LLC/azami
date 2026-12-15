@@ -2,7 +2,9 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::azami::v1::ReportKind;
+use buffa::Message as _;
+
+use crate::azami::v1::{ReportKind, TeamMessageRequest};
 
 /// Routes admitted by shared entry v1. These numbers are part of the proof scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +17,7 @@ pub enum Route {
     TaskList = 5,
     MemberShow = 6,
     TeamShow = 7,
+    MessageRead = 8,
 }
 
 /// How the Server resolves the caller, independently of any target.
@@ -38,6 +41,7 @@ impl Route {
             Self::TaskList,
             Self::MemberShow,
             Self::TeamShow,
+            Self::MessageRead,
         ]
         .into_iter()
         .find(|route| *route as u8 == code)
@@ -100,6 +104,7 @@ pub enum Intent<'a> {
     },
     MemberShow,
     TeamShow,
+    MessageRead(&'a TeamMessageRequest),
 }
 
 impl<'a> Intent<'a> {
@@ -114,6 +119,7 @@ impl<'a> Intent<'a> {
             Self::TaskList { .. } => Route::TaskList,
             Self::MemberShow => Route::MemberShow,
             Self::TeamShow => Route::TeamShow,
+            Self::MessageRead(_) => Route::MessageRead,
         }
     }
 
@@ -170,6 +176,7 @@ impl<'a> Intent<'a> {
                     digest.update(0_u64.to_be_bytes());
                 }
             }
+            Self::MessageRead(request) => hash_field(&mut digest, &request.encode_to_vec()),
             _ => {}
         }
         digest.finalize().into()
@@ -235,7 +242,7 @@ mod tests {
         assert_eq!(intent.route().authority(true), None);
         assert_eq!(Route::from_code(1), Some(Route::TaskCreate));
         assert_eq!(Route::from_code(0), None);
-        assert_eq!(Route::from_code(8), None);
+        assert_eq!(Route::from_code(9), None);
         assert_eq!(Route::TeamShow.authority(true), Some(Authority::Operator));
         assert_eq!(
             Route::MemberShow.authority(false),

@@ -1433,6 +1433,7 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_TASK_LIST = 5;
   FORMATION_ENTRY_ROUTE_MEMBER_SHOW = 6;
   FORMATION_ENTRY_ROUTE_TEAM_SHOW = 7;
+  FORMATION_ENTRY_ROUTE_MESSAGE_READ = 8;
 }
 
 message PrepareFormationEntryRequest {
@@ -1476,6 +1477,7 @@ message ExecuteFormationEntryRequest {
     // Wait starts a scoped report reader on the pinned actor and target set.
     OpenPreparedReportReader open_report_reader = 6;
     ReadWaitReportBatch read_wait_batch = 7;
+    TeamMessageRequest read_message = 8;
   }
 }
 
@@ -1533,5 +1535,6 @@ message ExecuteFormationEntryResponse {
     // Reader credentials use a sensitive response header.
     OpenPreparedReportReader report_reader = 6;
     WaitReportBatch wait_batch = 7;
+    TeamMessageResponse message = 8;
   }
 }
