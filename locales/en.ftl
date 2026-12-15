@@ -852,7 +852,7 @@ herdr-picker-create-connection = Could not connect to the server. Run azami work
 herdr-picker-create-refused = The server refused this draft. Check the Formation and window choices, then review again.
 herdr-picker-created = Team created
 herdr-picker-prompt-accepted = Coordinator guide sent to this pane (accepted by Herdr).
-herdr-picker-prompt-unconfirmed = Prompt unconfirmed. Ask the agent in this pane to read azami skills show coordinator.
+herdr-picker-prompt-unconfirmed = Prompt unconfirmed. If the guide is absent, ask this agent to read azami skills show coordinator.
 herdr-picker-coordinator-prompt =
     You are seated as the coordinator of { $team } ({ $run }).
     First, run `azami skills show coordinator` and read the guide.
