@@ -1,5 +1,6 @@
 //! Authentication and RPC transport for enrolled Workers.
 
+mod formation_entry;
 mod registry;
 
 pub use registry::WorkerConnections;
@@ -131,6 +132,7 @@ pub(crate) struct WorkerTransport {
     pub(crate) connections: Arc<WorkerConnections>,
     pub(crate) lifecycle: Arc<RunLifecycle>,
     members: Mutex<MemberCredentials>,
+    formation_preparations: Mutex<formation_entry::FormationPreparations>,
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
     hashes: crate::config::TokenHashes,
@@ -150,12 +152,24 @@ impl WorkerTransport {
             storage,
             connections: Arc::new(WorkerConnections::new(lease_timeout)),
             members: Mutex::default(),
+            formation_preparations: Mutex::default(),
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),
             hashes,
             admission: tokio::sync::Mutex::new(()),
             server_phase: None,
         }
+    }
+
+    pub(crate) fn with_formation_entry_capacity(
+        mut self,
+        capacity: Option<std::num::NonZeroUsize>,
+    ) -> Self {
+        if let Some(capacity) = capacity {
+            self.formation_preparations =
+                Mutex::new(formation_entry::FormationPreparations::new(capacity.get()));
+        }
+        self
     }
 
     pub(crate) fn with_server_phase(
@@ -207,7 +221,8 @@ impl WorkerTransport {
     pub(crate) fn router(self: Arc<Self>, tls: bool) -> Router {
         let service = HandshakeServiceExt::register(Arc::clone(&self), connectrpc::Router::new());
         let service = EnrollmentServiceExt::register(Arc::clone(&self), service);
-        let service = WorkerServiceExt::register(Arc::clone(&self), service).into_axum_service();
+        let service = WorkerServiceExt::register(Arc::clone(&self), service);
+        let service = service.into_axum_service();
         let manager = crate::authenticated_api(
             Router::new()
                 .route("/worker/pairing", axum::routing::post(grant_pairing))
@@ -378,6 +393,7 @@ impl WorkerTransport {
             })?
     }
 
+    #[tracing::instrument(name = "member_entry_auth", level = "trace", skip_all)]
     pub(crate) async fn authenticate_member(
         &self,
         headers: &HeaderMap,
@@ -481,6 +497,7 @@ fn worker_peer(
     if member_credentials_supported {
         capabilities.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
         capabilities.push(MEMBER_IDENTITY_CAPABILITY.to_owned());
+        capabilities.push(azami_protocol::FORMATION_ENTRY_CAPABILITY.to_owned());
         capabilities.push(MEMBER_PANE_LIST_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::ACTIVE_TEAM_DIRECTORY_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::ROLE_ADDITION_CAPABILITY.to_owned());
@@ -648,6 +665,26 @@ impl EnrollmentService for WorkerTransport {
 }
 
 impl WorkerService for WorkerTransport {
+    async fn prepare_formation_entry<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, azami_protocol::azami::v1::PrepareFormationEntryRequest>,
+    ) -> ServiceResult<
+        impl Encodable<azami_protocol::azami::v1::PrepareFormationEntryResponse> + Send + use<'a>,
+    > {
+        WorkerTransport::prepare_formation_entry(self, ctx, request).await
+    }
+
+    async fn execute_formation_entry<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, azami_protocol::azami::v1::ExecuteFormationEntryRequest>,
+    ) -> ServiceResult<
+        impl Encodable<azami_protocol::azami::v1::ExecuteFormationEntryResponse> + Send + use<'a>,
+    > {
+        WorkerTransport::execute_formation_entry(self, ctx, request).await
+    }
+
     async fn inspect_worker_enrollment<'a>(
         &'a self,
         ctx: RequestContext,

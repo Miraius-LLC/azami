@@ -25,7 +25,8 @@ is needed so parser, help and contact designs do not promise conflicting syntax.
   replay across CLI spelling changes; only seating_intent uses a new version.
   Finish in-flight legacy seating retries with the old CLI before upgrade.
 - Defer names, rename, titles, message write/read and cross-Team contact to Stage 2.
-  member show coordinator is lookup only. Retain future design constraints separately.
+  member show coordinator is lookup only. See the separate
+  [Team naming proposal](../name-teams/proposal.md).
 
 ## Capabilities
 

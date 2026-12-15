@@ -66,18 +66,18 @@
   pipe stays full and undrained across all four checks.
   - Delivery: the peer observes a deferral for each of two offers after
     the writer enters the blocked write.
-    [process_tests.rs:398](../../../apps/azami/src/worker_output/process_tests.rs#L398)
+    [process_tests.rs:398](../../../../apps/azami/src/worker_output/process_tests.rs#L398)
   - Heartbeat: the peer observes heartbeats for both connection generations.
-    [process_tests.rs:404](../../../apps/azami/src/worker_output/process_tests.rs#L404)
-    [process_tests.rs:408](../../../apps/azami/src/worker_output/process_tests.rs#L408)
+    [process_tests.rs:404](../../../../apps/azami/src/worker_output/process_tests.rs#L404)
+    [process_tests.rs:408](../../../../apps/azami/src/worker_output/process_tests.rs#L408)
   - Reconnect: the first stream closes, then the second subscription
     processes another Delivery.
-    [process_tests.rs:405](../../../apps/azami/src/worker_output/process_tests.rs#L405)
+    [process_tests.rs:405](../../../../apps/azami/src/worker_output/process_tests.rs#L405)
   - Shutdown: SIGTERM leads to the transport-cleaned marker and exit 0.
     The invocation returns within the 500 ms cleanup budget plus 150 ms
     harness tolerance.
-    [process_tests.rs:409](../../../apps/azami/src/worker_output/process_tests.rs#L409)
-    [process_tests.rs:168](../../../apps/azami/src/worker_output/process_tests.rs#L168)
+    [process_tests.rs:409](../../../../apps/azami/src/worker_output/process_tests.rs#L409)
+    [process_tests.rs:168](../../../../apps/azami/src/worker_output/process_tests.rs#L168)
 - The closure rerun on macOS used the shared check queue and ran the
   `worker_output` and `worker_notices` tests. All 17 selected tests passed;
   65 tests outside the filter were skipped. Strict OpenSpec validation

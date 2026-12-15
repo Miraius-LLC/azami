@@ -6,7 +6,9 @@ use azami_formation::{
     ReportKind, Run, RunEvent, RunId, RunTransition, SeatBinding, SeatingActor, SeatingChange,
     Task, TaskId,
 };
-use azami_storage::{LedgerActor, LedgerCommandResult, LedgerError, NewLedgerEvent};
+use azami_storage::{
+    LedgerActor, LedgerCommandResult, LedgerError, MemberWriteAdmission, NewLedgerEvent,
+};
 use thiserror::Error;
 
 use crate::{
@@ -858,5 +860,95 @@ impl RunCommand<'_> {
                 transition,
             },
         }
+    }
+}
+
+impl RunLifecycle {
+    /// Issue a Task after authenticating the pinned actor in the writer transaction.
+    ///
+    /// # Errors
+    /// Returns a scope, admission, intent, or ledger failure.
+    pub async fn create_task_with_entry(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: Task,
+        reserve: impl FnMut(
+            &SeatBinding,
+            Option<&str>,
+        ) -> Result<(String, bool), DeliveryDeferralReason>
+        + Send,
+        admission: MemberWriteAdmission<'_>,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        let actor = prepared_seating_actor(command, principal)?;
+        let SeatingActor::Member { member, .. } = &actor else {
+            return Err(RunAuthorizationError::Denied.into());
+        };
+        let entry = command.event(
+            RunTransition::IssueTask {
+                by: member.clone(),
+                task,
+            },
+            &actor,
+            Some(admission.query.binding),
+        );
+        match self
+            .storage
+            .append_prepared_task_fenced_delivery(&entry, reserve, admission)
+            .await
+        {
+            Err(LedgerError::DeliveryTransition(
+                azami_formation::TransitionError::MemberNotSeated,
+            )) => Err(RunAuthorizationError::Denied.into()),
+            result => Ok(result?),
+        }
+    }
+
+    /// Record a Report after validating the pinned actor under the same writer fence.
+    ///
+    /// # Errors
+    /// Returns a scope, admission, intent, or ledger failure.
+    pub async fn report_with_entry(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: &TaskId,
+        report: Report,
+        body: &str,
+        admission: MemberWriteAdmission<'_>,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        let actor = prepared_seating_actor(command, principal)?;
+        let entry = command.event(
+            RunTransition::RecordReport {
+                task: task.clone(),
+                report,
+            },
+            &actor,
+            Some(admission.query.binding),
+        );
+        Ok(self
+            .storage
+            .append_prepared_member_report(&entry, body, admission)
+            .await?)
+    }
+}
+
+fn prepared_seating_actor(
+    command: &RunCommand<'_>,
+    principal: &RunPrincipal,
+) -> Result<SeatingActor, RunAuthorizationError> {
+    principal.check_run_scope(command.run)?;
+    match principal {
+        RunPrincipal::Member {
+            member,
+            role,
+            binding,
+            ..
+        } => Ok(SeatingActor::Member {
+            member: member.clone(),
+            role: role.clone(),
+            session_id: binding.session_id.clone(),
+        }),
+        _ => Err(RunAuthorizationError::Denied),
     }
 }

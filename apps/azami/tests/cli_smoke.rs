@@ -3734,6 +3734,17 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn unscoped_create_reconciliation_requires_the_original_delivery() {
+        member_report_contract(
+            ServerFixture::new("create-reconciliation"),
+            Addition::ReconcileCreate,
+            None,
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
         let database_url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
@@ -3748,6 +3759,228 @@ mod worker_connection {
             None,
         )
         .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+    async fn postgres_member_cli_round_trip_budget() {
+        for (database, additional_teams, keep_active) in [
+            ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL", 0, false),
+            ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_MANY_TEAMS_URL", 9, false),
+            ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_ACTIVE_TEAMS_URL", 2, true),
+        ] {
+            postgres_member_cli_round_trip_fixture(database, additional_teams, keep_active).await;
+        }
+    }
+
+    #[cfg(unix)]
+    async fn postgres_member_cli_round_trip_fixture(
+        database_variable: &'static str,
+        additional_teams: u8,
+        keep_active: bool,
+    ) {
+        use tracing_subscriber::prelude::*;
+
+        let database_url = azami_storage::test_postgres_url(database_variable)
+            .expect("CI must supply a separate round-trip database");
+        let sql = SqlExchanges::default();
+        let subscriber = tracing_subscriber::registry().with(sql.clone());
+        // The server and its request tasks share this test's current-thread runtime.
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+        member_report_contract(
+            ServerFixture::with_database_url("postgres-round-trips", Some(&database_url)),
+            Addition::Count {
+                additional_teams,
+                keep_active,
+            },
+            None,
+        )
+        .await;
+        sql.check(keep_active);
+    }
+
+    #[cfg(unix)]
+    #[derive(Clone, Default)]
+    struct SqlExchanges(std::sync::Arc<std::sync::Mutex<Vec<CommandSql>>>);
+
+    #[cfg(unix)]
+    struct CommandSql {
+        command: String,
+        entry: SqlPhaseCounts,
+        body: SqlPhaseCounts,
+    }
+
+    #[cfg(unix)]
+    #[derive(Default)]
+    struct SqlPhaseCounts {
+        statements: usize,
+        commits: usize,
+        rollbacks: usize,
+    }
+
+    #[cfg(unix)]
+    impl SqlPhaseCounts {
+        fn successful_exchanges(&self) -> usize {
+            assert_eq!(self.rollbacks, 0);
+            // The PostgreSQL driver queues BEGIN outside the SQLx query logger.
+            // On this successful path, each logged COMMIT had one BEGIN.
+            self.statements + 2 * self.commits
+        }
+    }
+
+    #[cfg(unix)]
+    impl SqlExchanges {
+        fn start(&self, command: &str) {
+            self.0.lock().unwrap().push(CommandSql {
+                command: command.into(),
+                entry: SqlPhaseCounts::default(),
+                body: SqlPhaseCounts::default(),
+            });
+        }
+
+        fn check(&self, keep_active: bool) {
+            let counts = self.0.lock().unwrap();
+            let mut budgets = vec![
+                ("task create", 19, 2),
+                ("task write", 14, 2),
+                ("task read", 12, 4),
+                ("task list", 9, 3),
+                ("member show", 9, 3),
+                ("team show", 9, 3),
+                ("team show --operator", 1, 1),
+                ("task wait", 12, 4),
+            ];
+            if keep_active {
+                budgets[4] = ("member show", 13, 5);
+                // Two singleton pages use the same prepared reader. The
+                // continued page adds its own authority and body snapshots.
+                budgets.push(("task wait with continuation", 17, 6));
+            }
+            assert_eq!(counts.len(), budgets.len());
+            let mut actual = Vec::with_capacity(budgets.len());
+            for (count, (command, _, _)) in counts.iter().zip(budgets.iter().copied()) {
+                assert_eq!(count.command, command);
+                let entry = count.entry.successful_exchanges();
+                let body = count.body.successful_exchanges();
+                let actual_statements = count.entry.statements + count.body.statements;
+                let actual_commits = count.entry.commits + count.body.commits;
+                eprintln!(
+                    "{command}: {entry} entry + {body} body; BEGIN/statement/COMMIT = [{actual_commits}, {actual_statements}, {actual_commits}]"
+                );
+                assert_eq!(entry + body, actual_statements + 2 * actual_commits);
+                actual.push((count.command.as_str(), actual_statements, actual_commits));
+            }
+            assert_eq!(actual, budgets);
+        }
+    }
+
+    #[cfg(unix)]
+    impl<S> tracing_subscriber::Layer<S> for SqlExchanges
+    where
+        S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    {
+        fn on_new_span(
+            &self,
+            attrs: &tracing::span::Attributes<'_>,
+            id: &tracing::Id,
+            ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if attrs.metadata().name() != "ledger_api" {
+                return;
+            }
+            let mut fields = SqlFields::default();
+            attrs.record(&mut fields);
+            if !fields.worker_heartbeat {
+                ctx.span(id)
+                    .unwrap()
+                    .extensions_mut()
+                    .insert(CommandRequest {
+                        entry: fields.command_entry,
+                    });
+            }
+        }
+
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() != "sqlx::query" {
+                return;
+            }
+            let Some(mut scope) = ctx.event_scope(event) else {
+                return;
+            };
+            let mut member_auth = false;
+            let Some(request_entry) = scope.find_map(|span| {
+                member_auth |= span.name() == "member_entry_auth";
+                span.extensions()
+                    .get::<CommandRequest>()
+                    .map(|request| request.entry)
+            }) else {
+                return;
+            };
+            let mut fields = SqlFields::default();
+            event.record(&mut fields);
+            if let Some(kind) = fields.statement
+                && let Some(command) = self.0.lock().unwrap().last_mut()
+            {
+                let counts = if request_entry || member_auth {
+                    &mut command.entry
+                } else {
+                    &mut command.body
+                };
+                match kind {
+                    Statement::Commit => counts.commits += 1,
+                    Statement::Rollback => counts.rollbacks += 1,
+                    Statement::Other => counts.statements += 1,
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    struct CommandRequest {
+        entry: bool,
+    }
+
+    #[cfg(unix)]
+    enum Statement {
+        Commit,
+        Rollback,
+        Other,
+    }
+
+    #[cfg(unix)]
+    #[derive(Default)]
+    struct SqlFields {
+        worker_heartbeat: bool,
+        command_entry: bool,
+        statement: Option<Statement>,
+    }
+
+    #[cfg(unix)]
+    impl tracing::field::Visit for SqlFields {
+        fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+
+        fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+            match field.name() {
+                "worker_heartbeat" => self.worker_heartbeat = value,
+                "command_entry" => self.command_entry = value,
+                _ => {}
+            }
+        }
+
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "summary" {
+                self.statement = Some(match value.split_whitespace().next() {
+                    Some("COMMIT") => Statement::Commit,
+                    Some("ROLLBACK") => Statement::Rollback,
+                    _ => Statement::Other,
+                });
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -3812,6 +4045,11 @@ mod worker_connection {
         Vacant,
         Legacy,
         New,
+        ReconcileCreate,
+        Count {
+            additional_teams: u8,
+            keep_active: bool,
+        },
         ReofferFailure,
     }
 
@@ -4139,6 +4377,442 @@ mod worker_connection {
         .unwrap();
         assert!(start.status.success(), "{start:?}");
         let run = "run:member-cli";
+        let verify_create_reconciliation = async || {
+            use azami_formation::{
+                MemberId, RunEvent, RunId, RunTransition, SeatingChange, Task, TaskId,
+            };
+            use azami_storage::{LedgerActor, NewLedgerEvent, Storage};
+
+            let ledger = Storage::connect(&fixture.database_url).await.unwrap();
+            let team = RunId(run.into());
+            let history = async || ledger.read_run_events(&team).await.unwrap();
+            let start_rows = history().await;
+            let placement = start_rows
+                .iter()
+                .find_map(|row| match &row.entry.event.transition {
+                    RunTransition::ChangeSeat(SeatingChange::Add {
+                        role,
+                        member,
+                        binding,
+                    }) if member.0 == "leader" => Some((role, member, binding)),
+                    _ => None,
+                })
+                .expect("initial coordinator seat");
+            let (role, member, binding) = placement;
+            let task = Task {
+                id: TaskId("task:issue-only".into()),
+                member: MemberId("reviewer".into()),
+                summary: "Read the fixture".into(),
+                touching: vec![],
+                acceptance: vec!["Give the fixture result".into()],
+            };
+            ledger
+                .append_run_command(&[NewLedgerEvent {
+                    event_id: "issue-only".into(),
+                    occurred_at: 1,
+                    source_at: None,
+                    actor: LedgerActor {
+                        member: Some(member.clone()),
+                        role: Some(role.clone()),
+                        session_id: Some(binding.session_id.clone()),
+                    },
+                    node_id: None,
+                    command_id: Some("issue-only".into()),
+                    causation_id: None,
+                    event: RunEvent {
+                        run: team.clone(),
+                        transition: RunTransition::IssueTask {
+                            by: member.clone(),
+                            task,
+                        },
+                    },
+                }])
+                .await
+                .unwrap();
+            let args = |command| {
+                [
+                    "task",
+                    "create",
+                    "--member",
+                    "reviewer",
+                    "--summary",
+                    "Read the fixture",
+                    "--acceptance",
+                    "Give the fixture result",
+                    "--command-id",
+                    command,
+                ]
+            };
+            let before = history().await;
+            let incomplete = invoke("lead-pane", &args("issue-only"), None)
+                .await
+                .unwrap();
+            assert!(!incomplete.status.success(), "{incomplete:?}");
+            let error: serde_json::Value = serde_json::from_slice(&incomplete.stderr).unwrap();
+            assert_eq!(error["code"], "client_outcome_unknown", "{error}");
+            assert_eq!(history().await, before);
+
+            let mut explicit = args("with-delivery").to_vec();
+            explicit.extend(["--team", run]);
+            let created = invoke("lead-pane", &explicit, None).await.unwrap();
+            assert!(created.status.success(), "{created:?}");
+            let expected: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+            assert_eq!(expected["actor"]["team_id"], run);
+            assert_eq!(expected["result"]["task_id"], "task:with-delivery");
+            let before = history().await;
+            let reconciled = invoke("lead-pane", &args("with-delivery"), None)
+                .await
+                .unwrap();
+            assert!(reconciled.status.success(), "{reconciled:?}");
+            let replay: serde_json::Value = serde_json::from_slice(&reconciled.stdout).unwrap();
+            assert_eq!(replay["actor"], expected["actor"]);
+            assert_eq!(replay["result"]["task_id"], expected["result"]["task_id"]);
+            assert_eq!(
+                replay["result"]["command_id"],
+                expected["result"]["command_id"]
+            );
+            assert_eq!(replay["result"]["delivery"]["status"], "not_confirmed");
+            assert_eq!(history().await, before);
+        };
+        if addition == Addition::ReconcileCreate {
+            verify_create_reconciliation().await;
+            heartbeat.finish().await;
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+            return;
+        }
+        if let Addition::Count {
+            additional_teams,
+            keep_active,
+        } = addition
+        {
+            for index in 0..additional_teams {
+                let start_id = format!("additional-fixture-{index}");
+                let ended_team = format!("run:{start_id}");
+                let close_id = format!("close-fixture-{index}");
+                let started = invoke(
+                    "lead-pane",
+                    &[
+                        "team",
+                        "create",
+                        "--operator",
+                        "--formation",
+                        "formation.toml",
+                        "--command-id",
+                        &start_id,
+                        "--seat",
+                        "lead=leader@lead",
+                        "--seat",
+                        "review=reviewer@review",
+                    ],
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(started.status.success(), "{started:?}");
+                if keep_active {
+                    continue;
+                }
+                let closed = invoke(
+                    "lead-pane",
+                    &[
+                        "team",
+                        "close",
+                        "--operator",
+                        "--team",
+                        &ended_team,
+                        "--command-id",
+                        &close_id,
+                    ],
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(closed.status.success(), "{closed:?}");
+            }
+            let mut offers = worker.subscribe_deliveries().await.unwrap();
+            if keep_active {
+                verify_create_reconciliation().await;
+                let offer = timeout(Duration::from_secs(2), offers.receive())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(offer.delivery_id, "delivery:with-delivery");
+            }
+            // Obtain the same collector installed on this test's dispatcher.
+            let sql = tracing::dispatcher::get_default(|dispatcher| {
+                dispatcher.downcast_ref::<SqlExchanges>().unwrap().clone()
+            });
+            if keep_active {
+                let created = invoke(
+                    "lead-pane",
+                    &[
+                        "task",
+                        "create",
+                        "--team",
+                        run,
+                        "--member",
+                        "reviewer",
+                        "--summary",
+                        "Fixture for two reader pages",
+                        "--acceptance",
+                        "Find the final report",
+                        "--command-id",
+                        "continuation-task",
+                    ],
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(created.status.success(), "{created:?}");
+                let offer = timeout(Duration::from_secs(2), offers.receive())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(offer.delivery_id, "delivery:continuation-task");
+                let recovered = invoke(
+                    "lead-pane",
+                    &[
+                        "task",
+                        "create",
+                        "--member",
+                        "reviewer",
+                        "--summary",
+                        "Fixture for two reader pages",
+                        "--acceptance",
+                        "Find the final report",
+                        "--command-id",
+                        "continuation-task",
+                    ],
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(recovered.status.success(), "{recovered:?}");
+                let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+                let recovered: serde_json::Value =
+                    serde_json::from_slice(&recovered.stdout).unwrap();
+                assert_eq!(created["actor"], recovered["actor"]);
+                assert_eq!(created["result"]["task_id"], recovered["result"]["task_id"]);
+                assert_eq!(
+                    created["result"]["command_id"],
+                    recovered["result"]["command_id"]
+                );
+                assert_eq!(recovered["result"]["delivery"]["status"], "not_confirmed");
+                for index in 0..=50 {
+                    let kind = if index == 50 { "result" } else { "progress" };
+                    let id = format!("continuation-{index}");
+                    let written = invoke(
+                        "review-pane",
+                        &[
+                            "task",
+                            "write",
+                            "--team",
+                            run,
+                            "--task",
+                            "task:continuation-task",
+                            "--kind",
+                            kind,
+                            "--command-id",
+                            &id,
+                        ],
+                        Some("Retain this page entry"),
+                    )
+                    .await
+                    .unwrap();
+                    assert!(written.status.success(), "{written:?}");
+                }
+            }
+            if additional_teams == 0 {
+                let missing = invoke(
+                    "lead-pane",
+                    &[
+                        "task",
+                        "create",
+                        "--member",
+                        "reviewer",
+                        "--summary",
+                        "Never create a replacement",
+                        "--acceptance",
+                        "Check the original Team",
+                        "--command-id",
+                        "missing-create-command",
+                    ],
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(!missing.status.success());
+                let diagnostic: serde_json::Value =
+                    serde_json::from_slice(&missing.stderr).unwrap();
+                assert_eq!(diagnostic["code"], "client_outcome_unknown", "{diagnostic}");
+                let ledger = azami_storage::Storage::connect(&fixture.database_url)
+                    .await
+                    .unwrap();
+                let events = ledger
+                    .read_run_events(&azami_formation::RunId(run.into()))
+                    .await
+                    .unwrap();
+                assert!(
+                    !events.iter().any(
+                        |row| row.entry.command_id.as_deref() == Some("missing-create-command")
+                    )
+                );
+            }
+            let commands: [(&str, &str, &[&str], Option<&str>); 8] = [
+                (
+                    "task create",
+                    "lead-pane",
+                    &[
+                        "task",
+                        "create",
+                        "--team",
+                        run,
+                        "--member",
+                        "reviewer",
+                        "--summary",
+                        "Inspect the fixture",
+                        "--acceptance",
+                        "Report the marker",
+                        "--command-id",
+                        "count-task",
+                    ],
+                    None,
+                ),
+                (
+                    "task write",
+                    "review-pane",
+                    &[
+                        "task",
+                        "write",
+                        "--team",
+                        run,
+                        "--task",
+                        "task:count-task",
+                        "--kind",
+                        "result",
+                        "--command-id",
+                        "count-report",
+                    ],
+                    Some("Marker"),
+                ),
+                (
+                    "task read",
+                    "lead-pane",
+                    &["task", "read", "--team", run, "--task", "task:count-task"],
+                    None,
+                ),
+                (
+                    "task list",
+                    "review-pane",
+                    &["task", "list", "--team", run],
+                    None,
+                ),
+                ("member show", "review-pane", &["member", "show"], None),
+                (
+                    "team show",
+                    "lead-pane",
+                    &["team", "show", "--team", run],
+                    None,
+                ),
+                (
+                    "team show --operator",
+                    "lead-pane",
+                    &["team", "show", "--team", run, "--operator"],
+                    None,
+                ),
+                (
+                    "task wait",
+                    "lead-pane",
+                    &[
+                        "task",
+                        "wait",
+                        "task:count-task",
+                        "--team",
+                        run,
+                        "--timeout",
+                        "3",
+                    ],
+                    None,
+                ),
+            ];
+            for (name, pane, args, body) in commands {
+                sql.start(name);
+                let output = invoke(pane, args, body).await.unwrap();
+                assert!(output.status.success(), "{name}: {output:?}");
+                let expected = match name {
+                    "task create" | "task list" => "task:count-task",
+                    "task write" | "task wait" => "report:count-report",
+                    "task read" => "Marker",
+                    "member show" => "reviewer",
+                    "team show" | "team show --operator" => run,
+                    _ => unreachable!("fixture must specify its expected output"),
+                };
+                let decoded: serde_json::Value =
+                    serde_json::from_slice(&output.stdout).expect("valid CLI success JSON");
+                let result = decoded.get("result").expect("CLI success result");
+                if keep_active && name == "member show" {
+                    assert_eq!(result["contexts"].as_array().unwrap().len(), 3);
+                }
+                assert!(
+                    result.to_string().contains(expected),
+                    "{name}: expected marker {expected} in {result}"
+                );
+                eprintln!("fixture outcome {name}: successful, marker={expected}");
+                if name == "task create" {
+                    let offer = timeout(Duration::from_secs(2), offers.receive())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(offer.delivery_id, "delivery:count-task");
+                    let ledger = azami_storage::Storage::connect(&fixture.database_url)
+                        .await
+                        .unwrap();
+                    let history = ledger
+                        .read_run_events(&azami_formation::RunId(run.into()))
+                        .await
+                        .unwrap();
+                    assert!(history.iter().any(|event| matches!(
+                        &event.entry.event.transition,
+                        azami_formation::RunTransition::ReserveFencedDeliveryOffer { delivery, .. }
+                            if delivery.0 == offer.delivery_id
+                    )));
+                }
+            }
+            if keep_active {
+                sql.start("task wait with continuation");
+                let output = invoke(
+                    "lead-pane",
+                    &[
+                        "task",
+                        "wait",
+                        "task:continuation-task",
+                        "--team",
+                        run,
+                        "--timeout",
+                        "5",
+                    ],
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(output.status.success(), "{output:?}");
+                let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert!(
+                    result["result"]
+                        .to_string()
+                        .contains("report:continuation-50"),
+                    "{result}"
+                );
+            }
+            heartbeat.finish().await;
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+            return;
+        }
         let source_ledger = azami_storage::Storage::connect(&fixture.database_url)
             .await
             .unwrap();
@@ -4997,14 +5671,9 @@ mod worker_connection {
                     "verification stopped at observation",
                 ),
                 (
-                    // Seat discovery reads three snapshots. The binding check
-                    // after reading stdin then stalls through the Report deadline.
-                    vec![
-                        SnapshotReply::Reply,
-                        SnapshotReply::Reply,
-                        SnapshotReply::Reply,
-                        SnapshotReply::WaitForDisconnect,
-                    ],
+                    // The shared preparation reads the initial observation and
+                    // rechecks the binding before command execution.
+                    vec![SnapshotReply::Reply, SnapshotReply::WaitForDisconnect],
                     7,
                     "client_deadline_exceeded",
                     "member_verification_timed_out",
@@ -5142,7 +5811,7 @@ mod worker_connection {
                 let mut body = vec![0; length];
                 frontend.read_exact(&mut body).await.unwrap();
                 if reject_initial_preparation
-                    && headers.starts_with("POST /azami.v1.WorkerService/PrepareMemberCredential ")
+                    && headers.starts_with("POST /azami.v1.WorkerService/PrepareFormationEntry ")
                 {
                     reject_initial_preparation = false;
                     frontend.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
@@ -5156,7 +5825,7 @@ mod worker_connection {
                     continue;
                 }
                 let is_report =
-                    headers.starts_with("POST /azami.v1.FormationService/SubmitReport ");
+                    headers.starts_with("POST /azami.v1.WorkerService/ExecuteFormationEntry ");
                 if is_report {
                     match pending_faults.try_recv() {
                         Ok(fault) => {
@@ -5206,7 +5875,7 @@ mod worker_connection {
                 } else {
                     if committed.is_none()
                         && headers
-                            .starts_with("POST /azami.v1.WorkerService/PrepareMemberCredential ")
+                            .starts_with("POST /azami.v1.WorkerService/PrepareFormationEntry ")
                         && let Some(preparation) = preparation.take()
                     {
                         let status = response.split(|byte| *byte == b'\n').next().unwrap();

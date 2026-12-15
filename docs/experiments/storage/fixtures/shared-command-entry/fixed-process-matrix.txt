@@ -1,0 +1,18 @@
+postgres CLI=0 Server=0 Worker=0: commands passed; route=legacy; denied="team_actor_required"
+postgres CLI=0 Server=0 Worker=1: commands passed; route=legacy; denied="team_actor_required"
+postgres CLI=0 Server=1 Worker=0: commands passed; route=legacy; denied="team_actor_required"
+postgres CLI=0 Server=1 Worker=1: commands passed; route=legacy; denied="team_actor_required"
+postgres CLI=1 Server=0 Worker=0: commands passed; route=legacy; denied="team_actor_required"
+postgres CLI=1 Server=0 Worker=1: commands passed; route=legacy; denied="team_actor_required"
+postgres CLI=1 Server=1 Worker=0: commands passed; route=shared; denied="team_actor_required"
+postgres CLI=1 Server=1 Worker=1: commands passed; route=shared; denied="team_actor_required"
+postgres rollback: preceding Server read candidate events; Report body and Command ID replay match
+sqlite CLI=0 Server=0 Worker=0: commands passed; route=legacy; denied="team_actor_required"
+sqlite CLI=0 Server=0 Worker=1: commands passed; route=legacy; denied="team_actor_required"
+sqlite CLI=0 Server=1 Worker=0: commands passed; route=legacy; denied="team_actor_required"
+sqlite CLI=0 Server=1 Worker=1: commands passed; route=legacy; denied="team_actor_required"
+sqlite CLI=1 Server=0 Worker=0: commands passed; route=legacy; denied="team_actor_required"
+sqlite CLI=1 Server=0 Worker=1: commands passed; route=legacy; denied="team_actor_required"
+sqlite CLI=1 Server=1 Worker=0: commands passed; route=shared; denied="team_actor_required"
+sqlite CLI=1 Server=1 Worker=1: commands passed; route=shared; denied="team_actor_required"
+sqlite rollback: preceding Server read candidate events; Report body and Command ID replay match
