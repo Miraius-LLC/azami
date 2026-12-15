@@ -9,7 +9,8 @@ the original Task's scope and works when a native notice cannot be delivered.
 ## What Changes
 
 - Add `message write` for one authorized recipient and `message read` for the
-  current Member's inbox. Support same-Team questions and replies, and
+  current Member's inbox. Support direct correspondence between seated
+  Members of the same active Team, and
   coordinator contact across Teams under one Operator on one Server.
 - Record Messages before dispatch and recover unreserved notices on restart
   or Worker reconnection. Deliver a body-free pointer through verified
