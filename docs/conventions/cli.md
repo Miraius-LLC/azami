@@ -174,10 +174,11 @@ Ask these three questions in every review of a failure or refusal path:
 | `hook_install_failed`, `hook_uninstall_failed` | 1 | No | Check the indicated provider settings and follow `azami hooks install --help` or `azami hooks uninstall --help`. |
 | `hook_settings_conflict` | 1 | No | Let the competing update finish before repeating the indicated hook command. A diagnostic may report that the other provider was already updated. |
 | `worker_input_empty` | 2 | Yes | Supply the expected input on stdin. The diagnostic links to the corresponding Worker command help. |
-| `worker_input_cancelled` | 130 | Yes | Hidden input was cancelled before any enrollment or pairing request. Follow the help for that command. |
-| `worker_input_failed` | 74 | Yes | Check the terminal before retrying. No enrollment or pairing request was sent. Follow the help for that command. |
-| `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Verify any prior saved credential with `azami worker recover SERVER`; unresolved enrollment needs Operator revocation of the pairing Node before a fresh pairing. |
-| `worker_pairing_interrupted` | 130 | No | The server may have issued a pairing input. Check the original request before issuing another one. |
+| `worker_input_cancelled` | 130 | Yes | Hidden input was cancelled before sending a request. Follow the help for that command. |
+| `worker_input_failed` | 74 | Yes | Check the terminal before retrying. No request was sent. Follow the help for that command. |
+| `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Do not reuse the pairing input. Verify any prior saved credential with `azami worker recover SERVER`. Before joining again, have the Operator revoke the Node from the pairing output and issue fresh input. |
+| `worker_pairing_interrupted` | 130 | No | The server may have issued a pairing input. If none was displayed, run `azami worker pairing` again for fresh input. Unseen input expires on the server. |
+| `worker_revocation_interrupted` | 130 | No | Revocation may have completed remotely. Check the intended server and Node before repeating it. See `azami worker revoke --help`. |
 | `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami worker recover --help` to keep the existing identity or `azami worker join --help` to explicitly replace it. |
 | `worker_enrollment_busy` | 75 | Yes | Wait for the concurrent local join or recovery to finish, then repeat the original operation. |
 | `output_failed` | 74 | No | Check the output destination and inspect the command's effects before retrying. See `azami --help`. |
@@ -217,7 +218,7 @@ and Member reports.
 | Client or Team code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
 | `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the supplied retry command when `retry_safe` is true. For a start or seating write with no confirmed result, `retry_safe` is false and the CLI supplies `azami team show --team` with the affected Team ID. For a connection or picker read failure, follow the command-specific help or configuration guidance supplied with the diagnostic. |
-| `client_outcome_unknown` | 9 | No | Inspect the affected Team with the supplied `azami team show --team` command before submitting another write. For reports, see [Report recovery](#report-recovery). |
+| `client_outcome_unknown` | 9 | No | Inspect the affected Team with the supplied `azami team show --team` command before submitting another write. For reports, see [Report recovery](#report-recovery). For Worker enrollment, follow [the enrollment recovery instructions](#setup-and-remote-access). |
 | `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config explain` to inspect the resolved origin and settings. |
 | `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami worker join --help`. |
 | `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. |
@@ -439,13 +440,13 @@ that value to `azami worker join SERVER`. Secret-free instructions and
 the join command for the canonical server origin appear on standard error. The `pairing` and `revoke` commands read
 the Operator's Client credential from standard input.
 
-On terminal stdin, pairing and join prompt on standard error and hide the
-input. Wait for the prompt, then enter the Operator token for pairing or
-the one-time pairing input for join. Pipes and redirected files supply
+On terminal stdin, pairing, join and revoke hide the input and prompt on
+standard error. Wait for the prompt, then enter the Operator token for
+pairing or revoke, or the one-time pairing input for join. Pipes and redirected files supply
 only the first line without a prompt. If pairing cannot hide terminal
 input, use a private token file as redirected stdin and keep standard
-output attached to the terminal. With `--json`, join still hides terminal
-input and suppresses its prompt. Pairing requires terminal output in the
+output attached to the terminal. With `--json`, join and revoke still hide
+terminal input and suppress the prompt. Pairing requires terminal output in the
 default output mode.
 
 On an enrolled machine, join shows the previous server and, when it can
@@ -466,14 +467,16 @@ During hidden input, Ctrl+C, SIGTERM, SIGHUP and SIGQUIT cancel before the
 request is sent. Terminal settings and file flags are restored while the
 terminal still exists. After Enter, these signals also interrupt the network
 wait. Pairing reports that the server may already have issued an input.
-For join, the server may already have enrolled the Node. The
-`worker_enrollment_interrupted` failure never promises that enrollment was
-not attempted and is not safe to repeat blindly. No new credential is saved
-on this path. `azami worker recover SERVER` can verify an already saved
-credential, but does not prove the interrupted attempt succeeded. If the
-outcome remains unresolved, ask the Operator to revoke the Node identified
-in the original pairing output with `azami worker revoke SERVER NODE`, then
-issue fresh pairing input. Do not expose credentials in arguments.
+Revocation may already have completed. Check the server and Node before
+repeating it.
+
+If join reports `worker_enrollment_interrupted` or `client_outcome_unknown`,
+the server may already have enrolled the Node. No new credential was saved.
+Do not reuse the pairing input. `azami worker recover SERVER` verifies a
+previously saved credential only. Before joining again, ask the Operator to
+revoke the Node identified in the original pairing output with
+`azami worker revoke SERVER NODE`, then issue fresh pairing input. Do not
+expose credentials in arguments.
 
 When the terminal disappears, restoration cannot be guaranteed or verified;
 the input error or SIGHUP is handled where possible. SIGKILL cannot be caught

@@ -399,14 +399,17 @@ cli-pairing-next = Worker の端末で実行してください: { $command }
     入力を求められたら、ペアリング入力だけを貼り付けてください。
 cli-join-prompt = ペアリング入力を貼り付けて Enter を押してください（入力は表示されません）:
 cli-pairing-operator-prompt = Operator トークンを貼り付けて Enter を押してください（入力は表示されません）:
-cli-pairing-operator-input-cancelled = Operator トークンの入力を取り消しました。ペアリングの要求は送信されていません。
-cli-pairing-operator-input-failed = Operator トークンを非表示で読み取れなかったか、端末設定を復元できませんでした。ペアリングの要求は送信されていません。端末設定を確認してから非表示入力を使うか、アクセスを制限したトークンファイルを標準入力にリダイレクトしてください。標準出力は端末に接続したままにしてください。
+cli-operator-token-input-cancelled = Operator トークンの入力を取り消しました。要求は送信されていません。
+cli-operator-token-input-failed = Operator トークンを非表示で読み取れなかったか、端末設定を復元できませんでした。要求は送信されていません。端末設定を確認して非表示入力を使うか、アクセスを制限したトークンファイルを標準入力にリダイレクトしてください。
 cli-error-worker-pairing-interrupted = サーバーからの応答を確認する前にペアリングが中断されました。サーバーはペアリング入力を発行済みの可能性があります。入力が画面に表示されなかった場合は、azami worker pairing をもう一度実行して新しい入力を取得してください。受け取っていないペアリング入力はサーバー側で期限切れになります。
 
 cli-error-worker-input-cancelled = Worker のペアリング入力を取り消しました。登録は試みていません。
 cli-error-worker-input-failed = Worker の非表示入力、または端末設定の復元に失敗しました。端末を確認してからやり直してください。登録は試みていません。
 
-cli-error-worker-enrollment-interrupted = Worker の登録待ちを中断しました。サーバーでは登録が完了した可能性があります。新しい資格情報は保存していません。以前の資格情報があれば azami worker recover SERVER で確認できますが、今回の登録結果の確認にはなりません。解決しない場合は Operator に、ペアリング出力の Node を azami worker revoke SERVER NODE で取り消してから新しいペアリング入力を発行するよう依頼してください。
+cli-error-worker-enrollment-interrupted = Worker の登録待ちを中断しました。{ -worker-enrollment-recovery }
+cli-error-worker-enrollment-outcome-unknown = サーバーから Worker の登録結果を確認できませんでした。{ -worker-enrollment-recovery }
+-worker-enrollment-recovery = サーバーでは登録が完了した可能性があります。新しい資格情報は保存していません。ペアリング入力は使い回さないでください。以前の資格情報があれば azami worker recover SERVER で確認できます。この操作で確認できるのは保存済みの資格情報だけです。登録をやり直す場合は、Operator にペアリング出力の Node ID を azami worker revoke SERVER NODE で取り消してから、新しいペアリング入力を発行するよう依頼してください。
+cli-error-worker-revocation-interrupted = Worker の登録取り消しの応答待ちを中断しました。サーバーでは取り消しが完了した可能性があります。もう一度実行する前に azami worker revoke --help を参照し、サーバーと Node を確認してください。
 
 cli-heading-advanced = 詳細設定
 cli-command-pane = 観測されたペインを確認します。

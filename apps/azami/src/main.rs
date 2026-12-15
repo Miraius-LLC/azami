@@ -903,6 +903,10 @@ async fn run_scoped_read(
                 restart: args.start_command(),
             }
         }
+        (
+            None,
+            error @ Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch),
+        ) if team.is_some() => error,
         (None, error) => error.for_operator_read(OperatorRead::TeamShow),
         (_, error) => error,
     })? {
@@ -995,6 +999,14 @@ async fn write_member_contexts(
         None => Some(OperatorRead::MemberList),
     };
     let classify_read = |error: Failure| match operator_read {
+        _ if team.is_some()
+            && matches!(
+                error,
+                Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch)
+            ) =>
+        {
+            error
+        }
         Some(read) => error.for_operator_read(read),
         None => error,
     };
@@ -1695,17 +1707,10 @@ async fn run_worker(
             .map_err(Failure::OutputFailed)
         }
         WorkerCommand::Revoke { node, .. } => {
-            let client = Client::new(
-                explicit_origin()?.as_str(),
-                unary_deadline_ms,
-                Credential::Client(input_credential("azami worker revoke --help")?),
-            )
-            .map_err(worker_failure)?;
-            if !Client::is_worker_node_id(&node) {
-                return Err(Failure::InvalidWorkerNodeId);
-            }
-            client.revoke_worker(&node).await.map_err(worker_failure)?;
-            let origin = explicit_origin()?.origin().ascii_serialization();
+            let server = explicit_origin()?;
+            worker_pairing::revoke(server.as_str(), &node, unary_deadline_ms, json, language)
+                .await?;
+            let origin = server.origin().ascii_serialization();
             azami_cli::WorkerRegistrationStatus::Revoked
                 .write(io::stdout().lock(), json, language, &node, &origin, &[])
                 .map_err(Failure::OutputFailed)
@@ -2037,10 +2042,6 @@ fn apply_saved_worker_origin<'a>(
         }
     }
     Ok(())
-}
-
-fn input_credential(next_command: &'static str) -> Result<SecretString, Failure> {
-    read_credential(io::stdin().lock(), next_command)
 }
 
 fn read_credential(

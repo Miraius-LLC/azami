@@ -394,6 +394,7 @@ fn terminal_join_cancels_while_enrollment_response_is_pending() {
         assert!(terminal.output().is_empty());
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(stderr.contains("may have completed"));
+        assert!(stderr.contains("Do not reuse the pairing input"));
         assert!(stderr.contains("worker revoke"));
         assert!(!stderr.contains("No enrollment was attempted"));
         assert!(!stderr.contains("fixture-pending-enrollment"));
@@ -488,7 +489,7 @@ fn terminal_pairing_treats_suspend_as_hidden_input_cancellation() {
         std::io::ErrorKind::WouldBlock
     );
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("No pairing request was sent"));
+    assert!(stderr.contains("No request was sent"));
     assert!(!stderr.contains("fixture-unfinished-operator-input"));
 }
 

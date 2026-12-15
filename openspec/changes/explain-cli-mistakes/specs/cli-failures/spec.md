@@ -93,11 +93,11 @@ The diagnostic SHALL distinguish credentials absent locally from credentials rej
 - **THEN** the diagnostic explains that the reference was not resolved or sent and asks for the resolved token value on standard input
 - **AND** it offers `azami worker pairing --help` and displays no part of the supplied value
 
-#### Scenario: Enter a pairing Operator token in a terminal
+#### Scenario: Enter a Worker credential on standard input
 
-- **WHEN** Worker pairing reads its Operator token from terminal standard input
+- **WHEN** Worker pairing or revocation reads an Operator token, or Worker join reads a pairing input, from terminal standard input
 - **THEN** it disables echo before prompting, reads hidden input, and restores the terminal on completion or handled cancellation
-- **AND** cancellation during input, including a terminal suspend signal, sends no pairing request
+- **AND** cancellation during input, including a terminal suspend signal, sends no request
 - **AND** redirected input remains available on platforms without a hidden terminal reader
 - **AND** if hidden input cannot be established, it fails without reading visible input and explains how to use redirected standard input safely
 
@@ -111,6 +111,12 @@ The diagnostic SHALL distinguish credentials absent locally from credentials rej
 - **WHEN** the server confirms Worker enrollment but the CLI cannot save the new credential
 - **THEN** the diagnostic identifies the enrolled Node ID and the failed step, and directs the Operator to revoke that Node before obtaining new pairing input
 - **AND** it omits the credential and pairing input and does not mark the original join as safe to retry
+
+#### Scenario: Lose the result of Worker enrollment
+
+- **WHEN** Worker join is interrupted while awaiting enrollment or the enrollment result is unknown
+- **THEN** the diagnostic states that server enrollment may have completed and tells the user not to reuse the pairing input
+- **AND** it distinguishes recovering a prior saved credential from confirming this attempt and directs the Operator to revoke the Node from the pairing output before issuing fresh input
 
 #### Scenario: Fail to save the origin of an enrolled Worker
 
