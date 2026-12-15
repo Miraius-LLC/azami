@@ -41,3 +41,14 @@
   `postgres_retired_reader_stops_serving_and_cannot_be_renewed`.
 - The container exit comparison and in-container readiness probe still need
   execution for tasks 1.4 and 2.1.
+
+## 4. Retry known transient renewal acquisition failures
+
+- [x] 4.1 Retry only classified acquisition failures within the confirmed lease, retain fatal failure guidance, and verify recovery and expiry on SQLite and PostgreSQL.
+
+Focused renewal verification passed 13 SQLite cases and 4 disposable
+PostgreSQL 19 cases. The SQLite CLI smoke test preserved exit 1 and the
+initiating diagnostic when retirement failed. A disposable PostgreSQL server
+run observed a writer lock timeout, kept the same process and reader
+registration, and passed readiness after renewal succeeded. The workspace
+check was left to integration.
