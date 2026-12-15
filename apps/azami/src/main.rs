@@ -1525,15 +1525,15 @@ async fn run_worker(
             .map_err(Failure::OutputFailed)
         }
         WorkerCommand::Revoke { node, .. } => {
-            if !Client::is_worker_node_id(&node) {
-                return Err(Failure::InvalidWorkerNodeId);
-            }
             let client = Client::new(
                 explicit_origin()?.as_str(),
                 unary_deadline_ms,
                 Credential::Client(input_credential("azami worker revoke --help")?),
             )
             .map_err(worker_failure)?;
+            if !Client::is_worker_node_id(&node) {
+                return Err(Failure::InvalidWorkerNodeId);
+            }
             client.revoke_worker(&node).await.map_err(worker_failure)?;
             let origin = explicit_origin()?.origin().ascii_serialization();
             azami_cli::WorkerRegistrationStatus::Revoked
@@ -1877,34 +1877,27 @@ fn read_credential(
     input: impl io::BufRead,
     next_command: &'static str,
 ) -> Result<SecretString, Failure> {
-    // Allow CRLF and one extra byte to distinguish an overlong line.
-    const READ_LIMIT: usize = MAX_WORKER_INPUT_BYTES + 3;
+    // Keep the existing first-line read limit and UTF-8 validation order.
+    const READ_LIMIT: usize = MAX_WORKER_INPUT_BYTES + 1;
     let mut secret = zeroize::Zeroizing::new(Vec::with_capacity(READ_LIMIT));
     input
         .take(READ_LIMIT as u64)
         .read_until(b'\n', &mut secret)
         .map_err(|_| Failure::WorkerStdinUnreadable { next_command })?;
-    if secret.len() == READ_LIMIT {
-        return Err(Failure::WorkerInputTooLong { next_command });
-    }
-    validate_credential(&secret, next_command)
+    let input =
+        std::str::from_utf8(&secret).map_err(|_| Failure::WorkerInputEncoding { next_command })?;
+    validate_credential(input, next_command)
 }
 
 const MAX_WORKER_INPUT_BYTES: usize = 4_096;
 
-fn validate_credential(input: &[u8], next_command: &'static str) -> Result<SecretString, Failure> {
-    let end = input
-        .iter()
-        .rposition(|&byte| !matches!(byte, b'\r' | b'\n'))
-        .map_or(0, |index| index + 1);
-    let input = &input[..end];
-    if input.len() > MAX_WORKER_INPUT_BYTES {
-        return Err(Failure::WorkerInputTooLong { next_command });
-    }
-    let input =
-        std::str::from_utf8(input).map_err(|_| Failure::WorkerInputEncoding { next_command })?;
+fn validate_credential(input: &str, next_command: &'static str) -> Result<SecretString, Failure> {
+    let input = input.trim_end_matches(['\r', '\n']);
     if input.trim().is_empty() {
         return Err(Failure::EmptyWorkerInput { next_command });
+    }
+    if input.len() > MAX_WORKER_INPUT_BYTES {
+        return Err(Failure::WorkerInputTooLong { next_command });
     }
     Ok(SecretString::from(input))
 }

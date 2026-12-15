@@ -582,19 +582,21 @@ impl Failure {
             Self::EmptyWorkerInput { next_command } => {
                 ("worker_input_empty", true, *next_command, 2)
             }
-            Self::WorkerStdinUnreadable { next_command } => {
-                ("worker_input_failed", true, *next_command, 74)
+            Self::WorkerStdinUnreadable { next_command }
+            | Self::WorkerInputEncoding { next_command } => {
+                client_classification(ClientError::InvalidConfiguration, None, |_| *next_command)
             }
-            Self::WorkerInputEncoding { next_command }
-            | Self::WorkerInputTooLong { next_command } => {
-                ("invalid_arguments", false, *next_command, 2)
+            Self::WorkerInputTooLong { next_command } => {
+                client_classification(ClientError::AuthenticationFailed, None, |_| *next_command)
             }
             Self::WorkerPairingTerminalRequired => {
                 ("invalid_arguments", false, "azami worker pairing --help", 2)
             }
-            Self::InvalidWorkerNodeId => {
-                ("invalid_arguments", false, "azami worker revoke --help", 2)
-            }
+            Self::InvalidWorkerNodeId => client_classification(
+                ClientError::InvalidConfiguration,
+                None,
+                |_| "azami worker revoke --help",
+            ),
             Self::WorkerInputCancelled => (
                 "worker_input_cancelled",
                 true,
