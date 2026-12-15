@@ -40,6 +40,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-15 | Latency | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
+| 2026-12-15 | Latency | Run the isolated TLS Server replacement sample | In progress | Repeat the registered 67-operation HTTPS sample once with disposable PostgreSQL over a private Unix socket forward. | [Record](../server/develop-server-swap-stage-one.md#isolated-tls-resume) |
 
 ## Stopped
 
