@@ -176,9 +176,11 @@ pub(crate) fn router(
                 report.method(),
                 FnHandler::new({
                     let lifecycle = Arc::clone(&lifecycle);
+                    let workers = Arc::clone(&workers);
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
-                        async move { submit_report(&lifecycle, hashes, context, request).await }
+                        let workers = Arc::clone(&workers);
+                        async move { submit_report(&lifecycle, &workers, hashes, context, request).await }
                     }
                 }),
             )
@@ -993,12 +995,13 @@ async fn cancel_task(
 
 async fn submit_report(
     lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
     hashes: TokenHashes,
     context: RequestContext,
     request: SubmitReportRequest,
 ) -> ServiceResult<SubmitReportResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
-    submit_report_with_authority(lifecycle, principal, request, None).await
+    submit_report_with_authority(lifecycle, principal, request, None, workers).await
 }
 
 pub(super) async fn submit_report_with_authority(
@@ -1006,6 +1009,7 @@ pub(super) async fn submit_report_with_authority(
     principal: RunPrincipal,
     request: SubmitReportRequest,
     admission: Option<azami_storage::MemberWriteAdmission<'_>>,
+    workers: &WorkerConnections,
 ) -> ServiceResult<SubmitReportResponse> {
     let RunPrincipal::Member { run, member, .. } = &principal else {
         return Err(authorization_error(RunAuthorizationError::Denied));
@@ -1046,6 +1050,7 @@ pub(super) async fn submit_report_with_authority(
         }
     }
     .map_err(command_error)?;
+    workers.report_committed(&run.0, &task.0);
     Ok(Response::new(SubmitReportResponse {
         report_id: id.0,
         ..Default::default()

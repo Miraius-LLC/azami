@@ -1,7 +1,7 @@
 //! Read-only Task report observation and invocation-local resume cursors.
 use std::{collections::BTreeMap, io::Write};
 
-use azami_client::{ListAssignmentReportsRequest, ListAssignmentReportsResponse, ReportKind};
+use azami_client::{ListAssignmentReportsResponse, ReportKind};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,8 @@ pub struct TaskProgress {
     pub member_id: String,
     pub report_id: String,
     pub sequence: u64,
+    #[serde(skip)]
+    pub previous_sequence: u64,
     pub kind: &'static str,
 }
 
@@ -109,22 +111,23 @@ impl TaskWaitState {
         Ok(state)
     }
 
-    pub fn request(&self) -> ListAssignmentReportsRequest {
-        self.page_request(self.next)
-    }
-
     pub fn batch_request(
         &self,
         limit: usize,
     ) -> azami_client::formation_entry::ReadWaitReportBatch {
         use azami_client::formation_entry::{ReadWaitReportBatch, WaitReportVisit};
         let count = (self.pages.len() - self.next).min(limit);
-        let visits = (0..count)
-            .map(|offset| {
-                let request = self.page_request(self.next + offset);
+        let visits = (self.next..self.next + count)
+            .map(|index| {
+                let position = &self.pages[index];
+                let page_token = match position.next_page.as_deref() {
+                    Some(token) if !token.is_empty() => token.to_owned(),
+                    _ if position.last_sequence != 0 => position.last_sequence.to_string(),
+                    _ => String::new(),
+                };
                 WaitReportVisit {
-                    task_id: request.assignment_id,
-                    page_token: request.page_token,
+                    task_id: self.args.tasks[index].clone(),
+                    page_token,
                     ..Default::default()
                 }
             })
@@ -143,22 +146,6 @@ impl TaskWaitState {
 
     pub fn current_task(&self) -> &str {
         &self.args.tasks[self.next]
-    }
-
-    fn page_request(&self, index: usize) -> ListAssignmentReportsRequest {
-        let position = &self.pages[index];
-        let page_token = match position.next_page.as_deref() {
-            Some(token) if !token.is_empty() => token.to_owned(),
-            _ if position.last_sequence != 0 => position.last_sequence.to_string(),
-            _ => String::new(),
-        };
-        ListAssignmentReportsRequest {
-            run_id: self.args.actor.run.clone(),
-            assignment_id: self.args.tasks[index].clone(),
-            page_token,
-            page_size: 100,
-            ..Default::default()
-        }
     }
 
     /// Unvisited targets and unfinished pages must be drained before backing off.
@@ -220,7 +207,9 @@ impl TaskWaitState {
     ) -> Result<Option<TaskProgress>, Failure> {
         let task = &self.args.tasks[self.next];
         let last_sequence = page.reports.last().map(|report| report.sequence);
+        let mut prior = self.pages[self.next].last_sequence;
         for report in page.reports {
+            let previous_sequence = std::mem::replace(&mut prior, report.sequence);
             let previous = self.cursor.consumed.get(task).copied().unwrap_or(0);
             let fresh = report.sequence > previous;
             let kind = match report.kind.as_known() {
@@ -233,8 +222,12 @@ impl TaskWaitState {
                 member_id: report.member_id,
                 report_id: report.report_id,
                 sequence: report.sequence,
+                previous_sequence,
                 kind,
             };
+            if kind == "result" || (fresh && self.args.progress) {
+                return Ok(Some(metadata));
+            }
             self.cursor
                 .consumed
                 .insert(task.clone(), previous.max(report.sequence));
@@ -253,9 +246,6 @@ impl TaskWaitState {
                     .map_err(Failure::OutputFailed)?;
                 }
             }
-            if kind == "result" || (fresh && self.args.progress) {
-                return Ok(Some(metadata));
-            }
         }
         // Advance the poll position only after consuming the entire page.
         // The public progress cursor can stop at an earlier match.
@@ -268,6 +258,20 @@ impl TaskWaitState {
         Ok(None)
     }
 
+    /// Advance the public cursor after the matching body read succeeds.
+    pub fn accept_match(&mut self, matched: &TaskProgress) {
+        let sequence = self
+            .cursor
+            .consumed
+            .entry(matched.task_id.clone())
+            .or_default();
+        *sequence = (*sequence).max(matched.sequence);
+        if matched.kind == "progress" {
+            self.observed
+                .insert(matched.task_id.clone(), matched.clone());
+        }
+    }
+
     /// Render a report observation, not a Task completion claim.
     ///
     /// # Errors
@@ -275,6 +279,7 @@ impl TaskWaitState {
     pub fn write_match(
         &self,
         matched: &TaskProgress,
+        body: Option<&str>,
         mut output: impl Write,
         json: bool,
         language: Language,
@@ -285,10 +290,44 @@ impl TaskWaitState {
             .iter()
             .filter(|id| **id != matched.task_id)
             .collect::<Vec<_>>();
+        // The inline limit applies to rendered text. Task read can still show
+        // the original body when escaping makes it too large for wait.
+        const INLINE_BYTES: usize = 64 * 1024;
+        let rendered = body.map(|text| super::formation::escape_terminal_text(text, true));
+        let oversized = body.is_some_and(|text| {
+            if json {
+                serde_json::to_string(text).is_ok_and(|encoded| encoded.len() > INLINE_BYTES)
+            } else {
+                rendered
+                    .as_ref()
+                    .is_some_and(|text| text.len() > INLINE_BYTES)
+            }
+        });
+        let read_command = oversized.then(|| {
+            format!(
+                "azami task read {} --team={} --page-size=1 --page-token={}",
+                quote_shell_word(&matched.task_id),
+                quote_shell_word(&self.args.actor.run),
+                matched.previous_sequence
+            )
+        });
         if json {
-            return write_json(output, &SuccessReport { result: serde_json::json!({"task_id": matched.task_id, "member_id": matched.member_id, "report_id": matched.report_id, "kind": matched.kind, "sequence": matched.sequence, "unconfirmed_task_ids": unconfirmed, "observed_progress": self.observed(), "next_cursor": self.cursor()}) }).map_err(Failure::OutputFailed);
+            return write_json(output, &SuccessReport { result: serde_json::json!({"task_id": matched.task_id, "member_id": matched.member_id, "report_id": matched.report_id, "kind": matched.kind, "sequence": matched.sequence, "unconfirmed_task_ids": unconfirmed, "observed_progress": self.observed(), "next_cursor": self.cursor(), "body": body.filter(|_| !oversized), "body_read_command": read_command}) }).map_err(Failure::OutputFailed);
         }
         write_metadata(&mut output, matched, language)?;
+        if let Some(command) = read_command {
+            writeln!(output, "{command}").map_err(Failure::OutputFailed)?;
+        } else if let Some(text) = rendered {
+            write!(output, "{text}").map_err(Failure::OutputFailed)?;
+            if !text.ends_with('\n') {
+                writeln!(output).map_err(Failure::OutputFailed)?;
+            }
+        } else {
+            let message =
+                super::formation::render_run_message(language, "cli-task-report-no-body", &[])
+                    .unwrap_or_else(|| "Report body is unavailable.".to_owned());
+            writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+        }
         for progress in self
             .observed
             .values()
@@ -391,6 +430,22 @@ mod tests {
         }
     }
     #[test]
+    fn progress_match_remains_visible_when_resumed_before_body_success() {
+        let mut first = state(true, None);
+        let entries = || page(vec![report("task:a", 10, ReportKind::Progress)], "");
+        let selected = first
+            .consume(entries(), std::io::sink(), true, Language::English)
+            .unwrap()
+            .unwrap();
+        let mut resumed = state(true, Some(first.cursor()));
+        let again = resumed
+            .consume(entries(), std::io::sink(), true, Language::English)
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.report_id, again.report_id);
+    }
+
+    #[test]
     fn matching_progress_is_printed_once() {
         let mut state = state(true, None);
         let mut notices = Vec::new();
@@ -405,7 +460,7 @@ mod tests {
             .unwrap();
         let mut output = Vec::new();
         state
-            .write_match(&matched, &mut output, false, Language::English)
+            .write_match(&matched, None, &mut output, false, Language::English)
             .unwrap();
         assert!(!String::from_utf8(notices).unwrap().contains("report:10"));
         assert_eq!(
@@ -463,6 +518,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(matched.sequence, 10);
+        first.accept_match(&matched);
         let mut second = state(true, Some(first.cursor()));
         let matched = second
             .consume(
@@ -481,6 +537,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(matched.sequence, 11);
+        second.accept_match(&matched);
         let mut third = state(true, Some(second.cursor()));
         assert!(
             third
@@ -527,7 +584,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(waiting.request().assignment_id, "task:b");
+        assert_eq!(waiting.batch_request(1).visits[0].task_id, "task:b");
         let matched = waiting
             .consume(
                 page(vec![report("task:b", 2, ReportKind::Result)], "unread"),
@@ -539,7 +596,7 @@ mod tests {
             .unwrap();
         let mut output = Vec::new();
         waiting
-            .write_match(&matched, &mut output, true, Language::English)
+            .write_match(&matched, None, &mut output, true, Language::English)
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(json["result"]["kind"], "result");
@@ -551,7 +608,7 @@ mod tests {
             json["result"]["observed_progress"][0]["report_id"],
             "report:1"
         );
-        assert!(!String::from_utf8(output).unwrap().contains("body"));
+        assert!(json["result"]["body"].is_null());
     }
     #[test]
     fn opaque_pages_are_reused_and_old_progress_not_renotified() {
@@ -571,7 +628,7 @@ mod tests {
         waiting
             .consume(page(vec![], ""), &mut notices, false, Language::English)
             .unwrap();
-        assert_eq!(waiting.request().page_token, "opaque-next");
+        assert_eq!(waiting.batch_request(1).visits[0].page_token, "opaque-next");
         let size = notices.len();
         waiting
             .consume(
@@ -585,7 +642,7 @@ mod tests {
         waiting
             .consume(page(vec![], ""), &mut notices, false, Language::English)
             .unwrap();
-        assert_eq!(waiting.request().page_token, "5");
+        assert_eq!(waiting.batch_request(1).visits[0].page_token, "5");
     }
     #[test]
     fn later_page_result_and_malformed_cursors() {
@@ -596,7 +653,7 @@ mod tests {
         waiting
             .consume(page(vec![], ""), Vec::new(), true, Language::English)
             .unwrap();
-        assert_eq!(waiting.request().page_token, "opaque");
+        assert_eq!(waiting.batch_request(1).visits[0].page_token, "opaque");
         let matched = waiting
             .consume(
                 page(vec![report("task:a", 9, ReportKind::Result)], ""),
@@ -608,7 +665,7 @@ mod tests {
             .unwrap();
         let mut text = Vec::new();
         waiting
-            .write_match(&matched, &mut text, false, Language::Japanese)
+            .write_match(&matched, None, &mut text, false, Language::Japanese)
             .unwrap();
         assert!(String::from_utf8(text).unwrap().contains("結果"));
         for raw in [

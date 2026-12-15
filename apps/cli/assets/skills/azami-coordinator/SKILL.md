@@ -30,7 +30,7 @@ Keep `result.task_id` and the Command ID. Put the request in `--summary` instead
 azami --json task wait '[FIRST TASK ID]' '[SECOND TASK ID]' --team '[TEAM ID]' --progress
 ```
 
-Wait defaults to Results. `--progress` includes questions and blockers. Read bodies with `azami task read '[TASK ID]' --team '[TEAM ID]'`. Continue with `--after '[NEXT CURSOR]'` from `result.next_cursor`, keeping the Tasks, Team and `--progress`. Stop on accepted or canceled Tasks. Resolve blockers and verify completion.
+Wait defaults to Results. `--progress` includes questions and blockers. Use the matched Report text in `result.body`. If `result.body_read_command` is present, follow it to read that Report. Continue with `--after '[NEXT CURSOR]'` from `result.next_cursor`, keeping the Tasks, Team and `--progress`. Stop on accepted or canceled Tasks. Resolve blockers and verify completion.
 
 Before resending, inspect Team state, reports and Delivery evidence. Follow recovery using the original identity and input. Avoid duplicate writes. Reports do not prove receipt.
 

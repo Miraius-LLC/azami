@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Read the matching Report directly from Task wait**: Waits for up to 16 Tasks wake on committed reports and return the selected body when available.
+
 - **Deliver Message bursts sooner**: A Worker can hold three pending private Message notices while it finishes the current delivery.
 
 - **Recover notices after a brief observation gap**: Retry a private Message notice when its seat observation disappears just after reservation. Other Deliveries keep using the same Worker connection when the retry is confirmed.

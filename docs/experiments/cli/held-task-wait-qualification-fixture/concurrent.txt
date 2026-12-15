@@ -1,0 +1,205 @@
+Darwin 27.3.0 arm64
+postgres (PostgreSQL) 19.0 (Homebrew)
+psql (PostgreSQL) 19.0
+rustc 1.100.1 (20ddd0171 2026-11-25)
+6aea0635b5787ef41f667b5f9fad1807c716ddfa74e031593f6a8f7a41f9e58d
+490cf8db3a17ffca4e4e3037208f63118629847feab9593eb3aa8c41d4174f88
+18
+68719476736
+WATCH_CASE capacity-1 capacity_1_warm_a a load=51.82 33.44 26.50
+WATCH_CONCURRENT capacity-1 32 32 0 32 480
+WATCH_POOL capacity-1 10|0|0
+WATCH_FOREGROUND capacity-1 32399833
+WATCH_VERIFIED capacity-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.99s
+WATCH_EXIT capacity-1 capacity_1_warm_a 0
+WATCH_CASE capacity-1 capacity_1_warm_b b load=48.27 33.29 26.53
+WATCH_CONCURRENT capacity-1 32 32 32 32 480
+WATCH_POOL capacity-1 10|0|0
+WATCH_FOREGROUND capacity-1 48456541
+WATCH_VERIFIED capacity-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.21s
+WATCH_EXIT capacity-1 capacity_1_warm_b 0
+WATCH_CASE capacity-1 capacity_1_aa_1_1 a load=45.28 33.15 26.56
+WATCH_CONCURRENT capacity-1 32 32 0 32 480
+WATCH_POOL capacity-1 10|0|0
+WATCH_FOREGROUND capacity-1 43396791
+WATCH_VERIFIED capacity-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 2.85s
+WATCH_EXIT capacity-1 capacity_1_aa_1_1 0
+WATCH_CASE capacity-1 capacity_1_aa_1_2 a load=42.61 32.98 26.58
+WATCH_CONCURRENT capacity-1 32 32 0 32 480
+WATCH_POOL capacity-1 10|0|0
+WATCH_FOREGROUND capacity-1 43034208
+WATCH_VERIFIED capacity-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.47s
+WATCH_EXIT capacity-1 capacity_1_aa_1_2 0
+WATCH_CASE capacity-1 capacity_1_ab_1_a a load=41.12 33.13 26.74
+WATCH_CONCURRENT capacity-1 32 32 0 32 480
+WATCH_POOL capacity-1 10|0|0
+WATCH_FOREGROUND capacity-1 34208833
+WATCH_VERIFIED capacity-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.39s
+WATCH_EXIT capacity-1 capacity_1_ab_1_a 0
+WATCH_CASE capacity-1 capacity_1_ab_1_b b load=39.86 33.12 26.81
+WATCH_CONCURRENT capacity-1 32 32 32 32 480
+WATCH_POOL capacity-1 10|0|0
+WATCH_FOREGROUND capacity-1 31333000
+WATCH_VERIFIED capacity-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.26s
+WATCH_EXIT capacity-1 capacity_1_ab_1_b 0
+WATCH_CASE capacity-1 capacity_1_aa_2_1 a load=36.60 32.75 26.79
+WATCH_CONCURRENT capacity-1 32 32 0 32 480
+WATCH_POOL capacity-1 10|0|0
+WATCH_FOREGROUND capacity-1 51506000
+WATCH_VERIFIED capacity-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.97s
+WATCH_EXIT capacity-1 capacity_1_aa_2_1 0
+WATCH_CASE capacity-1 capacity_1_aa_2_2 a load=32.49 32.01 26.63
+WATCH_CONCURRENT capacity-1 32 32 0 32 480
+WATCH_POOL capacity-1 10|0|0
+WATCH_FOREGROUND capacity-1 46769667
+WATCH_VERIFIED capacity-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.75s
+WATCH_EXIT capacity-1 capacity_1_aa_2_2 0
+WATCH_CASE capacity-1 capacity_1_ab_2_b b load=29.55 31.36 26.49
+WATCH_CONCURRENT capacity-1 32 32 32 32 480
+WATCH_POOL capacity-1 10|0|0
+WATCH_FOREGROUND capacity-1 31771375
+WATCH_VERIFIED capacity-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.57s
+WATCH_EXIT capacity-1 capacity_1_ab_2_b 0
+WATCH_CASE capacity-1 capacity_1_ab_2_a a load=28.47 31.07 26.45
+WATCH_CONCURRENT capacity-1 32 32 0 32 480
+WATCH_POOL capacity-1 10|0|0
+WATCH_FOREGROUND capacity-1 28751250
+WATCH_VERIFIED capacity-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.64s
+WATCH_EXIT capacity-1 capacity_1_ab_2_a 0
+WATCH_CASE capacity-1 capacity_1_aa_3_1 a load=28.95 31.05 26.52
+WATCH_CONCURRENT capacity-1 32 32 0 32 480
+WATCH_POOL capacity-1 10|0|0
+WATCH_FOREGROUND capacity-1 37443459
+WATCH_VERIFIED capacity-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 4.39s
+WATCH_EXIT capacity-1 capacity_1_aa_3_1 0
+WATCH_CASE capacity-1 capacity_1_aa_3_2 a load=29.30 31.04 26.59
+WATCH_CONCURRENT capacity-1 32 32 0 32 480
+WATCH_POOL capacity-1 10|0|0
+WATCH_FOREGROUND capacity-1 29315250
+WATCH_VERIFIED capacity-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.37s
+WATCH_EXIT capacity-1 capacity_1_aa_3_2 0
+WATCH_CASE capacity-1 capacity_1_ab_3_a a load=26.16 30.27 26.40
+WATCH_CONCURRENT capacity-1 32 32 0 32 480
+WATCH_POOL capacity-1 10|0|0
+WATCH_FOREGROUND capacity-1 43451750
+WATCH_VERIFIED capacity-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.30s
+WATCH_EXIT capacity-1 capacity_1_ab_3_a 0
+WATCH_CASE capacity-1 capacity_1_ab_3_b b load=24.36 29.75 26.26
+WATCH_CONCURRENT capacity-1 32 32 32 32 480
+WATCH_POOL capacity-1 10|0|0
+WATCH_FOREGROUND capacity-1 31177458
+WATCH_VERIFIED capacity-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.11s
+WATCH_EXIT capacity-1 capacity_1_ab_3_b 0
+WATCH_CASE drain-1 drain_1_warm_a a load=23.97 29.48 26.20
+WATCH_CONCURRENT drain-1 32 32 0 32 480
+WATCH_DRAIN drain-1 10573375
+WATCH_FOREGROUND drain-1 78092125
+WATCH_VERIFIED drain-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.93s
+WATCH_EXIT drain-1 drain_1_warm_a 0
+WATCH_CASE drain-1 drain_1_warm_b b load=25.39 29.61 26.29
+WATCH_CONCURRENT drain-1 32 32 32 32 480
+WATCH_DRAIN drain-1 5335917
+WATCH_FOREGROUND drain-1 40255833
+WATCH_VERIFIED drain-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.25s
+WATCH_EXIT drain-1 drain_1_warm_b 0
+WATCH_CASE drain-1 drain_1_aa_1_1 a load=25.51 29.51 26.29
+WATCH_CONCURRENT drain-1 32 32 0 32 480
+WATCH_DRAIN drain-1 3216084
+WATCH_FOREGROUND drain-1 53381584
+WATCH_VERIFIED drain-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.51s
+WATCH_EXIT drain-1 drain_1_aa_1_1 0
+WATCH_CASE drain-1 drain_1_aa_1_2 a load=26.90 29.68 26.39
+WATCH_CONCURRENT drain-1 32 32 0 32 480
+WATCH_DRAIN drain-1 2666125
+WATCH_FOREGROUND drain-1 55773083
+WATCH_VERIFIED drain-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 2.79s
+WATCH_EXIT drain-1 drain_1_aa_1_2 0
+WATCH_CASE drain-1 drain_1_ab_1_a a load=29.06 30.04 26.55
+WATCH_CONCURRENT drain-1 32 32 0 32 480
+WATCH_DRAIN drain-1 2957333
+WATCH_FOREGROUND drain-1 36367083
+WATCH_VERIFIED drain-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 2.71s
+WATCH_EXIT drain-1 drain_1_ab_1_a 0
+WATCH_CASE drain-1 drain_1_ab_1_b b load=29.41 30.09 26.61
+WATCH_CONCURRENT drain-1 32 32 32 32 480
+WATCH_DRAIN drain-1 3016416
+WATCH_FOREGROUND drain-1 45582542
+WATCH_VERIFIED drain-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.07s
+WATCH_EXIT drain-1 drain_1_ab_1_b 0
+WATCH_CASE drain-1 drain_1_aa_2_1 a load=28.58 29.90 26.57
+WATCH_CONCURRENT drain-1 32 32 0 32 480
+WATCH_DRAIN drain-1 2486750
+WATCH_FOREGROUND drain-1 50719875
+WATCH_VERIFIED drain-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 2.67s
+WATCH_EXIT drain-1 drain_1_aa_2_1 0
+WATCH_CASE drain-1 drain_1_aa_2_2 a load=26.33 29.38 26.42
+WATCH_CONCURRENT drain-1 32 32 0 32 480
+WATCH_DRAIN drain-1 2458708
+WATCH_FOREGROUND drain-1 37237542
+WATCH_VERIFIED drain-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 2.23s
+WATCH_EXIT drain-1 drain_1_aa_2_2 0
+WATCH_CASE drain-1 drain_1_ab_2_b b load=25.62 29.13 26.37
+WATCH_CONCURRENT drain-1 32 32 32 32 480
+WATCH_DRAIN drain-1 3501417
+WATCH_FOREGROUND drain-1 45229875
+WATCH_VERIFIED drain-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 2.81s
+WATCH_EXIT drain-1 drain_1_ab_2_b 0
+WATCH_CASE drain-1 drain_1_ab_2_a a load=24.87 28.85 26.30
+WATCH_CONCURRENT drain-1 32 80 0 81 672
+WATCH_DRAIN drain-1 3754042
+WATCH_FOREGROUND drain-1 52368541
+WATCH_VERIFIED drain-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.37s
+WATCH_EXIT drain-1 drain_1_ab_2_a 0
+WATCH_CASE drain-1 drain_1_aa_3_1 a load=25.04 28.82 26.30
+WATCH_CONCURRENT drain-1 32 32 0 32 480
+WATCH_DRAIN drain-1 3033042
+WATCH_FOREGROUND drain-1 40250708
+WATCH_VERIFIED drain-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 2.24s
+WATCH_EXIT drain-1 drain_1_aa_3_1 0
+WATCH_CASE drain-1 drain_1_aa_3_2 a load=25.99 28.89 26.36
+WATCH_CONCURRENT drain-1 32 32 0 32 480
+WATCH_DRAIN drain-1 4033459
+WATCH_FOREGROUND drain-1 43899583
+WATCH_VERIFIED drain-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 4.59s
+WATCH_EXIT drain-1 drain_1_aa_3_2 0
+WATCH_CASE drain-1 drain_1_ab_3_a a load=26.38 28.83 26.38
+WATCH_CONCURRENT drain-1 32 32 0 32 480
+WATCH_DRAIN drain-1 18632167
+WATCH_FOREGROUND drain-1 93458333
+WATCH_VERIFIED drain-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.49s
+WATCH_EXIT drain-1 drain_1_ab_3_a 0
+WATCH_CASE drain-1 drain_1_ab_3_b b load=28.35 29.18 26.53
+WATCH_CONCURRENT drain-1 32 32 32 32 480
+WATCH_DRAIN drain-1 15455542
+WATCH_FOREGROUND drain-1 41831167
+WATCH_VERIFIED drain-1 32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.69s
+WATCH_EXIT drain-1 drain_1_ab_3_b 0
+WATCH_FAILURES 0

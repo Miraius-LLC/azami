@@ -1,0 +1,222 @@
+Darwin 27.3.0 arm64
+postgres (PostgreSQL) 19.0 (Homebrew)
+psql (PostgreSQL) 19.0
+rustc 1.100.1 (20ddd0171 2026-11-25)
+575e45171b3d642b1b26fce4a7910fd187d17b7f841a869f9de84bbb7b6865f1
+33a936ef405beae93751c5f44259dc10b2ae503ba9e3f8113f51902cafc85505
+18
+68719476736
+WATCH_CASE cpu-1 cpu_1_warm_a a load=24.62 19.89 21.83
+WATCH_CPU cpu-1 2171996916 200 40
+WATCH_SAMPLE cpu-1 9968444292 9989155208 9990499667 12805095583 12807708167 12833602292
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.96s
+WATCH_EXIT cpu-1 cpu_1_warm_a 0
+WATCH_CASE cpu-1 cpu_1_warm_b b load=24.17 20.03 21.85
+WATCH_CPU cpu-1 2186634583 200 40
+WATCH_SAMPLE cpu-1 7209741375 7230818916 7232358000 7232492750 7237942625 7237942625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 7.36s
+WATCH_EXIT cpu-1 cpu_1_warm_b 0
+WATCH_CASE cpu-1 cpu_1_aa_1_1 a load=23.35 19.93 21.80
+WATCH_CPU cpu-1 2163618125 190 40
+WATCH_SAMPLE cpu-1 9959514042 9979749792 9981209000 12802509084 12804409834 12828219625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.95s
+WATCH_EXIT cpu-1 cpu_1_aa_1_1 0
+WATCH_CASE cpu-1 cpu_1_aa_1_2 a load=21.06 19.59 21.65
+WATCH_CPU cpu-1 2123237292 190 40
+WATCH_SAMPLE cpu-1 9916124458 9938416500 9939782333 12799501000 12801045208 12825837083
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.94s
+WATCH_EXIT cpu-1 cpu_1_aa_1_2 0
+WATCH_CASE cpu-1 cpu_1_ab_1_a a load=22.30 19.90 21.73
+WATCH_CPU cpu-1 2177225791 200 40
+WATCH_SAMPLE cpu-1 9973478417 9995403500 9996882292 12801664959 12802960542 12822949084
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.95s
+WATCH_EXIT cpu-1 cpu_1_ab_1_a 0
+WATCH_CASE cpu-1 cpu_1_ab_1_b b load=23.78 20.35 21.86
+WATCH_CPU cpu-1 2186847209 200 40
+WATCH_SAMPLE cpu-1 7211507958 7232221708 7233620708 7233740333 7239409375 7239409375
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 7.36s
+WATCH_EXIT cpu-1 cpu_1_ab_1_b 0
+WATCH_CASE cpu-1 cpu_1_aa_2_1 a load=24.04 20.46 21.89
+WATCH_CPU cpu-1 2163485042 200 40
+WATCH_SAMPLE cpu-1 9958942750 9980194917 9981563500 12799684834 12801029792 12823735792
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.95s
+WATCH_EXIT cpu-1 cpu_1_aa_2_1 0
+WATCH_CASE cpu-1 cpu_1_aa_2_2 a load=22.47 20.30 21.81
+WATCH_CPU cpu-1 2168146000 200 40
+WATCH_SAMPLE cpu-1 9964852584 9983497250 9984635542 12803687834 12805114917 12839810209
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.96s
+WATCH_EXIT cpu-1 cpu_1_aa_2_2 0
+WATCH_CASE cpu-1 cpu_1_ab_2_b b load=22.38 20.37 21.81
+WATCH_CPU cpu-1 2176004125 200 40
+WATCH_SAMPLE cpu-1 7197298875 7215529000 7216779417 7216876834 7221822000 7221822000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 7.34s
+WATCH_EXIT cpu-1 cpu_1_ab_2_b 0
+WATCH_CASE cpu-1 cpu_1_ab_2_a a load=22.75 20.48 21.84
+WATCH_CPU cpu-1 2154641209 200 40
+WATCH_SAMPLE cpu-1 9951190416 9969601416 9970794625 12805190583 12807965708 12841790041
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.96s
+WATCH_EXIT cpu-1 cpu_1_ab_2_a 0
+WATCH_CASE cpu-1 cpu_1_aa_3_1 a load=23.92 20.85 21.94
+WATCH_CPU cpu-1 2195025958 200 40
+WATCH_SAMPLE cpu-1 9991757542 10011284084 10012680209 12803954334 12806574334 12835663709
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.95s
+WATCH_EXIT cpu-1 cpu_1_aa_3_1 0
+WATCH_CASE cpu-1 cpu_1_aa_3_2 a load=22.09 20.56 21.83
+WATCH_CPU cpu-1 2185588041 200 40
+WATCH_SAMPLE cpu-1 9984976834 10006423875 10007789959 12806236959 12808679750 12835336417
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.96s
+WATCH_EXIT cpu-1 cpu_1_aa_3_2 0
+WATCH_CASE cpu-1 cpu_1_ab_3_a a load=22.29 20.66 21.84
+WATCH_CPU cpu-1 2166609750 200 40
+WATCH_SAMPLE cpu-1 9961815583 9980579167 9981672667 12801298042 12804116833 12839565167
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.97s
+WATCH_EXIT cpu-1 cpu_1_ab_3_a 0
+WATCH_CASE cpu-1 cpu_1_ab_3_b b load=23.49 21.01 21.94
+WATCH_CPU cpu-1 2179263833 200 40
+WATCH_SAMPLE cpu-1 7201583917 7220123292 7221451750 7221549667 7226038083 7226038083
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 7.35s
+WATCH_EXIT cpu-1 cpu_1_ab_3_b 0
+WATCH_CASE cpu-1 cpu_1_aa_4_1 a load=23.85 21.12 21.98
+WATCH_CPU cpu-1 2175323708 200 40
+WATCH_SAMPLE cpu-1 9972361458 9991971708 9993318625 12804722750 12806656416 12835356666
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.96s
+WATCH_EXIT cpu-1 cpu_1_aa_4_1 0
+WATCH_CASE cpu-1 cpu_1_aa_4_2 a load=23.50 21.19 21.99
+WATCH_CPU cpu-1 2177604500 209.99999999999997 40
+WATCH_SAMPLE cpu-1 9973626708 9991995083 9993200042 12801740000 12803137792 12837121792
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.96s
+WATCH_EXIT cpu-1 cpu_1_aa_4_2 0
+WATCH_CASE cpu-1 cpu_1_ab_4_b b load=21.89 20.92 21.88
+WATCH_CPU cpu-1 2163770208 200 40
+WATCH_SAMPLE cpu-1 7189984167 7210531083 7211865958 7211978417 7217273333 7217273333
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 7.34s
+WATCH_EXIT cpu-1 cpu_1_ab_4_b 0
+WATCH_CASE cpu-1 cpu_1_ab_4_a a load=20.60 20.68 21.78
+WATCH_CPU cpu-1 2165072042 210.00000000000003 40
+WATCH_SAMPLE cpu-1 9959518250 9980694791 9984188416 12800152583 12801483416 12822780875
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.94s
+WATCH_EXIT cpu-1 cpu_1_ab_4_a 0
+WATCH_CASE cpu-1 cpu_1_aa_5_1 a load=21.58 20.88 21.84
+WATCH_CPU cpu-1 2182764458 200 40
+WATCH_SAMPLE cpu-1 9980105792 9999861542 10001179542 12805002084 12807887959 12838435667
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.97s
+WATCH_EXIT cpu-1 cpu_1_aa_5_1 0
+WATCH_CASE cpu-1 cpu_1_aa_5_2 a load=22.72 21.17 21.93
+WATCH_CPU cpu-1 2180556917 210.00000000000003 40
+WATCH_SAMPLE cpu-1 9979306625 10000854625 10002183792 12807394750 12810209417 12842272834
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.97s
+WATCH_EXIT cpu-1 cpu_1_aa_5_2 0
+WATCH_CASE cpu-1 cpu_1_ab_5_a a load=22.91 21.30 21.96
+WATCH_CPU cpu-1 2162980208 200 40
+WATCH_SAMPLE cpu-1 9957417792 9977983875 9979411375 12801705250 12803204167 12830310917
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.95s
+WATCH_EXIT cpu-1 cpu_1_ab_5_a 0
+WATCH_CASE cpu-1 cpu_1_ab_5_b b load=21.23 21.00 21.85
+WATCH_CPU cpu-1 2176048584 200 40
+WATCH_SAMPLE cpu-1 7203377250 7223017250 7224350708 7224464291 7230318000 7230318000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 7.35s
+WATCH_EXIT cpu-1 cpu_1_ab_5_b 0
+WATCH_CASE cpu-1 cpu_1_aa_6_1 a load=22.19 21.21 21.91
+WATCH_CPU cpu-1 2152472500 190 40
+WATCH_SAMPLE cpu-1 9950065375 9971092833 9972388875 12803309417 12804751208 12827062625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.95s
+WATCH_EXIT cpu-1 cpu_1_aa_6_1 0
+WATCH_CASE cpu-1 cpu_1_aa_6_2 a load=23.05 21.43 21.98
+WATCH_CPU cpu-1 2138460875 200 40
+WATCH_SAMPLE cpu-1 9936290542 9956415084 9957642209 12803380750 12804804084 12832196417
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.94s
+WATCH_EXIT cpu-1 cpu_1_aa_6_2 0
+WATCH_CASE cpu-1 cpu_1_ab_6_b b load=21.88 21.26 21.91
+WATCH_CPU cpu-1 2118903417 180 40
+WATCH_SAMPLE cpu-1 7141120542 7159267292 7160798833 7160902250 7165921500 7165921500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 7.28s
+WATCH_EXIT cpu-1 cpu_1_ab_6_b 0
+WATCH_CASE cpu-1 cpu_1_ab_6_a a load=21.41 21.17 21.88
+WATCH_CPU cpu-1 2024767750 170 40
+WATCH_SAMPLE cpu-1 9814262875 9831287500 9832418959 12794267500 12795624709 12815166459
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.92s
+WATCH_EXIT cpu-1 cpu_1_ab_6_a 0
+WATCH_CASE cpu-1 cpu_1_aa_7_1 a load=19.63 20.79 21.73
+WATCH_CPU cpu-1 2025291958 160 40
+WATCH_SAMPLE cpu-1 9814665500 9832406708 9833567125 12794653791 12796010708 12816336166
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.93s
+WATCH_EXIT cpu-1 cpu_1_aa_7_1 0
+WATCH_CASE cpu-1 cpu_1_aa_7_2 a load=18.76 20.56 21.64
+WATCH_CPU cpu-1 2088209083 180 40
+WATCH_SAMPLE cpu-1 9882243583 9901152375 9902176958 12802818791 12805449041 12834032625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.94s
+WATCH_EXIT cpu-1 cpu_1_aa_7_2 0
+WATCH_CASE cpu-1 cpu_1_ab_7_a a load=17.47 20.19 21.48
+WATCH_CPU cpu-1 2095323834 180 40
+WATCH_SAMPLE cpu-1 9886255541 9903907958 9905019791 12796432875 12797676333 12816892000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.92s
+WATCH_EXIT cpu-1 cpu_1_ab_7_a 0
+WATCH_CASE cpu-1 cpu_1_ab_7_b b load=16.47 19.84 21.34
+WATCH_CPU cpu-1 2101045208 180 40
+WATCH_SAMPLE cpu-1 7123399666 7141063416 7142352375 7142456708 7147086833 7147086833
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 7.25s
+WATCH_EXIT cpu-1 cpu_1_ab_7_b 0
+WATCH_CASE cpu-1 cpu_1_aa_8_1 a load=16.27 19.74 21.29
+WATCH_CPU cpu-1 2106832625 180 40
+WATCH_SAMPLE cpu-1 9903623583 9921411041 9922560708 12802188291 12804700333 12832721333
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.94s
+WATCH_EXIT cpu-1 cpu_1_aa_8_1 0
+WATCH_CASE cpu-1 cpu_1_aa_8_2 a load=15.69 19.44 21.16
+WATCH_CPU cpu-1 2103653917 190 40
+WATCH_SAMPLE cpu-1 9896338292 9915651250 9916761125 12800189542 12802094000 12822151833
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.93s
+WATCH_EXIT cpu-1 cpu_1_aa_8_2 0
+WATCH_CASE cpu-1 cpu_1_ab_8_b b load=15.36 19.25 21.07
+WATCH_CPU cpu-1 2300552125 250 40
+WATCH_SAMPLE cpu-1 7318704417 7344736625 7346305333 7346414500 7351771708 7351771708
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 7.45s
+WATCH_EXIT cpu-1 cpu_1_ab_8_b 0
+WATCH_CASE cpu-1 cpu_1_ab_8_a a load=16.11 19.27 21.06
+WATCH_CPU cpu-1 2186015958 199.99999999999997 40
+WATCH_SAMPLE cpu-1 9984254125 10005311958 10006622583 12806614958 12808713667 12834809792
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.99s
+WATCH_EXIT cpu-1 cpu_1_ab_8_a 0
+WATCH_CASE cpu-1 cpu_1_aa_9_1 a load=18.34 19.64 21.17
+WATCH_CPU cpu-1 2168697416 190 40
+WATCH_SAMPLE cpu-1 9965693792 9983615667 9984705083 12805683917 12808361375 12840477625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.96s
+WATCH_EXIT cpu-1 cpu_1_aa_9_1 0
+WATCH_CASE cpu-1 cpu_1_aa_9_2 a load=19.22 19.76 21.18
+WATCH_CPU cpu-1 2149011375 200 40
+WATCH_SAMPLE cpu-1 9945655416 9965677791 9966889541 12802056166 12803414583 12825782208
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.94s
+WATCH_EXIT cpu-1 cpu_1_aa_9_2 0
+WATCH_CASE cpu-1 cpu_1_ab_9_a a load=20.87 20.10 21.28
+WATCH_CPU cpu-1 2169790417 210.00000000000003 40
+WATCH_SAMPLE cpu-1 9964895208 9984137958 9985518458 12800413875 12802043916 12825781833
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.95s
+WATCH_EXIT cpu-1 cpu_1_ab_9_a 0
+WATCH_CASE cpu-1 cpu_1_ab_9_b b load=19.66 19.86 21.18
+WATCH_CPU cpu-1 2274172333 200 40
+WATCH_SAMPLE cpu-1 7299411083 7325481292 7329290625 7327068792 7332613083 7332613083
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 7.47s
+WATCH_EXIT cpu-1 cpu_1_ab_9_b 0
+WATCH_CASE cpu-1 cpu_1_aa_10_1 a load=24.44 20.89 21.53
+WATCH_CPU cpu-1 2274487625 200 40
+WATCH_SAMPLE cpu-1 10073912625 10097968584 10099237875 12804912625 12806512084 12836074584
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.97s
+WATCH_EXIT cpu-1 cpu_1_aa_10_1 0
+WATCH_CASE cpu-1 cpu_1_aa_10_2 a load=27.18 21.58 21.77
+WATCH_CPU cpu-1 2159903833 200 40
+WATCH_SAMPLE cpu-1 9951551291 9972901625 9974260791 12797044708 12798473333 12820850750
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.98s
+WATCH_EXIT cpu-1 cpu_1_aa_10_2 0
+WATCH_CASE cpu-1 cpu_1_ab_10_b b load=30.92 22.69 22.16
+WATCH_CPU cpu-1 2275002750 200 40
+WATCH_SAMPLE cpu-1 7299256250 7320789125 7322600458 7322289458 7327390208 7327390208
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 7.45s
+WATCH_EXIT cpu-1 cpu_1_ab_10_b 0
+WATCH_CASE cpu-1 cpu_1_ab_10_a a load=33.47 23.51 22.45
+WATCH_CPU cpu-1 2266276083 210.00000000000003 40
+WATCH_SAMPLE cpu-1 10061541833 10083242416 10084523958 12801018750 12802365083 12827672125
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.96s
+WATCH_EXIT cpu-1 cpu_1_ab_10_a 0
+WATCH_CASE latency-1 latency_1_warm_a a load=36.65 24.52 22.82
+WATCH_SAMPLE latency-1 7795379959 7814674125 7815969625 12803528209 12804944959 12825563875
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.98s
+WATCH_EXIT latency-1 latency_1_warm_a 0

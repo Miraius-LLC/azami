@@ -1,0 +1,88 @@
+Darwin 27.3.0 arm64
+postgres (PostgreSQL) 19.0 (Homebrew)
+psql (PostgreSQL) 19.0
+rustc 1.100.1 (20ddd0171 2026-11-25)
+575e45171b3d642b1b26fce4a7910fd187d17b7f841a869f9de84bbb7b6865f1
+33a936ef405beae93751c5f44259dc10b2ae503ba9e3f8113f51902cafc85505
+18
+68719476736
+WATCH_CASE idle-1 idle_1_ab_1_a a load=18.37 17.41 21.41
+WATCH_PACING idle-1 13 prepare
+WATCH_PACING idle-1 16 rpc:0
+WATCH_PACING idle-1 271 rpc:0
+WATCH_PACING idle-1 774 rpc:0
+WATCH_PACING idle-1 1780 rpc:0
+WATCH_PACING idle-1 3785 rpc:0
+WATCH_PACING idle-1 7789 rpc:0
+WATCH_PACING idle-1 12794 rpc:0
+WATCH_IDLE idle-1 15017712292 7 21 9 0 7
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.14s
+WATCH_EXIT idle-1 idle_1_ab_1_a 0
+WATCH_CASE idle-1 idle_1_ab_1_b b load=17.61 17.29 21.30
+WATCH_PACING idle-1 12 prepare
+WATCH_PACING idle-1 15 rpc:5000
+WATCH_PACING idle-1 5018 rpc:5000
+WATCH_PACING idle-1 10023 rpc:5000
+WATCH_IDLE idle-1 15016559542 3 13 5 0 3
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.13s
+WATCH_EXIT idle-1 idle_1_ab_1_b 0
+WATCH_CASE idle-8 idle_8_ab_1_a a load=19.57 17.73 21.39
+WATCH_PACING idle-8 15 prepare
+WATCH_PACING idle-8 20 rpc:0
+WATCH_PACING idle-8 275 rpc:0
+WATCH_PACING idle-8 5155 rpc:0
+WATCH_PACING idle-8 10161 rpc:0
+WATCH_IDLE idle-8 15018914917 4 15 6 0 4
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.33s
+WATCH_EXIT idle-8 idle_8_ab_1_a 0
+WATCH_CASE idle-8 idle_8_ab_1_b b load=20.55 18.04 21.43
+WATCH_PACING idle-8 14 prepare
+WATCH_PACING idle-8 20 rpc:5000
+WATCH_PACING idle-8 5024 rpc:5000
+WATCH_PACING idle-8 10028 rpc:5000
+WATCH_IDLE idle-8 15018182334 3 13 5 0 3
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.34s
+WATCH_EXIT idle-8 idle_8_ab_1_b 0
+WATCH_CASE idle-9 idle_9_ab_1_a a load=21.69 18.41 21.51
+WATCH_PACING idle-9 15 prepare
+WATCH_PACING idle-9 19 rpc:0
+WATCH_PACING idle-9 21 rpc:0
+WATCH_PACING idle-9 273 rpc:0
+WATCH_PACING idle-9 276 rpc:0
+WATCH_PACING idle-9 5226 rpc:0
+WATCH_PACING idle-9 5228 rpc:0
+WATCH_PACING idle-9 10234 rpc:0
+WATCH_PACING idle-9 10236 rpc:0
+WATCH_IDLE idle-9 15020602333 8 23 10 0 8
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.33s
+WATCH_EXIT idle-9 idle_9_ab_1_a 0
+WATCH_CASE idle-9 idle_9_ab_1_b b load=22.42 18.74 21.57
+WATCH_PACING idle-9 16 prepare
+WATCH_PACING idle-9 20 rpc:5000
+WATCH_PACING idle-9 5024 rpc:5000
+WATCH_PACING idle-9 10029 rpc:5000
+WATCH_IDLE idle-9 15023154791 3 13 5 0 3
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.34s
+WATCH_EXIT idle-9 idle_9_ab_1_b 0
+WATCH_CASE idle-12 idle_12_ab_1_a a load=22.84 19.10 21.63
+WATCH_PACING idle-12 16 prepare
+WATCH_PACING idle-12 20 rpc:0
+WATCH_PACING idle-12 22 rpc:0
+WATCH_PACING idle-12 276 rpc:0
+WATCH_PACING idle-12 281 rpc:0
+WATCH_PACING idle-12 5289 rpc:0
+WATCH_PACING idle-12 5293 rpc:0
+WATCH_PACING idle-12 10299 rpc:0
+WATCH_PACING idle-12 10304 rpc:0
+WATCH_IDLE idle-12 15022913333 8 23 10 0 8
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.40s
+WATCH_EXIT idle-12 idle_12_ab_1_a 0
+WATCH_CASE idle-12 idle_12_ab_1_b b load=23.75 19.49 21.73
+WATCH_PACING idle-12 15 prepare
+WATCH_PACING idle-12 19 rpc:5000
+WATCH_PACING idle-12 5023 rpc:5000
+WATCH_PACING idle-12 10029 rpc:5000
+WATCH_IDLE idle-12 15018628292 3 13 5 0 3
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.38s
+WATCH_EXIT idle-12 idle_12_ab_1_b 0
+WATCH_FAILURES 0

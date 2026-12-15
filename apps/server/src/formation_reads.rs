@@ -513,7 +513,14 @@ pub(super) async fn list_reports_with_entry(
     let task = TaskId(request.assignment_id);
     let after = report_page_position(&request.page_token)?;
     let page = lifecycle
-        .read_task_reports_with_entry(principal, &id, &task, after, entry)
+        .read_task_reports_with_entry(
+            principal,
+            &id,
+            &task,
+            after,
+            request.page_size as usize,
+            entry,
+        )
         .await
         .map_err(|error| match error {
             ReadRunError::InvalidCursor => {

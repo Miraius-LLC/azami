@@ -632,7 +632,7 @@ cli-command-task-close = 結果を受理し、明示した Task を閉じます�
 
 cli-command-task-cancel = 明示した Task を取り消し、理由を記録します。
 
-cli-command-task-wait = 明示した Task を待ちます。--after は通常の待機と --progress のどちらでも使えます。Result は隠れません。
+cli-command-task-wait = 指定した Task の報告を待ち、本文を表示します。--after は通常の待機と --progress のどちらでも使えます。Result は隠れません。
 
 cli-example-member-add = 窓の label は azami pane list で確認します（席からは --operator を付けません）。identity_pending ならその窓の人に1ターン終えてもらってから見直します。
 cli-examples-member-add =

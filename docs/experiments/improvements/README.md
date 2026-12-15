@@ -54,11 +54,13 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | cli | Qualify five-second Task wait holds | On hold | The fixed candidate meets the registered loopback resource, p95, CPU and drain gates. Adoption is pending coordinator approval. | [Record](../cli/held-task-wait-qualification.md) |
 | 2026-12-15 | check | Baseline the existing CI and local workspace check stages | On hold | The baseline distinguishes admission, compilation, test execution and cache transfer. Different commits and conditions prevent a paired estimate of any change. | [Record](../check/ci-stage-baseline-2026-12-15.md#preregistration) |
 | 2026-12-15 | check | Diagnose the Rust job timeout during Docker cleanup | On hold | The runner trace places the delay in force-removal. A PostgreSQL shutdown change has no measured benefit. | [Record](../check/ci-stage-baseline-2026-12-15.md#rust-job-timeout-follow-up) |
 | 2026-12-15 | check | Refresh the develop CI stage baseline | On hold | The workspace check took the largest share of wall time in the seven observed successful Rust jobs. Differences in checkouts, tools and caches prevent a causal comparison. | [Record](../check/ci-stage-baseline-refresh.md) |
 | 2026-12-15 | check | Narrow the build identity Git isolation fixture | On hold | The focused fixture used 24 fewer nested builds, but its 10.30-second median saving stayed within the 16.277-second A/A bound. | [Record](../check/slow-test-fixture-trials.md#build-identity) |
 | 2026-12-15 | check | Count disk sync calls in selected SQLite tests | On hold | SQLite used no full sync calls in the sampled paths, and ordinary sync accounted for about 3% and 7% of the two slow smokes. | [Record](../check/sqlite-test-sync-audit.md) |
+| 2026-12-15 | cli | Start the five-second Task wait hold with its first snapshot | On hold | The fixed-hold candidate passed the four idle count comparisons; the original latency tail gate remains unmeasured. | [Record](../cli/held-task-wait.md#fixed-hold-follow-up) |
 | 2026-12-15 | server | Replace a development Server under active PostgreSQL work | On hold | Cold replacement preserved acknowledged effects but surfaced command failures and barred rollback to the old reader. | [Record](../server/develop-server-swap.md) |
 | 2026-12-15 | storage | Attribute CLI latency to remote PostgreSQL exchanges | On hold | Static counts and a measurement plan exist. The isolated remote TLS fixture and instrumented builds are pending. | [Record](../storage/postgres-cli-round-trips.md) |
 | 2026-12-15 | storage | Count SQL operations before and after shared Formation command entry | On hold | The candidate passed the counted one-Team and ten-Team fixtures with fewer exchanges. The fixed process matrices and ledger rollback passed. Simultaneous mixed Servers and backup recovery remain unchecked. | [Record](../storage/shared-command-entry-counts.md) |
@@ -116,6 +118,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | cli | Hold Task wait in the Server and return the matching Report body | Stopped | One idle Task increased from 7 to 9 batch RPCs and from 39 to 47 SQL exchanges in 15 seconds. | [Record](../cli/held-task-wait.md#original-implementation) |
 | 2026-12-15 | server | Qualify command recovery with 67-operation Server swaps | Stopped | Three local samples passed. The isolated TLS runner stopped before its workload because PostgreSQL Server executables were absent. | [Record](../server/develop-server-swap-stage-one.md#67-operation-qualification) |
 | 2026-12-15 | server | Run the isolated TLS Server replacement sample | Stopped | The isolated HTTPS workload stopped after one sample with three Member credential refusals during replacement. | [Record](../server/develop-server-swap-stage-one.md#isolated-tls-resume) |
 | 2026-12-15 | server | Verify seat discovery recovery in repeated TLS swaps | Stopped | The first updated TLS sample still had four failed commands during the old Server drain. | [Record](../server/develop-server-swap-stage-one.md#tls-seat-discovery-repeat) |
@@ -140,11 +143,14 @@ No recorded trials.
 
 ## Revisit conditions
 
+- **Qualify five-second Task wait holds** — Review the pinned candidate against these samples and qualify any additional deployment conditions before integration. ([Record](../cli/held-task-wait-qualification.md))
 - **Baseline the existing CI and local workspace check stages** — Compare a matched candidate only after measuring same-SHA A/A spread for the complete required check. ([Record](../check/ci-stage-baseline-2026-12-15.md#preregistration))
 - **Diagnose the Rust job timeout during Docker cleanup** — If force-removal recurs, collect Docker daemon and host I/O evidence before testing a shutdown change. ([Record](../check/ci-stage-baseline-2026-12-15.md#rust-job-timeout-follow-up))
 - **Refresh the develop CI stage baseline** — Measure same-SHA A/A with fixed coverage, then require the candidate's median Rust job wall reduction to clear both 10% and the measured A/A spread. ([Record](../check/ci-stage-baseline-refresh.md))
 - **Narrow the build identity Git isolation fixture** — Repeat paired suite measurements with the same workload and qualifying negative controls. ([Record](../check/slow-test-fixture-trials.md#build-identity))
 - **Count disk sync calls in selected SQLite tests** — Reopen if a slow test shows significant sync time attributable to repeated fixture preparation that its contract permits sharing. ([Record](../check/sqlite-test-sync-audit.md))
+- **Hold Task wait in the Server and return the matching Report body** — Repeat the same idle workload without the duplicate startup and deadline reads, then qualify latency and CPU. ([Record](../cli/held-task-wait.md#original-implementation))
+- **Start the five-second Task wait hold with its first snapshot** — Run the registered ten-pair latency and CPU qualification with the same bounds and authority checks. ([Record](../cli/held-task-wait.md#fixed-hold-follow-up))
 - **Qualify command recovery with 67-operation Server swaps** — Provide PostgreSQL 19 in disposable storage and run the registered 67-operation HTTPS sample with zero failed operations, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap-stage-one.md#67-operation-qualification))
 - **Run the isolated TLS Server replacement sample** — Instrument the preparation and dispatch boundaries to identify the refusals, then rerun the same 67-operation HTTPS workload with zero failed operations, duplicate or missing effects, and manual recovery. ([Record](../server/develop-server-swap-stage-one.md#isolated-tls-resume))
 - **Verify seat discovery recovery in repeated TLS swaps** — Attribute the failure by RPC on the HTTP drain fixture, then rerun the registered HTTPS repeat series once the drain failure is fixed. ([Record](../server/develop-server-swap-stage-one.md#tls-seat-discovery-repeat))

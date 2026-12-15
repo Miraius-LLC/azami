@@ -1485,6 +1485,8 @@ message OpenPreparedReportReader {}
 message ReadWaitReportBatch {
   string team_id = 1;
   repeated WaitReportVisit visits = 2;
+  // Zero requests an immediate read.
+  uint32 hold_ms = 3;
 }
 
 message WaitReportVisit {
@@ -1509,6 +1511,8 @@ message WaitReportVisitResult {
 
 message WaitReportBatch {
   repeated WaitReportVisitResult visits = 1;
+  // The Server accepted the idle hold budget.
+  bool held = 2;
 }
 
 message FormationEntryInboxes {

@@ -5294,16 +5294,16 @@ mod worker_connection {
                 ("member show", 9, 3),
                 ("team show", 9, 3),
                 ("team show --operator", 1, 1),
-                ("task wait", 9, 3),
+                ("task wait", 14, 5),
             ];
             if keep_active {
                 budgets[4] = ("member show", 13, 5);
-                budgets.push(("task wait with continuation", 11, 4));
+                budgets.push(("task wait with continuation", 16, 6));
                 budgets.extend([
                     ("wait one empty", 9, 3),
-                    ("wait one Result", 9, 3),
+                    ("wait one Result", 14, 5),
                     ("wait eight empty", 9, 3),
-                    ("wait eight, last Result", 9, 3),
+                    ("wait eight, last Result", 14, 5),
                 ]);
                 if std::env::var_os("AZAMI_WAIT_BATCH_BASELINE_BIN").is_some() {
                     budgets.extend([
@@ -8477,7 +8477,8 @@ mod worker_connection {
             "{text}"
         );
         assert!(text.contains("observed_progress"), "{text}");
-        assert!(!text.contains("Review complete"), "{text}");
+        assert!(text.contains(r#""body":"Review complete""#), "{text}");
+        assert!(!text.contains(r#""body":"Review underway""#), "{text}");
         let mut progress_args = wait_args.to_vec();
         progress_args.push("--progress");
         let progress = invoke("lead-pane", &progress_args, None).await.unwrap();
