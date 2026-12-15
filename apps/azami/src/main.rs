@@ -209,14 +209,40 @@ async fn run_invocation(
     let result = match invocation.command {
         Ok(None) => return 0,
         Ok(Some(command)) => {
-            run(
+            use std::io::IsTerminal as _;
+            let interactive = !invocation.json
+                && io::stdin().is_terminal()
+                && io::stderr().is_terminal()
+                && io::stdout().is_terminal()
+                && matches!(
+                    &command,
+                    Command::Run { .. }
+                        | Command::Member(_)
+                        | Command::Task(_)
+                        | Command::Pane { .. }
+                );
+            let language = invocation.language;
+            let work = run(
                 command,
                 invocation.json,
                 invocation.language,
                 invocation.language_option,
                 worker_output,
-            )
-            .await
+            );
+            if interactive {
+                azami_client::formation_entry::with_recovery_notice(
+                    move || {
+                        let notice = azami_cli::product_catalog(language)
+                            .and_then(|catalog| catalog.render("formation-recovery-waiting", &[]))
+                            .unwrap_or_else(|_| String::from("Waiting for the Azami server."));
+                        let _ = writeln!(io::stderr().lock(), "{notice}");
+                    },
+                    work,
+                )
+                .await
+            } else {
+                work.await
+            }
         }
         Err(failure) => Err(failure),
     };
@@ -358,7 +384,7 @@ async fn run(
         let reader = {
             let preparation = task_wait_step(
                 deadline,
-                formation_entry::wait_reader(args, &mut binding, None),
+                formation_entry::wait_reader(args, &mut binding, None, deadline),
                 tokio::signal::ctrl_c(),
                 "azami task wait --help".into(),
             )
@@ -2645,12 +2671,14 @@ async fn run_task_wait(
                 async || {
                     #[cfg(unix)]
                     if let Some(expected) = placement.as_deref() {
-                        let (actor, reader) =
-                            formation_entry::wait_reader(args, &mut binding, Some(expected))
-                                .await?
-                                .ok_or(Failure::MemberConnection(
-                                    ClientError::ProtocolIncompatible,
-                                ))?;
+                        let (actor, reader) = formation_entry::wait_reader(
+                            args,
+                            &mut binding,
+                            Some(expected),
+                            deadline,
+                        )
+                        .await?
+                        .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
                         if actor.as_member != args.actor.as_member {
                             return Err(Failure::MemberConnection(
                                 ClientError::MemberCredentialRejected,
@@ -2693,12 +2721,22 @@ async fn run_task_wait(
                         .await?;
                         verify_selected_binding(Some(&reader.binding), &observed)?;
                     }
-                    reader.reader.read(request.clone()).await.map_err(|error| {
-                        Failure::TaskWaitReportsRead {
-                            error,
-                            command: command.clone(),
-                        }
-                    })
+                    reader
+                        .reader
+                        .read(request.clone(), deadline)
+                        .await
+                        .map_err(|error| {
+                            #[cfg(unix)]
+                            if matches!(reader.reader, TaskWaitChannel::Prepared(_))
+                                && error == ClientError::MemberCredentialRejected
+                            {
+                                return Failure::MemberConnection(error);
+                            }
+                            Failure::TaskWaitReportsRead {
+                                error,
+                                command: command.clone(),
+                            }
+                        })
                 },
             )
             .await
@@ -2805,6 +2843,7 @@ impl TaskWaitChannel {
     async fn read(
         &self,
         request: azami_client::formation_entry::ReadWaitReportBatch,
+        _deadline: tokio::time::Instant,
     ) -> Result<azami_client::formation_entry::WaitReportBatch, ClientError> {
         use azami_client::formation_entry::{
             WaitReportBatch, WaitReportVisitResult, wait_report_visit_result::Outcome,
@@ -2835,7 +2874,7 @@ impl TaskWaitChannel {
                 })
             }
             #[cfg(unix)]
-            Self::Prepared(reader) => reader.read_batch(request).await,
+            Self::Prepared(reader) => reader.read_batch_until(request, _deadline).await,
         }
     }
 }
@@ -2913,6 +2952,7 @@ async fn task_wait_read<C, T>(
 ) -> Result<T, Failure> {
     let mut may_renew = cached.is_some();
     let mut retry = TaskWaitPolling::new(1);
+    let mut recovery = None;
     loop {
         let result = if let Some(client) = cached.as_ref() {
             read(client).await
@@ -2928,9 +2968,17 @@ async fn task_wait_read<C, T>(
         match result {
             Ok(value) => return Ok(value),
             Err(Failure::TaskWaitReportsRead {
+                error: ClientError::FormationIssuerChanged,
+                ..
+            }) => {
+                recovery.get_or_insert_with(azami_client::formation_entry::begin_recovery);
+                *cached = None;
+            }
+            Err(Failure::TaskWaitReportsRead {
                 error: ClientError::MemberCredentialRejected,
                 ..
             }) if may_renew => {
+                recovery.get_or_insert_with(azami_client::formation_entry::begin_recovery);
                 may_renew = false;
                 *cached = None;
             }
@@ -2942,6 +2990,7 @@ async fn task_wait_read<C, T>(
                     _ => false,
                 } =>
             {
+                recovery.get_or_insert_with(azami_client::formation_entry::begin_recovery);
                 *cached = None;
                 may_renew = false;
                 tokio::time::sleep(retry.delay(false)).await;

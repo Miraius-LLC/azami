@@ -140,6 +140,8 @@ pub enum ClientError {
     WorkerPairingRevoked,
     WorkerPairingScopeMismatch,
     MemberCredentialRejected,
+    /// The enrolled Server rejected this invocation's proof before dispatch after replacement.
+    FormationIssuerChanged,
     MemberBinding(MemberBindingFailure),
     ProtocolIncompatible,
     /// The server negotiated a wire version but lacks support for adding Roles.
@@ -459,7 +461,9 @@ impl ClientError {
             Self::WorkerPairingExpired => "client_worker_pairing_expired",
             Self::WorkerPairingRevoked => "client_worker_pairing_revoked",
             Self::WorkerPairingScopeMismatch => "client_worker_pairing_scope_mismatch",
-            Self::MemberCredentialRejected => "client_member_credential_rejected",
+            Self::MemberCredentialRejected | Self::FormationIssuerChanged => {
+                "client_member_credential_rejected"
+            }
             Self::MemberBinding(stage) => stage.classification().code(),
             Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => {
                 "client_protocol_incompatible"
@@ -498,7 +502,7 @@ impl ClientError {
             Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => 13,
             Self::ServerErrorUnknown => 14,
             Self::RunRejected(rejection) => rejection.exit_code,
-            Self::MemberCredentialRejected => 15,
+            Self::MemberCredentialRejected | Self::FormationIssuerChanged => 15,
             Self::MemberBinding(stage) => stage.classification().exit_code(),
         }
     }
@@ -514,7 +518,9 @@ impl ClientError {
             | Self::WorkerPairingExpired
             | Self::WorkerPairingRevoked
             | Self::WorkerPairingScopeMismatch => RecoveryAction::RestoreEnrollment,
-            Self::MemberCredentialRejected => RecoveryAction::RestoreMember,
+            Self::MemberCredentialRejected | Self::FormationIssuerChanged => {
+                RecoveryAction::RestoreMember
+            }
             Self::MemberBinding(stage) => stage.classification().next_action(),
             Self::ProtocolIncompatible => RecoveryAction::UpdateClient,
             Self::RoleAdditionUnsupported | Self::ServerErrorUnknown => {
@@ -1478,9 +1484,11 @@ impl Client {
         let deadline = deadline_after(self.unary_budget)?;
         let (transport, config, bearer) = self.prepare()?;
         let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
-        let negotiated = self
-            .handshake(&handshake, &bearer, deadline, Some(capability))
-            .await;
+        let negotiated = retry_unavailable(deadline, async |deadline| {
+            self.handshake(&handshake, &bearer, deadline, Some(capability))
+                .await
+        })
+        .await;
         if negotiated == Err(ClientError::RemoteAuthenticationRejected) {
             // Older peers verify enrolled Workers only when opening a
             // generation. Use their enrollment discovery to tell unsupported
@@ -2356,12 +2364,14 @@ async fn retry_unavailable_with_backoff<T>(
     max_delay: Duration,
     mut attempt: impl AsyncFnMut(Instant) -> Result<T, ClientError>,
 ) -> Result<T, ClientError> {
+    let mut recovery = None;
     loop {
         if Instant::now() >= deadline {
             return Err(ClientError::DeadlineExceeded);
         }
         match attempt(deadline).await {
             Err(ClientError::Unavailable) => {
+                recovery.get_or_insert_with(formation_entry::begin_recovery);
                 let pause = delay.min(deadline.saturating_duration_since(Instant::now()));
                 sleep(pause).await;
                 delay = (delay * 2).min(max_delay);
