@@ -8,7 +8,7 @@ At the incident build, one 19.984-second COMMIT warning appeared just before a r
 
 **Goals.** Identify the initiating failure even if cleanup fails. Make the evidence for server readiness and Worker reconnection legible through existing surfaces.
 
-**Non-Goals.** Changes to lease duration, scheduling, activation, admission, shutdown timing, restart policy, or Delivery recovery. This proposal makes no claim about thermal, storage, network, or replication root cause.
+**Non-Goals.** Changes to lease duration, the ordinary renewal interval, activation, admission, shutdown timing, restart policy, or Delivery recovery. This proposal makes no claim about thermal, storage, network, or replication root cause.
 
 ## Decisions
 
@@ -50,3 +50,13 @@ Roll out with the ordinary binary upgrade and rollback. Keep existing commands, 
 ## Open Questions
 
 Revisit unattended recovery after operators know how often lease-expiry shutdowns recur and how much service interruption they cause. Count fatal renewal events with an observation interval and correlate them with readiness and Worker recovery. Slow statements alone do not count as shutdowns. Any follow-up must preserve reader compatibility and the stop-admission fence.
+
+## Bounded renewal retry follow-up
+
+Retry pool acquisition timeout, SQLite BUSY, and PostgreSQL lock-not-available
+during transaction acquisition. PostgreSQL must acknowledge rollback when
+writer lock acquisition fails. Back off briefly within the last confirmed
+local deadline and reuse the existing renewal and commit checks. A generic
+database error, missing or expired registration, or uncertain transaction
+finish retains the existing fatal path. Log the failure category, stage, and a
+targeted operator action before shutdown.
