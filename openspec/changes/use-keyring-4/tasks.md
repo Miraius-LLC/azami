@@ -2,9 +2,9 @@
 
 ## 1. Dependency and diagnostics
 
-- [ ] 1.1 Update the config adapter and lockfile to keyring 4. Check target features and licenses, regenerate third-party notices, and verify no legacy keyring or optional keyutils backend is built.
-- [ ] 1.2 Preserve credential precedence and protected-file permissions. Add typed tests for absent storage, no entry, ambiguous entries, and a native write with an unknown result. Check that fallback and failures cannot expose secrets.
-- [ ] 1.3 Give foreground and managed Worker startup the same missing-enrollment and remote-rejection guidance in English, Japanese and JSON. Keep the existing save-failure and reconnect behavior.
+- [x] 1.1 Update the config adapter and lockfile to keyring 4. Check target features and licenses, regenerate third-party notices, and verify no legacy keyring or optional keyutils backend is built.
+- [x] 1.2 Preserve credential precedence and protected-file permissions. Add typed tests for absent storage, no entry, ambiguous entries, and a native write with an unknown result. Check that fallback and failures cannot expose secrets.
+- [x] 1.3 Give foreground and managed Worker startup the same missing-enrollment and remote-rejection guidance in English, Japanese and JSON. Keep the existing save-failure and reconnect behavior.
 
 ## 2. Acceptance
 
@@ -12,3 +12,9 @@
 - [ ] 2.2 On Linux, check both a session with no bus and a bus without Secret Service. Verify Client file fallback, modes 0700/0600, and readback from a new process. Run Worker join and managed restart without a desktop or inherited token. Verify the enrolled Node connects and stays the same across restart and, in the disposable VM, reboot followed by login.
 - [ ] 2.3 On macOS, run Worker join, restart in the intended login context and verify the same Node. On both platforms rehearse fresh-origin cutover with an existing enrollment. Check the pre-join diagnostic, the definitive rejection of a stale credential at the intended origin, successful fresh pairing, and preservation of the old deployment state. Verify a transient connection failure follows normal retry and reject unsafe credential files.
 - [ ] 2.4 Update configuration and cutover documentation, dependency baseline and release record. Exercise two effective origins, explicit Client token replacement and the authorized read before Worker pairing. Record actual macOS and Linux results separately. Run the workspace check and verify generated notices.
+
+To run the native storage fixture, use a disposable login Keychain or
+Secret Service session. Set `AZAMI_TEST_DISPOSABLE_KEYRING=keyring` and run
+`cargo test --locked -p azami-config --test credentials -- disposable_native_credential_round_trip --ignored --exact`.
+Use `protected_file` for the same fixture on Linux with no session bus or a
+private bus configured without Secret Service activation.

@@ -1734,7 +1734,7 @@ async fn run_worker(
             client
                 .member_credential_exchange()
                 .await
-                .map_err(worker_failure)?;
+                .map_err(|error| enrolled_worker_failure(error, None))?;
             save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)?;
             if !json {
                 azami_cli::write_worker_recovery(io::stdout().lock(), language, &origin)
@@ -1780,7 +1780,7 @@ async fn run_worker(
             let origin = settings
                 .server_url
                 .as_ref()
-                .ok_or_else(|| worker_failure(ClientError::AuthenticationFailed))?;
+                .ok_or(Failure::WorkerEnrollmentMissing)?;
             let client = enrolled_worker_client(origin.value.as_str(), unary_deadline_ms)?;
             let shutdown = worker_shutdown()?;
             #[cfg(unix)]
@@ -1853,6 +1853,14 @@ async fn run_worker(
                         )
                         .await
                         .map_err(|error| {
+                            if matches!(
+                                error,
+                                managed_worker::Error::Transport(
+                                    ClientError::RemoteAuthenticationRejected
+                                )
+                            ) {
+                                return Failure::WorkerSavedCredentialRejected;
+                            }
                             azami_worker::diagnostics::emit(
                                 azami_worker::diagnostics::Priority::Cause,
                                 format_args!("Managed delivery child failed: {error}"),
@@ -1968,9 +1976,8 @@ async fn run_worker(
                     .await
                 })
                 .await;
-            result.map_err(|error| Failure::Worker {
-                error,
-                retry_command: deployment.is_none().then_some("azami worker start"),
+            result.map_err(|error| {
+                enrolled_worker_failure(error, deployment.is_none().then_some("azami worker start"))
             })
         }
     }
@@ -2066,7 +2073,7 @@ fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client
     let credential = CredentialStore::from_environment()
         .resolve(&target, None, None, false)
         .map_err(|_| Failure::WorkerCredentialStore)?
-        .ok_or_else(|| worker_failure(ClientError::AuthenticationFailed))?;
+        .ok_or(Failure::WorkerEnrollmentMissing)?;
     Client::new(
         target.origin().as_str(),
         unary_deadline_ms,
@@ -2148,6 +2155,16 @@ fn worker_failure(error: ClientError) -> Failure {
     Failure::Worker {
         error,
         retry_command: None,
+    }
+}
+
+fn enrolled_worker_failure(error: ClientError, retry_command: Option<&'static str>) -> Failure {
+    match error {
+        ClientError::RemoteAuthenticationRejected => Failure::WorkerSavedCredentialRejected,
+        error => Failure::Worker {
+            error,
+            retry_command,
+        },
     }
 }
 

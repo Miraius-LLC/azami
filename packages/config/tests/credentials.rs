@@ -17,6 +17,7 @@ const ORIGINAL: &str = "test-credential-original";
 #[derive(Default)]
 struct FakeKeyring {
     unavailable: bool,
+    write_unconfirmed: bool,
     entry: RefCell<Option<(String, SecretString)>>,
 }
 
@@ -48,8 +49,116 @@ impl CredentialKeyring for FakeKeyring {
         if self.unavailable {
             return Err(KeyringError::Unavailable);
         }
+        if self.write_unconfirmed {
+            return Err(KeyringError::WriteUnconfirmed);
+        }
         *self.entry.borrow_mut() = Some((target.origin().to_string(), secret.clone()));
         Ok(())
+    }
+}
+
+#[test]
+fn unconfirmed_native_write_does_not_save_a_fallback_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("credentials");
+    let store = CredentialStore::new(
+        Some(directory.clone()),
+        FakeKeyring {
+            write_unconfirmed: true,
+            ..FakeKeyring::default()
+        },
+    );
+    assert!(matches!(
+        store.save_enrollment(&target(CredentialScope::Client), Ok(ORIGINAL.into())),
+        Err(CredentialError::Keyring(KeyringError::WriteUnconfirmed))
+    ));
+    assert!(!directory.exists());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+#[ignore = "requires a disposable OS login keyring or headless Linux guest"]
+fn disposable_native_credential_round_trip() {
+    const CHILD: &str = "AZAMI_TEST_KEYRING_CHILD";
+    let source = match std::env::var("AZAMI_TEST_DISPOSABLE_KEYRING").as_deref() {
+        Ok("keyring") => CredentialSource::Keyring,
+        Ok("protected_file") if cfg!(target_os = "linux") => CredentialSource::ProtectedFile,
+        _ => {
+            panic!("Set AZAMI_TEST_DISPOSABLE_KEYRING only inside a disposable keyring environment")
+        }
+    };
+    let setup = std::env::var_os(CHILD).is_none();
+    let root = setup.then(|| {
+        tempfile::Builder::new()
+            .prefix("azami-keyring-")
+            .tempdir()
+            .unwrap()
+    });
+    let directory = root.as_ref().map_or_else(
+        || std::path::PathBuf::from(std::env::var_os(CHILD).unwrap()),
+        |root| root.path().join("credentials"),
+    );
+    let namespace = directory
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let target_for = |label: &str| {
+        CredentialTarget::new(
+            &format!("https://{label}-{namespace}.example.test"),
+            CredentialScope::Client,
+        )
+        .unwrap()
+    };
+    let old = target_for("old");
+    let new = target_for("new");
+    let store = CredentialStore::new(Some(directory.clone()), azami_config::OsKeyring);
+    if setup {
+        assert_eq!(
+            store.save_enrollment(&old, Ok(ORIGINAL.into())).unwrap(),
+            source
+        );
+        assert!(store.resolve(&new, None, None, true).unwrap().is_none());
+        assert_eq!(
+            store
+                .save_enrollment(&new, Ok("fixture-replacement".into()))
+                .unwrap(),
+            source
+        );
+        if source == CredentialSource::ProtectedFile {
+            assert_eq!(
+                fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            for file in fs::read_dir(&directory).unwrap() {
+                assert_eq!(
+                    file.unwrap().metadata().unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+        } else {
+            assert!(!directory.exists());
+        }
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "disposable_native_credential_round_trip"
+                ])
+                .env(CHILD, &directory)
+                .status()
+                .unwrap()
+                .success()
+        );
+    } else {
+        for (target, expected) in [(old, ORIGINAL), (new, "fixture-replacement")] {
+            let loaded = store.resolve(&target, None, None, true).unwrap().unwrap();
+            assert_eq!(loaded.source, source);
+            assert!(loaded.secret.expose_secret() == expected);
+        }
     }
 }
 
