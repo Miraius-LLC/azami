@@ -71,29 +71,56 @@ pub(super) async fn run(
             &selected.origin,
             settings.non_replayable_unary_deadline_ms().get(),
         )?;
-        let member = configured_member_client(&actor, &mut binding)
+        let deadline = member_phase_deadline(&settings)?;
+        let mut member = configured_member_client(&actor, &mut binding)
             .await
             .map_err(message_seat_failure)?;
-        let call = |action| {
-            worker.team_message(
-                &member,
-                TeamMessageRequest {
-                    action: Some(action),
-                    ..Default::default()
-                },
-            )
+        let mut call = async |action: Action, mut renew: bool| {
+            azami_client::retry_unavailable(deadline, async |_| {
+                if renew {
+                    member = match configured_member_client(&actor, &mut binding).await {
+                        Ok(member) => member,
+                        Err(Failure::MemberConnection(error)) => return Err(error),
+                        Err(Failure::MemberPreparationTimedOut) => {
+                            return Err(ClientError::DeadlineExceeded);
+                        }
+                        Err(_) => return Ok(Err(MessageCallError::Source)),
+                    };
+                }
+                let result = worker
+                    .team_message(
+                        &member,
+                        TeamMessageRequest {
+                            action: Some(action.clone()),
+                            ..Default::default()
+                        },
+                    )
+                    .await;
+                match result {
+                    Err(MessageCallError::Connection(error)) => {
+                        renew = true;
+                        Err(error)
+                    }
+                    result => Ok(result),
+                }
+            })
+            .await
+            .map_err(MessageCallError::Connection)?
+        };
+        let lookup = |command_id: &str| {
+            Action::Lookup(Box::new(LookupTeamMessage {
+                command_id: command_id.to_owned(),
+                ..Default::default()
+            }))
         };
         let read_command = format!("azami message read --team={}", quote_shell_word(&actor.run));
         match command {
             MessageCommand::Write(args) if args.command_id.is_some() => {
                 let command_id = args.command_id.expect("lookup mode requires a Command ID");
                 let recovery = lookup_command(&actor.run, &command_id);
-                let result = call(Action::Lookup(Box::new(LookupTeamMessage {
-                    command_id: command_id.clone(),
-                    ..Default::default()
-                })))
-                .await
-                .map_err(|error| lookup_failure(error, &recovery))?;
+                let result = call(lookup(&command_id), false)
+                    .await
+                    .map_err(|error| lookup_failure(error, &recovery))?;
                 match result {
                     WireResult::Recorded(receipt) => {
                         write_receipt(&receipt, json, language, &command_id, recovery)
@@ -143,11 +170,14 @@ pub(super) async fn run(
                     destination,
                     Destination::CoordinatorTeamId(_) | Destination::CoordinatorTeamName(_)
                 );
-                let prepared = call(Action::Prepare(Box::new(PrepareTeamMessage {
-                    destination: Some(destination),
-                    body_sha256: Sha256::digest(body.as_bytes()).to_vec(),
-                    ..Default::default()
-                })))
+                let prepared = call(
+                    Action::Prepare(Box::new(PrepareTeamMessage {
+                        destination: Some(destination),
+                        body_sha256: Sha256::digest(body.as_bytes()).to_vec(),
+                        ..Default::default()
+                    })),
+                    false,
+                )
                 .await
                 .map_err(|error| write_failure(error, &inspect, team_address, None))?;
                 let WireResult::Prepared(prepared) = prepared else {
@@ -168,12 +198,26 @@ pub(super) async fn run(
                 }
                 let command_id = prepared.command_id;
                 let recovery = lookup_command(&actor.run, &command_id);
-                let result = call(Action::Submit(Box::new(SubmitTeamMessage {
+                let submission = Action::Submit(Box::new(SubmitTeamMessage {
                     command_id: command_id.clone(),
                     body: body.into_bytes(),
                     ..Default::default()
-                })))
-                .await
+                }));
+                let result = match call(submission.clone(), false).await {
+                    Err(MessageCallError::Unknown | MessageCallError::Source) => {
+                        match call(lookup(&command_id), true).await {
+                            Ok(result @ WireResult::Recorded(_)) => Ok(result),
+                            Ok(WireResult::Pending(_)) => match call(submission, false).await {
+                                Err(MessageCallError::Connection(_)) => {
+                                    Err(MessageCallError::Unknown)
+                                }
+                                result => result,
+                            },
+                            _ => Err(MessageCallError::Unknown),
+                        }
+                    }
+                    result => result,
+                }
                 .map_err(|error| write_failure(error, &inspect, team_address, Some(&recovery)))?;
                 let WireResult::Recorded(receipt) = result else {
                     return Err(message_failure(MessageCallError::Unknown, recovery));
@@ -187,7 +231,7 @@ pub(super) async fn run(
                     page_size: args.page_size.unwrap_or_default(),
                     ..Default::default()
                 }));
-                let result = call(action).await.map_err(|error| {
+                let result = call(action, false).await.map_err(|error| {
                     let next = match error {
                         MessageCallError::Source => "azami member show",
                         MessageCallError::NotFound | MessageCallError::Page => &read_command,
@@ -267,9 +311,12 @@ fn write_failure(
 fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
     let next = match error {
         MessageCallError::Pending { .. }
-        | MessageCallError::Connection(ClientError::Unavailable | ClientError::DeadlineExceeded) => {
-            command
-        }
+        | MessageCallError::Connection(
+            ClientError::Unavailable
+            | ClientError::DeadlineExceeded
+            | ClientError::LedgerReaderUnavailable
+            | ClientError::LedgerReaderDeadlineExceeded,
+        ) => command,
         MessageCallError::Source | MessageCallError::OutcomeUnavailable => "",
         _ => WRITE_HELP,
     };
