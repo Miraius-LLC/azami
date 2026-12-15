@@ -552,7 +552,12 @@ impl<'a> From<&'a DeliveryAbandonmentNotice> for DeliveryNoticeOutput<'a> {
 }
 
 impl DeliveryNoticeOutput<'_> {
-    fn write(&self, output: &mut impl Write, language: Language) -> Result<(), Failure> {
+    fn write_summary(
+        &self,
+        output: &mut impl Write,
+        language: Language,
+        key: &'static str,
+    ) -> Result<(), Failure> {
         let display_detail = self
             .detail
             .map(|detail| escape_terminal_text(detail, false));
@@ -565,9 +570,13 @@ impl DeliveryNoticeOutput<'_> {
                 MessageValue::Text(display_detail.as_deref().unwrap_or_default()),
             ),
         ];
-        let message = render_run_message(language, self.message_key, &values)
+        let message = render_run_message(language, key, &values)
             .unwrap_or_else(|| format!("{}: {}", self.delivery_id, self.reason_code));
-        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)
+    }
+
+    fn write(&self, output: &mut impl Write, language: Language) -> Result<(), Failure> {
+        self.write_summary(output, language, self.message_key)?;
         if let Some(guidance) = delivery_guidance(self.reason_code) {
             if let Some(message) = guidance.render(language) {
                 writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
@@ -697,9 +706,11 @@ impl RecoveryOutput<'_> {
         let message = render_run_message(language, "cli-delivery-recovery", &values)
             .unwrap_or_else(|| format!("{task}: {}", self.state));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
-        if let Some(guidance) =
-            delivery_guidance(reason_code).and_then(|guidance| guidance.render(language))
-        {
+        let guidance = match (self.state, reason_code) {
+            ("waiting", "checking_native_route") => delivery_guidance("no_eligible_native_route"),
+            (_, reason) => delivery_guidance(reason),
+        };
+        if let Some(guidance) = guidance.and_then(|guidance| guidance.render(language)) {
             writeln!(output, "{guidance}").map_err(Failure::OutputFailed)?;
         }
         Ok(())
@@ -953,14 +964,13 @@ fn render_status(
         .unwrap_or_else(|| format!("Vacant Roles: {roles}"));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
     }
-    for notice in [
-        status.latest_pending_delivery,
-        status.latest_delivery_deferral,
-        status.latest_delivery_abandonment,
-    ]
-    .into_iter()
-    .flatten()
-    {
+    if let Some(notice) = status.latest_pending_delivery {
+        notice.write(&mut output, language)?;
+    }
+    if let Some(notice) = status.latest_delivery_deferral {
+        notice.write_summary(&mut output, language, "cli-delivery-deferral-history")?;
+    }
+    if let Some(notice) = status.latest_delivery_abandonment {
         notice.write(&mut output, language)?;
     }
     if let Some(cancellation) = &status.latest_task_cancellation {
@@ -1484,6 +1494,7 @@ fn task_completion_failure(
         TaskCompletionError::UnresolvedInput { delivery_id } => Failure::TaskInputUnresolved {
             delivery_id,
             inspect_command,
+            closing: subcommand == "close",
         },
         TaskCompletionError::Client(error) => Failure::RunWrite {
             error,
@@ -4345,6 +4356,87 @@ fn normalize_target(
 #[cfg(test)]
 mod legacy_status_compatibility {
     use super::*;
+    #[test]
+    fn team_show_labels_deferral_history_and_guides_current_waits() {
+        let response = azami_client::ReadRunStatusResponse {
+            run_id: "run:fixture".into(),
+            deferred_deliveries: 2,
+            latest_delivery_deferral: Some(DeliveryDeferralNotice {
+                delivery_id: "delivery:old".into(),
+                assignment_id: "task:fixture".into(),
+                reason: DeliveryDeferralReason::WorkerAtCapacity.into(),
+                ..Default::default()
+            })
+            .into(),
+            delivery_recovery: vec![azami_client::DeliveryRecoverySummary {
+                task_id: "task:fixture".into(),
+                root_delivery_id: "delivery:old".into(),
+                current_delivery_id: "delivery:current".into(),
+                attempt_count: 2,
+                state: "recovered".into(),
+                reason_code: "receipt_recorded".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let context = crate::run_member_status::Context {
+            run: "run:fixture",
+            member: None,
+            origin: "http://127.0.0.1:7420",
+        };
+        for (language, history, wait) in [
+            (Language::English, "Past deferral", "capacity returns"),
+            (Language::Japanese, "過去の延期記録", "空きができ"),
+        ] {
+            let mut recovered = Vec::new();
+            render_status(response.clone(), &context, &mut recovered, false, language).unwrap();
+            let recovered = String::from_utf8(recovered).unwrap();
+            assert!(recovered.contains(history), "{recovered}");
+            assert!(recovered.contains("delivery:old"), "{recovered}");
+            assert!(recovered.contains("delivery:current"), "{recovered}");
+            assert!(!recovered.contains(wait), "{recovered}");
+            let mut baseline = Vec::new();
+            DeliveryNoticeOutput::from(response.latest_delivery_deferral.as_option().unwrap())
+                .write(&mut baseline, language)
+                .unwrap();
+            println!(
+                "Before: {}",
+                String::from_utf8(baseline).unwrap().trim_end()
+            );
+            println!(
+                "After: {}",
+                recovered
+                    .lines()
+                    .find(|line| line.contains(history))
+                    .unwrap()
+            );
+
+            let mut waiting = response.clone();
+            waiting.waiting_recoveries = 1;
+            waiting.delivery_recovery[0].state = "waiting".into();
+            waiting.delivery_recovery[0].reason_code = "worker_at_capacity".into();
+            let mut output = Vec::new();
+            render_status(waiting, &context, &mut output, false, language).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.contains(history), "{output}");
+            assert_eq!(output.matches(wait).count(), 1, "{output}");
+        }
+
+        let mut json = Vec::new();
+        render_status(response, &context, &mut json, true, Language::English).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(report["result"]["deferred_deliveries"], 2);
+        assert_eq!(report["result"]["waiting_recoveries"], 0);
+        assert_eq!(
+            report["result"]["latest_delivery_deferral"]["reason_code"],
+            "worker_at_capacity"
+        );
+        assert_eq!(
+            report["result"]["delivery_recovery"][0]["state"],
+            "recovered"
+        );
+    }
+
     #[test]
     fn preserves_pre_change_json_fields() {
         let fixtures: Vec<serde_json::Value> =

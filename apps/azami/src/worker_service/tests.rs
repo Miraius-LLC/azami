@@ -228,6 +228,14 @@ async fn repeat_worker_install_keeps_running_pid_and_leaves_stopped_jobs_alone()
             .await
             .unwrap();
         assert_eq!(status.pid, pid);
+        assert_eq!(
+            status.install_outcome,
+            Some(if pid.is_some() {
+                InstallOutcome::Unconfirmed
+            } else {
+                InstallOutcome::LeftStopped
+            })
+        );
         assert_eq!(status.plan.as_ref(), Some(&plan));
         assert_eq!(status.provider_availability, "unknown");
         assert!(manager.actions.borrow().is_empty());
@@ -757,7 +765,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
         assert!(!content.contains("isolated-worker-test-input"));
     }
     for value in [&before, &swapped, &after] {
-        render_status(value, true, Language::English).unwrap();
+        render_status(std::io::stdout().lock(), value, true, Language::English).unwrap();
     }
     uninstall(&paths, &manager).await.unwrap();
     assert_no_terminal_notices(&paths);
@@ -1000,4 +1008,68 @@ async fn missing_pid_never_allows_restart_or_uninstall_without_stopped_evidence(
     manager.job.borrow_mut().as_mut().unwrap().state = "stopped".into();
     uninstall(&paths, &manager).await.unwrap();
     assert!(!paths.plist.exists() && !paths.manifest().exists());
+}
+
+#[tokio::test]
+async fn worker_install_renders_the_outcome_in_each_language() {
+    let (_temp, paths, plan) = fixture();
+    let manager = FakeManager::default();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    register(&paths, &plan, &manager);
+    let mut status = describe_registration(&paths, &manager, false)
+        .await
+        .unwrap();
+    for (language, outcomes) in [
+        (
+            Language::English,
+            [
+                "The Worker is already running the selected executable.",
+                "Switched the Worker to the selected executable.",
+                "Could not confirm the Worker switch. Run azami worker status.",
+                "The Worker is still stopped.",
+            ],
+        ),
+        (
+            Language::Japanese,
+            [
+                "Worker は選択済みの実行ファイルで動作しています。",
+                "Worker を選択した実行ファイルに切り替えました。",
+                "Worker の切り替えを確認できませんでした。azami worker status を実行してください。",
+                "Worker は停止したままです。",
+            ],
+        ),
+    ] {
+        for (outcome, expected) in [
+            InstallOutcome::Unchanged,
+            InstallOutcome::Switched,
+            InstallOutcome::Unconfirmed,
+            InstallOutcome::LeftStopped,
+        ]
+        .into_iter()
+        .zip(outcomes)
+        {
+            status.install_outcome = None;
+            let stopped = outcome == InstallOutcome::LeftStopped;
+            status.state = if stopped { "stopped" } else { "running" }.into();
+            status.pid = (!stopped).then_some(12345);
+            let mut baseline = Vec::new();
+            render_status(&mut baseline, &status, false, language).unwrap();
+            let baseline = String::from_utf8(baseline).unwrap();
+            let old_status = baseline
+                .lines()
+                .find(|line| line.contains("(pid:"))
+                .unwrap();
+            println!("Before: {old_status}");
+
+            status.install_outcome = Some(outcome);
+            let mut rendered = Vec::new();
+            render_status(&mut rendered, &status, false, language).unwrap();
+            let rendered = String::from_utf8(rendered).unwrap();
+            let (line, remainder) = rendered.split_once('\n').unwrap();
+            assert_eq!(line, expected);
+            assert_eq!(remainder, baseline);
+            println!("After: {line}");
+        }
+    }
 }
