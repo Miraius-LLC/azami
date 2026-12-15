@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | check | Reuse the nextest CLI for rendered help | Adopted | The workspace check uses its existing nextest run for rendered help and drops the separate Cargo build. The warm standalone comparison did not show a speedup. | [Record](../check/rendered-help-nextest.md) |
 | 2026-12-15 | check | Compare APFS and RAM-backed scratch for skills recovery | Adopted | RAM-backed scratch shortened the recovery test by 13.147 seconds in paired median with all 17 checkpoints and 255 sync calls preserved. It is opt-in through AZAMI_TEST_SKILLS_SCRATCH; the default check does not use it. | [Record](../check/slow-test-fixture-trials.md#skills-scratch) |
 | 2026-12-15 | herdr | Choose a Herdr observation snapshot cadence | Adopted | Both 30-pane cohorts fit the five-second cadence thresholds. | [Record](../herdr/observation-snapshot-cadence.md) |
 | 2026-12-15 | storage | Count first-sweep SQL exchanges for batched Task wait | Adopted | The first sweep uses 15 application SQL exchanges for all four candidate cases. The eight-Task before counts were 43 for empty pages and 48 for a Result on the last visit. | [Record](../storage/task-wait-batch-counts.md) |
@@ -100,9 +101,7 @@ for the source format.
 
 ## In progress
 
-| Date | Category | Title | Decision | Reason | Details |
-| --- | --- | --- | --- | --- | --- |
-| 2026-12-15 | check | Reuse the nextest CLI for rendered help | In progress | Verify the existing help guard with no separate CLI build and compare a matched focused workload. | [Record](../check/rendered-help-nextest.md) |
+No recorded trials.
 
 ## Stopped
 

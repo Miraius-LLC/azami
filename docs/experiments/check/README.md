@@ -24,6 +24,7 @@ Cross-workspace checks, CI, and build and test costs.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | Wall | Reuse the nextest CLI for rendered help | Adopted | The workspace check uses its existing nextest run for rendered help and drops the separate Cargo build. The warm standalone comparison did not show a speedup. | [Record](../check/rendered-help-nextest.md) |
 | 2026-12-15 | Wall | Compare APFS and RAM-backed scratch for skills recovery | Adopted | RAM-backed scratch shortened the recovery test by 13.147 seconds in paired median with all 17 checkpoints and 255 sync calls preserved. It is opt-in through AZAMI_TEST_SKILLS_SCRATCH; the default check does not use it. | [Record](../check/slow-test-fixture-trials.md#skills-scratch) |
 | 2026-12-12 | Wall | Remove duplicate deadline waits from locale checks | Adopted | The selected tests passed at both revisions. Their combined median execution time fell by 3.371 seconds. | [Record](../check/worker-deadline-test-wait.md) |
 | 2026-12-07 | Instructions | Limit development debug information | Adopted | Both instruction reductions exceed the 0.1% A/A bound and wall remains within the 17.13% A/A bound. Revisit if limited debug information impedes common debugging tasks. | [Record](../decisions/limit-development-debug-information.md) |
@@ -49,12 +50,6 @@ Cross-workspace checks, CI, and build and test costs.
 | 2026-12-07 | Wall | Profile binding regeneration and the release tag guard | On hold | Profile first and preserve byte equality and pre-push assertions. | [Record](../decisions/profile-binding-regeneration-and-the-release-tag-guard.md) |
 | 2026-12-07 | Latency | Record admission and active check time separately before tuning scheduling | On hold | Start with low-effort timing instrumentation. Revisit scheduling with queue occupancy, active time, and fixed capacity. | [Record](../decisions/record-admission-and-active-check-time-separately-before-tuning-scheduling.md) |
 | Unknown | Wall | Cold and warm workspace checks across macOS and Linux | On hold | The host, load and test selection differed, limiting the comparison to baseline observations. | [Record](../check/apple-silicon-macos-workspace-check.md#timing-results) |
-
-## In progress
-
-| Date | Category | Title | Decision | Reason | Details |
-| --- | --- | --- | --- | --- | --- |
-| 2026-12-15 | Wall | Reuse the nextest CLI for rendered help | In progress | Verify the existing help guard with no separate CLI build and compare a matched focused workload. | [Record](../check/rendered-help-nextest.md) |
 
 ## Stopped
 

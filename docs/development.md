@@ -316,8 +316,11 @@ the normal workspace check to avoid repeated builds and provider dependencies.
 Stage 1 CLI cutover. The workspace check calls the same guard before expensive
 checks, so `mise run check` also rejects obsolete examples. Diagnostics identify
 file, line and removed form; the summary counts distinct file/line/form findings.
-The authoritative scope, historical exclusions and matching policy live only in
+The source scope and historical exclusions live in
 [`xtask/src/command_surface.rs`](../xtask/src/command_surface.rs). Update current
 instructions or archive historical records instead of adding per-line exceptions.
-The guard checks source text and builds the checkout CLI to scan its English and
-Japanese help with isolated user configuration.
+The [rendered help test](../apps/azami/tests/rendered_help.rs) shares the
+matching policy and scans the CLI that nextest builds for integration tests,
+with isolated configuration. It runs in the workspace nextest suite.
+The standalone command runs both checks. To run just the help test, use
+`cargo nextest run --locked -p azami --test rendered_help`.
