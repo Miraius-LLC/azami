@@ -1398,7 +1398,6 @@ pub mod native_input {
             }
             let run = display_id(&offer.run_id);
             let member = display_id(&offer.member_id);
-            let message_id = display_id(&message.message_id);
             let command = format!(
                 "azami message read {} --team={}",
                 shell_argument(&message.message_id),
@@ -1410,7 +1409,6 @@ pub mod native_input {
                     &[
                         ("run", MessageValue::Text(&run)),
                         ("member", MessageValue::Text(&member)),
-                        ("message", MessageValue::Text(&message_id)),
                         ("command", MessageValue::Text(&command)),
                     ],
                 )
@@ -2998,6 +2996,37 @@ exit 1
             assert_eq!(written.matches("--thread").count(), 1);
             assert_eq!(written.matches("assignment body").count(), 1);
             server.await.unwrap();
+        }
+
+        #[test]
+        fn private_notice_gives_one_read_command_and_explains_how_to_reply() {
+            let mut offer = offer();
+            offer.assignment_id.clear();
+            offer.purpose = azami_client::DeliveryPurpose::TeamMessage.into();
+            let message = offer.message.get_or_insert_default();
+            message.message_id = "message:fixture-message".into();
+            message.body.clear();
+            let command = "azami message read 'message:fixture-message' --team='run:fixture'";
+            for (language, resume, reply, result) in [
+                (
+                    Language::English,
+                    "continue your current task",
+                    "Reply by Message only",
+                    "Task Results",
+                ),
+                (
+                    Language::Japanese,
+                    "今の作業を続け",
+                    "必要なときだけ Message",
+                    "Task の Result",
+                ),
+            ] {
+                let catalog = crate::product_catalog(language).unwrap();
+                let text = render_delivery_text(&offer, &"a".repeat(64), &catalog).unwrap();
+                assert_eq!(text.matches("message:fixture-message").count(), 1);
+                assert!(text.lines().any(|line| line == command));
+                assert!(text.contains(resume) && text.contains(reply) && text.contains(result));
+            }
         }
 
         #[tokio::test]

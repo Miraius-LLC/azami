@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Clarify private Message notices**: Copy one read command, reply by Message when needed, and find recorded Messages even if their notices expire.
+
 - **Retry notices when the Worker is busy**: Private Message notices that overflow the Worker’s waiting slot can be offered again before their deadline.
 
 - **Keep report pages on the selected Task**: Reject a page token from a different Task and show how to start again.
