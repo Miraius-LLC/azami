@@ -726,3 +726,24 @@ cli-delivery-check-agent = 届け先のペインで動いているエージェ�
 cli-delivery-check-socket = 届け先の機械で { $command } から Worker ログを確認し、届け先のセッションがネイティブソケットを開いているか確かめてください。
 cli-hook-settings-removed = { $provider }: 管理対象の受領フックを削除しました。
 cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見つかりませんでした。
+
+worker-delivery-input-refused = Worker は { $stage }（{ $reason }）で入力前に停止しました。次の操作の前に { $command } で配送記録を確認してください。
+worker-delivery-admission-unconfirmed = 再送せず、{ $command } で確認してください。{ $stage }（{ $reason }）で入力の許可を確認できませんでした。
+worker-delivery-outcome-recorded = 再送せず、{ $command } で確認してください。この配送の結果は記録済みです。
+worker-delivery-payload-too-large = メッセージが Codex の入力サイズ上限を超えています。{ $command } で配送記録を確認し、届け先の機械で { $worker } を実行してください。
+worker-delivery-input-stage = { $stage ->
+    [bind_session] セッションの関連付け
+    [begin_input] 入力許可の取得
+   *[before_input] ネイティブ入力直前の確認
+}
+worker-delivery-input-reason = { $reason ->
+    [delivery_deadline_expired] 配送期限を過ぎました
+    [deadline_expired] ネイティブ入力の期限を過ぎました
+    [client_outcome_unknown] Server の確かな応答がありません
+    [ledger_command_conflict] 以前の関連付けが記録されている可能性があります
+    [delivery_input_already_admitted] 前の試行で入力が許可されています
+    [session_mismatch] 観測したセッションが固定した宛先と一致しません
+    [rejected_before_input] ネイティブ経路が送信前に拒否しました
+    [unavailable] ネイティブ経路を利用できなくなりました
+   *[other] { $reason }
+}

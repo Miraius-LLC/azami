@@ -124,3 +124,10 @@ The MCP send parity check is tracked in
 The guarded Herdr handoff is specified in [deliver-guarded-herdr-text](../deliver-guarded-herdr-text/tasks.md).
 Session-bound quota notices are specified in
 [record-runtime-quota-notices](../record-runtime-quota-notices/tasks.md).
+
+## Native input and hook failure explanations
+
+- [x] Explain definitive non-submission and unconfirmed admission using
+  existing Delivery evidence and actionable Worker diagnostics.
+- [x] Record the latest Claude Code hook forwarding failure privately.
+  Verify fail-open exit, replacement of the previous record, and redaction.
