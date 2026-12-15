@@ -1024,8 +1024,8 @@ async fn worker_install_renders_the_outcome_in_each_language() {
         (
             Language::English,
             [
-                "The Worker was already up to date.",
-                "The Worker switched to the selected version.",
+                "The Worker is already running the selected executable.",
+                "Switched the Worker to the selected executable.",
                 "Could not confirm the Worker switch. Run azami worker status.",
                 "The Worker is still stopped.",
             ],
@@ -1033,8 +1033,8 @@ async fn worker_install_renders_the_outcome_in_each_language() {
         (
             Language::Japanese,
             [
-                "Worker はすでに最新でした。",
-                "Worker を選んだ版に切り替えました。",
+                "Worker は選択済みの実行ファイルで動作しています。",
+                "Worker を選択した実行ファイルに切り替えました。",
                 "Worker の切り替えを確認できませんでした。azami worker status を実行してください。",
                 "Worker は停止したままです。",
             ],

@@ -6985,8 +6985,16 @@ mod worker_connection {
             serde_json::json!([format!("azami team show --team='{run}'")])
         );
         for (output, wait, retry) in [
-            (close_en, "a few minutes", "run the same command again"),
-            (close_ja, "数分", "同じコマンドをもう一度"),
+            (
+                close_en,
+                "Check the Receipt with the command below",
+                "run the same command again once it is recorded",
+            ),
+            (
+                close_ja,
+                "下のコマンドで Receipt を確かめ",
+                "記録されていたら同じコマンドをもう一度",
+            ),
         ] {
             let output = output.unwrap();
             assert_eq!(output.status.code(), Some(5), "{output:?}");
@@ -6995,8 +7003,7 @@ mod worker_connection {
                 delivery,
                 wait,
                 retry,
-                "Receipt",
-                "azami team abandon-input",
+                "azami team abandon-input --help",
                 "azami team show",
             ] {
                 assert!(diagnostic.contains(expected), "{diagnostic}");
