@@ -2455,6 +2455,29 @@ fn connect_failed_before_dispatch(error: &ConnectError) -> bool {
     false
 }
 
+fn transient_connect_failure(error: &ConnectError) -> bool {
+    if !connect_failed_before_dispatch(error) {
+        return false;
+    }
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        if let Some(error) = error.downcast_ref::<std::io::Error>()
+            && matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::NotConnected
+                    | std::io::ErrorKind::TimedOut
+            )
+        {
+            return true;
+        }
+        cause = error.source();
+    }
+    false
+}
+
 fn validate_origin(origin: &str) -> Result<Uri, ClientError> {
     azami_origin::parse(origin)
         .map(azami_origin::Origin::into_uri)
