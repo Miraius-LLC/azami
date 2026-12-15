@@ -3871,11 +3871,15 @@ mod worker_connection {
             .await
             .unwrap();
         assert!(created.status.success(), "{created:?}");
-        {
+        if fixture.sqlite_fixture.is_none() {
             let counts = sql.0.lock().unwrap();
             let creation = counts.last().unwrap();
             let statements = creation.entry.statements + creation.body.statements;
             let transactions = creation.entry.commits + creation.body.commits;
+            assert!(
+                statements > 0,
+                "the PostgreSQL SQL trace must cover enrolled creation"
+            );
             eprintln!(
                 "enrolled team create: {statements} statements, {transactions} commits, {} application SQL exchanges including transaction boundaries",
                 creation.entry.successful_exchanges() + creation.body.successful_exchanges(),
