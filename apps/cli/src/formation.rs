@@ -345,7 +345,6 @@ struct NonSubmissionOutput {
 }
 
 const PENDING_DELIVERY_GUIDANCE: &str = "cli-delivery-pending-guidance";
-const PAYLOAD_SIZE_GUIDANCE: &str = "cli-delivery-payload-size-guidance";
 
 #[derive(Serialize)]
 struct DeliveryNoticeOutput<'a> {
@@ -372,6 +371,24 @@ struct DeliveryGuidance {
     command: Option<&'static str>,
 }
 
+const PAYLOAD_SIZE_GUIDANCE: DeliveryGuidance = DeliveryGuidance {
+    key: "cli-delivery-payload-size-guidance",
+    command: Some("azami task list --help"),
+};
+
+const CANCELLATION_UNSUPPORTED_GUIDANCE: DeliveryGuidance = DeliveryGuidance {
+    key: "cli-cancellation-worker-unsupported",
+    command: None,
+};
+
+fn deferral_specific_guidance(reason: &str) -> Option<DeliveryGuidance> {
+    match reason {
+        "payload_too_large" => Some(PAYLOAD_SIZE_GUIDANCE),
+        "worker_cancellation_unsupported" => Some(CANCELLATION_UNSUPPORTED_GUIDANCE),
+        _ => None,
+    }
+}
+
 impl DeliveryGuidance {
     fn render(self, language: Language) -> Option<String> {
         let command = self.command.unwrap_or_default();
@@ -380,6 +397,22 @@ impl DeliveryGuidance {
             self.key,
             &[("command", MessageValue::Text(command))],
         )
+    }
+
+    fn write(self, output: &mut impl Write, language: Language) -> Result<(), Failure> {
+        if let Some(message) = self.render(language) {
+            writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+        }
+        if self.key == PAYLOAD_SIZE_GUIDANCE.key
+            && let Some(command) = self.command
+        {
+            let values = [("command", MessageValue::Text(command))];
+            let message =
+                render_run_message(language, "cli-delivery-payload-size-task-list", &values)
+                    .unwrap_or_else(|| command.to_owned());
+            writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+        }
+        Ok(())
     }
 
     fn next_commands(self) -> Option<[&'static str; 1]> {
@@ -474,6 +507,8 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
         let base_code = delivery_deferral_reason_code(notice.reason.as_known());
         let reason_code =
             waiting_detail_code(base_code, notice.waiting_detail.as_known()).unwrap_or(base_code);
+        let guidance =
+            deferral_specific_guidance(reason_code).or_else(|| delivery_guidance(reason_code));
         let non_submission = notice
             .non_submission
             .as_option()
@@ -500,28 +535,15 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             task_id: &notice.assignment_id,
             reason: Some(notice.reason.to_i32()),
             reason_code,
-            guidance: if reason_code == "worker_cancellation_unsupported" {
-                render_run_message(
-                    Language::English,
-                    "cli-cancellation-worker-unsupported",
-                    &[],
-                )
-            } else if reason_code == "payload_too_large" {
-                render_run_message(Language::English, PAYLOAD_SIZE_GUIDANCE, &[])
-            } else {
-                delivery_guidance(reason_code)
-                    .filter(|guidance| {
-                        !matches!(
-                            guidance.key,
-                            "cli-delivery-check-native-route" | "cli-delivery-check-observation"
-                        )
-                    })
-                    .and_then(|guidance| guidance.render(Language::English))
-            },
-            next_commands: match notice.reason.as_known() {
-                Some(DeliveryDeferralReason::PayloadTooLarge) => Some(["azami task list --help"]),
-                _ => delivery_guidance(reason_code).and_then(DeliveryGuidance::next_commands),
-            },
+            guidance: guidance
+                .filter(|guidance| {
+                    !matches!(
+                        guidance.key,
+                        "cli-delivery-check-native-route" | "cli-delivery-check-observation"
+                    )
+                })
+                .and_then(|guidance| guidance.render(Language::English)),
+            next_commands: guidance.and_then(DeliveryGuidance::next_commands),
             detail: None,
             non_submission,
             message_key: "cli-delivery-deferred",
@@ -577,19 +599,12 @@ impl DeliveryNoticeOutput<'_> {
 
     fn write(&self, output: &mut impl Write, language: Language) -> Result<(), Failure> {
         self.write_summary(output, language, self.message_key)?;
-        if let Some(guidance) = delivery_guidance(self.reason_code) {
-            if let Some(message) = guidance.render(language) {
-                writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
-            }
+        if let Some(guidance) = deferral_specific_guidance(self.reason_code)
+            .or_else(|| delivery_guidance(self.reason_code))
+        {
+            guidance.write(output, language)?;
         } else if let Some(english) = &self.guidance {
-            let key = if self.reason_code == "worker_cancellation_unsupported" {
-                "cli-cancellation-worker-unsupported"
-            } else if self.reason_code == "payload_too_large" {
-                PAYLOAD_SIZE_GUIDANCE
-            } else {
-                PENDING_DELIVERY_GUIDANCE
-            };
-            let guidance = render_run_message(language, key, &[]);
+            let guidance = render_run_message(language, PENDING_DELIVERY_GUIDANCE, &[]);
             writeln!(output, "{}", guidance.as_deref().unwrap_or(english))
                 .map_err(Failure::OutputFailed)?;
         }
@@ -600,15 +615,6 @@ impl DeliveryNoticeOutput<'_> {
             ];
             let message = render_run_message(language, "cli-delivery-non-submission", &values)
                 .unwrap_or_else(|| format!("{}: {}", details.route_code, details.reason_code));
-            writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
-        }
-        if self.reason_code == "payload_too_large"
-            && let Some([command]) = self.next_commands
-        {
-            let values = [("command", MessageValue::Text(command))];
-            let message =
-                render_run_message(language, "cli-delivery-payload-size-task-list", &values)
-                    .unwrap_or_else(|| command.to_owned());
             writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         }
         Ok(())
@@ -685,6 +691,10 @@ impl<'a> From<&'a azami_client::DeliveryRecoverySummary> for RecoveryOutput<'a> 
 }
 
 impl RecoveryOutput<'_> {
+    fn matches_deferral(&self, notice: &DeliveryNoticeOutput<'_>) -> bool {
+        self.task_id == notice.task_id && self.reason_code == notice.reason_code
+    }
+
     fn write(&self, mut output: impl Write, language: Language) -> Result<(), Failure> {
         let task = escape_terminal_text(self.task_id, false);
         let delivery = escape_terminal_text(self.current_delivery_id, false);
@@ -853,6 +863,10 @@ fn render_status(
         latest_delivery_abandonment: Option<DeliveryNoticeOutput<'a>>,
         delivery_receipts: Vec<ReceiptOutput<'a>>,
     }
+    let latest_delivery_deferral = result
+        .latest_delivery_deferral
+        .as_option()
+        .map(DeliveryNoticeOutput::from);
     let status = Status {
         member_overview: crate::run_member_status::overview(
             result.member_overview.as_option(),
@@ -866,7 +880,20 @@ fn render_status(
         delivery_recovery: result
             .delivery_recovery
             .iter()
-            .map(RecoveryOutput::from)
+            .map(|recovery| {
+                let mut recovery = RecoveryOutput::from(recovery);
+                // Preserve the historical JSON guidance when it already covers this Task.
+                if json
+                    && recovery.reason_code == "payload_too_large"
+                    && !latest_delivery_deferral
+                        .as_ref()
+                        .is_some_and(|notice| recovery.matches_deferral(notice))
+                {
+                    recovery.guidance = PAYLOAD_SIZE_GUIDANCE.render(Language::English);
+                    recovery.next_commands = PAYLOAD_SIZE_GUIDANCE.next_commands();
+                }
+                recovery
+            })
             .collect(),
         waiting_recoveries: result.waiting_recoveries,
         blocked_recoveries: result.blocked_recoveries,
@@ -892,10 +919,7 @@ fn render_status(
             .as_option()
             .map(DeliveryNoticeOutput::from),
         deferred_deliveries: result.deferred_deliveries,
-        latest_delivery_deferral: result
-            .latest_delivery_deferral
-            .as_option()
-            .map(DeliveryNoticeOutput::from),
+        latest_delivery_deferral,
         abandoned_deliveries: result.abandoned_deliveries,
         latest_delivery_abandonment: result
             .latest_delivery_abandonment
@@ -969,6 +993,14 @@ fn render_status(
     }
     if let Some(notice) = status.latest_delivery_deferral {
         notice.write_summary(&mut output, language, "cli-delivery-deferral-history")?;
+        if let Some(guidance) = deferral_specific_guidance(notice.reason_code)
+            && !status
+                .delivery_recovery
+                .iter()
+                .any(|recovery| recovery.matches_deferral(&notice))
+        {
+            guidance.write(&mut output, language)?;
+        }
     }
     if let Some(notice) = status.latest_delivery_abandonment {
         notice.write(&mut output, language)?;
@@ -981,6 +1013,9 @@ fn render_status(
     }
     for recovery in &status.delivery_recovery {
         recovery.write(&mut output, language)?;
+        if recovery.reason_code == "payload_too_large" {
+            PAYLOAD_SIZE_GUIDANCE.write(&mut output, language)?;
+        }
     }
     if status.recovery_details_in_task_list {
         let command = format!("azami task list --team={}", quote_shell_word(context.run));
