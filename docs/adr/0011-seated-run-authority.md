@@ -2,7 +2,7 @@
 
 ## Status
 
-[ADR 0012](0013-fresh-ledger-release-cutover.md) governs Ledger reuse and
+[ADR 0013](0013-fresh-ledger-release-cutover.md) governs Ledger reuse and
 matching builds for the v0.0.3 cutover. The reader fences below describe how
 seated operations are protected.
 

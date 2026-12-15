@@ -93,7 +93,7 @@ check stable latest after uploading also means partial, not a successful release
 
 ## Promote and recover
 
-Stable promotion requires Fujii's dated daily-use evidence on develop and the
+Stable promotion requires the maintainer's dated daily-use evidence on develop and the
 actual RC, independent review, exact platform/compatibility evidence, successful
 archive installation, channel isolation and no unresolved blocker. Missing or
 unexecuted mandatory evidence blocks promotion. Owner approval must be explicit.

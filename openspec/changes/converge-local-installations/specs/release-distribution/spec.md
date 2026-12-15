@@ -7,7 +7,7 @@
 Automatic updates SHALL require steady-state acceptance for each deployment combination promised by the release. Acceptance SHALL run delivered commands unchanged, installed hooks, and reports and verify Task and Delivery outcomes. Stage 1 can ship independently of automatic-update eligibility.
 
 #### Scenario: Matched deployment with an exact candidate
-- **WHEN** a v0.0.3 candidate is evaluated for automatic updates under [ADR 0012](../../../../../docs/adr/0013-fresh-ledger-release-cutover.md)
+- **WHEN** a v0.0.3 candidate is evaluated for automatic updates under [ADR 0013](../../../../../docs/adr/0013-fresh-ledger-release-cutover.md)
 - **THEN** acceptance tests exact matching artifacts and a fresh public Ledger on supported Worker platforms and providers
 - **AND** it tests the actual hook executables required by each supported transition
 - **AND** candidate guidance uses first-stage vocabulary including `team` and `task write`
