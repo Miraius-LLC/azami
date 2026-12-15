@@ -18,7 +18,7 @@ use crate::{
     delivery::{DeliveryInputGate, defer_capacity_offer, defer_unroutable_offer, delivery_refused},
     diagnostics::{Priority, emit},
     host::ObservationReports,
-    managed_connection::{self, ManagedConnection},
+    managed_connection::{self, AdmissionProgress, ManagedConnection},
 };
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
@@ -422,12 +422,21 @@ async fn run_connections(
                 };
                 if let Some(control) = &control {
                     let initialize = async {
-                        let reports = observation_reports
-                            .as_deref_mut()
-                            .ok_or(ClientError::ProtocolIncompatible)?;
-                        tokio::time::timeout(Duration::from_secs(5), reports.initialize(&worker))
-                            .await
-                            .map_err(|_| ClientError::DeadlineExceeded)??;
+                        control.report(AdmissionProgress::PreparingObservations);
+                        let Some(reports) = observation_reports.as_deref_mut() else {
+                            control.report(AdmissionProgress::ServerIncompatible);
+                            return Err(ClientError::ProtocolIncompatible);
+                        };
+                        let result = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            reports.initialize(&worker),
+                        )
+                        .await
+                        .unwrap_or(Err(ClientError::DeadlineExceeded));
+                        if result.is_err() {
+                            control.report(AdmissionProgress::ObservationSetupFailed);
+                        }
+                        result?;
                         control.allow_input(&worker).await
                     };
                     let ready = tokio::select! {
@@ -476,6 +485,9 @@ async fn run_connections(
                 match result {
                     ConnectionEnd::Stopped(result) => return result,
                     ConnectionEnd::Disconnected(failure) => {
+                        if let Some(control) = &control {
+                            control.report(AdmissionProgress::ServerUnavailable);
+                        }
                         lifecycle_loss = true;
                         outage = Some(Outage {
                             started_at: Instant::now(),
@@ -488,7 +500,16 @@ async fn run_connections(
                     }
                 }
             }
-            Err(failure) => failure,
+            Err(failure) => {
+                if let Some(control) = &control {
+                    control.report(if matches!(failure, ClientError::ProtocolIncompatible) {
+                        AdmissionProgress::ServerIncompatible
+                    } else {
+                        AdmissionProgress::ServerUnavailable
+                    });
+                }
+                failure
+            }
         };
         if !should_reconnect(failure) {
             return Err(failure);
