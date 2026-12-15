@@ -1115,28 +1115,32 @@ impl ConnectionEnd {
     }
 }
 
+const PENDING_MESSAGE_NOTICES: usize = 3;
+
 #[derive(Default)]
 struct QueuedOffers {
     work: Option<Delivery>,
-    notice: Option<Delivery>,
+    notices: VecDeque<Delivery>,
 }
 
 impl QueuedOffers {
     fn push(&mut self, offer: Delivery) -> Option<Delivery> {
-        let slot = if is_message_notice_offer(&offer) {
-            &mut self.notice
+        if is_message_notice_offer(&offer) {
+            if self.notices.len() == PENDING_MESSAGE_NOTICES {
+                return Some(offer);
+            }
+            self.notices.push_back(offer);
         } else {
-            &mut self.work
-        };
-        if slot.is_some() {
-            return Some(offer);
+            if self.work.is_some() {
+                return Some(offer);
+            }
+            self.work = Some(offer);
         }
-        *slot = Some(offer);
         None
     }
 
     fn take(&mut self) -> Option<Delivery> {
-        self.work.take().or_else(|| self.notice.take())
+        self.work.take().or_else(|| self.notices.pop_front())
     }
 }
 
@@ -1144,7 +1148,7 @@ fn is_message_notice_offer(offer: &Delivery) -> bool {
     offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage)
 }
 
-// Hold one next work offer and one optional notice. Report overflow before
+// Hold one next work offer and a bounded FIFO of notices. Report overflow before
 // it reaches input admission. Probe the stream before giving the current
 // handler a turn so a ready EOF can close its gate first.
 async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(

@@ -207,6 +207,12 @@ pinned recipient, placement, authority and Node generation.
 - **THEN** the Worker reports capacity for that attempt and the Server may reoffer the same Delivery on the same connection within its original deadline
 - **AND** an attempt that may already have sent native input is ineligible for that retry
 
+#### Scenario: Lose the observation just after a notice is reserved
+
+- **WHEN** the Server commits the notice reservation and then detects that the binding observation changed before dispatch
+- **THEN** it fails the delivery stream so the next Worker connection can recover the same Delivery ID when the original seat is eligible
+- **AND** a prior input admission still prevents reoffering the notice
+
 #### Scenario: Lose confirmation after possible input
 
 - **WHEN** native input could have been submitted and confirmation is missing
@@ -250,6 +256,7 @@ SHALL preserve Message readability and ordinary Task Delivery capacity.
 
 #### Scenario: Fill the native notice backlog
 
-- **WHEN** an eligible write passes the Message limits but the notice backlog is full
-- **THEN** the Message is recorded and readable with its notice skipped
+- **WHEN** an eligible write passes the Message limits but its Team and Member already have eight pending notices, or the Server-wide notice backlog is full
+- **THEN** the Message is recorded, its body remains readable until its retention period ends, and no notice is queued for that Message
+- **AND** the sender sees that the Message was recorded and its notice was skipped because the queue was full
 - **AND** ordinary Task Delivery retains its capacity
