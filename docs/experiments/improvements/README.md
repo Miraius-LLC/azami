@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | storage | Use read snapshots for Team status, seat discovery and Message lookup | Adopted | Team status 2 to 0, lookup 4 to 2 and send 5 to 4 locks. Mixed send and Progress waits cleared the variance gate. | [Record](../storage/read-snapshots-without-writer.md#results) |
 | 2026-12-15 | check | Reuse the nextest CLI for rendered help | Adopted | The workspace check uses its existing nextest run for rendered help and drops the separate Cargo build. The warm standalone comparison did not show a speedup. | [Record](../check/rendered-help-nextest.md) |
 | 2026-12-15 | check | Compare APFS and RAM-backed scratch for skills recovery | Adopted | RAM-backed scratch shortened the recovery test by 13.147 seconds in paired median with all 17 checkpoints and 255 sync calls preserved. It is opt-in through AZAMI_TEST_SKILLS_SCRATCH; the default check does not use it. | [Record](../check/slow-test-fixture-trials.md#skills-scratch) |
 | 2026-12-15 | herdr | Choose a Herdr observation snapshot cadence | Adopted | Both 30-pane cohorts fit the five-second cadence thresholds. | [Record](../herdr/observation-snapshot-cadence.md) |
@@ -55,6 +56,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-16 | cli | Qualify five-second Task wait holds | On hold | The fixed candidate meets the registered loopback resource, p95, CPU and drain gates. Adoption is pending coordinator approval. | [Record](../cli/held-task-wait-qualification.md) |
+| 2026-12-16 | storage | Measure Ledger writer contention with eight seated callers | On hold | Eight-seat PostgreSQL baseline measured. Read-only writer occupancy is the first candidate. | [Record](../storage/ledger-lock-contention.md) |
 | 2026-12-16 | worker | Measure Codex native queue pickup in an idle standalone session | On hold | The standalone baseline isolates a Codex-side wait. A queue call to the app server that owns the session needs a comparable measurement. | [Record](../worker/codex-native-queue-pickup.md#preregistration) |
 | 2026-12-15 | check | Baseline the existing CI and local workspace check stages | On hold | The baseline distinguishes admission, compilation, test execution and cache transfer. Different commits and conditions prevent a paired estimate of any change. | [Record](../check/ci-stage-baseline-2026-12-15.md#preregistration) |
 | 2026-12-15 | check | Diagnose the Rust job timeout during Docker cleanup | On hold | The runner trace places the delay in force-removal. A PostgreSQL shutdown change has no measured benefit. | [Record](../check/ci-stage-baseline-2026-12-15.md#rust-job-timeout-follow-up) |
@@ -119,6 +121,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | storage | Trace the first read snapshot candidate | Stopped | The shared transaction lost a completion trace for the retained Progress preparation lock. | [Record](../storage/read-snapshots-without-writer.md#discarded-trace-comparison) |
 | 2026-12-15 | cli | Hold Task wait in the Server and return the matching Report body | Stopped | One idle Task increased from 7 to 9 batch RPCs and from 39 to 47 SQL exchanges in 15 seconds. | [Record](../cli/held-task-wait.md#original-implementation) |
 | 2026-12-15 | server | Qualify command recovery with 67-operation Server swaps | Stopped | Three local samples passed. The isolated TLS runner stopped before its workload because PostgreSQL Server executables were absent. | [Record](../server/develop-server-swap-stage-one.md#67-operation-qualification) |
 | 2026-12-15 | server | Run the isolated TLS Server replacement sample | Stopped | The isolated HTTPS workload stopped after one sample with three Member credential refusals during replacement. | [Record](../server/develop-server-swap-stage-one.md#isolated-tls-resume) |
@@ -145,6 +148,8 @@ No recorded trials.
 ## Revisit conditions
 
 - **Qualify five-second Task wait holds** — Review the pinned candidate against these samples and qualify any additional deployment conditions before integration. ([Record](../cli/held-task-wait-qualification.md))
+- **Measure Ledger writer contention with eight seated callers** — Compare against 10,000 Events and eight simultaneous callers with the same lock boundaries and authority checks. ([Record](../storage/ledger-lock-contention.md))
+- **Trace the first read snapshot candidate** — Use the read and write transaction wrappers to complete the shared placement check, then require both Progress lock samples in every measured run. ([Record](../storage/read-snapshots-without-writer.md#discarded-trace-comparison))
 - **Measure Codex native queue pickup in an idle standalone session** — Compare external queue and same-owner queue in disposable Codex sessions using matched idle samples and one turn per enqueue. ([Record](../worker/codex-native-queue-pickup.md#preregistration))
 - **Baseline the existing CI and local workspace check stages** — Compare a matched candidate only after measuring same-SHA A/A spread for the complete required check. ([Record](../check/ci-stage-baseline-2026-12-15.md#preregistration))
 - **Diagnose the Rust job timeout during Docker cleanup** — If force-removal recurs, collect Docker daemon and host I/O evidence before testing a shutdown change. ([Record](../check/ci-stage-baseline-2026-12-15.md#rust-job-timeout-follow-up))

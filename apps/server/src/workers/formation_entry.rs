@@ -273,7 +273,14 @@ use azami_protocol::{
     azami::v1::{FormationEntryActor, PrepareFormationEntryResponse},
     formation_entry::Authority,
 };
-use azami_storage::{LedgerError, MemberEntryAuthorization, MemberEntryQuery};
+use azami_storage::{LedgerError, MemberEntryAccess, MemberEntryAuthorization, MemberEntryQuery};
+
+fn placement_access(route: Route) -> MemberEntryAccess {
+    match route {
+        Route::TeamShow => MemberEntryAccess::ReadSnapshot,
+        _ => MemberEntryAccess::WriterFence,
+    }
+}
 use connectrpc::{ConnectError, RequestContext, Response};
 use secrecy::ExposeSecret as _;
 
@@ -503,6 +510,7 @@ impl WorkerTransport {
                     .with_member_entry_authority(
                         query,
                         (origin, &digest),
+                        placement_access(scope.route),
                         distinguish_unseated,
                         |run, placement| operation_authorized(&scope, run, placement, &binding),
                         |placements, unseated, authorized| {
@@ -1006,7 +1014,7 @@ impl WorkerTransport {
             .as_ref()
             .map(|team| RunId(team.clone()));
         self.storage
-            .with_member_entry(
+            .with_member_entry_authority(
                 MemberEntryQuery {
                     binding: &pending.binding,
                     team_name: None,
@@ -1016,7 +1024,10 @@ impl WorkerTransport {
                     infer_task: false,
                 },
                 (&pending.origin, &pending.worker_digest),
-                |placements| {
+                placement_access(pending.request.route),
+                false,
+                |_, _| true,
+                |placements, _, _| {
                     self.confirm_entry_live(pending)?;
                     let current = PreparedEntry {
                         placements,

@@ -5292,7 +5292,7 @@ mod worker_connection {
                 ("task read", 12, 4),
                 ("task list", 9, 3),
                 ("member show", 9, 3),
-                ("team show", 9, 3),
+                ("team show", 7, 3),
                 ("team show --operator", 1, 1),
                 ("task wait", 14, 5),
             ];

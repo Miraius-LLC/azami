@@ -44,19 +44,21 @@ generation and binding revision. The client exchanges matching claims
 and the scoped preparation. The Server cannot observe or attest that
 a client ran its local provider check.
 
-1. **Prepare.** Under the writer fence, read registration and the complete
-   matching seat set for the requested mode. Check the live observation
-   before and during the protected read. Resolve the actor and, for a
+1. **Prepare.** Read registration and the complete matching seat set for
+   the requested mode. Team status uses a read-only snapshot, while
+   writes keep the writer fence. Check the live observation before and
+   during the protected read. Resolve the actor and, for a
    fresh implicit write, infer its Task using the current authorized
    selection rule. Return the scoped proof, pinned selectors and
    negotiated capabilities after finishing the transaction. There is no
    domain mutation.
 2. **Admit.** On the issuer, check the durable registration, current
-   eligible seats and live observation under the writer fence. Compare
+   eligible seats and live observation. Compare
    the entire eligible set when omission or enumeration depends on it.
    Consume the proof once for the exact invocation. Admit Member writes
    inside the command's write transaction, before applying domain intent.
-   Read admission keeps its separate protected step.
+   Read admission keeps its separate protected step. Team status consumes
+   its proof against a read-only snapshot.
 3. **Decide.** Verify current authority at the point where the command
    reads or writes. Read authority uses durable registration and
    authoritative seat and Team facts from the same snapshot as the

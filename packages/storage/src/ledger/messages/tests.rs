@@ -353,6 +353,12 @@ async fn contract(storage: Storage) {
         ..lead.scope()
     };
     assert_eq!(
+        storage.lookup_message(source, &prepared.command_id).await,
+        Err(MessageError::Source),
+        "a pending status must be withheld if the observation changes during lookup"
+    );
+    checks.store(0, Ordering::SeqCst);
+    assert_eq!(
         storage
             .submit_message(source, &prepared.command_id, "First cross-Team Message")
             .await,
@@ -390,13 +396,29 @@ async fn contract(storage: Storage) {
     assert_eq!(first_write.notice_state, "pending");
     assert_eq!(replay.unwrap(), first_write);
     let first = first_write.receipt.clone();
+    let writer = storage.begin_ledger_write().await.unwrap();
     assert_eq!(
-        storage
-            .lookup_message(lead.scope(), &prepared.command_id)
-            .await
-            .unwrap(),
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            storage.lookup_message(lead.scope(), &prepared.command_id),
+        )
+        .await
+        .expect("lookup must finish while the writer fence is held")
+        .unwrap(),
         MessageOutcome::Recorded(first_write.clone())
     );
+    assert_eq!(
+        storage
+            .lookup_message(other.scope(), &prepared.command_id)
+            .await
+            .unwrap(),
+        storage
+            .lookup_message(other.scope(), "unknown")
+            .await
+            .unwrap(),
+        "a foreign receipt must be indistinguishable from an unknown command"
+    );
+    writer.finish(Ok(())).await.unwrap();
     storage
         .seal_message(lead.scope(), &prepared.command_id)
         .await
@@ -1119,7 +1141,7 @@ async fn notice_reservations(
 async fn sweep_full_batch(storage: &Storage, lead: &Seat, route: MessageRoute) {
     let live = send(storage, lead, route.clone(), "keep this").await;
     let mut tx = storage.begin_ledger_write().await.unwrap();
-    let (_, _, source) = source(&mut tx, lead.scope()).await.unwrap();
+    let (_, _, source) = source(&mut tx.0, lead.scope()).await.unwrap();
     let body = "é".as_bytes();
     for index in 0..CLEANUP_BATCH + 2 {
         let command = format!("sweep-full-{index}");
