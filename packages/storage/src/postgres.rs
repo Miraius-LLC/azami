@@ -118,6 +118,7 @@ mod target_tests {
         const OPTIONAL: &[&str] = &[
             "AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL",
             "AZAMI_TEST_POSTGRES_REPORT_E2E_URL",
+            "AZAMI_TEST_POSTGRES_STAGE_B_URL",
         ];
         let optional = OPTIONAL
             .iter()
