@@ -861,6 +861,7 @@ pub mod native_input {
                 Ok(Err(reason)) => reason,
                 Err(_) => {
                     reobservation.last_observation_timed_out = true;
+                    reason = NativeRouteRejection::DeadlineExpired;
                     break;
                 }
             };
@@ -1708,7 +1709,7 @@ pub mod native_input {
                 serde_json::json!({
                     "event": "native_delivery_deferred",
                     "stage": "selection",
-                    "reason": "foreground_count_mismatch",
+                    "reason": "deadline_expired",
                     "foreground_reobservation": {
                         "last_count_mismatch": "multiple",
                         "observations": 3,
