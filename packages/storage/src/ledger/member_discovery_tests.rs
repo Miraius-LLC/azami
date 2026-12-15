@@ -116,7 +116,12 @@ async fn contract(storage: Storage) {
         .read_run_events(&RunId("first".into()))
         .await
         .unwrap();
-    let seats = read().await.unwrap();
+    let writer = storage.begin_ledger_write().await.unwrap();
+    let seats = tokio::time::timeout(std::time::Duration::from_secs(3), read())
+        .await
+        .expect("discovery must finish while the writer fence is held")
+        .unwrap();
+    writer.finish(Ok(())).await.unwrap();
     assert_eq!(
         seats
             .iter()
@@ -136,7 +141,7 @@ async fn contract(storage: Storage) {
             .unwrap(),
         before
     );
-    // The final observation check is inside the fenced read, including empty sets.
+    // The final observation check is inside the snapshot, including empty sets.
     assert!(matches!(
         storage
             .discover_member_seats(&binding, origin, &digest, || Err(
@@ -680,12 +685,12 @@ async fn discovery_exchange_contract(storage: Storage) {
 
     // Fixed application SQL exchanges (BEGIN + statements + COMMIT),
     // excluding the history statements actually counted above. Discovery
-    // contributes six fixed exchanges: two external Worker checks, BEGIN,
-    // advisory lock, credential recheck and COMMIT. The remaining command
+    // contributes five fixed exchanges: two external Worker checks, BEGIN,
+    // credential recheck and COMMIT. The remaining legacy command
     // exchanges follow the unchanged paths in the database round-trip audit.
     // The CLI applies its explicit Team selector to the same discovery result.
     for (command, fixed, expected) in [
-        ("seat discovery", 6, [(8, 7), (39, 7)]),
+        ("seat discovery", 5, [(7, 6), (38, 6)]),
         ("task create", 49, [(51, 50), (82, 50)]),
         ("task write", 44, [(46, 45), (77, 45)]),
         ("task read", 37, [(39, 38), (70, 38)]),

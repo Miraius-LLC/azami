@@ -1,0 +1,6 @@
+Operation | Locks per CLI in A1/B1/B2/A2 | Mixed wait medians (ms) | Mixed hold medians (ms) | Serial CLI medians without trace (ms) | Result
+send | 5/4/4/5 | 276.401/88.376/83.301/534.141 | 58.682/57.441/59.501/209.158 | 96.616/82.192/82.117/81.677 | locks=true wait=false serial=true
+progress | 2/1/1/2 | 161.908/47.691/53.927/263.163 | 50.876/68.847/58.884/127.307 | 70.273/58.822/57.508/54.26 | locks=false wait=true serial=true
+lookup | 4/2/2/4 | 234.506/46.656/63.156/465.186 | 56.755/11.976/9.53/138.641 | 90.784/76.04/80.196/77.477 | locks=true wait=true serial=true
+show | 2/0/0/2 | 179.936/0/0/442.157 | 40.794/0/0/72.044 | 67.017/59.324/59.952/53.881 | locks=true wait=true serial=true
+GATES FAIL

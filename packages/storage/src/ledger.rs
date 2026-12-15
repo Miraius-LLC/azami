@@ -177,7 +177,11 @@ impl Storage {
 
 /// Read the database wall clock after obtaining the writer lock.
 pub(crate) async fn database_time_ms(tx: &mut LedgerWriteTx) -> Result<i64, LedgerError> {
-    match &mut tx.0 {
+    transaction_time_ms(&mut tx.0).await
+}
+
+async fn transaction_time_ms(tx: &mut LedgerTransaction) -> Result<i64, LedgerError> {
+    match tx {
         LedgerTransaction::Sqlite(transaction) => event_registry::database_time(transaction).await,
         LedgerTransaction::Postgres(transaction) => {
             sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
@@ -1240,7 +1244,7 @@ impl Storage {
         transaction.finish(result).await
     }
 
-    /// Read the complete active seat set under the ledger writer fence.
+    /// Read the complete active seat set in one read-only snapshot.
     /// Authentication is rechecked in the same transaction. The synchronous
     /// callback rechecks the server observation before the snapshot is released.
     /// No events, indexes or credentials are written.
@@ -1254,10 +1258,10 @@ impl Storage {
         worker_digest: &[u8; 32],
         confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Vec<ActiveMemberSeat>, LedgerError> {
-        let mut transaction = self.begin_ledger_write().await?;
+        let mut transaction = self.begin_ledger_read().await?;
         let outcome = async {
-            crate::workers::require_worker(
-                &mut transaction,
+            crate::workers::require_worker_on_connection(
+                transaction.connection(),
                 &binding.node_id,
                 origin,
                 worker_digest,
@@ -3522,7 +3526,14 @@ async fn load_reoffer_run(
     transaction: &mut LedgerWriteTx,
     run: &RunId,
 ) -> Result<Run, LedgerError> {
-    let history: Vec<_> = read_run_events_through(transaction.connection(), run, i64::MAX)
+    load_reoffer_run_from(transaction.connection(), run).await
+}
+
+async fn load_reoffer_run_from(
+    connection: LedgerConnection<'_>,
+    run: &RunId,
+) -> Result<Run, LedgerError> {
+    let history: Vec<_> = read_run_events_through(connection, run, i64::MAX)
         .await?
         .into_iter()
         .map(|row| row.entry.event)
