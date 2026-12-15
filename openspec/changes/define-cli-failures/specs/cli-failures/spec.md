@@ -63,6 +63,25 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 - **AND** configuration, name resolution, TLS, authentication, missing databases, inaccessible SQLite files, and unknown causes direct the operator to inspect the effective deployment file or server environment before retrying
 - **AND** the diagnostics and server log omit the connection URL and raw driver error
 
+### Requirement: Stable Worker enrollment failure classification
+
+Worker enrollment failures SHALL use the following stable classifications.
+
+| Failure kind | Code | Exit status | Retry safe |
+| --- | --- | ---: | --- |
+| Replacement requires approval | `worker_replacement_required` | 78 | No |
+| Concurrent local enrollment or recovery | `worker_enrollment_busy` | 75 | Yes |
+
+#### Scenario: Require explicit approval to replace an enrollment
+
+- **WHEN** join stops because the existing enrollment has not been approved for replacement
+- **THEN** the CLI reports `worker_replacement_required` and offers both join and recovery help
+
+#### Scenario: Wait for the enrollment lock
+
+- **WHEN** a concurrent local enrollment or recovery holds the enrollment lock
+- **THEN** the CLI reports `worker_enrollment_busy` and advises waiting before retrying
+
 ### Requirement: Actionable failure reports
 
 A failure report SHALL provide a readable message and at least one next command

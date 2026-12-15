@@ -20,8 +20,10 @@
 //! Bare multiword forms require code/table context in Markdown; explicit azami
 //! invocations and removed flags are checked everywhere. FTL/Rust strings are
 //! already presentation contexts. Check bare `inbox` in displayed guidance,
-//! excluding Fluent variables and Rust documentation prose. Also inspect short
-//! and detailed help from a checkout-built executable with isolated configuration.
+//! excluding Fluent variables, Rust documentation prose, and direct log and
+//! panic messages. Rust literals passed indirectly to output remain candidates.
+//! Also inspect short and detailed help from a checkout-built executable with
+//! isolated configuration.
 use std::{collections::BTreeSet, fs, path::Path};
 use syn::visit::{self, Visit};
 
@@ -324,7 +326,45 @@ impl<'ast> Visit<'ast> for Strings {
     }
     // format!/clap attributes contain token trees, not expression AST children.
     fn visit_macro(&mut self, value: &'ast syn::Macro) {
-        self.tokens(value.tokens.clone());
+        let diagnostic = value.path.segments.last().is_some_and(|segment| {
+            [
+                "log",
+                "trace",
+                "debug",
+                "info",
+                "warn",
+                "error",
+                "event",
+                "panic",
+                "todo",
+                "unimplemented",
+                "unreachable",
+                "assert",
+                "assert_eq",
+                "assert_ne",
+                "debug_assert",
+                "debug_assert_eq",
+                "debug_assert_ne",
+            ]
+            .iter()
+            .any(|name| segment.ident == *name)
+        });
+        self.tokens(value.tokens.clone(), !diagnostic);
+    }
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if (call.method == "expect" || call.method == "expect_err")
+            && call.args.len() == 1
+            && let Some(syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(text),
+                ..
+            })) = call.args.first()
+        {
+            self.visit_expr(&call.receiver);
+            self.values
+                .push((text.value(), text.span().start().line, false));
+        } else {
+            visit::visit_expr_method_call(self, call);
+        }
     }
     fn visit_attribute(&mut self, value: &'ast syn::Attribute) {
         if value.path().is_ident("doc")
@@ -337,21 +377,21 @@ impl<'ast> Visit<'ast> for Strings {
             self.values
                 .push((text.value(), text.span().start().line, false));
         } else if let syn::Meta::List(list) = &value.meta {
-            self.tokens(list.tokens.clone());
+            self.tokens(list.tokens.clone(), true);
         } else {
             visit::visit_attribute(self, value);
         }
     }
 }
 impl Strings {
-    fn tokens(&mut self, tokens: proc_macro2::TokenStream) {
+    fn tokens(&mut self, tokens: proc_macro2::TokenStream, displayed: bool) {
         for token in tokens {
             match token {
-                proc_macro2::TokenTree::Group(group) => self.tokens(group.stream()),
+                proc_macro2::TokenTree::Group(group) => self.tokens(group.stream(), displayed),
                 proc_macro2::TokenTree::Literal(lit) => {
                     if let Ok(value) = syn::parse_str::<syn::LitStr>(&lit.to_string()) {
                         self.values
-                            .push((value.value(), lit.span().start().line, true));
+                            .push((value.value(), lit.span().start().line, displayed));
                     }
                 }
                 _ => {}
@@ -611,6 +651,9 @@ mod tests {
         let rust = r#"
 /// Read the Member's inbox.
 fn explain() { let _ = "See inbox for recovery details."; let _ = "azami task list"; }
+fn logs() { tracing::warn!("Claude Code inbox socket"); log::error!("Broken inbox socket"); }
+fn invariants() { result.expect("Check the inbox socket"); panic!("Invalid inbox socket"); }
+fn output() { eprintln!("See inbox for recovery details."); }
 /// Example: azami inbox
 fn old_example() {}
 "#;
@@ -620,7 +663,7 @@ fn old_example() {}
                 .iter()
                 .map(|finding| (finding.line, finding.form))
                 .collect::<Vec<_>>(),
-            [(3, "inbox"), (4, "azami inbox")]
+            [(3, "inbox"), (6, "inbox"), (7, "azami inbox")]
         );
     }
 

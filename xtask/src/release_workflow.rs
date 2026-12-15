@@ -9,7 +9,7 @@ const GUARD: &str = include_str!("../release/guard-step.yml");
 pub enum Error {
     #[error("Could not access release workflow: {0}")]
     Io(#[from] std::io::Error),
-    #[error("dist generate failed; install cargo-dist 0.33.0 and retry")]
+    #[error("dist generate failed; install cargo-dist 0.34.0 and retry")]
     Generate,
     #[error(
         "Could not snapshot checkout inputs; run from a Git checkout with regular UTF-8 source paths"
@@ -56,6 +56,11 @@ fn guarded(source: &str) -> Result<String, Error> {
         (
             "  custom-homebrew-bump:",
             &format!("{CANDIDATE}\n  custom-homebrew-bump:"),
+        ),
+        // GitHub accepts both forms; the pinned actionlint recognizes only ./.
+        (
+            "    uses: $/.github/workflows/homebrew-bump.yml",
+            "    uses: ./.github/workflows/homebrew-bump.yml",
         ),
         (
             "|| 'plan' }} --output-format=json > plan-dist-manifest.json",
@@ -160,6 +165,7 @@ mod tests {
         let result = guarded(source).unwrap();
         assert_eq!(result.matches(GUARD).count(), 1);
         assert!(result.find(GUARD).unwrap() < result.find("  build-local-artifacts:").unwrap());
+        assert!(result.contains("    uses: ./.github/workflows/homebrew-bump.yml\n"));
         assert!(guarded(&result).is_err());
         assert!(guarded(&source.replace("Install dist", "Install distribution tool")).is_err());
     }
@@ -199,6 +205,7 @@ mod tests {
           dist host ${{ needs.plan.outputs.tag-flag }} --steps=upload --steps=release --output-format=json > dist-manifest.json
       - name: Create GitHub Release
   custom-homebrew-bump:
+    uses: $/.github/workflows/homebrew-bump.yml
 "#;
 
     #[test]

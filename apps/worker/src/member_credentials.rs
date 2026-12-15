@@ -1,9 +1,9 @@
 use std::{future::Future, time::Duration};
 
 use azami_client::{Client, ClientError, Credential, MemberCredentialBinding};
-use azami_plugin::{HostUnavailable, SessionId, TargetId, WorkerHost};
+use azami_plugin::{SessionId, TargetId, WorkerHost};
 
-use crate::observations::verify_local_binding;
+use crate::observations::{check_local_member_binding, verify_local_binding};
 
 /// A failure while preparing or exchanging a Member credential.
 #[derive(Debug, thiserror::Error)]
@@ -38,15 +38,12 @@ pub async fn exchange_member_credential(
         ..Default::default()
     };
     let exchange = worker_client.member_credential_exchange().await?;
-    let Some(revision) = prepare_verified_revision(
+    let revision = prepare_verified_revision(
         exchange.prepare_member_credential(binding.clone()),
-        verify_local_binding(host, pane, session),
+        check_local_member_binding(host, pane, session),
         observation_deadline,
     )
-    .await?
-    else {
-        return Ok(None);
-    };
+    .await?;
     member_credential(
         exchange
             .exchange_member_credential(binding, revision)
@@ -85,19 +82,9 @@ async fn verified_discovery(
     read: impl Future<Output = Result<azami_client::DiscoverMemberSeatsResponse, ClientError>>,
 ) -> Result<Vec<azami_client::DiscoveredMemberSeat>, MemberCredentialExchangeError> {
     tokio::time::timeout(budget, async {
-        if !verify_local_binding(host, pane, session)
-            .await
-            .map_err(|_| ClientError::Unavailable)?
-        {
-            return Err(ClientError::MemberCredentialRejected.into());
-        }
+        check_local_member_binding(host, pane, session).await?;
         let response = read.await?;
-        if !verify_local_binding(host, pane, session)
-            .await
-            .map_err(|_| ClientError::Unavailable)?
-        {
-            return Err(ClientError::MemberCredentialRejected.into());
-        }
+        check_local_member_binding(host, pane, session).await?;
         Ok(response.seats)
     })
     .await
@@ -106,15 +93,14 @@ async fn verified_discovery(
 
 async fn prepare_verified_revision<T>(
     prepare: impl Future<Output = Result<T, ClientError>>,
-    verify: impl Future<Output = Result<bool, HostUnavailable>>,
+    verify: impl Future<Output = Result<(), ClientError>>,
     observation_budget: Duration,
-) -> Result<Option<T>, MemberCredentialExchangeError> {
+) -> Result<T, MemberCredentialExchangeError> {
     let revision = prepare.await?;
-    let verified = tokio::time::timeout(observation_budget, verify)
+    tokio::time::timeout(observation_budget, verify)
         .await
-        .map_err(|_| MemberCredentialExchangeError::ObservationTimedOut)?
-        .map_err(|_| ClientError::Unavailable)?;
-    Ok(verified.then_some(revision))
+        .map_err(|_| MemberCredentialExchangeError::ObservationTimedOut)??;
+    Ok(revision)
 }
 
 /// Request or recover a Member credential for the same authorized local
@@ -164,13 +150,13 @@ mod tests {
             async {
                 assert_eq!(started.elapsed(), stage);
                 sleep(stage).await;
-                Ok(true)
+                Ok(())
             },
             budget,
         )
         .await
         .unwrap();
-        assert_eq!(result, Some(42));
+        assert_eq!(result, 42);
         assert_eq!(started.elapsed(), stage * 2);
     }
 }
@@ -179,7 +165,7 @@ mod tests {
 mod discovery_tests {
     use super::*;
     use azami_plugin::{
-        ContinuityLost, HostFuture, ObservationChange, ObservationSnapshot,
+        ContinuityLost, HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
         ObservationSubscription, ObservationUpdates, PaneObservation, SessionObservation,
         Submission, SubmissionOutcome,
     };
@@ -235,10 +221,14 @@ mod discovery_tests {
     }
     #[tokio::test]
     async fn discovery_rejects_absent_duplicate_and_session_mismatched_panes_before_network() {
-        for panes in [
-            vec![],
-            vec![pane("session"), pane("session")],
-            vec![pane("other")],
+        use azami_client::MemberBindingFailure as Stage;
+        for (panes, expected) in [
+            (vec![], Stage::ObservationMissing),
+            (
+                vec![pane("session"), pane("session")],
+                Stage::ObservationMissing,
+            ),
+            (vec![pane("other")], Stage::BindingChanged),
         ] {
             let host = Host(Mutex::new(VecDeque::from([panes])));
             let error = verified_discovery(
@@ -252,7 +242,7 @@ mod discovery_tests {
             .unwrap_err();
             assert!(matches!(
                 error,
-                MemberCredentialExchangeError::Client(ClientError::MemberCredentialRejected)
+                MemberCredentialExchangeError::Client(ClientError::MemberBinding(stage)) if stage == expected
             ));
         }
     }
@@ -307,7 +297,9 @@ mod discovery_tests {
                 assert!(matches!(
                     result,
                     Err(MemberCredentialExchangeError::Client(
-                        ClientError::MemberCredentialRejected
+                        ClientError::MemberBinding(
+                            azami_client::MemberBindingFailure::BindingChanged
+                        )
                     ))
                 ));
             }

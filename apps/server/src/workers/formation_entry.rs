@@ -763,9 +763,10 @@ impl WorkerTransport {
             }
             WireCommand::ListTasks(request) if route == Route::TaskList => {
                 pending.check_payload(Intent::TaskList {
-                    after: request.after_sequence,
+                    cursor: request.cursor.as_deref(),
                 })?;
-                if !request.member_id.is_empty()
+                if (request.cursor.is_some() && request.run_id.is_empty())
+                    || !request.member_id.is_empty()
                     || pending.request.team.as_deref().unwrap_or_default() != request.run_id
                 {
                     return Err(EntryError::Rejected.rpc_error());
@@ -777,6 +778,7 @@ impl WorkerTransport {
                         run_id: placement.seat.run.0.clone(),
                         member_id: placement.seat.member.0.clone(),
                         after_sequence: request.after_sequence,
+                        cursor: request.cursor.clone(),
                         ..Default::default()
                     };
                     let response = read_inbox_with_entry(

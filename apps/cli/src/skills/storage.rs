@@ -7,6 +7,71 @@ use std::{
 };
 
 const MANIFEST: &str = ".azami-owned.json";
+type CodexDisabled = [Option<usize>; BUNDLES.len()];
+
+#[derive(Default)]
+struct CodexPreferences {
+    disabled: CodexDisabled,
+    ignored: bool,
+}
+
+#[derive(Deserialize)]
+struct CodexSkillRule {
+    path: Option<PathBuf>,
+    name: Option<String>,
+    enabled: toml::Spanned<bool>,
+}
+
+#[derive(Deserialize)]
+struct CodexConfig {
+    skills: CodexSkills,
+}
+
+#[derive(Deserialize)]
+struct CodexSkills {
+    config: Vec<CodexSkillRule>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Notice {
+    Target,
+    Retained,
+    IgnoredCodexConfig,
+    SkippedCodexSkill { skill: &'static str, line: usize },
+}
+
+fn targets(
+    agents: &[Agent],
+    skipped: CodexDisabled,
+) -> impl Iterator<Item = (Agent, &'static Bundle)> + '_ {
+    agents.iter().copied().flat_map(move |agent| {
+        BUNDLES
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, bundle)| {
+                (agent != Agent::Codex || skipped[index].is_none()).then_some((agent, bundle))
+            })
+    })
+}
+
+fn normalized_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        if component == Component::ParentDir {
+            normalized.pop();
+        } else {
+            normalized.push(component);
+        }
+    }
+    // Resolve aliases through the existing part of the path.
+    for ancestor in normalized.ancestors() {
+        if let Ok(canonical) = fs::canonicalize(ancestor) {
+            return canonical.join(normalized.strip_prefix(ancestor).expect("path ancestor"));
+        }
+    }
+    normalized
+}
+
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -24,6 +89,8 @@ pub(super) struct Entry {
     pub skill: String,
     pub path: PathBuf,
     pub state: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disabled_by_codex: bool,
     pub installed_version: Option<String>,
     pub installed_revision: Option<String>,
     pub bundled_revision: String,
@@ -32,9 +99,10 @@ pub(super) struct Entry {
 }
 pub(super) struct Context {
     pub home: PathBuf,
+    pub codex_home: PathBuf,
     pub cwd: PathBuf,
     pub detected: Vec<Agent>,
-    pub overrides: Vec<PathBuf>,
+    pub claude_config_override: bool,
 }
 impl Context {
     pub fn environment() -> Result<Self, SkillsError> {
@@ -46,13 +114,20 @@ impl Context {
         let cwd = env::current_dir()
             .and_then(fs::canonicalize)
             .map_err(|e| io_error(&home, e))?;
+        let codex_home = if let Some(value) = env::var("CODEX_HOME")
+            .ok()
+            .filter(|value| !value.is_empty())
+        {
+            fs::canonicalize(value)
+                .ok()
+                .filter(|path| path.is_dir())
+                .ok_or_else(|| SkillsError::Layout("CODEX_HOME".into()))?
+        } else {
+            home.join(".codex")
+        };
         let mut detected = Vec::new();
-        for agent in [Agent::Codex, Agent::Claude] {
-            let config = home.join(if agent == Agent::Codex {
-                ".codex"
-            } else {
-                ".claude"
-            });
+        let claude_home = home.join(".claude");
+        for (agent, config) in [(Agent::Codex, &codex_home), (Agent::Claude, &claude_home)] {
             let executable = env::var_os("PATH").is_some_and(|paths| {
                 env::split_paths(&paths).any(|p| {
                     let p = p.join(agent.name());
@@ -73,16 +148,12 @@ impl Context {
                 detected.push(agent);
             }
         }
-        let overrides = ["CODEX_HOME", "CLAUDE_CONFIG_DIR"]
-            .into_iter()
-            .filter(|key| env::var_os(key).is_some())
-            .map(PathBuf::from)
-            .collect();
         Ok(Self {
             home,
+            codex_home,
             cwd,
             detected,
-            overrides,
+            claude_config_override: env::var_os("CLAUDE_CONFIG_DIR").is_some(),
         })
     }
     fn root(&self, agent: Agent) -> PathBuf {
@@ -111,51 +182,133 @@ impl Context {
         }
         Ok(())
     }
-    fn preflight(&self) -> Result<(), SkillsError> {
-        if let Some(path) = self.overrides.first() {
-            return Err(SkillsError::Layout(path.clone()));
+    fn codex_preferences(&self) -> Result<CodexPreferences, SkillsError> {
+        let config_path = self.codex_home.join("config.toml");
+        let layout = || SkillsError::Layout(config_path.clone());
+        let mut preferences = CodexPreferences::default();
+        // This file is read-only to Azami, including when a dotfiles link
+        // supplies it. Keep the stricter checks on managed files and roots.
+        match fs::metadata(&config_path) {
+            Ok(metadata) if metadata.is_file() => (),
+            Ok(_) => return Err(SkillsError::Conflict(config_path)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !exists(&config_path)? => {
+                return Ok(preferences);
+            }
+            Err(e) => return Err(io_error(&config_path, e)),
+        }
+        let bytes = fs::read(&config_path).map_err(|e| io_error(&config_path, e))?;
+        let source = std::str::from_utf8(&bytes).map_err(|_| layout())?;
+        let parsed: toml::Table = toml::from_str(source).map_err(|_| layout())?;
+        let Some(skills) = parsed.get("skills") else {
+            return Ok(preferences);
+        };
+        match skills.as_table().map(|table| table.get("config")) {
+            Some(None) => return Ok(preferences),
+            Some(Some(rules))
+                if rules
+                    .as_array()
+                    .is_some_and(|array| array.iter().all(toml::Value::is_table)) => {}
+            _ => {
+                preferences.ignored = true;
+                return Ok(preferences);
+            }
+        }
+        // Parse from the source to preserve the location of each enabled value.
+        let Ok(config) = toml::from_str::<CodexConfig>(source) else {
+            preferences.ignored = true;
+            return Ok(preferences);
+        };
+        let documents = BUNDLES
+            .map(|bundle| normalized_path(&self.path(Agent::Codex, &bundle).join("SKILL.md")));
+        for rule in config.skills.config {
+            let index = match (rule.path, rule.name.as_deref().map(str::trim)) {
+                (Some(path), None) => {
+                    let path = match path.strip_prefix("~") {
+                        Ok(relative) => self.home.join(relative),
+                        Err(_) => self.codex_home.join(path),
+                    };
+                    let path = normalized_path(&path);
+                    documents.iter().position(|document| *document == path)
+                }
+                (None, Some(name)) if !name.is_empty() => {
+                    BUNDLES.iter().position(|bundle| bundle.name == name)
+                }
+                _ => {
+                    preferences.ignored = true;
+                    None
+                }
+            };
+            if let Some(index) = index {
+                preferences.disabled[index] =
+                    (!rule.enabled.get_ref()).then(|| rule.enabled.span().start);
+            }
+        }
+        preferences.disabled = preferences.disabled.map(|offset| {
+            offset.map(|offset| {
+                source.as_bytes()[..offset]
+                    .iter()
+                    .filter(|&&b| b == b'\n')
+                    .count()
+                    + 1
+            })
+        });
+        Ok(preferences)
+    }
+    fn preflight(&self) -> Result<CodexPreferences, SkillsError> {
+        if self.claude_config_override {
+            return Err(SkillsError::Layout("CLAUDE_CONFIG_DIR".into()));
         }
         for agent in [Agent::Codex, Agent::Claude] {
             self.validate_path(&self.root(agent))?;
         }
-        self.validate_path(&self.home.join(".codex"))?;
-        // Provider discovery overrides are unsupported, even if the override currently
-        // points at a standard folder. Never load credentials or echo config bodies.
-        for (path, key) in [
-            (self.home.join(".codex/config.toml"), "skills"),
-            (self.home.join(".claude/settings.json"), "skills"),
-        ] {
-            if let Some(bytes) = read_regular_optional(&path)? {
-                let custom = if path.extension().is_some_and(|e| e == "toml") {
-                    let parsed: toml::Table = toml::from_str(
-                        std::str::from_utf8(&bytes)
-                            .map_err(|_| SkillsError::Layout(path.clone()))?,
-                    )
-                    .map_err(|_| SkillsError::Layout(path.clone()))?;
-                    parsed.contains_key(key)
-                } else {
-                    let parsed: serde_json::Value = serde_json::from_slice(&bytes)
-                        .map_err(|_| SkillsError::Layout(path.clone()))?;
-                    parsed.get(key).is_some()
-                };
-                if custom {
-                    return Err(SkillsError::Layout(path));
-                }
+        if self.codex_home == self.home.join(".codex") {
+            self.validate_path(&self.codex_home)?;
+        }
+        let preferences = self.codex_preferences()?;
+        let path = self.home.join(".claude/settings.json");
+        if let Some(bytes) = read_regular_optional(&path)? {
+            let parsed: serde_json::Value =
+                serde_json::from_slice(&bytes).map_err(|_| SkillsError::Layout(path.clone()))?;
+            if parsed.get("skills").is_some() {
+                return Err(SkillsError::Layout(path));
             }
         }
-        for bundle in &BUNDLES {
-            let legacy = self.home.join(".codex/skills").join(bundle.name);
-            if exists(&legacy)? {
-                return Err(SkillsError::Duplicate(legacy));
+        Ok(preferences)
+    }
+    fn check_discovery(
+        &self,
+        selected: &[Agent],
+        skipped: CodexDisabled,
+    ) -> Result<(), SkillsError> {
+        let legacy_root = self.codex_home.join("skills");
+        for (bundle, disabled) in BUNDLES.iter().zip(skipped) {
+            // The same root can be reached through CODEX_HOME and a workspace link.
+            let skipped_root = disabled.map(|_| normalized_path(&legacy_root));
+            let check_root = |root: &Path, is_codex_legacy: bool| {
+                if is_codex_legacy
+                    && skipped_root
+                        .as_ref()
+                        .is_some_and(|skipped| normalized_path(root) == *skipped)
+                {
+                    return Ok(());
+                }
+                let path = root.join(bundle.name);
+                if exists(&path)? {
+                    return Err(SkillsError::Duplicate(path));
+                }
+                Ok(())
+            };
+            check_root(&legacy_root, true)?;
+            if disabled.is_some() && !selected.contains(&Agent::Claude) {
+                continue;
             }
             // Inspect the current directory and ancestors up to the repository root.
             // Do not inspect unrelated repositories or follow linked skill entries.
             for dir in self.cwd.ancestors() {
-                for root in [".agents/skills", ".claude/skills", ".codex/skills"] {
-                    let path = dir.join(root).join(bundle.name);
-                    if dir != self.home && exists(&path)? {
-                        return Err(SkillsError::Duplicate(path));
-                    }
+                if dir != self.home {
+                    check_root(&dir.join(".agents/skills"), false)?;
+                    check_root(&dir.join(".claude/skills"), false)?;
+                    check_root(&dir.join(".codex/skills"), true)?;
                 }
                 if exists(&dir.join(".git"))? {
                     break;
@@ -164,14 +317,50 @@ impl Context {
         }
         Ok(())
     }
+    fn check_targets(
+        &self,
+        selected: &[Agent],
+        uninstall: bool,
+        automatic: bool,
+        disabled: CodexDisabled,
+    ) -> Result<CodexDisabled, SkillsError> {
+        let installing_codex = !uninstall && selected.contains(&Agent::Codex);
+        let skipped = if installing_codex && automatic {
+            disabled
+        } else {
+            [None; BUNDLES.len()]
+        };
+        self.check_discovery(selected, skipped)?;
+        if installing_codex
+            && !automatic
+            && let Some(index) = disabled.iter().position(Option::is_some)
+        {
+            return Err(SkillsError::DisabledByCodex {
+                skill: BUNDLES[index].name,
+                config: self.codex_home.join("config.toml"),
+            });
+        }
+        for (agent, bundle) in targets(selected, skipped) {
+            self.check_destination(agent, bundle)?;
+        }
+        Ok(skipped)
+    }
     pub fn run(
         &self,
         command: SkillsCommand,
-        mut preview: impl FnMut(Agent, &Path, bool),
+        mut preview: impl FnMut(Agent, &Path, Notice),
     ) -> Result<Vec<Entry>, SkillsError> {
-        self.preflight()?;
+        let preferences = self.preflight()?;
+        if preferences.ignored {
+            preview(
+                Agent::Codex,
+                &self.codex_home.join("config.toml"),
+                Notice::IgnoredCodexConfig,
+            );
+        }
         let status = matches!(command, SkillsCommand::Status);
         let uninstall = matches!(command, SkillsCommand::Uninstall { .. });
+        let automatic = matches!(command, SkillsCommand::Install { agent: None });
         let selected = match command {
             SkillsCommand::Install { agent: Some(agent) }
             | SkillsCommand::Uninstall { agent: Some(agent) } => vec![agent],
@@ -188,24 +377,21 @@ impl Context {
             _ => vec![Agent::Codex, Agent::Claude],
         };
         if status {
-            return self.entries(&selected);
+            self.check_discovery(&selected, [None; BUNDLES.len()])?;
+            return self.entries(&selected, preferences.disabled, [None; BUNDLES.len()]);
         }
         // Validate *all* targets before creating roots or acquiring locks.
-        for agent in &selected {
-            for b in &BUNDLES {
-                self.check_destination(*agent, b)?;
-            }
-        }
-        for agent in &selected {
-            for b in &BUNDLES {
-                let dest = self.path(*agent, b);
-                if !uninstall {
-                    preview(*agent, &dest, false);
-                }
+        let skipped = self.check_targets(&selected, uninstall, automatic, preferences.disabled)?;
+        if !uninstall {
+            for (agent, bundle) in targets(&selected, skipped) {
+                preview(agent, &self.path(agent, bundle), Notice::Target);
             }
         }
         let mut locks = Vec::new();
         for agent in &selected {
+            if *agent == Agent::Codex && skipped.iter().all(Option::is_some) {
+                continue;
+            }
             let root = self.root(*agent);
             if uninstall && !exists(&root)? {
                 continue;
@@ -227,21 +413,35 @@ impl Context {
             file.try_lock().map_err(|_| SkillsError::Busy(lock))?;
             locks.push(InstallationLock(file));
         }
-        self.preflight()?;
-        for agent in &selected {
-            for b in &BUNDLES {
-                self.check_destination(*agent, b)?;
+        let rechecked = self.preflight()?;
+        if rechecked.ignored && !preferences.ignored {
+            preview(
+                Agent::Codex,
+                &self.codex_home.join("config.toml"),
+                Notice::IgnoredCodexConfig,
+            );
+        }
+        let disabled = std::array::from_fn(|index| rechecked.disabled[index].or(skipped[index]));
+        let skipped = self.check_targets(&selected, uninstall, automatic, disabled)?;
+        for (bundle, line) in BUNDLES.iter().zip(skipped) {
+            if let Some(line) = line {
+                preview(
+                    Agent::Codex,
+                    &self.codex_home.join("config.toml"),
+                    Notice::SkippedCodexSkill {
+                        skill: bundle.name,
+                        line,
+                    },
+                );
             }
         }
-        for agent in &selected {
-            for b in &BUNDLES {
-                for retained in self.retained(*agent, b)? {
-                    preview(*agent, &retained, true);
-                }
-                self.change(*agent, b, !uninstall, &mut preview)?;
+        for (agent, bundle) in targets(&selected, skipped) {
+            for retained in self.retained(agent, bundle)? {
+                preview(agent, &retained, Notice::Retained);
             }
+            self.change(agent, bundle, !uninstall, &mut preview)?;
         }
-        let entries = self.entries(&selected)?;
+        let entries = self.entries(&selected, rechecked.disabled, skipped)?;
         drop(locks);
         Ok(entries)
     }
@@ -269,10 +469,18 @@ impl Context {
         }
         Ok(())
     }
-    fn entries(&self, agents: &[Agent]) -> Result<Vec<Entry>, SkillsError> {
+    fn entries(
+        &self,
+        agents: &[Agent],
+        disabled: CodexDisabled,
+        skipped: CodexDisabled,
+    ) -> Result<Vec<Entry>, SkillsError> {
         let mut out = Vec::new();
         for agent in agents {
-            for b in &BUNDLES {
+            for (index, b) in BUNDLES.iter().enumerate() {
+                if *agent == Agent::Codex && skipped[index].is_some() {
+                    continue;
+                }
                 let path = self.path(*agent, b);
                 let present = exists(&path)?;
                 let found = if present {
@@ -305,6 +513,7 @@ impl Context {
                     skill: b.name.into(),
                     path,
                     state: state.into(),
+                    disabled_by_codex: *agent == Agent::Codex && disabled[index].is_some(),
                     installed_version: m.as_ref().map(|m| m.version.clone()),
                     installed_revision: m.map(|m| m.revision),
                     bundled_revision: b.revision(),
@@ -325,9 +534,22 @@ impl Context {
         let mut paths = Vec::new();
         for entry in fs::read_dir(&root).map_err(|e| io_error(&root, e))? {
             let entry = entry.map_err(|e| io_error(&root, e))?;
-            if entry.file_name().to_string_lossy().starts_with(&prefix) {
-                paths.push(entry.path());
+            if !entry.file_name().to_string_lossy().starts_with(&prefix) {
+                continue;
             }
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                match fs::read_dir(&path) {
+                    Ok(mut children) => {
+                        if children.next().is_none() {
+                            continue;
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(_) => (),
+                }
+            }
+            paths.push(path);
         }
         paths.sort();
         Ok(paths)
@@ -337,7 +559,7 @@ impl Context {
         agent: Agent,
         b: &Bundle,
         install: bool,
-        notice: &mut impl FnMut(Agent, &Path, bool),
+        notice: &mut impl FnMut(Agent, &Path, Notice),
     ) -> Result<(), SkillsError> {
         let dest = self.path(agent, b);
         let old = if exists(&dest)? {
@@ -359,62 +581,78 @@ impl Context {
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| SkillsError::Recovery(root.clone()))?
             .as_millis();
-        // Keep immediately: neither errors nor normal return delete staged files.
+        // Keep immediately so abrupt interruption preserves staged files.
         let work = tempfile::Builder::new()
             .prefix(&format!("{}-{}-unix-ms-{stamp}-", agent.name(), b.name))
             .tempdir_in(&root)
             .map_err(|e| io_error(&root, e))?
             .keep();
-        notice(agent, &work, true);
-        checkpoint("work-created", &work)?;
-        let new = work.join("new");
-        if install {
-            fs::create_dir(&new).map_err(|e| io_error(&new, e))?;
-            checkpoint("new-created", &work)?;
-            for (name, content) in b.files() {
-                let path = new.join(name);
-                fs::create_dir_all(path.parent().expect("asset parent"))
-                    .map_err(|e| io_error(&path, e))?;
-                write_new(&path, content.as_bytes())?;
-                checkpoint(name, &work)?;
+        backup_guard.check(self)?;
+        let work_guard = ParentGuard::capture(self, &work)?;
+        let result = (|| {
+            checkpoint("work-created", &work)?;
+            let new = work.join("new");
+            if install {
+                fs::create_dir(&new).map_err(|e| io_error(&new, e))?;
+                checkpoint("new-created", &work)?;
+                for (name, content) in b.files() {
+                    let path = new.join(name);
+                    fs::create_dir_all(path.parent().expect("asset parent"))
+                        .map_err(|e| io_error(&path, e))?;
+                    write_new(&path, content.as_bytes())?;
+                    checkpoint(name, &work)?;
+                }
+                let manifest = Manifest {
+                    schema: 1,
+                    agent,
+                    skill: b.name.into(),
+                    destination: dest.clone(),
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    revision: b.revision(),
+                    files: b
+                        .files()
+                        .into_iter()
+                        .map(|(p, c)| (p.into(), hash(c.as_bytes())))
+                        .collect(),
+                };
+                write_new(
+                    &new.join(MANIFEST),
+                    &serde_json::to_vec(&manifest).expect("manifest serializes"),
+                )?;
+                checkpoint("manifest-written", &work)?;
             }
-            let manifest = Manifest {
-                schema: 1,
-                agent,
-                skill: b.name.into(),
-                destination: dest.clone(),
-                version: env!("CARGO_PKG_VERSION").into(),
-                revision: b.revision(),
-                files: b
-                    .files()
-                    .into_iter()
-                    .map(|(p, c)| (p.into(), hash(c.as_bytes())))
-                    .collect(),
-            };
-            write_new(
-                &new.join(MANIFEST),
-                &serde_json::to_vec(&manifest).expect("manifest serializes"),
-            )?;
-            checkpoint("manifest-written", &work)?;
-        }
-        if old.is_some() {
-            owned(&dest, &dest, agent, b)?;
-            checkpoint("before-retain", &work)?;
-            guard.check(self)?;
-            backup_guard.check(self)?;
-            fs::rename(&dest, work.join("previous")).map_err(|e| io_error(&work, e))?;
-            checkpoint("retained", &work)?;
-        }
-        if install {
-            guard.check(self)?;
-            backup_guard.check(self)?;
-            if exists(&dest)? {
-                return Err(SkillsError::Conflict(dest));
+            if old.is_some() {
+                owned(&dest, &dest, agent, b)?;
+                checkpoint("before-retain", &work)?;
+                guard.check(self)?;
+                work_guard.check(self)?;
+                fs::rename(&dest, work.join("previous")).map_err(|e| io_error(&work, e))?;
+                checkpoint("retained", &work)?;
             }
-            fs::rename(&new, &dest).map_err(|e| io_error(&work, e))?;
-            checkpoint("published", &work)?;
-        }
-        Ok(())
+            if install {
+                guard.check(self)?;
+                work_guard.check(self)?;
+                if exists(&dest)? {
+                    return Err(SkillsError::Conflict(dest));
+                }
+                fs::rename(&new, &dest).map_err(|e| io_error(&work, e))?;
+                checkpoint("published", &work)?;
+            }
+            Ok(())
+        })();
+        // remove_dir removes only empty directories, including on error paths.
+        // Never recurse into an operation that still has staged or retained files.
+        let cleanup = work_guard
+            .check(self)
+            .and_then(|()| match fs::remove_dir(&work) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                    notice(agent, &work, Notice::Retained);
+                    Ok(())
+                }
+                Err(e) => Err(io_error(&work, e)),
+            });
+        result.and(cleanup)
     }
 }
 fn side(dest: &Path, kind: &str) -> PathBuf {

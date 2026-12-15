@@ -420,7 +420,7 @@ Applies to: deranged 0.5.9
 
 
 Apache License 2.0 (Apache-2.0)
-Applies to: cmov 0.5.4, ctutils 0.4.8, secrecy 0.10.3, tinyvec 1.13.3, utf8_iter 1.1.0, utf_types 1.0.0, zeroize 1.9.2, zeroize_derive 1.5.0
+Applies to: cmov 0.5.4, ctutils 0.4.9, secrecy 0.10.3, tinyvec 1.13.3, utf8_iter 1.1.0, utf_types 1.0.0, zeroize 1.9.2, zeroize_derive 1.5.0
 
 
                                  Apache License
@@ -5026,7 +5026,7 @@ limitations under the License.
 
 
 Apache License 2.0 (Apache-2.0)
-Applies to: arc-swap 1.9.5, atomic-waker 1.1.2, base64 0.22.1, base64 0.23.1, bitflags 2.13.2, cfg-if 1.0.5, core-foundation 0.10.1, core-foundation-sys 0.8.7, crossbeam-queue 0.3.14, crossbeam-utils 0.8.23, dbus-secret-service 4.1.0, displaydoc 0.2.7, either 1.19.0, equivalent 1.0.3, errno 0.3.15, event-listener 5.4.2, fastrand 2.5.0, fnv 1.0.7, form_urlencoded 1.2.3, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.2, heck 0.5.0, httparse 1.10.1, hyper-rustls 0.27.10, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, lazy_static 1.5.1, linux-raw-sys 0.12.1, lock_api 0.4.14, log 0.4.35, mime 0.3.18, num 0.4.3, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2, num-traits 0.2.19, once_cell 1.21.4, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, ring 0.17.14, rustix 1.1.6, rustls 0.23.48, scopeguard 1.2.0, security-framework 3.7.0, security-framework-sys 2.17.0, signal-hook-registry 1.4.9, smallvec 1.16.6, socket2 0.6.5, stable_deref_trait 1.2.1, tempfile 3.27.0, thread_local 1.1.10, unic-langid 0.9.6, unic-langid-impl 0.9.6, unicode-bidi 0.3.18, unicode-normalization 0.1.26, unicode-properties 0.1.5, unicode-width 0.2.3, url 2.5.9
+Applies to: arc-swap 1.9.5, atomic-waker 1.1.2, base64 0.22.1, base64 0.23.1, bitflags 2.13.2, cfg-if 1.0.5, core-foundation 0.10.1, core-foundation-sys 0.8.7, crossbeam-queue 0.3.14, crossbeam-utils 0.8.23, dbus-secret-service 4.2.1, displaydoc 0.2.7, either 1.19.0, equivalent 1.0.3, errno 0.3.15, event-listener 5.4.2, fastrand 2.5.0, fnv 1.0.7, form_urlencoded 1.2.3, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.2, heck 0.5.0, httparse 1.10.1, hyper-rustls 0.27.10, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.15.0, lazy_static 1.5.1, linux-raw-sys 0.12.1, lock_api 0.4.14, log 0.4.35, mime 0.3.18, num 0.4.3, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2, num-traits 0.2.19, once_cell 1.21.4, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, ring 0.17.14, rustix 1.1.6, rustls 0.23.49, scopeguard 1.2.0, security-framework 3.7.0, security-framework-sys 2.17.0, signal-hook-registry 1.4.9, smallvec 1.16.6, socket2 0.6.7, stable_deref_trait 1.2.1, tempfile 3.27.0, thread_local 1.1.10, unic-langid 0.9.6, unic-langid-impl 0.9.6, unicode-bidi 0.3.18, unicode-normalization 0.1.26, unicode-properties 0.1.5, unicode-width 0.2.3, url 2.5.9
 
                               Apache License
                         Version 2.0, January 2004
@@ -5642,7 +5642,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 Apache License 2.0 (Apache-2.0)
-Applies to: aes 0.8.4, block-buffer 0.10.4, block-buffer 0.12.1, block-padding 0.3.3, cbc 0.1.2, chacha20 0.10.2, cipher 0.4.4, const-oid 0.10.3, cpufeatures 0.2.17, cpufeatures 0.3.1, crypto-common 0.1.7, crypto-common 0.2.2, digest 0.10.7, digest 0.11.3, hmac 0.12.1, hmac 0.13.0, hybrid-array 0.4.15, inout 0.1.4, md-5 0.11.0, sha2 0.10.9, sha2 0.11.3
+Applies to: aes 0.8.4, block-buffer 0.10.4, block-buffer 0.12.2, block-padding 0.3.3, cbc 0.1.2, chacha20 0.10.2, cipher 0.4.4, const-oid 0.10.3, cpufeatures 0.2.17, cpufeatures 0.3.2, crypto-common 0.1.7, crypto-common 0.2.2, digest 0.10.7, digest 0.11.3, hmac 0.12.1, hmac 0.13.0, hybrid-array 0.4.16, inout 0.1.4, md-5 0.11.0, sha2 0.10.9, sha2 0.11.3
 
                               Apache License
                         Version 2.0, January 2004
@@ -6040,7 +6040,7 @@ APPENDIX: How to apply the Apache License to your work.
 
 
 Apache License 2.0 (Apache-2.0)
-Applies to: getrandom 0.2.17, getrandom 0.4.3
+Applies to: getrandom 0.2.17, getrandom 0.4.4
 
                               Apache License
                         Version 2.0, January 2004
@@ -7071,7 +7071,7 @@ limitations under the License.
 
 
 Apache License 2.0 (Apache-2.0)
-Applies to: httpdate 1.0.3
+Applies to: httpdate 1.0.4
 
 Apache License
 Version 2.0, January 2004
@@ -7277,7 +7277,7 @@ limitations under the License.
 
 
 Apache License 2.0 (Apache-2.0)
-Applies to: allocator-api2 0.2.22, async-trait 0.1.92, dtoa 1.0.11, itoa 1.0.19, libc 0.2.191, num-conv 0.2.2, objc2-core-foundation 0.3.2, objc2-io-kit 0.3.2, objc2-system-configuration 0.3.2, pin-project 1.2.0, pin-project-internal 1.2.0, pin-project-lite 0.2.19, proc-macro2 1.0.107, proc_pidinfo 0.1.4, quote 1.0.47, rand 0.10.4, rustc-hash 2.1.4, rustversion 1.0.23, ryu 1.0.23, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, serde_path_to_error 0.1.20, serde_urlencoded 0.7.1, simdutf8 0.1.5, syn 2.0.119, syn 3.0.10, sync_wrapper 1.0.3, thiserror 2.0.21, thiserror-impl 2.0.21, time 0.3.55, time-core 0.1.9, unicode-ident 1.0.27, utf8parse 0.2.2, whoami 2.1.3
+Applies to: allocator-api2 0.2.22, async-trait 0.1.92, dtoa 1.0.11, itoa 1.0.19, libc 0.2.191, num-conv 0.2.2, objc2-core-foundation 0.3.2, objc2-io-kit 0.3.2, objc2-system-configuration 0.3.2, pin-project 1.2.0, pin-project-internal 1.2.0, pin-project-lite 0.2.19, proc-macro2 1.0.107, proc_pidinfo 0.1.4, quote 1.0.47, rand 0.10.5, rustc-hash 2.1.4, rustversion 1.0.23, ryu 1.0.23, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, serde_path_to_error 0.1.20, serde_urlencoded 0.7.1, simdutf8 0.1.5, syn 2.0.119, syn 3.0.10, sync_wrapper 1.0.3, thiserror 2.0.21, thiserror-impl 2.0.21, time 0.3.55, time-core 0.1.9, unicode-ident 1.0.27, utf8parse 0.2.2, whoami 2.1.3
 
 Apache License
 Version 2.0, January 2004
@@ -8194,7 +8194,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 MIT License (MIT)
-Applies to: mio 1.2.5
+Applies to: mio 1.2.6
 
 Copyright (c) 2014 Carl Lerche and other MIO contributors
 
@@ -8242,7 +8242,7 @@ THE SOFTWARE.
 
 
 MIT License (MIT)
-Applies to: hyper 1.13.0
+Applies to: hyper 1.13.1
 
 Copyright (c) 2014-2026 Sean McArthur
 
@@ -8454,7 +8454,7 @@ THE SOFTWARE.
 
 
 MIT License (MIT)
-Applies to: tracing 0.1.44, tracing-attributes 0.1.31, tracing-core 0.1.36, tracing-log 0.2.0, tracing-serde 0.2.0, tracing-subscriber 0.3.23
+Applies to: tracing 0.1.45, tracing-attributes 0.1.32, tracing-core 0.1.37, tracing-log 0.2.0, tracing-serde 0.2.0, tracing-subscriber 0.3.24
 
 Copyright (c) 2019 Tokio Contributors
 
@@ -8687,7 +8687,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 MIT License (MIT)
-Applies to: hyper-util 0.1.21
+Applies to: hyper-util 0.1.22
 
 Copyright (c) 2023-2025 Sean McArthur
 
@@ -8881,7 +8881,7 @@ SOFTWARE.
 
 
 MIT License (MIT)
-Applies to: tokio 1.54.1, tokio-stream 0.1.19, tokio-util 0.7.20
+Applies to: tokio 1.54.2, tokio-stream 0.1.19, tokio-util 0.7.20
 
 MIT License
 
@@ -8983,7 +8983,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 MIT License (MIT)
-Applies to: tracing-core 0.1.36
+Applies to: tracing-core 0.1.37
 
 The MIT License (MIT)
 
@@ -12940,7 +12940,7 @@ is licensed under:
 at your option.
 
 
-rand 0.10.4 — COPYRIGHT
+rand 0.10.5 — COPYRIGHT
 
 Copyrights in the Rand project are retained by their contributors. No
 copyright assignment is required to contribute to the Rand project.
@@ -12949,8 +12949,8 @@ For full authorship information, see the version control history.
 
 Except as otherwise noted (below and/or in individual files), Rand is
 licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
-<http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
-<LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
+<https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT> or <https://opensource.org/license/mit>, at your option.
 
 The Rand project includes code from the Rust project
 published under these same licenses.
@@ -13314,7 +13314,7 @@ is licensed under:
 at your option.
 
 
-tracing-core 0.1.36 — src/spin/LICENSE
+tracing-core 0.1.37 — src/spin/LICENSE
 
 The MIT License (MIT)
 

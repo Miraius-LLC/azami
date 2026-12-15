@@ -38,12 +38,16 @@ pub use failure::{Failure, FailureReport, ServiceFailure};
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand,
     TaskReportsArgs, end_run, list_member_panes, list_panes, member_client, operator_client,
-    write_member_status, write_prepared_member_status, write_recorded_command_result,
-    write_run_end_result, write_run_status, write_task_reports,
+    read_report_input, write_member_status, write_prepared_member_status,
+    write_recorded_command_result, write_run_end_result, write_run_status,
+    write_task_create_result, write_task_reports,
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};
-pub use worker_pairing::{WorkerRegistrationStatus, worker_join_prompt, write_worker_pairing};
+pub use worker_pairing::{
+    EnrollmentImpact, WorkerRegistrationStatus, replacement_completed, replacement_prompt,
+    worker_join_prompt, write_worker_pairing, write_worker_recovery,
+};
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
 };
@@ -239,7 +243,12 @@ pub enum WorkerCommand {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Uninstall,
     /// Join a server using a one-time pairing input read from standard input.
-    Join { server: String },
+    Join {
+        server: String,
+        /// Explicitly replace an existing local Worker enrollment.
+        #[arg(long)]
+        replace: bool,
+    },
     /// Restore the server origin using the saved Worker credential.
     Recover { server: String },
     /// Issue a one-time pairing input as an Operator, authenticated via standard input.
@@ -499,6 +508,16 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
         if supplied.windows(2).any(|pair| pair[0] != pair[1]) && !symbolic_show {
             return Err(Failure::ConflictingTarget { flag, help: help() });
         }
+        if flag == "--task"
+            && supplied.iter().flatten().any(|value| {
+                value.to_str().is_some_and(|id| {
+                    // The preceding release issued IDs with the assignment namespace.
+                    !id.starts_with("task:") && !id.starts_with("assignment:")
+                })
+            })
+        {
+            return Err(Failure::TaskIdPrefixRequired { help: help() });
+        }
     }
     Ok(())
 }
@@ -526,6 +545,7 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         Command::Task(TaskCommand::Write(args)) => args.normalize_target()?,
         Command::Task(TaskCommand::Close(args)) => args.normalize_target()?,
         Command::Task(TaskCommand::Cancel(args)) => args.normalize_target()?,
+        Command::Task(TaskCommand::List(args)) => args.validate_continuation()?,
         Command::Task(TaskCommand::Reports(args)) => args.normalize_target()?,
         Command::Task(TaskCommand::Wait(args)) => {
             if !args.tasks.is_empty()
@@ -999,7 +1019,14 @@ mod tests {
                 "--kind",
                 "result",
             ],
-            &["task", "list", "--team", "run-1", "--after", "7"],
+            &[
+                "task",
+                "list",
+                "--team",
+                "run-1",
+                "--after",
+                "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef:7",
+            ],
             &["team", "show", "--team", "run-1"],
         ];
         for args in cases {

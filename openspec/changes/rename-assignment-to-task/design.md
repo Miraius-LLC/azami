@@ -119,7 +119,7 @@ names describing the unchanged public workflow. Domain retains only the raw
 identifiers. No internal compatibility aliases were added. Client methods now
 use `create_task`, `close_task`, `cancel_task` and `list_task_reports`, delegating
 to the unchanged generated RPC methods. The CLI only updates these calls and
-`CancelTaskError`; its arguments, dispatch shape and output remain unchanged.
+its error type (now `TaskCompletionError`); its arguments, dispatch shape and output remain unchanged.
 See tasks.md for the executed verification and the unexecuted PostgreSQL check.
 
 ### Preserve protocol v1 wholesale

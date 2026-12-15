@@ -95,7 +95,7 @@ pub enum Intent<'a> {
         tasks: &'a [String],
     },
     TaskList {
-        after: u64,
+        cursor: Option<&'a str>,
     },
     MemberShow,
     TeamShow,
@@ -159,7 +159,13 @@ impl<'a> Intent<'a> {
                 digest.update(after.to_be_bytes());
                 digest.update(page_size.to_be_bytes());
             }
-            Self::TaskList { after } => digest.update(after.to_be_bytes()),
+            Self::TaskList { cursor } => {
+                if let Some(cursor) = cursor {
+                    hash_field(&mut digest, cursor.as_bytes());
+                } else {
+                    digest.update(0_u64.to_be_bytes());
+                }
+            }
             _ => {}
         }
         digest.finalize().into()

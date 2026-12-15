@@ -23,6 +23,13 @@ pub enum DiagnosticReason {
     MissingLocalCredential,
     RemoteCredentialRejected,
     MemberBindingRejected,
+    MemberPaneContextMissing,
+    MemberObservationUnavailable,
+    MemberBindingChanged,
+    MemberPreparationExpired,
+    MemberPreparationTimedOut,
+    MemberExchangeTimedOut,
+    MemberVerificationTimedOut,
 }
 
 #[derive(Clone, Debug, Serialize)]
