@@ -211,6 +211,44 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     assert_eq!(status.formation_id, "team");
     assert_eq!(status.open_assignments, 1);
     assert!(status.delivery_receipts.is_empty());
+    let recipient_request = |team: &str| {
+        ProtoCodec::encode(&ReadRunStatusRequest {
+            run_id: team.into(),
+            message_recipients_only: true,
+            ..Default::default()
+        })
+        .unwrap()
+        .to_vec()
+    };
+    let recipients = read("member", "ReadRunStatus", recipient_request("run"))
+        .await
+        .unwrap();
+    assert_eq!(recipients.status(), StatusCode::OK);
+    let recipients: ReadRunStatusResponse =
+        ProtoCodec::decode(&recipients.bytes().await.unwrap()).unwrap();
+    assert_eq!(
+        recipients,
+        ReadRunStatusResponse {
+            run_id: "run".into(),
+            message_recipients: Some(azami_protocol::azami::v1::MessageRecipients {
+                member_ids: vec!["member".into()],
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        }
+    );
+    for (caller, team, code) in [
+        ("operator", "run", StatusCode::FORBIDDEN),
+        ("worker", "run", StatusCode::FORBIDDEN),
+        ("member", "elsewhere", StatusCode::FORBIDDEN),
+        ("untrusted", "run", StatusCode::UNAUTHORIZED),
+    ] {
+        let response = read(caller, "ReadRunStatus", recipient_request(team))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), code, "{caller} {team}");
+    }
     let inbox_request = |run_id: &str, member_id: &str, cursor: Option<String>| {
         ProtoCodec::encode(&ReadInboxRequest {
             run_id: run_id.into(),
@@ -572,6 +610,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .unwrap();
     for (rpc, payload) in [
         ("ReadRunStatus", status_request),
+        ("ReadRunStatus", recipient_request("run")),
         ("ReadInbox", inbox_request("run", "member", None)),
         ("ListAssignmentReports", report_request(String::new())),
     ] {

@@ -151,6 +151,25 @@ pub(super) async fn read_status_with_entry(
     request: ReadRunStatusRequest,
     entry: Option<azami_storage::MemberReadScope<'_>>,
 ) -> ServiceResult<ReadRunStatusResponse> {
+    if request.message_recipients_only {
+        if request.team_name.is_some() || entry.is_some() {
+            return Err(ConnectError::invalid_argument("invalid_arguments"));
+        }
+        let id = run_id(request.run_id)?;
+        let member_ids = lifecycle
+            .read_message_recipient_ids(principal, &id)
+            .await
+            .map_err(read_error)?;
+        return Response::ok(ReadRunStatusResponse {
+            run_id: id.0,
+            message_recipients: Some(azami_protocol::azami::v1::MessageRecipients {
+                member_ids,
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        });
+    }
     let status = if let Some(name) = request.team_name {
         if !request.run_id.is_empty() || entry.is_some() {
             return Err(ConnectError::invalid_argument("invalid_arguments"));
