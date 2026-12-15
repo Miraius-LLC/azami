@@ -89,8 +89,8 @@ connection. See [failure codes and recovery](../conventions/cli.md#failure-codes
 
 For `ledger_unrecognized`, check the configured file or schema and preserve
 the existing data. To start a fresh Ledger, select a new SQLite file path
-or an empty PostgreSQL schema. For `ledger_target_changed`, verify the
-destination in the deployment settings before restarting.
+or an empty PostgreSQL schema. PostgreSQL uses the current schema from the
+configured search path.
 For `ledger_generation_incompatible`, use the Server release that wrote the
 newer history. For `ledger_history_invalid`, verify the database setting and
 recover from a verified backup if the history has changed. SQLite performs

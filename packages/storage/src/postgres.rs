@@ -1,4 +1,4 @@
-use crate::{Backend, ConnectionFailure, MigrationFailure, StorageError, compatibility};
+use crate::{ConnectionFailure, MigrationFailure, compatibility};
 use sqlx::migrate::{Migrate, Migrator};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{ConnectOptions, Connection, PgConnection, PgPool};
@@ -210,83 +210,9 @@ mod target_tests {
 }
 
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
-type Schema = (String, i64);
 
 #[cfg(test)]
 mod admission_tests;
-
-async fn selected_schema(connection: &mut PgConnection) -> Result<Schema, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT nspname::text, oid::bigint FROM pg_catalog.pg_namespace
-         WHERE nspname = pg_catalog.current_schema() AND nspname <> 'information_schema'
-           AND NOT pg_catalog.starts_with(nspname::text, 'pg_')",
-    )
-    .fetch_one(connection)
-    .await
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "The PostgreSQL adapter owns its pool."
-)]
-pub(super) async fn open_ledger(
-    url: &str,
-    deadline: Option<Instant>,
-) -> Result<PgPool, StorageError> {
-    let migration = |failure| StorageError::Migrate(Backend::Postgres, failure);
-    let options: PgConnectOptions = url.parse().map_err(|_| {
-        StorageError::Connect(Backend::Postgres, ConnectionFailure::InvalidConfiguration)
-    })?;
-    let inspection = async {
-        let mut connection = options.connect().await.map_err(|error| {
-            StorageError::Connect(Backend::Postgres, connection_failure(error, &options))
-        })?;
-        let schema = selected_schema(&mut connection)
-            .await
-            .map_err(|_| migration(MigrationFailure::UnrecognizedLedger))?;
-        let shadowed: bool = sqlx::query_scalar(
-            "SELECT EXISTS (
-                SELECT 1 FROM pg_catalog.pg_class c
-                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = ANY(pg_catalog.current_schemas(false)) AND n.oid::bigint <> $1
-                  AND pg_catalog.starts_with(c.relname::text, 'azami_')
-             ) AND NOT EXISTS (
-                SELECT 1 FROM pg_catalog.pg_class WHERE relnamespace::bigint = $1
-                  AND relname = 'azami_ledger_events'
-             )",
-        )
-        .bind(schema.1)
-        .fetch_one(&mut connection)
-        .await
-        .map_err(|_| migration(MigrationFailure::UnrecognizedLedger))?;
-        if shadowed {
-            return Err(migration(MigrationFailure::UnrecognizedLedger));
-        }
-        Ok(schema)
-    };
-    let schema = tokio::time::timeout_at(
-        deadline.unwrap_or_else(|| Instant::now() + std::time::Duration::from_secs(30)),
-        inspection,
-    )
-    .await
-    .map_err(|_| migration(MigrationFailure::StartupTimeout))??;
-    let pinned = schema.clone();
-    let pool = PgPoolOptions::new().after_connect(move |connection, _| {
-        let pinned = pinned.clone();
-        Box::pin(async move {
-            sqlx::query("SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident($1) || ', pg_temp', false)")
-                .bind(&pinned.0).execute(&mut *connection).await?;
-            if selected_schema(connection).await? != pinned {
-                return Err(sqlx::Error::protocol(MigrationFailure::LedgerTargetChanged));
-            }
-            Ok(())
-        })
-    }).connect_lazy_with(options);
-    migrate_admitted(&pool, &MIGRATIONS, deadline, Some(&schema))
-        .await
-        .map_err(migration)?;
-    Ok(pool)
-}
 
 #[expect(
     clippy::disallowed_methods,
@@ -383,15 +309,6 @@ async fn migrate_with(
     migrations: &Migrator,
     deadline: Option<Instant>,
 ) -> Result<(), MigrationFailure> {
-    migrate_admitted(pool, migrations, deadline, None).await
-}
-
-async fn migrate_admitted(
-    pool: &PgPool,
-    migrations: &Migrator,
-    deadline: Option<Instant>,
-    schema: Option<&Schema>,
-) -> Result<(), MigrationFailure> {
     let failed = |error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply);
     let mut connection =
         compatibility::within_startup(deadline, async { pool.acquire().await.map_err(failed) })
@@ -414,11 +331,6 @@ async fn migrate_admitted(
         set_migration_timeouts(&mut transaction, deadline, true).await?;
         // Match the runtime writer lock while changing the ledger schema.
         lock_ledger_writer(&mut transaction).await.map_err(failed)?;
-        if let Some(schema) = schema
-            && selected_schema(&mut transaction).await.map_err(failed)? != *schema
-        {
-            return Err(MigrationFailure::LedgerTargetChanged);
-        }
         validate_and_apply(&mut transaction, migrations, deadline).await?;
         set_migration_timeouts(&mut transaction, deadline, true).await
     })
