@@ -34,7 +34,7 @@ For a development Server-only replacement with approved Ledger reuse:
 1. Keep Teams open and leave Workers and agent sessions running. Stage the
    pinned replacement at the existing origin and use an already verified
    backup. If a new backup is required, stop the source Server and any
-   other Ledger writers, then [capture and verify it](#back-up-an-admitted-ledger)
+   other Ledger writers, then [capture and verify it](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement)
    before switching. Test the candidate and fallback reader against a
    disposable copy. Check the fallback after candidate startup and
    representative writes, including any Event version it activates. If
@@ -627,7 +627,7 @@ docker exec "$container_name" azami server check-ready
    - For [approved development Ledger reuse](#replace-the-server), keep
      Teams open, leave Workers and agents running, and use an already
      verified backup. If you need a new backup, stop the source Server and
-     other Ledger writers for [the backup capture](#back-up-an-admitted-ledger).
+     other Ledger writers for [the backup capture](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement).
      Prepare and test the fallback reader before switching.
 2. Stop the source container with `compose_server stop server` or
    `docker stop "$old_container_name"` and confirm it exited. Start the
