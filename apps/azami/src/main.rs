@@ -525,7 +525,11 @@ fn formation_invocation_deadline(
     }
     if !matches!(
         command,
-        Command::Run { .. } | Command::Member(_) | Command::Task(_) | Command::Pane { .. }
+        Command::Run { .. }
+            | Command::Member(_)
+            | Command::Task(_)
+            | Command::Pane { .. }
+            | Command::Message(_)
     ) {
         return Ok(None);
     }
