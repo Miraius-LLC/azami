@@ -80,7 +80,17 @@ fn main() -> ExitCode {
     ) {
         (Some("trial"), None, None, None) => trial::run(),
         (Some("check-command-surface"), None, None, None) => {
-            if command_surface::check(workspace_root()) {
+            if command_surface::check(workspace_root())
+                && run(&[
+                    "nextest",
+                    "run",
+                    "--locked",
+                    "-p",
+                    "azami",
+                    "--test",
+                    "rendered_help",
+                ])
+            {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
