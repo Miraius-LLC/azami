@@ -1,5 +1,6 @@
 //! Discover private Message notices without using the live Task queue.
 use super::*;
+use azami_formation::TransitionError;
 use azami_protocol::azami::v1::{DeliveryAction, DeliveryPurpose, Message};
 
 impl DeliveryRecovery {
@@ -58,9 +59,32 @@ impl DeliveryRecovery {
             }
             #[cfg(test)]
             self.connections.pause_after_recovery_commit().await;
-            // The committed reservation fences this generation. Let the
-            // replacement connection recover it if the observation changed.
-            confirm().map_err(recovery_error)?;
+            if let Err(binding_lost) = confirm() {
+                // The offer is still local to the Server. Release the reservation
+                // without interrupting other deliveries on this Worker stream.
+                match self
+                    .storage
+                    .retry_message_notice(
+                        &offer.delivery,
+                        (&self.node, &self.generation),
+                        offer.attempt,
+                        (&self.credential.0, &self.credential.1),
+                        || {
+                            self.connections
+                                .confirm_delivery_generation(&self.node, &self.generation)
+                        },
+                    )
+                    .await
+                {
+                    Ok(Some(_))
+                    | Err(LedgerError::DeliveryTransition(
+                        TransitionError::InvalidDeliveryDestination
+                        | TransitionError::DeliveryOutcomeRecorded,
+                    )) => continue,
+                    Ok(None) => return Err(recovery_error(binding_lost)),
+                    Err(error) => return Err(recovery_error(error)),
+                }
+            }
             return Ok(Some(Delivery {
                 delivery_id: offer.delivery.0,
                 run_id: offer.team.0,
