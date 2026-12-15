@@ -4,7 +4,7 @@ topic = "storage"
 trial_kind = "diagnosis"
 title = "Count private Team Message storage exchanges"
 status = "On hold"
-reason = "Cross-Node CLI write used 77 SQL exchanges, exact read used 41, and lookup used 42. Writer occupancy remains unmeasured."
+reason = "Writer-fenced Message entry reduced cross-Node CLI write from 77 to 63 SQL exchanges, exact read from 41 to 33, and lookup from 42 to 34. Writer occupancy remains unmeasured."
 revisit_when = "Measure writer occupancy in a separate controlled trial if the count or operational evidence warrants it."
 +++
 
@@ -90,3 +90,34 @@ Both PostgreSQL runs completed and reported the same counts. The SQLite
 fixture exercised the same behavior without counting database exchanges.
 These figures include RPC authorization and CLI discovery and are separate
 from the storage-only baseline. No timing or writer occupancy was measured.
+
+## Writer-fenced entry follow-up
+
+On 2026-12-15, repeat the CLI fixture at
+`apps/azami/tests/cli_smoke.rs:3736` against fresh PostgreSQL 19.0 storage on
+arm64 macOS. The comparison changes Message admission from separate ledger
+reads to authorization and placement checks in the operation's writer
+transaction. It preserves the two endpoint bindings and the same-ID lookup.
+The candidate also retries pre-input notice failures. Background notice
+processing remains outside the SQL counts. CPU range, allocation, and load
+were not measured.
+
+| Invocation | Baseline `85f465e1` | Candidate `d46eeec3` | Difference |
+| --- | ---: | ---: | ---: |
+| Team list | 37 | 37 | 0 |
+| Message write | 77 | 63 | −14 |
+| Exact Message read | 41 | 33 | −8 |
+| Same-ID Message lookup | 42 | 34 | −8 |
+
+The baseline records two matching runs above. The candidate records one
+PostgreSQL run and one SQLite correctness run. A candidate A/A run, latency,
+and writer occupancy were not measured. These counts apply to this fixture.
+The [counter output](fixtures/team-message-writer-fence-counts.txt) is
+normalized by invocation and has SHA-256
+`b56758e5253db56437606e9db52ad2ecf447afb474c36d9c23411198e935b62c`.
+
+Keep the writer-fenced checks. They preserve the authorization outcomes and
+reduce completed SQL exchanges. Leave the occupancy question on hold. Reuse
+the same topology and write entry point in a separate trial if a reproducible
+writer-queue delay is reported. Register an occupancy threshold and sampling
+plan before collecting timing data.
