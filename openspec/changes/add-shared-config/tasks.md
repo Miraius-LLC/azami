@@ -72,6 +72,6 @@ repository presentation preferences, moved to
   and artifact language independent.
 - [ ] 4.9a (Web UI) Exercise browser-language fallback.
 
-Policy execution, host workflow wiring, and their remaining tests moved to
-[repository shipping policy](../configure-repository-shipping-policy/tasks.md).
-Completed resolver, validation, and explanation coverage stays here.
+The repository shipping policy follow-up is closed under
+[ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md).
+The resolver, validation, and explanation coverage stays here.

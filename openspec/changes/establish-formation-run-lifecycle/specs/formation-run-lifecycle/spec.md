@@ -122,10 +122,10 @@ acknowledgments for the previous Member and successor.
 
 The assigned Member SHALL be able to record progress and results on an
 open Assignment. The coordinator SHALL be able to read each report.
-The result acceptance path SHALL close work without a code Candidate
-only when the coordinator accepts the result against its recorded
-criteria. Closure SHALL preserve reports, Receipts, and transition history.
-Code work SHALL follow manual Integration and is ineligible for result-only closure.
+The result acceptance path SHALL close work only when the coordinator
+accepts the result against its recorded criteria. Closure SHALL preserve
+reports, Receipts, and transition history. Repository integration is
+independent of this decision.
 
 #### Scenario: Report progress and a result
 
@@ -135,7 +135,7 @@ Code work SHALL follow manual Integration and is ineligible for result-only clos
 
 #### Scenario: Close after reviewing the result
 
-- **WHEN** the coordinator accepts the result of an Assignment without a code Candidate against its recorded criteria
+- **WHEN** the coordinator accepts the result of an Assignment against its recorded criteria
 - **THEN** the server records the existing `assignment_closed` Event with that coordinator in its `by` field
 - **AND** the current state shows the Assignment as closed and its earlier reports, Delivery Receipts, and transition history remain available
 
@@ -143,11 +143,6 @@ Code work SHALL follow manual Integration and is ineligible for result-only clos
 
 - **WHEN** a caller without the coordinator's authority attempts to close the Assignment
 - **THEN** the server rejects the request and the Assignment state and history remain unchanged
-
-#### Scenario: Reject result-only closure of code work
-
-- **WHEN** a caller attempts to use result-only closure for an Assignment with a code Candidate
-- **THEN** the server leaves the Assignment open for [manual Integration](../../../record-manual-integration/specs/manual-integration/spec.md#requirement-close-a-code-assignment-with-verified-causation)
 
 ### Requirement: Preserve ledger facts and current state
 
@@ -621,8 +616,7 @@ three Nodes on the same Tailscale tailnet.
 - **THEN** the ledger contains a resource report for each Worker handshake
 - **AND** at least one Member is seated in an existing Herdr session on each Node, with a Member in the coordinator Role and Members using both Claude Code and Codex
 - **AND** a coordinator delivers an Assignment across Nodes, receives a report, and closes the Assignment
-- **AND** a second authorized client sees the same lifecycle history and can retrieve the recorded Candidate and review evidence required by [manual Integration task 1.4](../../../record-manual-integration/tasks.md#1-resolve-candidate-policy-and-authorize-handoff)
-- **AND** recording that evidence leaves the source and target repository refs unchanged
+- **AND** a second authorized client sees the same lifecycle history and can retrieve the recorded report
 - **AND** separate server and Worker restart trials preserve Delivery identity and recorded evidence and demonstrate the recovery cases below
 
 #### Scenario: Recover an in-flight Delivery from recorded evidence

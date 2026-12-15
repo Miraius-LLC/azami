@@ -1,5 +1,9 @@
 # Metrics
 
+The [v0.0.3 roadmap](../roadmap/v0-0-3.md#later-releases) defers new metrics
+and dashboards. [ADR 0014](../adr/0014-keep-checks-and-shipping-outside-core.md)
+supersedes the proposed check failure and integration metrics.
+
 v0.0.2 exports the two Server counter families listed below. The planned
 Phase 1 Grafana dashboard uses aggregate counts, rates, and durations and
 links to the [planned Web UI](web-ui-and-monitoring.md) for individual

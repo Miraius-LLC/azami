@@ -46,6 +46,6 @@ and an independent Integration domain are deferred.
 This change follows the shared configuration, Worker connection, Run
 lifecycle, Formation CLI, and message delivery contracts. The Run
 lifecycle owns its actors and Run end command. The optional Shipper Role
-depends on [repository shipping policy task 1.2](../configure-repository-shipping-policy/tasks.md#1-wire-formation-policy-inputs).
+depends on [repository shipping policy task 1.2](../2026-12-15-configure-repository-shipping-policy/tasks.md#1-wire-formation-policy-inputs).
 This change owns verification, Integration outcomes, and the
 Integration-specific precondition at Run end.

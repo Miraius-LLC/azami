@@ -231,8 +231,7 @@ for command names and consent behavior.
 The proposed setup installs local skills for the chosen provider, registers
 MCP when available, and offers a shell startup change. A planned
 `azami doctor` would diagnose PATH and completion. The
-[v0.0.3 roadmap](../roadmap/v0-0-3.md#user-interaction-and-policy)
-tracks completion work.
+[backlog](../../TODO.md#later-releases) tracks this after v0.0.3.
 
 ## Herdr Formation picker
 

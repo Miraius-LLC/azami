@@ -1,5 +1,8 @@
 # Web UI and monitoring
 
+The UI is deferred beyond v0.0.3. [ADR 0014](../adr/0014-keep-checks-and-shipping-outside-core.md)
+supersedes the Candidate and check evidence screens below.
+
 The planned Phase 1 Web UI gives the coordinator, Members, reviewers,
 and Operators a way to inspect a Team and act on its work without installing
 a monitoring stack. v0.0.2 uses the CLI for Team operations and reads.

@@ -40,13 +40,13 @@
   and contradictory evidence.
 
 See the controlled measurements in the
-[manual Integration measurement plan](../measure-formation-workflow/tasks.md#6-measure-manual-integration).
+[manual Integration measurement plan](../../measure-formation-workflow/tasks.md#6-measure-manual-integration).
 
 <a id="source-tasks"></a>
 
 ## Ownership
 
-[Repository shipping policy task 1.2](../configure-repository-shipping-policy/tasks.md#1-wire-formation-policy-inputs)
+[Repository shipping policy task 1.2](../2026-12-15-configure-repository-shipping-policy/tasks.md#1-wire-formation-policy-inputs)
 owns the Shipper declaration and Run start and replay. The Integration
 tasks above own policy evaluation, Shipper handoff, verified causation,
 withdrawal, and the closure and cleanup contract.

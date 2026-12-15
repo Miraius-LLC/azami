@@ -16,8 +16,8 @@ without making help depend on operational configuration.
   selection and Member guidance, communication and artifact language,
   shipping, review by change type, and check selection.
 - Resolve and explain repository policy and typed layer inputs. Keep
-  personal presentation language separate. Runtime policy enforcement is
-  tracked in [repository shipping policy](../configure-repository-shipping-policy/proposal.md).
+  personal presentation language separate. [ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
+  leaves check and shipping decisions to repository tools.
 - Define diagnostics with file positions and an origin-aware
   `azami config explain` command.
 - Resolve credentials through designated inputs and protected storage

@@ -3,9 +3,8 @@
 The [configuration requirements](specs/shared-config/spec.md) define
 precedence and validation. System and user are the global layers.
 Repository and typed Formation inputs are workflow layers. The tables
-describe the resolver schema and provenance. The host wiring and
-enforcement of Formation overrides, Candidate policy, and locks is
-tracked in [repository shipping policy](../configure-repository-shipping-policy/tasks.md). Invocation options and
+describe the resolver schema and provenance. [ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
+leaves execution of checks and shipping policy to repository tools. Invocation options and
 environment variables apply only to keys registered for those sources.
 Unknown keys are rejected in each TOML schema. The owner column names
 the feature that defines the value's meaning and validation.
