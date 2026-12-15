@@ -1,0 +1,42 @@
+Darwin 27.3.0 arm64
+postgres (PostgreSQL) 19.0 (Homebrew)
+psql (PostgreSQL) 19.0
+rustc 1.100.1 (20ddd0171 2026-11-25)
+ad49ca5ec23069e0215aebd5ebba5af75338cb113f6d850520ef08af997d52dc
+c08500ec6ed8873bae28438898506978c01c67ea117eb4043b0e0436583449cd
+18
+68719476736
+WATCH_CASE latency-1 latency_1_warm_a a load=25.17 26.50 29.15
+WATCH_SAMPLE latency-1 7794613375 7811790209 7814539084 12797967917 12800225084 12825298834
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.00s
+WATCH_EXIT latency-1 latency_1_warm_a 0
+WATCH_CASE latency-1 latency_1_warm_b b load=24.61 26.34 29.06
+WATCH_SAMPLE latency-1 2888260334 2907006084 2909698834 2907758500 2913930834 2913930834
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.08s
+WATCH_EXIT latency-1 latency_1_warm_b 0
+WATCH_CASE latency-1 latency_1_aa_1_1 a load=24.48 26.28 29.02
+WATCH_SAMPLE latency-1 7800370125 7829707167 7831413875 12806681792 12808697833 12836618292
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.99s
+WATCH_EXIT latency-1 latency_1_aa_1_1 0
+WATCH_CASE latency-1 latency_1_aa_1_2 a load=25.46 26.41 29.02
+WATCH_SAMPLE latency-1 7800958917 7823644292 7825219667 12806972833 12809055583 12838897542
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.02s
+WATCH_EXIT latency-1 latency_1_aa_1_2 0
+WATCH_CASE latency-1 latency_1_ab_1_a a load=25.09 26.30 28.95
+WATCH_SAMPLE latency-1 7804527250 7834176708 7835475250 12810552416 12812993333 12844075208
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.03s
+WATCH_EXIT latency-1 latency_1_ab_1_a 0
+WATCH_CASE latency-1 latency_1_ab_1_b b load=25.70 26.40 28.94
+WATCH_SAMPLE latency-1 2889111583 2925086041 2927959125 2926145541 2932368416 2932368416
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.15s
+WATCH_EXIT latency-1 latency_1_ab_1_b 0
+WATCH_CASE latency-8 latency_8_warm_a a load=25.88 26.42 28.93
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 32.46s
+WATCH_EXIT latency-8 latency_8_warm_a 101
+WATCH_CASE latency-8 latency_8_warm_b b load=21.50 25.38 28.47
+WATCH_SAMPLE latency-8 3587889458 3613527500 3614747708 3614567458 3618768750 3618768750
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 3.87s
+WATCH_EXIT latency-8 latency_8_warm_b 0
+WATCH_CASE latency-8 latency_8_aa_1_1 a load=20.42 25.09 28.35
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 32.44s
+WATCH_EXIT latency-8 latency_8_aa_1_1 101

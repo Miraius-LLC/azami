@@ -1,0 +1,849 @@
+Darwin 27.3.0 arm64
+postgres (PostgreSQL) 19.0 (Homebrew)
+psql (PostgreSQL) 19.0
+rustc 1.100.1 (20ddd0171 2026-11-25)
+575e45171b3d642b1b26fce4a7910fd187d17b7f841a869f9de84bbb7b6865f1
+33a936ef405beae93751c5f44259dc10b2ae503ba9e3f8113f51902cafc85505
+18
+68719476736
+WATCH_CASE latency-1 latency_1_warm_a a load=33.00 30.22 27.02
+WATCH_SAMPLE latency-1 7954464833 8091288458 8104400375 12961497500 12963853667 12986294708
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.47s
+WATCH_EXIT latency-1 latency_1_warm_a 0
+WATCH_CASE latency-1 latency_1_warm_b b load=34.37 30.79 27.31
+WATCH_SAMPLE latency-1 5037483583 5127857958 5135491708 5132543458 5195857583 5195857583
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 6.99s
+WATCH_EXIT latency-1 latency_1_warm_b 0
+WATCH_CASE latency-1 latency_1_aa_1_1 a load=33.64 30.74 27.33
+WATCH_SAMPLE latency-1 7849936875 7893609834 7897341209 12855309625 12856743375 12881520209
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.11s
+WATCH_EXIT latency-1 latency_1_aa_1_1 0
+WATCH_CASE latency-1 latency_1_aa_1_2 a load=32.87 30.78 27.43
+WATCH_SAMPLE latency-1 7790939584 7814871292 7816104959 12794839000 12796209500 12815066709
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.87s
+WATCH_EXIT latency-1 latency_1_aa_1_2 0
+WATCH_CASE latency-1 latency_1_ab_1_a a load=28.21 29.85 27.17
+WATCH_SAMPLE latency-1 7791965167 7816546583 7818114750 12796977000 12799084083 12826305083
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 14.28s
+WATCH_EXIT latency-1 latency_1_ab_1_a 0
+WATCH_CASE latency-1 latency_1_ab_1_b b load=26.95 29.47 27.08
+WATCH_SAMPLE latency-1 5022379458 5052282208 5053788000 5053396750 5058852583 5058852583
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 6.64s
+WATCH_EXIT latency-1 latency_1_ab_1_b 0
+WATCH_CASE latency-1 latency_1_aa_2_1 a load=24.31 28.76 26.87
+WATCH_SAMPLE latency-1 7792364792 7816572375 7817911875 12797770167 12799558250 12824467500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 14.37s
+WATCH_EXIT latency-1 latency_1_aa_2_1 0
+WATCH_CASE latency-1 latency_1_aa_2_2 a load=23.59 28.37 26.76
+WATCH_SAMPLE latency-1 7792569125 7820121875 7821561042 12797854750 12799510333 12820893833
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 14.29s
+WATCH_EXIT latency-1 latency_1_aa_2_2 0
+WATCH_CASE latency-1 latency_1_ab_2_b b load=25.86 28.55 26.86
+WATCH_SAMPLE latency-1 5023567208 5046933083 5048251958 5047737708 5051878583 5051878583
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 6.71s
+WATCH_EXIT latency-1 latency_1_ab_2_b 0
+WATCH_CASE latency-1 latency_1_ab_2_a a load=26.27 28.50 26.87
+WATCH_SAMPLE latency-1 7796734375 7825032208 7826500875 12801801750 12804038375 12827415208
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 14.26s
+WATCH_EXIT latency-1 latency_1_ab_2_a 0
+WATCH_CASE latency-1 latency_1_aa_3_1 a load=23.83 27.82 26.67
+WATCH_SAMPLE latency-1 7793304542 7821256833 7822491792 12797329458 12800972167 12829702500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 14.05s
+WATCH_EXIT latency-1 latency_1_aa_3_1 0
+WATCH_CASE latency-1 latency_1_aa_3_2 a load=22.78 27.37 26.53
+WATCH_SAMPLE latency-1 7792672625 7827011833 7828530167 12797404083 12798802792 12819693667
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 14.23s
+WATCH_EXIT latency-1 latency_1_aa_3_2 0
+WATCH_CASE latency-1 latency_1_ab_3_a a load=24.42 27.45 26.57
+WATCH_SAMPLE latency-1 7809636417 7829818167 7831187625 12814984709 12816736375 12839164584
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.52s
+WATCH_EXIT latency-1 latency_1_ab_3_a 0
+WATCH_CASE latency-1 latency_1_ab_3_b b load=28.41 28.21 26.86
+WATCH_SAMPLE latency-1 5027023750 5056644125 5058400834 5058109417 5064350959 5064350959
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.24s
+WATCH_EXIT latency-1 latency_1_ab_3_b 0
+WATCH_CASE latency-1 latency_1_aa_4_1 a load=28.70 28.28 26.89
+WATCH_SAMPLE latency-1 7837867875 7874731875 7876031375 12843079209 12849738667 12873481042
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.53s
+WATCH_EXIT latency-1 latency_1_aa_4_1 0
+WATCH_CASE latency-1 latency_1_aa_4_2 a load=29.37 28.46 26.98
+WATCH_SAMPLE latency-1 7802992542 7836786292 7843324417 12814574000 12816128208 12838445417
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.87s
+WATCH_EXIT latency-1 latency_1_aa_4_2 0
+WATCH_CASE latency-1 latency_1_ab_4_b b load=31.60 28.99 27.20
+WATCH_SAMPLE latency-1 5028302292 5056742625 5058073000 5057517250 5062654458 5062654458
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.99s
+WATCH_EXIT latency-1 latency_1_ab_4_b 0
+WATCH_CASE latency-1 latency_1_ab_4_a a load=31.86 29.14 27.27
+WATCH_SAMPLE latency-1 7792147708 7815067625 7817659417 12796878417 12801009167 12822984000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.98s
+WATCH_EXIT latency-1 latency_1_ab_4_a 0
+WATCH_CASE latency-1 latency_1_aa_5_1 a load=29.14 28.73 27.17
+WATCH_SAMPLE latency-1 7791833958 7813829958 7815038625 12796424042 12797664542 12816697792
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 14.04s
+WATCH_EXIT latency-1 latency_1_aa_5_1 0
+WATCH_CASE latency-1 latency_1_aa_5_2 a load=26.31 28.12 26.98
+WATCH_SAMPLE latency-1 7792857750 7817136416 7818285083 12797976000 12799446500 12820875291
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.80s
+WATCH_EXIT latency-1 latency_1_aa_5_2 0
+WATCH_CASE latency-1 latency_1_ab_5_a a load=27.56 28.30 27.06
+WATCH_SAMPLE latency-1 7790317292 7809746292 7811388459 12794742625 12796279209 12818514750
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.07s
+WATCH_EXIT latency-1 latency_1_ab_5_a 0
+WATCH_CASE latency-1 latency_1_ab_5_b b load=28.12 28.39 27.12
+WATCH_SAMPLE latency-1 5026073875 5055057208 5056484458 5055790666 5059941875 5059941875
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.63s
+WATCH_EXIT latency-1 latency_1_ab_5_b 0
+WATCH_CASE latency-1 latency_1_aa_6_1 a load=29.64 28.72 27.25
+WATCH_SAMPLE latency-1 7792473125 7816812750 7818567417 12798265750 12799803292 12832407375
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.56s
+WATCH_EXIT latency-1 latency_1_aa_6_1 0
+WATCH_CASE latency-1 latency_1_aa_6_2 a load=30.45 28.93 27.35
+WATCH_SAMPLE latency-1 7794519416 7818042500 7819288875 12799427875 12800750541 12817506083
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.77s
+WATCH_EXIT latency-1 latency_1_aa_6_2 0
+WATCH_CASE latency-1 latency_1_ab_6_b b load=26.92 28.23 27.12
+WATCH_SAMPLE latency-1 5022784834 5042403375 5044443042 5043370459 5047739334 5047739334
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.71s
+WATCH_EXIT latency-1 latency_1_ab_6_b 0
+WATCH_CASE latency-1 latency_1_ab_6_a a load=25.89 28.00 27.05
+WATCH_SAMPLE latency-1 7790524208 7810961791 7812232125 12795914875 12797541208 12816889000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.59s
+WATCH_EXIT latency-1 latency_1_ab_6_a 0
+WATCH_CASE latency-1 latency_1_aa_7_1 a load=27.25 28.17 27.12
+WATCH_SAMPLE latency-1 7795568250 7812595000 7813775041 12800496291 12801912250 12823456916
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.99s
+WATCH_EXIT latency-1 latency_1_aa_7_1 0
+WATCH_CASE latency-1 latency_1_aa_7_2 a load=27.08 28.10 27.12
+WATCH_SAMPLE latency-1 7792269833 7808740500 7809798750 12797250792 12798547500 12819922083
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.95s
+WATCH_EXIT latency-1 latency_1_aa_7_2 0
+WATCH_CASE latency-1 latency_1_ab_7_a a load=25.22 27.67 26.98
+WATCH_SAMPLE latency-1 7795799041 7816350125 7817595583 12801428583 12804126291 12835035125
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.95s
+WATCH_EXIT latency-1 latency_1_ab_7_a 0
+WATCH_CASE latency-1 latency_1_ab_7_b b load=25.93 27.68 26.99
+WATCH_SAMPLE latency-1 5027909166 5048487041 5050054125 5049344083 5054063541 5054063541
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.19s
+WATCH_EXIT latency-1 latency_1_ab_7_b 0
+WATCH_CASE latency-1 latency_1_aa_8_1 a load=26.18 27.70 27.00
+WATCH_SAMPLE latency-1 7795825583 7819471292 7820561667 12802368167 12804897500 12823672458
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.95s
+WATCH_EXIT latency-1 latency_1_aa_8_1 0
+WATCH_CASE latency-1 latency_1_aa_8_2 a load=27.79 27.99 27.12
+WATCH_SAMPLE latency-1 7794949875 7810292250 7811457208 12800573250 12802529792 12827801125
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.95s
+WATCH_EXIT latency-1 latency_1_aa_8_2 0
+WATCH_CASE latency-1 latency_1_ab_8_b b load=25.98 27.59 26.99
+WATCH_SAMPLE latency-1 5029961250 5067403958 5069470750 5068424125 5074214625 5074214625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.22s
+WATCH_EXIT latency-1 latency_1_ab_8_b 0
+WATCH_CASE latency-1 latency_1_ab_8_a a load=26.38 27.65 27.01
+WATCH_SAMPLE latency-1 7800883250 7822910875 7824531500 12806276750 12807592042 12836973833
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.97s
+WATCH_EXIT latency-1 latency_1_ab_8_a 0
+WATCH_CASE latency-1 latency_1_aa_9_1 a load=26.74 27.67 27.03
+WATCH_SAMPLE latency-1 7797065167 7824271500 7825807583 12803924333 12806721917 12830367417
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.95s
+WATCH_EXIT latency-1 latency_1_aa_9_1 0
+WATCH_CASE latency-1 latency_1_aa_9_2 a load=26.48 27.57 27.00
+WATCH_SAMPLE latency-1 7796083458 7823067083 7824398625 12801639500 12803282375 12829952583
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.95s
+WATCH_EXIT latency-1 latency_1_aa_9_2 0
+WATCH_CASE latency-1 latency_1_ab_9_a a load=24.41 27.09 26.84
+WATCH_SAMPLE latency-1 7797339166 7816487875 7817740666 12803711375 12805467458 12827801166
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.95s
+WATCH_EXIT latency-1 latency_1_ab_9_a 0
+WATCH_CASE latency-1 latency_1_ab_9_b b load=22.94 26.61 26.67
+WATCH_SAMPLE latency-1 5020368167 5052030750 5053443250 5053061750 5058132500 5058132500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.18s
+WATCH_EXIT latency-1 latency_1_ab_9_b 0
+WATCH_CASE latency-1 latency_1_aa_10_1 a load=23.35 26.63 26.68
+WATCH_SAMPLE latency-1 7799041083 7820750500 7822129000 12803020750 12804336333 12830333375
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.96s
+WATCH_EXIT latency-1 latency_1_aa_10_1 0
+WATCH_CASE latency-1 latency_1_aa_10_2 a load=23.83 26.63 26.67
+WATCH_SAMPLE latency-1 7801482791 7830597333 7832087583 12808038916 12809715125 12832699791
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.96s
+WATCH_EXIT latency-1 latency_1_aa_10_2 0
+WATCH_CASE latency-1 latency_1_ab_10_b b load=24.90 26.73 26.71
+WATCH_SAMPLE latency-1 5022993625 5054236833 5055542917 5055615625 5060170208 5060170208
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.18s
+WATCH_EXIT latency-1 latency_1_ab_10_b 0
+WATCH_CASE latency-1 latency_1_ab_10_a a load=24.27 26.57 26.65
+WATCH_SAMPLE latency-1 7791788542 7821858625 7823333500 12798201083 12800248833 12823340583
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.94s
+WATCH_EXIT latency-1 latency_1_ab_10_a 0
+WATCH_CASE latency-8 latency_8_warm_a a load=21.71 25.89 26.41
+WATCH_SAMPLE latency-8 5157269250 5190123250 5191489833 10163588958 10166442000 10192203708
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.46s
+WATCH_EXIT latency-8 latency_8_warm_a 0
+WATCH_CASE latency-8 latency_8_warm_b b load=22.45 25.91 26.41
+WATCH_SAMPLE latency-8 5021385583 5045283500 5046917583 5046583625 5051258458 5051258458
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.31s
+WATCH_EXIT latency-8 latency_8_warm_b 0
+WATCH_CASE latency-8 latency_8_aa_1_1 a load=22.74 25.91 26.41
+WATCH_SAMPLE latency-8 5157648958 5177386625 5178544708 10163611292 10165527208 10192520417
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.45s
+WATCH_EXIT latency-8 latency_8_aa_1_1 0
+WATCH_CASE latency-8 latency_8_aa_1_2 a load=23.70 26.01 26.44
+WATCH_SAMPLE latency-8 5157645292 5184501625 5185629917 10162982417 10164619875 10182117333
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.48s
+WATCH_EXIT latency-8 latency_8_aa_1_2 0
+WATCH_CASE latency-8 latency_8_ab_1_a a load=24.83 26.17 26.49
+WATCH_SAMPLE latency-8 5151494125 5176704750 5178048958 10157275792 10158874958 10181701792
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.47s
+WATCH_EXIT latency-8 latency_8_ab_1_a 0
+WATCH_CASE latency-8 latency_8_ab_1_b b load=24.85 26.15 26.48
+WATCH_SAMPLE latency-8 5024429375 5043898000 5045123333 5044797542 5050385958 5050385958
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.35s
+WATCH_EXIT latency-8 latency_8_ab_1_b 0
+WATCH_CASE latency-8 latency_8_aa_2_1 a load=23.90 25.93 26.40
+WATCH_SAMPLE latency-8 5153577500 5184042250 5185510250 10160699208 10163338958 10189199083
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.46s
+WATCH_EXIT latency-8 latency_8_aa_2_1 0
+WATCH_CASE latency-8 latency_8_aa_2_2 a load=23.43 25.75 26.33
+WATCH_SAMPLE latency-8 5151952834 5175218709 5176298042 10159598750 10161316917 10189660209
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.44s
+WATCH_EXIT latency-8 latency_8_aa_2_2 0
+WATCH_CASE latency-8 latency_8_ab_2_b b load=24.57 25.89 26.37
+WATCH_SAMPLE latency-8 5026948125 5061637750 5063191584 5062888250 5068262500 5068262500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.35s
+WATCH_EXIT latency-8 latency_8_ab_2_b 0
+WATCH_CASE latency-8 latency_8_ab_2_a a load=24.77 25.91 26.37
+WATCH_SAMPLE latency-8 5152518250 5174543500 5175695708 10158015792 10159445833 10181163333
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.44s
+WATCH_EXIT latency-8 latency_8_ab_2_a 0
+WATCH_CASE latency-8 latency_8_aa_3_1 a load=25.27 25.98 26.39
+WATCH_SAMPLE latency-8 5154566792 5181523333 5183145250 10162300125 10164151417 10196273500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.47s
+WATCH_EXIT latency-8 latency_8_aa_3_1 0
+WATCH_CASE latency-8 latency_8_aa_3_2 a load=24.33 25.76 26.31
+WATCH_SAMPLE latency-8 5155971834 5183659542 5185263167 10163582542 10166457917 10199553959
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.49s
+WATCH_EXIT latency-8 latency_8_aa_3_2 0
+WATCH_CASE latency-8 latency_8_ab_3_a a load=22.58 25.34 26.15
+WATCH_SAMPLE latency-8 5153678708 5169970083 5171022583 10160848750 10163541792 10182576208
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.45s
+WATCH_EXIT latency-8 latency_8_ab_3_a 0
+WATCH_CASE latency-8 latency_8_ab_3_b b load=23.42 25.43 26.17
+WATCH_SAMPLE latency-8 5023909708 5053339291 5054818916 5054318250 5058853500 5058853500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.34s
+WATCH_EXIT latency-8 latency_8_ab_3_b 0
+WATCH_CASE latency-8 latency_8_aa_4_1 a load=23.79 25.47 26.18
+WATCH_SAMPLE latency-8 5156300208 5184145250 5185683208 10160144625 10161468625 10190821291
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.46s
+WATCH_EXIT latency-8 latency_8_aa_4_1 0
+WATCH_CASE latency-8 latency_8_aa_4_2 a load=24.22 25.51 26.19
+WATCH_SAMPLE latency-8 5154422500 5180497541 5182213458 10161773458 10163357375 10189137625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.46s
+WATCH_EXIT latency-8 latency_8_aa_4_2 0
+WATCH_CASE latency-8 latency_8_ab_4_b b load=24.64 25.56 26.20
+WATCH_SAMPLE latency-8 5025563208 5047206458 5048604916 5048391250 5052781708 5052781708
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.33s
+WATCH_EXIT latency-8 latency_8_ab_4_b 0
+WATCH_CASE latency-8 latency_8_ab_4_a a load=25.15 25.65 26.22
+WATCH_SAMPLE latency-8 5155117583 5187159000 5188711250 10162126208 10164299666 10191833041
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.46s
+WATCH_EXIT latency-8 latency_8_ab_4_a 0
+WATCH_CASE latency-8 latency_8_aa_5_1 a load=22.39 25.01 25.99
+WATCH_SAMPLE latency-8 5155917333 5181158916 5182573458 10162857291 10165223375 10195826791
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.47s
+WATCH_EXIT latency-8 latency_8_aa_5_1 0
+WATCH_CASE latency-8 latency_8_aa_5_2 a load=22.06 24.85 25.92
+WATCH_SAMPLE latency-8 5150099292 5177586250 5179116917 10155836459 10157786375 10183667167
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.44s
+WATCH_EXIT latency-8 latency_8_aa_5_2 0
+WATCH_CASE latency-8 latency_8_ab_5_a a load=22.74 24.90 25.92
+WATCH_SAMPLE latency-8 5155293250 5181701250 5183006708 10162322875 10165045750 10198436041
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.46s
+WATCH_EXIT latency-8 latency_8_ab_5_a 0
+WATCH_CASE latency-8 latency_8_ab_5_b b load=23.47 24.98 25.94
+WATCH_SAMPLE latency-8 5024882708 5052402500 5054051125 5053599958 5058900958 5058900958
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.33s
+WATCH_EXIT latency-8 latency_8_ab_5_b 0
+WATCH_CASE latency-8 latency_8_aa_6_1 a load=23.99 25.07 25.96
+WATCH_SAMPLE latency-8 5155884042 5180345875 5181407292 10163356667 10166091042 10189685417
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.44s
+WATCH_EXIT latency-8 latency_8_aa_6_1 0
+WATCH_CASE latency-8 latency_8_aa_6_2 a load=25.08 25.26 26.02
+WATCH_SAMPLE latency-8 5153822291 5178736541 5180010541 10160392166 10162180833 10194561166
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.47s
+WATCH_EXIT latency-8 latency_8_aa_6_2 0
+WATCH_CASE latency-8 latency_8_ab_6_b b load=23.14 24.84 25.86
+WATCH_SAMPLE latency-8 5027099833 5051999000 5053405792 5053177333 5058002042 5058002042
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.33s
+WATCH_EXIT latency-8 latency_8_ab_6_b 0
+WATCH_CASE latency-8 latency_8_ab_6_a a load=22.33 24.65 25.79
+WATCH_SAMPLE latency-8 5156817292 5184699000 5186118125 10162686125 10164479917 10194602750
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.47s
+WATCH_EXIT latency-8 latency_8_ab_6_a 0
+WATCH_CASE latency-8 latency_8_aa_7_1 a load=23.43 24.80 25.83
+WATCH_SAMPLE latency-8 5152756208 5176709333 5178068917 10157940208 10159251917 10179737125
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.44s
+WATCH_EXIT latency-8 latency_8_aa_7_1 0
+WATCH_CASE latency-8 latency_8_aa_7_2 a load=23.97 24.88 25.84
+WATCH_SAMPLE latency-8 5156120667 5174800542 5176083333 10160351417 10162446833 10181718417
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.44s
+WATCH_EXIT latency-8 latency_8_aa_7_2 0
+WATCH_CASE latency-8 latency_8_ab_7_a a load=22.89 24.60 25.73
+WATCH_SAMPLE latency-8 5153259625 5172523500 5173879792 10157703542 10159059375 10177331167
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.42s
+WATCH_EXIT latency-8 latency_8_ab_7_a 0
+WATCH_CASE latency-8 latency_8_ab_7_b b load=21.60 24.27 25.60
+WATCH_SAMPLE latency-8 5021497666 5038589000 5039811000 5039445916 5043158541 5043158541
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.28s
+WATCH_EXIT latency-8 latency_8_ab_7_b 0
+WATCH_CASE latency-8 latency_8_aa_8_1 a load=20.91 24.08 25.52
+WATCH_SAMPLE latency-8 5150614166 5167606125 5168804541 10155424041 10156817583 10174856708
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.42s
+WATCH_EXIT latency-8 latency_8_aa_8_1 0
+WATCH_CASE latency-8 latency_8_aa_8_2 a load=19.77 23.73 25.38
+WATCH_SAMPLE latency-8 5148825458 5166272500 5167404750 10153872875 10155256625 10172899708
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.41s
+WATCH_EXIT latency-8 latency_8_aa_8_2 0
+WATCH_CASE latency-8 latency_8_ab_8_b b load=18.81 23.40 25.24
+WATCH_SAMPLE latency-8 5020131833 5037093417 5038311208 5037940958 5041722667 5041722667
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.28s
+WATCH_EXIT latency-8 latency_8_ab_8_b 0
+WATCH_CASE latency-8 latency_8_ab_8_a a load=18.35 23.22 25.17
+WATCH_SAMPLE latency-8 5149240209 5166151209 5167313125 10154644542 10156306167 10182449000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.42s
+WATCH_EXIT latency-8 latency_8_ab_8_a 0
+WATCH_CASE latency-8 latency_8_aa_9_1 a load=17.91 22.97 25.06
+WATCH_SAMPLE latency-8 5158068834 5189140125 5190626000 10164844125 10167106334 10198796000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.54s
+WATCH_EXIT latency-8 latency_8_aa_9_1 0
+WATCH_CASE latency-8 latency_8_aa_9_2 a load=19.32 23.10 25.08
+WATCH_SAMPLE latency-8 5156486083 5182489417 5183624750 10160615000 10163350000 10195767417
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.46s
+WATCH_EXIT latency-8 latency_8_aa_9_2 0
+WATCH_CASE latency-8 latency_8_ab_9_a a load=18.27 22.75 24.93
+WATCH_SAMPLE latency-8 5157895125 5179612333 5180821583 10165529916 10168538000 10199675583
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.46s
+WATCH_EXIT latency-8 latency_8_ab_9_a 0
+WATCH_CASE latency-8 latency_8_ab_9_b b load=18.10 22.56 24.84
+WATCH_SAMPLE latency-8 5026183333 5053238416 5054760166 5054386625 5059514875 5059514875
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.33s
+WATCH_EXIT latency-8 latency_8_ab_9_b 0
+WATCH_CASE latency-8 latency_8_aa_10_1 a load=20.71 22.97 24.96
+WATCH_SAMPLE latency-8 5155137125 5171443750 5172479333 10160835875 10162190291 10189296958
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.44s
+WATCH_EXIT latency-8 latency_8_aa_10_1 0
+WATCH_CASE latency-8 latency_8_aa_10_2 a load=21.98 23.17 25.00
+WATCH_SAMPLE latency-8 5154883333 5186563333 5188051292 10162564875 10165557750 10190375500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.46s
+WATCH_EXIT latency-8 latency_8_aa_10_2 0
+WATCH_CASE latency-8 latency_8_ab_10_b b load=23.46 23.44 25.08
+WATCH_SAMPLE latency-8 5023842583 5046448375 5047861416 5047569333 5052346708 5052346708
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.31s
+WATCH_EXIT latency-8 latency_8_ab_10_b 0
+WATCH_CASE latency-8 latency_8_ab_10_a a load=23.82 23.52 25.10
+WATCH_SAMPLE latency-8 5153696125 5180974709 5182192334 10161631250 10164703125 10197837000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.47s
+WATCH_EXIT latency-8 latency_8_ab_10_a 0
+WATCH_CASE latency-9 latency_9_warm_a a load=22.00 23.14 24.94
+WATCH_SAMPLE latency-9 5232928584 5257821709 5259168417 10240085334 10241402875 10261044000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.55s
+WATCH_EXIT latency-9 latency_9_warm_a 0
+WATCH_CASE latency-9 latency_9_warm_b b load=21.43 22.97 24.86
+WATCH_SAMPLE latency-9 5021325958 5047552542 5048855667 5048464292 5053298000 5053298000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.34s
+WATCH_EXIT latency-9 latency_9_warm_b 0
+WATCH_CASE latency-9 latency_9_aa_1_1 a load=21.71 23.00 24.86
+WATCH_SAMPLE latency-9 5228757250 5254764875 5255818292 10235792084 10237096042 10264331959
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.55s
+WATCH_EXIT latency-9 latency_9_aa_1_1 0
+WATCH_CASE latency-9 latency_9_aa_1_2 a load=22.60 23.15 24.89
+WATCH_SAMPLE latency-9 5229062625 5246596541 5247848291 10234920500 10236084416 10260657291
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.53s
+WATCH_EXIT latency-9 latency_9_aa_1_2 0
+WATCH_CASE latency-9 latency_9_ab_1_a a load=23.52 23.33 24.93
+WATCH_SAMPLE latency-9 5229420666 5253097833 5254320500 10237345875 10238899333 10265651625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.56s
+WATCH_EXIT latency-9 latency_9_ab_1_a 0
+WATCH_CASE latency-9 latency_9_ab_1_b b load=24.13 23.46 24.96
+WATCH_SAMPLE latency-9 5023642292 5043210584 5044395667 5044050834 5048920125 5048920125
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.32s
+WATCH_EXIT latency-9 latency_9_ab_1_b 0
+WATCH_CASE latency-9 latency_9_aa_2_1 a load=22.64 23.17 24.84
+WATCH_SAMPLE latency-9 5227411209 5248380084 5249919209 10238216667 10239757334 10262722417
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.55s
+WATCH_EXIT latency-9 latency_9_aa_2_1 0
+WATCH_CASE latency-9 latency_9_aa_2_2 a load=22.13 23.03 24.77
+WATCH_SAMPLE latency-9 5231574583 5256014208 5257368833 10242450208 10243814542 10271538708
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.57s
+WATCH_EXIT latency-9 latency_9_aa_2_2 0
+WATCH_CASE latency-9 latency_9_ab_2_b b load=23.65 23.33 24.86
+WATCH_SAMPLE latency-9 5029256709 5058197417 5059413500 5059047084 5062784167 5062784167
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.36s
+WATCH_EXIT latency-9 latency_9_ab_2_b 0
+WATCH_CASE latency-9 latency_9_ab_2_a a load=24.08 23.42 24.88
+WATCH_SAMPLE latency-9 5230224208 5247641166 5248687666 10239733208 10241596333 10264500958
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.54s
+WATCH_EXIT latency-9 latency_9_ab_2_a 0
+WATCH_CASE latency-9 latency_9_aa_3_1 a load=24.62 23.56 24.91
+WATCH_SAMPLE latency-9 5229847708 5258138125 5259436458 10238844708 10240266125 10271394666
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.56s
+WATCH_EXIT latency-9 latency_9_aa_3_1 0
+WATCH_CASE latency-9 latency_9_aa_3_2 a load=24.84 23.64 24.92
+WATCH_SAMPLE latency-9 5229538500 5253338583 5254724083 10238261625 10240061333 10263276458
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.54s
+WATCH_EXIT latency-9 latency_9_aa_3_2 0
+WATCH_CASE latency-9 latency_9_ab_3_a a load=23.25 23.33 24.80
+WATCH_SAMPLE latency-9 5226101000 5253557250 5255274084 10232944459 10234321167 10259738875
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.54s
+WATCH_EXIT latency-9 latency_9_ab_3_a 0
+WATCH_CASE latency-9 latency_9_ab_3_b b load=21.76 23.01 24.67
+WATCH_SAMPLE latency-9 5026926125 5050602708 5051756667 5051636000 5055861875 5055861875
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.34s
+WATCH_EXIT latency-9 latency_9_ab_3_b 0
+WATCH_CASE latency-9 latency_9_aa_4_1 a load=21.54 22.91 24.61
+WATCH_SAMPLE latency-9 5230646291 5262603875 5264049666 10241753625 10244399833 10274837291
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.56s
+WATCH_EXIT latency-9 latency_9_aa_4_1 0
+WATCH_CASE latency-9 latency_9_aa_4_2 a load=22.45 23.06 24.65
+WATCH_SAMPLE latency-9 5231286708 5257556166 5258713625 10240124958 10242822333 10265577625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.54s
+WATCH_EXIT latency-9 latency_9_aa_4_2 0
+WATCH_CASE latency-9 latency_9_ab_4_b b load=23.23 23.21 24.68
+WATCH_SAMPLE latency-9 5022533542 5049225125 5050410000 5050117167 5054327375 5054327375
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.32s
+WATCH_EXIT latency-9 latency_9_ab_4_b 0
+WATCH_CASE latency-9 latency_9_ab_4_a a load=23.77 23.32 24.71
+WATCH_SAMPLE latency-9 5223481333 5243003667 5244554083 10230569167 10231941167 10260659250
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.54s
+WATCH_EXIT latency-9 latency_9_ab_4_a 0
+WATCH_CASE latency-9 latency_9_aa_5_1 a load=22.04 22.97 24.57
+WATCH_SAMPLE latency-9 5232686791 5260194916 5261315041 10241731791 10243418875 10266261333
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.54s
+WATCH_EXIT latency-9 latency_9_aa_5_1 0
+WATCH_CASE latency-9 latency_9_aa_5_2 a load=21.77 22.87 24.51
+WATCH_SAMPLE latency-9 5232973458 5253564083 5254822000 10243692791 10245354041 10272789916
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.57s
+WATCH_EXIT latency-9 latency_9_aa_5_2 0
+WATCH_CASE latency-9 latency_9_ab_5_a a load=22.81 23.05 24.56
+WATCH_SAMPLE latency-9 5233508333 5259001000 5260029500 10245305417 10247780417 10275471458
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.55s
+WATCH_EXIT latency-9 latency_9_ab_5_a 0
+WATCH_CASE latency-9 latency_9_ab_5_b b load=23.39 23.17 24.58
+WATCH_SAMPLE latency-9 5026495792 5061837167 5063408042 5062954667 5067041625 5067041625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.37s
+WATCH_EXIT latency-9 latency_9_ab_5_b 0
+WATCH_CASE latency-9 latency_9_aa_6_1 a load=23.76 23.25 24.60
+WATCH_SAMPLE latency-9 5231728833 5257969583 5259388375 10237601625 10238893875 10256561750
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.55s
+WATCH_EXIT latency-9 latency_9_aa_6_1 0
+WATCH_CASE latency-9 latency_9_aa_6_2 a load=22.59 23.03 24.50
+WATCH_SAMPLE latency-9 5225712958 5248965333 5250227083 10235472125 10237101333 10261607000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.55s
+WATCH_EXIT latency-9 latency_9_aa_6_2 0
+WATCH_CASE latency-9 latency_9_ab_6_b b load=22.24 22.94 24.45
+WATCH_SAMPLE latency-9 5024525083 5043840333 5045111208 5044686958 5049770500 5049770500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.33s
+WATCH_EXIT latency-9 latency_9_ab_6_b 0
+WATCH_CASE latency-9 latency_9_ab_6_a a load=22.46 22.97 24.45
+WATCH_SAMPLE latency-9 5225149959 5247770042 5249534292 10235044042 10237583542 10269154917
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.56s
+WATCH_EXIT latency-9 latency_9_ab_6_a 0
+WATCH_CASE latency-9 latency_9_aa_7_1 a load=23.24 23.12 24.49
+WATCH_SAMPLE latency-9 5233656042 5258984375 5260433209 10240993084 10242688750 10263997750
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.55s
+WATCH_EXIT latency-9 latency_9_aa_7_1 0
+WATCH_CASE latency-9 latency_9_aa_7_2 a load=24.04 23.30 24.53
+WATCH_SAMPLE latency-9 5235051958 5258185000 5259741875 10245303750 10247137333 10273344708
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.57s
+WATCH_EXIT latency-9 latency_9_aa_7_2 0
+WATCH_CASE latency-9 latency_9_ab_7_a a load=22.42 22.97 24.40
+WATCH_SAMPLE latency-9 5230067125 5248766916 5250260125 10240842833 10242651416 10260570958
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.52s
+WATCH_EXIT latency-9 latency_9_ab_7_a 0
+WATCH_CASE latency-9 latency_9_ab_7_b b load=21.12 22.68 24.28
+WATCH_SAMPLE latency-9 5019659083 5043135916 5044244833 5043956625 5048636708 5048636708
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.29s
+WATCH_EXIT latency-9 latency_9_ab_7_b 0
+WATCH_CASE latency-9 latency_9_aa_8_1 a load=20.63 22.55 24.23
+WATCH_SAMPLE latency-9 5222219500 5245893083 5247322333 10228637125 10229855333 10249517208
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.48s
+WATCH_EXIT latency-9 latency_9_aa_8_1 0
+WATCH_CASE latency-9 latency_9_aa_8_2 a load=19.31 22.20 24.08
+WATCH_SAMPLE latency-9 5226732750 5248248208 5249706792 10237865708 10240358125 10265493250
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.50s
+WATCH_EXIT latency-9 latency_9_aa_8_2 0
+WATCH_CASE latency-9 latency_9_ab_8_b b load=17.90 21.75 23.89
+WATCH_SAMPLE latency-9 5018622084 5042309417 5043453709 5043246542 5047347625 5047347625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.29s
+WATCH_EXIT latency-9 latency_9_ab_8_b 0
+WATCH_CASE latency-9 latency_9_ab_8_a a load=17.43 21.59 23.82
+WATCH_SAMPLE latency-9 5224698125 5244964084 5246336375 10232597417 10234007125 10255164542
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.50s
+WATCH_EXIT latency-9 latency_9_ab_8_a 0
+WATCH_CASE latency-9 latency_9_aa_9_1 a load=20.57 22.14 23.99
+WATCH_SAMPLE latency-9 5228697875 5248923666 5250222208 10236413500 10237764458 10260508708
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.59s
+WATCH_EXIT latency-9 latency_9_aa_9_1 0
+WATCH_CASE latency-9 latency_9_aa_9_2 a load=21.48 22.28 24.02
+WATCH_SAMPLE latency-9 5229824625 5249809125 5251113959 10237087500 10238459292 10262253375
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.59s
+WATCH_EXIT latency-9 latency_9_aa_9_2 0
+WATCH_CASE latency-9 latency_9_ab_9_a a load=23.73 22.73 24.16
+WATCH_SAMPLE latency-9 5228679291 5245329750 5246398916 10235336458 10236766750 10257946625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.60s
+WATCH_EXIT latency-9 latency_9_ab_9_a 0
+WATCH_CASE latency-9 latency_9_ab_9_b b load=26.24 23.30 24.34
+WATCH_SAMPLE latency-9 5025759584 5049718167 5051053459 5050701375 5055022459 5055022459
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.39s
+WATCH_EXIT latency-9 latency_9_ab_9_b 0
+WATCH_CASE latency-9 latency_9_aa_10_1 a load=27.50 23.61 24.45
+WATCH_SAMPLE latency-9 5229881667 5256659917 5258002292 10236121334 10237512625 10259439375
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.59s
+WATCH_EXIT latency-9 latency_9_aa_10_1 0
+WATCH_CASE latency-9 latency_9_aa_10_2 a load=30.33 24.35 24.70
+WATCH_SAMPLE latency-9 5231497417 5252280375 5253623875 10238645833 10239932958 10265598583
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.59s
+WATCH_EXIT latency-9 latency_9_aa_10_2 0
+WATCH_CASE latency-9 latency_9_ab_10_b b load=34.23 25.51 25.10
+WATCH_SAMPLE latency-9 5024745833 5045006125 5046366000 5045980416 5050669500 5050669500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.37s
+WATCH_EXIT latency-9 latency_9_ab_10_b 0
+WATCH_CASE latency-9 latency_9_ab_10_a a load=35.49 25.91 25.25
+WATCH_SAMPLE latency-9 5229098541 5254098000 5255341458 10236214916 10237673541 10260061458
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.57s
+WATCH_EXIT latency-9 latency_9_ab_10_a 0
+WATCH_CASE latency-12 latency_12_warm_a a load=36.25 26.39 25.43
+WATCH_SAMPLE latency-12 5291418958 5312834375 5314122833 10299052041 10300332416 10320842666
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.73s
+WATCH_EXIT latency-12 latency_12_warm_a 0
+WATCH_CASE latency-12 latency_12_warm_b b load=36.98 26.87 25.61
+WATCH_SAMPLE latency-12 5027063041 5046306041 5047601708 5047474708 5052394958 5052394958
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.46s
+WATCH_EXIT latency-12 latency_12_warm_b 0
+WATCH_CASE latency-12 latency_12_aa_1_1 a load=36.82 27.01 25.66
+WATCH_SAMPLE latency-12 5283715708 5302774625 5303936375 10290600417 10291929125 10312007792
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.68s
+WATCH_EXIT latency-12 latency_12_aa_1_1 0
+WATCH_CASE latency-12 latency_12_aa_1_2 a load=36.21 27.20 25.75
+WATCH_SAMPLE latency-12 5284811500 5303628125 5304747709 10291872459 10293326250 10314178042
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.69s
+WATCH_EXIT latency-12 latency_12_aa_1_2 0
+WATCH_CASE latency-12 latency_12_ab_1_a a load=35.86 27.43 25.85
+WATCH_SAMPLE latency-12 5289561667 5309169708 5310362417 10298513292 10300720583 10331102375
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.94s
+WATCH_EXIT latency-12 latency_12_ab_1_a 0
+WATCH_CASE latency-12 latency_12_ab_1_b b load=34.26 27.63 25.96
+WATCH_SAMPLE latency-12 5025143791 5050770333 5051883125 5051699500 5055296916 5055296916
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 7.02s
+WATCH_EXIT latency-12 latency_12_ab_1_b 0
+WATCH_CASE latency-12 latency_12_aa_2_1 a load=32.44 27.55 25.96
+WATCH_SAMPLE latency-12 5290964417 5341345167 5342800708 10298418667 10299813667 10324782417
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.23s
+WATCH_EXIT latency-12 latency_12_aa_2_1 0
+WATCH_CASE latency-12 latency_12_aa_2_2 a load=30.55 27.46 25.96
+WATCH_SAMPLE latency-12 5286860750 5316474833 5318136125 10293829167 10295039917 10313975083
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.57s
+WATCH_EXIT latency-12 latency_12_aa_2_2 0
+WATCH_CASE latency-12 latency_12_ab_2_b b load=26.16 26.64 25.71
+WATCH_SAMPLE latency-12 5023376500 5059869584 5061263167 5061141459 5065188625 5065188625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 8.05s
+WATCH_EXIT latency-12 latency_12_ab_2_b 0
+WATCH_CASE latency-12 latency_12_ab_2_a a load=26.46 26.69 25.74
+WATCH_SAMPLE latency-12 5284033667 5324714167 5325946833 10294183292 10295600625 10316427125
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.04s
+WATCH_EXIT latency-12 latency_12_ab_2_a 0
+WATCH_CASE latency-12 latency_12_aa_3_1 a load=27.23 26.86 25.82
+WATCH_SAMPLE latency-12 5285106958 5319485667 5320608917 10296360750 10298852042 10327941958
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.36s
+WATCH_EXIT latency-12 latency_12_aa_3_1 0
+WATCH_CASE latency-12 latency_12_aa_3_2 a load=25.86 26.57 25.74
+WATCH_SAMPLE latency-12 5286977167 5314080250 5315600125 10294253417 10295378083 10322316833
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.52s
+WATCH_EXIT latency-12 latency_12_aa_3_2 0
+WATCH_CASE latency-12 latency_12_ab_3_a a load=23.40 25.94 25.53
+WATCH_SAMPLE latency-12 5288460125 5325341333 5326537625 10296134166 10297803000 10327362000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.74s
+WATCH_EXIT latency-12 latency_12_ab_3_a 0
+WATCH_CASE latency-12 latency_12_ab_3_b b load=24.34 25.99 25.56
+WATCH_SAMPLE latency-12 5028105625 5061980875 5063195708 5062991291 5068558125 5068558125
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 7.21s
+WATCH_EXIT latency-12 latency_12_ab_3_b 0
+WATCH_CASE latency-12 latency_12_aa_4_1 a load=24.25 25.91 25.54
+WATCH_SAMPLE latency-12 5283928541 5318413916 5319872250 10288813916 10290122375 10323736583
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.58s
+WATCH_EXIT latency-12 latency_12_aa_4_1 0
+WATCH_CASE latency-12 latency_12_aa_4_2 a load=21.05 25.07 25.25
+WATCH_SAMPLE latency-12 5283896958 5308883917 5309978000 10292664958 10294077583 10314723500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.43s
+WATCH_EXIT latency-12 latency_12_aa_4_2 0
+WATCH_CASE latency-12 latency_12_ab_4_b b load=21.84 25.05 25.24
+WATCH_SAMPLE latency-12 5027824500 5072031500 5073686041 5073546375 5078338916 5078338916
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 7.85s
+WATCH_EXIT latency-12 latency_12_ab_4_b 0
+WATCH_CASE latency-12 latency_12_ab_4_a a load=25.04 25.59 25.42
+WATCH_SAMPLE latency-12 5282435042 5316544042 5317941750 10290903375 10292297167 10318071917
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.68s
+WATCH_EXIT latency-12 latency_12_ab_4_a 0
+WATCH_CASE latency-12 latency_12_aa_5_1 a load=26.61 25.92 25.55
+WATCH_SAMPLE latency-12 5282455958 5309299708 5310612958 10289721916 10291082291 10311250541
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.23s
+WATCH_EXIT latency-12 latency_12_aa_5_1 0
+WATCH_CASE latency-12 latency_12_aa_5_2 a load=24.86 25.53 25.41
+WATCH_SAMPLE latency-12 5285742375 5316371250 5317686250 10291673375 10293001542 10313860708
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.86s
+WATCH_EXIT latency-12 latency_12_aa_5_2 0
+WATCH_CASE latency-12 latency_12_ab_5_a a load=27.29 26.04 25.60
+WATCH_SAMPLE latency-12 5286205334 5317508792 5318811292 10292977542 10294500792 10316757459
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.54s
+WATCH_EXIT latency-12 latency_12_ab_5_a 0
+WATCH_CASE latency-12 latency_12_ab_5_b b load=28.39 26.35 25.72
+WATCH_SAMPLE latency-12 5026713542 5050156042 5051266917 5051055834 5054622500 5054622500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 6.84s
+WATCH_EXIT latency-12 latency_12_ab_5_b 0
+WATCH_CASE latency-12 latency_12_aa_6_1 a load=28.15 26.40 25.74
+WATCH_SAMPLE latency-12 5286954792 5317230958 5318663042 10292150458 10293658750 10315977208
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.03s
+WATCH_EXIT latency-12 latency_12_aa_6_1 0
+WATCH_CASE latency-12 latency_12_aa_6_2 a load=29.88 26.85 25.92
+WATCH_SAMPLE latency-12 5289195500 5318064750 5319383917 10296132167 10297570792 10321111875
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.32s
+WATCH_EXIT latency-12 latency_12_aa_6_2 0
+WATCH_CASE latency-12 latency_12_ab_6_b b load=31.62 27.37 26.12
+WATCH_SAMPLE latency-12 5029352375 5062602625 5064050750 5063771041 5069624333 5069624333
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 6.94s
+WATCH_EXIT latency-12 latency_12_ab_6_b 0
+WATCH_CASE latency-12 latency_12_ab_6_a a load=31.55 27.57 26.21
+WATCH_SAMPLE latency-12 5291851125 5316200375 5317615583 10299112666 10300655708 10328743375
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.10s
+WATCH_EXIT latency-12 latency_12_ab_6_a 0
+WATCH_CASE latency-12 latency_12_aa_7_1 a load=31.84 27.80 26.31
+WATCH_SAMPLE latency-12 5285908709 5314841042 5316278834 10292906209 10294452542 10317466542
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.11s
+WATCH_EXIT latency-12 latency_12_aa_7_1 0
+WATCH_CASE latency-12 latency_12_aa_7_2 a load=34.96 28.69 26.66
+WATCH_SAMPLE latency-12 5287526458 5314492750 5316183208 10295066000 10296378291 10325773708
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.23s
+WATCH_EXIT latency-12 latency_12_aa_7_2 0
+WATCH_CASE latency-12 latency_12_ab_7_a a load=32.92 28.64 26.69
+WATCH_SAMPLE latency-12 5282583292 5307265000 5308591334 10289743250 10291228959 10313541709
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 11.99s
+WATCH_EXIT latency-12 latency_12_ab_7_a 0
+WATCH_CASE latency-12 latency_12_ab_7_b b load=33.06 28.86 26.80
+WATCH_SAMPLE latency-12 5027957959 5054951292 5056357667 5056183834 5061536375 5061536375
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 6.70s
+WATCH_EXIT latency-12 latency_12_ab_7_b 0
+WATCH_CASE latency-12 latency_12_aa_8_1 a load=34.84 29.39 27.01
+WATCH_SAMPLE latency-12 5284897542 5313152542 5314819750 10291642458 10292965958 10312198625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 11.80s
+WATCH_EXIT latency-12 latency_12_aa_8_1 0
+WATCH_CASE latency-12 latency_12_aa_8_2 a load=31.05 28.86 26.87
+WATCH_SAMPLE latency-12 5289383083 5326710083 5328320166 10301307958 10303913166 10334385416
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.47s
+WATCH_EXIT latency-12 latency_12_aa_8_2 0
+WATCH_CASE latency-12 latency_12_ab_8_b b load=29.57 28.63 26.82
+WATCH_SAMPLE latency-12 5027112709 5061276584 5062670167 5062381500 5066732750 5066732750
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 6.90s
+WATCH_EXIT latency-12 latency_12_ab_8_b 0
+WATCH_CASE latency-12 latency_12_ab_8_a a load=30.90 28.94 26.97
+WATCH_SAMPLE latency-12 5283085417 5306431667 5307783042 10290304875 10291690042 10321037792
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.58s
+WATCH_EXIT latency-12 latency_12_ab_8_a 0
+WATCH_CASE latency-12 latency_12_aa_9_1 a load=28.18 28.43 26.82
+WATCH_SAMPLE latency-12 5290278875 5369065541 5370359708 10297677916 10299242916 10321727875
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 11.63s
+WATCH_EXIT latency-12 latency_12_aa_9_1 0
+WATCH_CASE latency-12 latency_12_aa_9_2 a load=25.53 27.82 26.63
+WATCH_SAMPLE latency-12 5288029667 5315648209 5317059667 10295367250 10296993875 10323632625
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 11.29s
+WATCH_EXIT latency-12 latency_12_aa_9_2 0
+WATCH_CASE latency-12 latency_12_ab_9_a a load=30.96 28.88 27.02
+WATCH_SAMPLE latency-12 5285618834 5309912834 5311300709 10292619834 10294158792 10318418917
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.73s
+WATCH_EXIT latency-12 latency_12_ab_9_a 0
+WATCH_CASE latency-12 latency_12_ab_9_b b load=34.91 29.79 27.36
+WATCH_SAMPLE latency-12 5027256166 5047408958 5048766375 5048613500 5053469250 5053469250
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.50s
+WATCH_EXIT latency-12 latency_12_ab_9_b 0
+WATCH_CASE latency-12 latency_12_aa_10_1 a load=36.41 30.29 27.57
+WATCH_SAMPLE latency-12 5289250458 5326355791 5327910291 10295594250 10297321416 10320227500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.83s
+WATCH_EXIT latency-12 latency_12_aa_10_1 0
+WATCH_CASE latency-12 latency_12_aa_10_2 a load=35.66 30.44 27.67
+WATCH_SAMPLE latency-12 5287850458 5313570958 5314875417 10294001958 10295680792 10315889833
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.88s
+WATCH_EXIT latency-12 latency_12_aa_10_2 0
+WATCH_CASE latency-12 latency_12_ab_10_b b load=35.47 30.57 27.75
+WATCH_SAMPLE latency-12 5026042375 5047306500 5048947875 5048814334 5053883917 5053883917
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.56s
+WATCH_EXIT latency-12 latency_12_ab_10_b 0
+WATCH_CASE latency-12 latency_12_ab_10_a a load=35.51 30.66 27.79
+WATCH_SAMPLE latency-12 5287339084 5315463209 5316814917 10295902584 10297422459 10319148334
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 11.09s
+WATCH_EXIT latency-12 latency_12_ab_10_a 0
+WATCH_CASE race-12 race_12_warm_a a load=36.36 31.08 27.99
+WATCH_SAMPLE race-12 10290297625 10318818125 10320049000 10331832875 10333258875 10353934833
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 11.65s
+WATCH_EXIT race-12 race_12_warm_a 0
+WATCH_CASE race-12 race_12_warm_b b load=32.94 30.60 27.88
+WATCH_SAMPLE race-12 5024275209 5052530167 5053904209 5061251834 5069472167 5069472167
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 6.70s
+WATCH_EXIT race-12 race_12_warm_b 0
+WATCH_CASE race-12 race_12_aa_1_1 a load=34.06 30.96 28.05
+WATCH_SAMPLE race-12 10295564750 10328081584 10329486292 10338752792 10340675792 10363581209
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 11.81s
+WATCH_EXIT race-12 race_12_aa_1_1 0
+WATCH_CASE race-12 race_12_aa_1_2 a load=34.45 31.19 28.19
+WATCH_SAMPLE race-12 10293242042 10318686625 10320052042 10325829583 10327434542 10351921208
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 11.69s
+WATCH_EXIT race-12 race_12_aa_1_2 0
+WATCH_CASE race-12 race_12_ab_1_a a load=35.13 31.45 28.31
+WATCH_SAMPLE race-12 10294874417 10328108959 10329900084 10336208709 10338177959 10365294792
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 11.13s
+WATCH_EXIT race-12 race_12_ab_1_a 0
+WATCH_CASE race-12 race_12_ab_1_b b load=35.41 31.70 28.46
+WATCH_SAMPLE race-12 5027622125 5054918709 5056873709 5061800292 5067222709 5067222709
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.82s
+WATCH_EXIT race-12 race_12_ab_1_b 0
+WATCH_CASE race-12 race_12_aa_2_1 a load=35.29 31.74 28.49
+WATCH_SAMPLE race-12 10296553000 10324782375 10326372625 10335852209 10337342750 10360096959
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 11.29s
+WATCH_EXIT race-12 race_12_aa_2_1 0
+WATCH_CASE race-12 race_12_aa_2_2 a load=36.27 32.13 28.68
+WATCH_SAMPLE race-12 10291906291 10319420166 10321012291 10326309291 10327885625 10352652791
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 11.12s
+WATCH_EXIT race-12 race_12_aa_2_2 0
+WATCH_CASE race-12 race_12_ab_2_b b load=36.94 32.40 28.82
+WATCH_SAMPLE race-12 5025726708 5047997667 5049339250 5056845042 5063539917 5063539917
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.97s
+WATCH_EXIT race-12 race_12_ab_2_b 0
+WATCH_CASE race-12 race_12_ab_2_a a load=35.42 32.23 28.80
+WATCH_SAMPLE race-12 10294969375 10323874708 10325181500 10340965791 10343132083 10367727791
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 11.73s
+WATCH_EXIT race-12 race_12_ab_2_a 0
+WATCH_CASE race-12 race_12_aa_3_1 a load=34.03 32.07 28.80
+WATCH_SAMPLE race-12 10290257583 10326263166 10328193208 10341040958 10343253750 10365198291
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 11.75s
+WATCH_EXIT race-12 race_12_aa_3_1 0
+WATCH_CASE race-12 race_12_aa_3_2 a load=30.99 31.49 28.65
+WATCH_SAMPLE race-12 10286746291 10319920208 10321142666 10325982958 10327880666 10348409833
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 11.85s
+WATCH_EXIT race-12 race_12_aa_3_2 0
+WATCH_CASE race-12 race_12_ab_3_a a load=29.56 31.14 28.58
+WATCH_SAMPLE race-12 10291127459 10320790667 10322162500 10327587750 10328864334 10349422500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 11.22s
+WATCH_EXIT race-12 race_12_ab_3_a 0
+WATCH_CASE race-12 race_12_ab_3_b b load=30.15 31.22 28.63
+WATCH_SAMPLE race-12 5024134833 5049729125 5051280125 5052797708 5058375875 5058375875
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.44s
+WATCH_EXIT race-12 race_12_ab_3_b 0
+WATCH_CASE race-12 race_12_aa_4_1 a load=29.90 31.15 28.62
+WATCH_SAMPLE race-12 10295648208 10326813667 10328174708 10332985583 10334587333 10355787292
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.70s
+WATCH_EXIT race-12 race_12_aa_4_1 0
+WATCH_CASE race-12 race_12_aa_4_2 a load=30.02 31.13 28.65
+WATCH_SAMPLE race-12 10291366791 10316435333 10317744708 10322211833 10323684958 10346502583
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.73s
+WATCH_EXIT race-12 race_12_aa_4_2 0
+WATCH_CASE race-12 race_12_ab_4_b b load=29.50 30.96 28.63
+WATCH_SAMPLE race-12 5023206542 5048663000 5050501917 5054789500 5060692958 5060692958
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.44s
+WATCH_EXIT race-12 race_12_ab_4_b 0
+WATCH_CASE race-12 race_12_ab_4_a a load=29.62 30.96 28.64
+WATCH_SAMPLE race-12 10292270250 10318158750 10319560584 10324907000 10326287334 10347361292
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.71s
+WATCH_EXIT race-12 race_12_ab_4_a 0
+WATCH_CASE race-12 race_12_aa_5_1 a load=29.61 30.91 28.65
+WATCH_SAMPLE race-12 10292835000 10321646750 10322940959 10327011709 10328385250 10348660875
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.77s
+WATCH_EXIT race-12 race_12_aa_5_1 0
+WATCH_CASE race-12 race_12_aa_5_2 a load=29.15 30.77 28.63
+WATCH_SAMPLE race-12 10298424916 10326248416 10327701375 10333067541 10334604416 10355673583
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.71s
+WATCH_EXIT race-12 race_12_aa_5_2 0
+WATCH_CASE race-12 race_12_ab_5_a a load=28.74 30.63 28.60
+WATCH_SAMPLE race-12 10296113500 10331002917 10332601667 10336597584 10337904250 10359842542
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.72s
+WATCH_EXIT race-12 race_12_ab_5_a 0
+WATCH_CASE race-12 race_12_ab_5_b b load=28.64 30.54 28.59
+WATCH_SAMPLE race-12 5023189333 5049584042 5050607042 5054305792 5058328250 5058328250
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.45s
+WATCH_EXIT race-12 race_12_ab_5_b 0
+WATCH_CASE race-12 race_12_aa_6_1 a load=28.59 30.50 28.59
+WATCH_SAMPLE race-12 10298814250 10329064667 10330623542 10338719667 10340366583 10361735292
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.82s
+WATCH_EXIT race-12 race_12_aa_6_1 0
+WATCH_CASE race-12 race_12_aa_6_2 a load=28.38 30.34 28.57
+WATCH_SAMPLE race-12 10290996250 10320849334 10321790750 10324231625 10325137334 10340930084
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.73s
+WATCH_EXIT race-12 race_12_aa_6_2 0
+WATCH_CASE race-12 race_12_ab_6_b b load=29.35 30.48 28.64
+WATCH_SAMPLE race-12 5017539583 5046858208 5048437958 5052671166 5058454166 5058454166
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.39s
+WATCH_EXIT race-12 race_12_ab_6_b 0
+WATCH_CASE race-12 race_12_ab_6_a a load=28.04 30.19 28.54
+WATCH_SAMPLE race-12 10290188250 10313283667 10314783167 10318556625 10320089208 10341131208
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.68s
+WATCH_EXIT race-12 race_12_ab_6_a 0
+WATCH_CASE race-12 race_12_aa_7_1 a load=25.40 29.56 28.34
+WATCH_SAMPLE race-12 10287509250 10306121250 10307704000 10311720750 10313269875 10335514500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.64s
+WATCH_EXIT race-12 race_12_aa_7_1 0
+WATCH_CASE race-12 race_12_aa_7_2 a load=23.63 29.04 28.17
+WATCH_SAMPLE race-12 10292061917 10310889500 10312074125 10315344208 10316601208 10338314083
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.70s
+WATCH_EXIT race-12 race_12_aa_7_2 0
+WATCH_CASE race-12 race_12_ab_7_a a load=22.37 28.60 28.02
+WATCH_SAMPLE race-12 10289881458 10317019791 10318113416 10323026666 10324176791 10342565916
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.72s
+WATCH_EXIT race-12 race_12_ab_7_a 0
+WATCH_CASE race-12 race_12_ab_7_b b load=20.17 27.80 27.75
+WATCH_SAMPLE race-12 5020142625 5040972292 5042436250 5045064042 5050773958 5050773958
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.38s
+WATCH_EXIT race-12 race_12_ab_7_b 0
+WATCH_CASE race-12 race_12_aa_8_1 a load=19.35 27.51 27.64
+WATCH_SAMPLE race-12 10287674500 10313828625 10315600417 10319114042 10320080167 10337166167
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.70s
+WATCH_EXIT race-12 race_12_aa_8_1 0
+WATCH_CASE race-12 race_12_aa_8_2 a load=17.69 26.88 27.42
+WATCH_SAMPLE race-12 10283226250 10305869750 10307608541 10311655625 10313125458 10334112791
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.62s
+WATCH_EXIT race-12 race_12_aa_8_2 0
+WATCH_CASE race-12 race_12_ab_8_b b load=15.82 26.17 27.16
+WATCH_SAMPLE race-12 5023018250 5044213292 5046037500 5047792333 5054157167 5054157167
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.41s
+WATCH_EXIT race-12 race_12_ab_8_b 0
+WATCH_CASE race-12 race_12_ab_8_a a load=14.71 25.77 27.01
+WATCH_SAMPLE race-12 10292111916 10320921833 10322705875 10328743250 10330787291 10356318583
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.67s
+WATCH_EXIT race-12 race_12_ab_8_a 0
+WATCH_CASE race-12 race_12_aa_9_1 a load=15.19 25.52 26.91
+WATCH_SAMPLE race-12 10284865750 10322519042 10324435458 10329891583 10332607500 10356149375
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.63s
+WATCH_EXIT race-12 race_12_aa_9_1 0
+WATCH_CASE race-12 race_12_aa_9_2 a load=15.63 25.27 26.80
+WATCH_SAMPLE race-12 10296750625 10328448875 10330084500 10334675584 10336276625 10360670125
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.66s
+WATCH_EXIT race-12 race_12_aa_9_2 0
+WATCH_CASE race-12 race_12_ab_9_a a load=15.62 24.95 26.67
+WATCH_SAMPLE race-12 10284386375 10318920416 10320666541 10327299416 10329170291 10355017500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.70s
+WATCH_EXIT race-12 race_12_ab_9_a 0
+WATCH_CASE race-12 race_12_ab_9_b b load=15.60 24.49 26.48
+WATCH_SAMPLE race-12 5020084833 5054343375 5055907000 5059153083 5066179750 5066179750
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.34s
+WATCH_EXIT race-12 race_12_ab_9_b 0
+WATCH_CASE race-12 race_12_aa_10_1 a load=15.47 24.31 26.41
+WATCH_SAMPLE race-12 10282236542 10310708292 10312179167 10316487750 10318069542 10341534000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.64s
+WATCH_EXIT race-12 race_12_aa_10_1 0
+WATCH_CASE race-12 race_12_aa_10_2 a load=15.09 23.94 26.25
+WATCH_SAMPLE race-12 10285484541 10317655250 10319404208 10323938958 10325945458 10351242125
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.64s
+WATCH_EXIT race-12 race_12_aa_10_2 0
+WATCH_CASE race-12 race_12_ab_10_b b load=14.85 23.60 26.10
+WATCH_SAMPLE race-12 5019525625 5051764500 5053544625 5056832583 5063912500 5063912500
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.36s
+WATCH_EXIT race-12 race_12_ab_10_b 0
+WATCH_CASE race-12 race_12_ab_10_a a load=14.78 23.44 26.03
+WATCH_SAMPLE race-12 10290994292 10309269917 10310611375 10313861000 10315483125 10337505958
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.65s
+WATCH_EXIT race-12 race_12_ab_10_a 0
+WATCH_FAILURES 0

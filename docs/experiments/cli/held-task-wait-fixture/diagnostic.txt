@@ -1,0 +1,83 @@
+Darwin 27.3.0 arm64
+postgres (PostgreSQL) 19.0 (Homebrew)
+psql (PostgreSQL) 19.0
+rustc 1.100.1 (20ddd0171 2026-11-25)
+b5e3740a7bb0ec29e65c1c1cca03e3828a96567c7fbf8923708846e9b15b42ef
+8cac9c69aa537d385a13baa658a3ea9bb3ab3cfa017a616bfa9b293ed3e06e1a
+18
+68719476736
+WATCH_CASE latency-1 latency_1_ab_1_a a load=20.80 22.62 26.81
+WATCH_SAMPLE latency-1 7797322958 7822687458 7827880917 12803305500 12807986708 12836930542
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 13.02s
+WATCH_EXIT latency-1 latency_1_ab_1_a 0
+WATCH_CASE latency-1 latency_1_ab_1_b b load=21.52 22.68 26.76
+WATCH_SAMPLE latency-1 7790489291 7816790458 7819659000 7817674083 7822983833 7822983833
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 7.99s
+WATCH_EXIT latency-1 latency_1_ab_1_b 0
+WATCH_CASE latency-8 latency_8_ab_1_a a load=21.75 22.69 26.72
+WATCH_SAMPLE latency-8 5153168291 5180905166 5182445041 10158468333 10160036583 10179678833
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.43s
+WATCH_EXIT latency-8 latency_8_ab_1_a 0
+WATCH_CASE latency-8 latency_8_ab_1_b b load=22.08 22.74 26.69
+WATCH_SAMPLE latency-8 275702541 294147333 295629458 295371916 300599416 300599416
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.57s
+WATCH_EXIT latency-8 latency_8_ab_1_b 0
+WATCH_CASE latency-9 latency_9_ab_1_a a load=22.08 22.74 26.69
+WATCH_SAMPLE latency-9 5229978292 5249515792 5250786625 10239502333 10241802958 10275369375
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.57s
+WATCH_EXIT latency-9 latency_9_ab_1_a 0
+WATCH_CASE latency-9 latency_9_ab_1_b b load=21.84 22.66 26.61
+WATCH_SAMPLE latency-9 277477500 311074167 312813458 312641625 317899708 317899708
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.60s
+WATCH_EXIT latency-9 latency_9_ab_1_b 0
+WATCH_CASE latency-12 latency_12_ab_1_a a load=21.84 22.66 26.61
+WATCH_SAMPLE latency-12 5286786875 5316057542 5317268833 10295627583 10297629500 10321698667
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.67s
+WATCH_EXIT latency-12 latency_12_ab_1_a 0
+WATCH_CASE latency-12 latency_12_ab_1_b b load=22.18 22.71 26.58
+WATCH_SAMPLE latency-12 276023250 294706500 296085666 295902000 300451166 300451166
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.65s
+WATCH_EXIT latency-12 latency_12_ab_1_b 0
+WATCH_CASE race-12 race_12_ab_1_a a load=22.18 22.71 26.58
+WATCH_SAMPLE race-12 10289903166 10312651958 10313937250 10318978250 10320325375 10340168000
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.68s
+WATCH_EXIT race-12 race_12_ab_1_a 0
+WATCH_CASE race-12 race_12_ab_1_b b load=21.87 22.61 26.48
+WATCH_SAMPLE race-12 5277473250 5307992083 5309762666 5312624416 5317453791 5317453791
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 5.65s
+WATCH_EXIT race-12 race_12_ab_1_b 0
+WATCH_CASE cpu-1 cpu_1_ab_1_a a load=22.04 22.63 26.46
+WATCH_CPU cpu-1 2142484125 180 40
+WATCH_SAMPLE cpu-1 9938028917 9957309250 9958651084 12802352750 12804331042 12837612125
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 12.95s
+WATCH_EXIT cpu-1 cpu_1_ab_1_a 0
+WATCH_CASE cpu-1 cpu_1_ab_1_b b load=22.35 22.67 26.44
+WATCH_CPU cpu-1 2112312334 190 40
+WATCH_SAMPLE cpu-1 9901115000 9919205875 9920659875 9920757958 9926191541 9926191541
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 10.04s
+WATCH_EXIT cpu-1 cpu_1_ab_1_b 0
+WATCH_CASE idle-8 idle_8_ab_1_a a load=22.52 22.70 26.40
+WATCH_IDLE idle-8 15017198334 4 15 6 0 4
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.28s
+WATCH_EXIT idle-8 idle_8_ab_1_a 0
+WATCH_CASE idle-8 idle_8_ab_1_b b load=22.74 22.75 26.35
+WATCH_IDLE idle-8 15024494000 6 19 8 0 6
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.28s
+WATCH_EXIT idle-8 idle_8_ab_1_b 0
+WATCH_CASE idle-9 idle_9_ab_1_a a load=22.67 22.73 26.28
+WATCH_IDLE idle-9 15016165583 8 23 10 0 8
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.29s
+WATCH_EXIT idle-9 idle_9_ab_1_a 0
+WATCH_CASE idle-9 idle_9_ab_1_b b load=22.27 22.63 26.16
+WATCH_IDLE idle-9 15017164917 6 19 8 0 6
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.29s
+WATCH_EXIT idle-9 idle_9_ab_1_b 0
+WATCH_CASE idle-12 idle_12_ab_1_a a load=22.82 22.73 26.14
+WATCH_IDLE idle-12 15018412417 8 23 10 0 8
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.36s
+WATCH_EXIT idle-12 idle_12_ab_1_a 0
+WATCH_CASE idle-12 idle_12_ab_1_b b load=23.23 22.82 26.11
+WATCH_IDLE idle-12 15018271792 6 19 8 0 6
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 15.37s
+WATCH_EXIT idle-12 idle_12_ab_1_b 0
+WATCH_FAILURES 0

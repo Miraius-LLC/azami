@@ -1,0 +1,189 @@
+Darwin 27.3.0 arm64
+postgres (PostgreSQL) 19.0 (Homebrew)
+psql (PostgreSQL) 19.0
+rustc 1.100.1 (20ddd0171 2026-11-25)
+9cb0d3dc2bee9b561925edeb5b370318af1bcbbef2f096e4fa56f8ced90bfc45
+5b6cde57e131c3151034191857f2c65c4f607366275c53635cb36effd2b200c6
+18
+68719476736
+WATCH_CASE latency-1 latency_1_warm_a a load=27.55 27.10 29.60
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.34s
+WATCH_EXIT latency-1 latency_1_warm_a 101
+WATCH_CASE latency-1 latency_1_warm_b b load=27.55 27.10 29.60
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.32s
+WATCH_EXIT latency-1 latency_1_warm_b 101
+WATCH_CASE latency-1 latency_1_aa_1_1 a load=27.55 27.10 29.60
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT latency-1 latency_1_aa_1_1 101
+WATCH_CASE latency-1 latency_1_aa_1_2 a load=27.55 27.10 29.60
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT latency-1 latency_1_aa_1_2 101
+WATCH_CASE latency-1 latency_1_ab_1_a a load=27.55 27.10 29.60
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT latency-1 latency_1_ab_1_a 101
+WATCH_CASE latency-1 latency_1_ab_1_b b load=27.55 27.10 29.60
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT latency-1 latency_1_ab_1_b 101
+WATCH_CASE latency-8 latency_8_warm_a a load=27.55 27.10 29.60
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT latency-8 latency_8_warm_a 101
+WATCH_CASE latency-8 latency_8_warm_b b load=27.55 27.10 29.60
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT latency-8 latency_8_warm_b 101
+WATCH_CASE latency-8 latency_8_aa_1_1 a load=27.55 27.10 29.60
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT latency-8 latency_8_aa_1_1 101
+WATCH_CASE latency-8 latency_8_aa_1_2 a load=27.55 27.10 29.60
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT latency-8 latency_8_aa_1_2 101
+WATCH_CASE latency-8 latency_8_ab_1_a a load=27.55 27.10 29.60
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT latency-8 latency_8_ab_1_a 101
+WATCH_CASE latency-8 latency_8_ab_1_b b load=27.55 27.10 29.60
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT latency-8 latency_8_ab_1_b 101
+WATCH_CASE latency-9 latency_9_warm_a a load=27.55 27.10 29.60
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT latency-9 latency_9_warm_a 101
+WATCH_CASE latency-9 latency_9_warm_b b load=27.55 27.10 29.60
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT latency-9 latency_9_warm_b 101
+WATCH_CASE latency-9 latency_9_aa_1_1 a load=27.59 27.12 29.59
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT latency-9 latency_9_aa_1_1 101
+WATCH_CASE latency-9 latency_9_aa_1_2 a load=27.59 27.12 29.59
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT latency-9 latency_9_aa_1_2 101
+WATCH_CASE latency-9 latency_9_ab_1_a a load=27.59 27.12 29.59
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT latency-9 latency_9_ab_1_a 101
+WATCH_CASE latency-9 latency_9_ab_1_b b load=27.59 27.12 29.59
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.27s
+WATCH_EXIT latency-9 latency_9_ab_1_b 101
+WATCH_CASE latency-12 latency_12_warm_a a load=27.59 27.12 29.59
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT latency-12 latency_12_warm_a 101
+WATCH_CASE latency-12 latency_12_warm_b b load=27.59 27.12 29.59
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.27s
+WATCH_EXIT latency-12 latency_12_warm_b 101
+WATCH_CASE latency-12 latency_12_aa_1_1 a load=27.59 27.12 29.59
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT latency-12 latency_12_aa_1_1 101
+WATCH_CASE latency-12 latency_12_aa_1_2 a load=27.59 27.12 29.59
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT latency-12 latency_12_aa_1_2 101
+WATCH_CASE latency-12 latency_12_ab_1_a a load=27.59 27.12 29.59
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT latency-12 latency_12_ab_1_a 101
+WATCH_CASE latency-12 latency_12_ab_1_b b load=27.59 27.12 29.59
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT latency-12 latency_12_ab_1_b 101
+WATCH_CASE race-12 race_12_warm_a a load=27.59 27.12 29.59
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT race-12 race_12_warm_a 101
+WATCH_CASE race-12 race_12_warm_b b load=27.59 27.12 29.59
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT race-12 race_12_warm_b 101
+WATCH_CASE race-12 race_12_aa_1_1 a load=27.59 27.12 29.59
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT race-12 race_12_aa_1_1 101
+WATCH_CASE race-12 race_12_aa_1_2 a load=27.59 27.12 29.59
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT race-12 race_12_aa_1_2 101
+WATCH_CASE race-12 race_12_ab_1_a a load=27.46 27.10 29.57
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT race-12 race_12_ab_1_a 101
+WATCH_CASE race-12 race_12_ab_1_b b load=27.46 27.10 29.57
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT race-12 race_12_ab_1_b 101
+WATCH_CASE idle-1 idle_1_warm_a a load=27.46 27.10 29.57
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT idle-1 idle_1_warm_a 101
+WATCH_CASE idle-1 idle_1_warm_b b load=27.46 27.10 29.57
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT idle-1 idle_1_warm_b 101
+WATCH_CASE idle-1 idle_1_aa_1_1 a load=27.46 27.10 29.57
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT idle-1 idle_1_aa_1_1 101
+WATCH_CASE idle-1 idle_1_aa_1_2 a load=27.46 27.10 29.57
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT idle-1 idle_1_aa_1_2 101
+WATCH_CASE idle-1 idle_1_ab_1_a a load=27.46 27.10 29.57
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT idle-1 idle_1_ab_1_a 101
+WATCH_CASE idle-1 idle_1_ab_1_b b load=27.46 27.10 29.57
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT idle-1 idle_1_ab_1_b 101
+WATCH_CASE idle-8 idle_8_warm_a a load=27.46 27.10 29.57
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT idle-8 idle_8_warm_a 101
+WATCH_CASE idle-8 idle_8_warm_b b load=27.46 27.10 29.57
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT idle-8 idle_8_warm_b 101
+WATCH_CASE idle-8 idle_8_aa_1_1 a load=27.46 27.10 29.57
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT idle-8 idle_8_aa_1_1 101
+WATCH_CASE idle-8 idle_8_aa_1_2 a load=27.46 27.10 29.57
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT idle-8 idle_8_aa_1_2 101
+WATCH_CASE idle-8 idle_8_ab_1_a a load=27.46 27.10 29.57
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.24s
+WATCH_EXIT idle-8 idle_8_ab_1_a 101
+WATCH_CASE idle-8 idle_8_ab_1_b b load=27.46 27.10 29.57
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT idle-8 idle_8_ab_1_b 101
+WATCH_CASE idle-9 idle_9_warm_a a load=27.10 27.03 29.53
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT idle-9 idle_9_warm_a 101
+WATCH_CASE idle-9 idle_9_warm_b b load=27.10 27.03 29.53
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT idle-9 idle_9_warm_b 101
+WATCH_CASE idle-9 idle_9_aa_1_1 a load=27.10 27.03 29.53
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT idle-9 idle_9_aa_1_1 101
+WATCH_CASE idle-9 idle_9_aa_1_2 a load=27.10 27.03 29.53
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.25s
+WATCH_EXIT idle-9 idle_9_aa_1_2 101
+WATCH_CASE idle-9 idle_9_ab_1_a a load=27.10 27.03 29.53
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT idle-9 idle_9_ab_1_a 101
+WATCH_CASE idle-9 idle_9_ab_1_b b load=27.10 27.03 29.53
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT idle-9 idle_9_ab_1_b 101
+WATCH_CASE idle-12 idle_12_warm_a a load=27.10 27.03 29.53
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT idle-12 idle_12_warm_a 101
+WATCH_CASE idle-12 idle_12_warm_b b load=27.10 27.03 29.53
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT idle-12 idle_12_warm_b 101
+WATCH_CASE idle-12 idle_12_aa_1_1 a load=27.10 27.03 29.53
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT idle-12 idle_12_aa_1_1 101
+WATCH_CASE idle-12 idle_12_aa_1_2 a load=27.10 27.03 29.53
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT idle-12 idle_12_aa_1_2 101
+WATCH_CASE idle-12 idle_12_ab_1_a a load=27.10 27.03 29.53
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT idle-12 idle_12_ab_1_a 101
+WATCH_CASE idle-12 idle_12_ab_1_b b load=27.10 27.03 29.53
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.27s
+WATCH_EXIT idle-12 idle_12_ab_1_b 101
+WATCH_CASE cpu-1 cpu_1_warm_a a load=27.10 27.03 29.53
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT cpu-1 cpu_1_warm_a 101
+WATCH_CASE cpu-1 cpu_1_warm_b b load=27.10 27.03 29.53
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT cpu-1 cpu_1_warm_b 101
+WATCH_CASE cpu-1 cpu_1_aa_1_1 a load=27.10 27.03 29.51
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT cpu-1 cpu_1_aa_1_1 101
+WATCH_CASE cpu-1 cpu_1_aa_1_2 a load=27.10 27.03 29.51
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT cpu-1 cpu_1_aa_1_2 101
+WATCH_CASE cpu-1 cpu_1_ab_1_a a load=27.10 27.03 29.51
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT cpu-1 cpu_1_ab_1_a 101
+WATCH_CASE cpu-1 cpu_1_ab_1_b b load=27.10 27.03 29.51
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.26s
+WATCH_EXIT cpu-1 cpu_1_ab_1_b 101
+WATCH_FAILURES 60
