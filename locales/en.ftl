@@ -276,6 +276,7 @@ cli-run-seated = Updated seating for Team { $run } (command { $command }).
 cli-error-formation-file = The Formation TOML file could not be read.
 cli-error-invalid-seating-selection = Select a unique current pane label for each seat and an occupied Role for each removal.
 cli-error-run-write-outcome-unknown = The server may have recorded command { $command }. Inspect the Team with the suggested team show command before submitting another write.
+cli-error-task-create-reconcile = The server may have recorded command { $command }. Check the outcome, then reconcile using the same Command ID, original Team, and original inputs.
 cli-run-ended = Ended Team { $run } (command { $command }).
 cli-error-run-end-outcome-unknown = The server may have ended the Team. Check the Team with the suggested team show command before submitting another write.
 cli-error-run-not-found = The Team does not exist. Verify the Team ID and server origin.

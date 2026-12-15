@@ -19,6 +19,8 @@ mod generated;
 
 pub use generated::azami;
 
+pub mod formation_entry;
+
 impl azami::v1::CreateAssignmentRequest {
     /// Check that this command can generate an ID for a single-line Delivery frame.
     #[must_use]
@@ -76,6 +78,15 @@ pub const MEMBER_CREDENTIAL_HEADER: &str = "azami-member-credential";
 
 /// Sensitive single-use proof binding a credential preparation to its exchange.
 pub const MEMBER_PREPARATION_HEADER: &str = "azami-member-preparation";
+
+/// Negotiated support for v1 shared Formation entry.
+pub const FORMATION_ENTRY_CAPABILITY: &str = "formation.shared-entry-v1";
+
+/// Sensitive, issuer-local proof for one prepared Formation invocation.
+pub const FORMATION_PREPARATION_HEADER: &str = "azami-formation-preparation";
+
+/// Sensitive, issuer-local credential for the prepared Task wait reader.
+pub const FORMATION_REPORT_READER_HEADER: &str = "azami-formation-report-reader";
 
 /// Fixed Connect error messages for Member verification after binding or proof checks.
 pub const MEMBER_OBSERVATION_UNAVAILABLE: &str = "member_observation_unavailable";

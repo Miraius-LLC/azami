@@ -546,7 +546,7 @@ async fn advertise(
         Pool::Postgres(pool) => Pool::Postgres(pool.clone()),
     };
     Ok(LedgerReaderLease {
-        storage: Storage { pool },
+        storage: Storage::from_pool(pool),
         id,
         local_deadline: RwLock::new(Some(local_deadline)),
     })
@@ -751,9 +751,7 @@ mod tests {
             .connect_with(options)
             .await
             .unwrap();
-        let storage = Storage {
-            pool: Pool::Sqlite(pool.clone()),
-        };
+        let storage = Storage::from_pool(Pool::Sqlite(pool.clone()));
         storage.migrate(MigrationMode::Explicit).await.unwrap();
 
         let blocker = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
@@ -820,9 +818,7 @@ mod tests {
                     reason = "The contention test owns a disposable PostgreSQL database."
                 )]
                 let pool = PgPoolOptions::new().connect_with(options).await.unwrap();
-                let storage = Storage {
-                    pool: Pool::Postgres(pool.clone()),
-                };
+                let storage = Storage::from_pool(Pool::Postgres(pool.clone()));
                 storage.migrate(MigrationMode::Explicit).await.unwrap();
                 postgres_reader_waits_for_writer_and_expires(&storage).await;
                 pool.close().await;

@@ -903,6 +903,15 @@ impl Failure {
 
     fn contextual_message(&self) -> Option<(&'static str, Vec<(&'static str, MessageValue<'_>)>)> {
         match self {
+            Self::RunWrite {
+                error: ClientError::OutcomeUnknown,
+                subcommand: "assign",
+                command_id: Some(id),
+                ..
+            } => Some((
+                "cli-error-task-create-reconcile",
+                vec![("command", MessageValue::Text(id))],
+            )),
             Self::ExplicitTeamSeatUnavailable { inspect } => Some((
                 "cli-error-explicit-team-seat-unavailable",
                 vec![("command", MessageValue::Text(inspect))],

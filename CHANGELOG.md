@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- **Share Formation command entry**: In the first-attempt PostgreSQL fixture, exchanges change from 50 to 23 for `task create`, 45 to 18 for `task write`, 38 to 20 for `task read` and the first Result page of `task wait`, and 35 to 15 for `task list`, `member show` and seated `team show`. Operator `team show` uses 3 exchanges.
 - **Explain Member seat verification failures**: Identify missing pane context, unavailable observation, changed bindings, and an expired preparation or unconfirmed response. Keep safe Report retries tied to the same Command ID and stdin, distinguish managed and manual Worker checks, and keep unknown or foreign seats opaque.
 - **Explain why delivery is waiting**: Worker status shows the admission stage during confirmation and reports closed admission during shutdown. Task and Team status distinguish common deferrals, retain base recovery reasons for older clients, and suggest the next step. See the [Ledger rollback conditions](docs/operations/server.md#roll-back-detailed-delivery-deferrals).
 - **Separate Task creation from Delivery**: `task create` keeps the recorded Task ID even when Delivery dispatch or retry reservation cannot be confirmed, with Team inspection guidance.

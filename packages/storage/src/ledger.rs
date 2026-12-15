@@ -13,6 +13,8 @@ use crate::{Backend, Pool, Storage};
 
 pub(super) mod event_registry;
 // Frozen persistence codecs own serialized vocabulary; domain names are not
+pub(super) mod member_entry;
+use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_in_transaction};
 // storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
 mod cancellation;
 pub use cancellation::CancellationOffer;
@@ -64,14 +66,18 @@ impl LedgerTransaction {
         }
     }
 
-    async fn finish<T>(self, outcome: Result<T, LedgerError>) -> Result<T, LedgerError> {
-        match (self, outcome.is_ok()) {
+    async fn complete(self, commit: bool) -> Result<(), LedgerError> {
+        match (self, commit) {
             (Self::Sqlite(transaction), true) => transaction.commit().await,
             (Self::Sqlite(transaction), false) => transaction.rollback().await,
             (Self::Postgres(transaction), true) => transaction.commit().await,
             (Self::Postgres(transaction), false) => transaction.rollback().await,
         }
-        .map_err(|_| LedgerError::Write)?;
+        .map_err(|_| LedgerError::Write)
+    }
+
+    async fn finish<T>(self, outcome: Result<T, LedgerError>) -> Result<T, LedgerError> {
+        self.complete(outcome.is_ok()).await?;
         outcome
     }
 }
@@ -245,7 +251,7 @@ pub struct LedgerCommandResult {
 }
 
 enum CommandAppend {
-    Recorded(LedgerCommandResult),
+    Recorded(LedgerCommandResult, bool),
     TaskReplay {
         recorded: LedgerCommandResult,
         reoffer: Result<(), LedgerError>,
@@ -263,6 +269,7 @@ pub enum LedgerError {
     InvalidCommand,
     ReservedMemberId,
     CommandConflict,
+    CommitUnknown,
     SeatingPlanStale { current_revision: Vec<usize> },
     InvalidSeatingPlan(SeatingPlanError),
     RunActorRequired,
@@ -294,6 +301,7 @@ impl LedgerError {
             Self::InvalidCommand => "ledger_invalid_command",
             Self::ReservedMemberId => "reserved_member_id",
             Self::CommandConflict => "ledger_command_conflict",
+            Self::CommitUnknown => "formation_outcome_unknown",
             Self::SeatingPlanStale { .. } => "seating_plan_stale",
             Self::InvalidSeatingPlan(error) => error.reason.code(),
             Self::RunActorRequired => "run_actor_required",
@@ -353,6 +361,7 @@ impl std::fmt::Display for LedgerError {
             Self::ReaderLeaseExpired => f.write_str("The server's ledger reader lease expired."),
             Self::InvalidEvent => f.write_str("Invalid lifecycle event in the ledger."),
             Self::InvalidCommand => f.write_str("Invalid lifecycle command."),
+            Self::CommitUnknown => f.write_str("The ledger could not confirm COMMIT."),
             Self::ReservedMemberId => {
                 f.write_str("Choose a Member ID other than self or coordinator.")
             }
@@ -2246,7 +2255,15 @@ fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError
         }
         TransitionError::DeliveryInputUnresolved { .. } => LedgerError::DeliveryTransition(error),
         TransitionError::CoordinatorRequired
-            if matches!(entry.event.transition, RunTransition::CloseTask { .. }) =>
+            if matches!(
+                entry.event.transition,
+                RunTransition::IssueTask { .. } | RunTransition::CloseTask { .. }
+            ) =>
+        {
+            LedgerError::RunActorRequired
+        }
+        TransitionError::AssigneeRequired | TransitionError::UnknownTask
+            if matches!(entry.event.transition, RunTransition::RecordReport { .. }) =>
         {
             LedgerError::RunActorRequired
         }
@@ -2334,6 +2351,16 @@ async fn append_command(
     write: CommandWrite<'_>,
     confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
 ) -> Result<LedgerCommandResult, LedgerError> {
+    append_command_with_admission(storage, entries, write, confirm_connection, None).await
+}
+
+async fn append_command_with_admission(
+    storage: &Storage,
+    entries: &[NewLedgerEvent],
+    write: CommandWrite<'_>,
+    confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    admission: Option<MemberWriteAdmission<'_>>,
+) -> Result<LedgerCommandResult, LedgerError> {
     if entries.iter().any(|entry| {
         matches!(
             entry.event.transition,
@@ -2360,28 +2387,70 @@ async fn append_command(
 
     // Serialize command lookup, validation, and insertion with every ledger writer.
     let mut transaction = storage.begin_ledger_write().await?;
-    let outcome = append_in_transaction(&mut transaction, entries, first, command, write).await;
-    match outcome {
+    let outcome = async {
+        if let Some(admission) = &admission {
+            admit_member_write_in_transaction(&mut transaction, admission).await?;
+        }
+        let result =
+            append_in_transaction(&mut transaction, entries, first, command, write).await?;
+        if !matches!(
+            &result,
+            CommandAppend::TaskReplay {
+                reoffer: Err(_),
+                ..
+            }
+        ) {
+            confirm_connection()?;
+        }
+        if let Some(admission) = &admission {
+            (admission.confirm_live)()?;
+        }
+        Ok(result)
+    }
+    .await;
+
+    let outcome = match outcome {
         Ok(CommandAppend::TaskReplay {
             mut recorded,
             reoffer,
         }) => {
-            if reoffer.is_ok()
-                && let Err(error) = confirm_connection()
-            {
-                return transaction.finish(Err(error)).await;
-            }
-            // A failed reservation must roll back the whole current transaction.
-            // Its outcome cannot undo the original, already reconciled command.
             recorded.delivery_reoffer_error = transaction.finish(reoffer).await.err();
-            Ok(recorded)
+            if let Some(admission) = admission {
+                (admission.record_outcome)(MemberWriteOutcome::Replayed);
+            }
+            return Ok(recorded);
         }
-        Ok(CommandAppend::Recorded(recorded)) => {
-            transaction
-                .finish(confirm_connection().map(|()| recorded))
-                .await
+        Ok(CommandAppend::Recorded(result, replayed)) => Ok((result, replayed)),
+        Err(error) => Err(error),
+    };
+    if let Some(admission) = admission {
+        let completion = transaction.0.complete(outcome.is_ok()).await;
+        #[cfg(feature = "test-fixtures")]
+        let completion = if completion.is_ok()
+            && outcome.as_ref().is_ok_and(|(_, replayed)| !replayed)
+            && storage
+                .lose_prepared_commit_ack
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            Err(LedgerError::Write)
+        } else {
+            completion
+        };
+        let status = match (&outcome, &completion) {
+            (Ok((_, true)), Ok(())) => MemberWriteOutcome::Replayed,
+            (Ok((_, false)), Ok(())) => MemberWriteOutcome::Committed,
+            (Err(_), Ok(())) => MemberWriteOutcome::RolledBack,
+            (Ok(_), Err(_)) => MemberWriteOutcome::CommitUnknown,
+            (Err(_), Err(_)) => MemberWriteOutcome::RollbackUnconfirmed,
+        };
+        (admission.record_outcome)(status);
+        if status == MemberWriteOutcome::CommitUnknown {
+            return Err(LedgerError::CommitUnknown);
         }
-        Err(error) => transaction.finish(Err(error)).await,
+        completion?;
+        outcome.map(|(result, _)| result)
+    } else {
+        transaction.finish(outcome.map(|(result, _)| result)).await
     }
 }
 
@@ -2486,7 +2555,7 @@ async fn append_in_transaction(
                 reoffer,
             });
         }
-        return Ok(CommandAppend::Recorded(replay));
+        return Ok(CommandAppend::Recorded(replay, true));
     }
 
     // A matching retry of a legacy SQLite report can contain NUL. New bodies
@@ -2627,11 +2696,17 @@ async fn append_in_transaction(
                         )
                         .await
                         {
-                            Ok(()) => RunTransition::ReserveFencedDeliveryOffer {
-                                delivery: delivery.clone(),
-                                generation,
-                                previous_generation: None,
-                            },
+                            Ok(()) => {
+                                kinds.insert((
+                                    GatedEventKind::DeliveryFencedOfferReserved.name(),
+                                    FENCED_OFFER_VERSION,
+                                ));
+                                RunTransition::ReserveFencedDeliveryOffer {
+                                    delivery: delivery.clone(),
+                                    generation,
+                                    previous_generation: None,
+                                }
+                            }
                             Err(LedgerError::EventKindUnavailable) => {
                                 RunTransition::ReserveDeliveryOffer {
                                     delivery: delivery.clone(),
@@ -2729,11 +2804,14 @@ async fn append_in_transaction(
         sequences.push(sequence);
     }
     record_command_range(transaction.connection(), command, run, &sequences).await?;
-    Ok(CommandAppend::Recorded(LedgerCommandResult {
-        sequences,
-        projection,
-        delivery_reoffer_error: None,
-    }))
+    Ok(CommandAppend::Recorded(
+        LedgerCommandResult {
+            sequences,
+            projection,
+            delivery_reoffer_error: None,
+        },
+        false,
+    ))
 }
 
 async fn record_command_range(
@@ -2869,6 +2947,13 @@ async fn project_command(
                 first.actor.session_id.as_deref(),
                 expected,
             )?;
+            if let RunTransition::RecordReport { task, report } = &first.event.transition
+                && !projection
+                    .task(task)
+                    .is_some_and(|state| state.task().member == report.by)
+            {
+                return Err(LedgerError::RunActorRequired);
+            }
             if task_delivery
                 && let RunTransition::IssueTask { task, .. } = &first.event.transition
                 && projection.seat_binding(&task.member).is_none()
@@ -3580,23 +3665,37 @@ const READ_DISCOVERY_HISTORIES: &str =
         occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
         command_id, causation_id, transition, actor_kind, actor_operator_id
      FROM azami_ledger_events
+     WHERE ($1 IS NULL OR run_id = $1)
      ORDER BY run_id, sequence";
 
 async fn read_discovery_seats(
     connection: LedgerConnection<'_>,
     binding: &SeatBinding,
 ) -> Result<Vec<ActiveMemberSeat>, LedgerError> {
+    let mut seats = Vec::new();
+    visit_discovery_histories(connection, None, |history| {
+        collect_discovery_seats(history, binding, &mut seats)
+    })
+    .await?;
+    Ok(seats)
+}
+
+async fn visit_discovery_histories(
+    connection: LedgerConnection<'_>,
+    team: Option<&RunId>,
+    mut visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
+) -> Result<(), LedgerError> {
     #[cfg(test)]
     member_discovery_tests::count_history_statement();
+    let team = team.map(|run| run.0.as_str());
     let mut rows = match connection {
-        LedgerConnection::Sqlite(conn) => {
-            sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES).fetch(conn)
-        }
-        LedgerConnection::Postgres(conn) => {
-            sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES).fetch(conn)
-        }
+        LedgerConnection::Sqlite(conn) => sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES)
+            .bind(team)
+            .fetch(conn),
+        LedgerConnection::Postgres(conn) => sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES)
+            .bind(team)
+            .fetch(conn),
     };
-    let mut seats = Vec::new();
     let mut history: Vec<LedgerEvent> = Vec::new();
     // Buffer only the current Team rather than materializing the Ledger.
     while let Some(row) = std::future::poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
@@ -3605,14 +3704,17 @@ async fn read_discovery_seats(
             .first()
             .is_some_and(|first| first.entry.event.run.0 != row.run_id)
         {
-            collect_discovery_seats(&mut history, binding, &mut seats)?;
+            validate_seating_envelopes(&history)?;
+            visit(&mut history)?;
+            history.clear();
         }
         history.push(row.decode()?);
     }
     if !history.is_empty() {
-        collect_discovery_seats(&mut history, binding, &mut seats)?;
+        validate_seating_envelopes(&history)?;
+        visit(&mut history)?;
     }
-    Ok(seats)
+    Ok(())
 }
 
 fn collect_discovery_seats(
@@ -3620,7 +3722,6 @@ fn collect_discovery_seats(
     binding: &SeatBinding,
     seats: &mut Vec<ActiveMemberSeat>,
 ) -> Result<(), LedgerError> {
-    validate_seating_envelopes(history)?;
     let events: Vec<_> = history.drain(..).map(|row| row.entry.event).collect();
     let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
     if !run.is_ended() {
@@ -3790,12 +3891,7 @@ mod core_contract {
         let pool = PgPoolOptions::new().connect_with(options).await.unwrap();
         let outcome = tokio::spawn({
             let pool = pool.clone();
-            async move {
-                ledger_core_roundtrip(&Storage {
-                    pool: Pool::Postgres(pool),
-                })
-                .await
-            }
+            async move { ledger_core_roundtrip(&Storage::from_pool(Pool::Postgres(pool))).await }
         })
         .await;
         pool.close().await;
@@ -4591,10 +4687,7 @@ async fn postgres_worker_delivery_fence_and_credentials() {
         reason = "This storage test isolates its fixture in a disposable schema."
     )]
     let fixture_pool = sqlx::PgPool::connect_with(options).await.unwrap();
-    worker_delivery_fence_contract(Storage {
-        pool: Pool::Postgres(fixture_pool),
-    })
-    .await;
+    worker_delivery_fence_contract(Storage::from_pool(Pool::Postgres(fixture_pool))).await;
     sqlx::query("DROP SCHEMA azami_worker_fence_contract CASCADE")
         .execute(pool)
         .await
@@ -5067,9 +5160,7 @@ async fn both_ledger_backends_support_member_credentials_and_delivery_receipts()
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgresql://localhost/azami")
         .unwrap();
-    let postgres = Storage {
-        pool: Pool::Postgres(pool),
-    };
+    let postgres = Storage::from_pool(Pool::Postgres(pool));
     assert!(postgres.supports_member_credentials());
     assert!(postgres.supports_delivery_receipts());
 }
@@ -5134,9 +5225,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
             .connect(&url)
             .await
             .unwrap();
-        let storage = Storage {
-            pool: Pool::Sqlite(pool.clone()),
-        };
+        let storage = Storage::from_pool(Pool::Sqlite(pool.clone()));
         storage
             .migrate(crate::MigrationMode::Explicit)
             .await

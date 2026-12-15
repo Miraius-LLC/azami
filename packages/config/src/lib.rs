@@ -272,6 +272,9 @@ impl ServerFileConfig {
     }
 
     fn overlay(&mut self, newer: Self) {
+        self.formation_entry_capacity = newer
+            .formation_entry_capacity
+            .or(self.formation_entry_capacity);
         self.member_credential_ttl_ms = newer
             .member_credential_ttl_ms
             .or(self.member_credential_ttl_ms);

@@ -25,7 +25,16 @@ pub(super) async fn require_worker(
     origin: &str,
     digest: &[u8; 32],
 ) -> Result<(), LedgerError> {
-    let authenticated = query_worker_connection!(transaction.connection(), |connection| {
+    require_worker_on_connection(transaction.connection(), node, origin, digest).await
+}
+
+pub(super) async fn require_worker_on_connection(
+    connection: LedgerConnection<'_>,
+    node: &str,
+    origin: &str,
+    digest: &[u8; 32],
+) -> Result<(), LedgerError> {
+    let authenticated = query_worker_connection!(connection, |connection| {
         sqlx::query_scalar::<_, String>(AUTHENTICATE_WORKER)
             .bind(origin)
             .bind(digest.as_slice())
