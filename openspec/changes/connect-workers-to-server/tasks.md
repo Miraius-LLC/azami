@@ -51,3 +51,11 @@
 
 Controlled measurements from task 3.3 moved to
 [Worker connection measurements](../measure-formation-workflow/tasks.md#3-measure-worker-connections-and-projections).
+
+## Herdr activity reconciliation
+
+- [x] Follow pane-scoped activity changes and pane-set changes without
+  requiring an unrelated pane event. Exercise scoped status-only events and
+  addition and removal of panes in the disposable Herdr socket fixture.
+- [x] Reconcile quiet observations on a bounded cadence. Exercise changed and
+  unchanged snapshots without events and preserve existing gap recovery.

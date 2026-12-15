@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
+    time::Instant,
 };
 
 const SUBSCRIPTION_ID: &str = "observations";
@@ -25,6 +26,7 @@ const SNAPSHOT_ID: &str = "snapshot";
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const OBSERVATION_SNAPSHOT_BUDGET: Duration = Duration::from_secs(2);
 const SNAPSHOT_ATTEMPTS: usize = 8;
+const QUIET_RECONCILIATION_INTERVAL: Duration = Duration::from_secs(30);
 
 type Panes = BTreeMap<String, PaneObservation>;
 
@@ -37,56 +39,77 @@ pub(crate) async fn observe(
             tracing::warn!("Herdr observation subscription timed out before a stable snapshot");
             HostUnavailable
         })?
+        .map(Updates::into_subscription)
 }
 
-async fn subscribe(socket: Arc<PathBuf>) -> Result<ObservationSubscription, HostUnavailable> {
-    let mut stream = Wire::connect(&socket).await.map_err(|_| HostUnavailable)?;
-    stream
-        .request(
-            SUBSCRIPTION_ID,
-            "events.subscribe",
-            json!({"subscriptions": [
-                {"type": "pane.created"},
-                {"type": "pane.updated"},
-                {"type": "pane.closed"},
-                {"type": "pane.moved"},
-                {"type": "pane.exited"},
-                {"type": "pane.agent_detected"}
-            ]}),
-        )
+async fn subscribe(socket: Arc<PathBuf>) -> Result<Updates, HostUnavailable> {
+    let mut stream = EventSubscription::open(&socket, Vec::new())
         .await
         .map_err(|_| HostUnavailable)?;
-    stream
-        .response(SUBSCRIPTION_ID, "subscription_started")
+    let current = read_stable_snapshot(&socket, &mut stream.wire)
         .await
         .map_err(|_| HostUnavailable)?;
-
-    let current = read_stable_snapshot(&socket, &mut stream)
-        .await
-        .map_err(|_| HostUnavailable)?;
-    let initial = ObservationSnapshot {
-        panes: current.values().cloned().collect(),
-    };
-    Ok(ObservationSubscription {
-        initial,
-        updates: Box::new(Updates {
-            socket,
-            stream,
-            current,
-            pending: VecDeque::new(),
-            needs_refresh: false,
-            ended: None,
-        }),
+    Ok(Updates {
+        socket,
+        stream,
+        current,
+        pending: VecDeque::new(),
+        needs_refresh: false,
+        reconcile_at: Instant::now() + QUIET_RECONCILIATION_INTERVAL,
+        ended: None,
     })
 }
 
 struct Updates {
     socket: Arc<PathBuf>,
-    stream: Wire,
+    stream: EventSubscription,
     current: Panes,
     pending: VecDeque<ObservationChange>,
     needs_refresh: bool,
+    reconcile_at: Instant,
     ended: Option<ContinuityLost>,
+}
+
+impl Updates {
+    fn into_subscription(self) -> ObservationSubscription {
+        ObservationSubscription {
+            initial: ObservationSnapshot {
+                panes: self.current.values().cloned().collect(),
+            },
+            updates: Box::new(self),
+        }
+    }
+
+    async fn refresh(&mut self) -> Result<(), ContinuityLost> {
+        self.needs_refresh = true;
+        let result = tokio::time::timeout(OBSERVATION_SNAPSHOT_BUDGET, async {
+            // Snapshot-only callers never enter the update loop. Install the
+            // scoped subscriptions when the caller starts consuming changes.
+            if !self.stream.covers(&self.current) {
+                self.stream =
+                    EventSubscription::open(&self.socket, self.current.keys().cloned().collect())
+                        .await?;
+            }
+            reconcile(&self.socket, &mut self.stream).await
+        })
+        .await
+        .unwrap_or_else(|_| {
+            tracing::warn!("Herdr observation snapshot timed out; continuity lost");
+            Err(ContinuityLost::Gap)
+        });
+        let refreshed = match result {
+            Ok(refreshed) => refreshed,
+            Err(lost) => {
+                self.ended = Some(lost);
+                return Err(lost);
+            }
+        };
+        self.pending = differences(&self.current, &refreshed);
+        self.current = refreshed;
+        self.needs_refresh = false;
+        self.reconcile_at = Instant::now() + QUIET_RECONCILIATION_INTERVAL;
+        Ok(())
+    }
 }
 
 impl ObservationUpdates for Updates {
@@ -99,24 +122,17 @@ impl ObservationUpdates for Updates {
                 if let Some(change) = self.pending.pop_front() {
                     return Ok(change);
                 }
-                let state = async {
-                    if !self.needs_refresh {
-                        self.stream.event().await?;
-                        self.needs_refresh = true;
+                if !self.needs_refresh
+                    && self.stream.covers(&self.current)
+                    && let Err(lost) = tokio::select! {
+                        event = self.stream.wire.event() => event,
+                        () = tokio::time::sleep_until(self.reconcile_at) => Ok(())
                     }
-                    refresh(&self.socket, &mut self.stream).await
+                {
+                    self.ended = Some(lost);
+                    return Err(lost);
                 }
-                .await;
-                let refreshed = match state {
-                    Ok(refreshed) => refreshed,
-                    Err(lost) => {
-                        self.ended = Some(lost);
-                        return Err(lost);
-                    }
-                };
-                self.pending = differences(&self.current, &refreshed);
-                self.current = refreshed;
-                self.needs_refresh = false;
+                self.refresh().await?;
             }
         })
     }
@@ -134,21 +150,59 @@ fn differences(previous: &Panes, current: &Panes) -> VecDeque<ObservationChange>
     removed.chain(updated).collect()
 }
 
+struct EventSubscription {
+    wire: Wire,
+    panes: Vec<String>,
+}
+
+impl EventSubscription {
+    fn covers(&self, panes: &Panes) -> bool {
+        panes.keys().eq(&self.panes)
+    }
+
+    async fn open(socket: &Path, panes: Vec<String>) -> Result<Self, ContinuityLost> {
+        let mut subscriptions = vec![
+            json!({"type": "pane.created"}),
+            json!({"type": "pane.updated"}),
+            json!({"type": "pane.closed"}),
+            json!({"type": "pane.moved"}),
+            json!({"type": "pane.exited"}),
+            json!({"type": "pane.agent_detected"}),
+        ];
+        subscriptions.extend(
+            panes
+                .iter()
+                .map(|pane| json!({"type": "pane.agent_status_changed", "pane_id": pane})),
+        );
+        let mut wire = Wire::connect(socket).await?;
+        wire.request(
+            SUBSCRIPTION_ID,
+            "events.subscribe",
+            json!({"subscriptions": subscriptions}),
+        )
+        .await?;
+        wire.response(SUBSCRIPTION_ID, "subscription_started")
+            .await?;
+        Ok(Self { wire, panes })
+    }
+}
+
+async fn reconcile(socket: &Path, stream: &mut EventSubscription) -> Result<Panes, ContinuityLost> {
+    for _ in 0..SNAPSHOT_ATTEMPTS {
+        let current = read_stable_snapshot(socket, &mut stream.wire).await?;
+        if stream.covers(&current) {
+            return Ok(current);
+        }
+        // Pane-scoped subscriptions cannot be edited in place. Reconcile on
+        // the new stream to cover changes during the subscription handover.
+        *stream = EventSubscription::open(socket, current.into_keys().collect()).await?;
+    }
+    Err(ContinuityLost::Gap)
+}
+
 // Herdr has no shared snapshot/event sequence. Only publish a snapshot
 // whose request completed without an observed invalidation on the same
 // subscription. Discard that subscription on a gap.
-async fn refresh(socket: &Path, stream: &mut Wire) -> Result<Panes, ContinuityLost> {
-    tokio::time::timeout(
-        OBSERVATION_SNAPSHOT_BUDGET,
-        read_stable_snapshot(socket, stream),
-    )
-    .await
-    .map_err(|_| {
-        tracing::warn!("Herdr observation snapshot timed out; continuity lost");
-        ContinuityLost::Gap
-    })?
-}
-
 async fn read_stable_snapshot(socket: &Path, stream: &mut Wire) -> Result<Panes, ContinuityLost> {
     for _ in 0..SNAPSHOT_ATTEMPTS {
         let reading = snapshot(socket);
@@ -533,6 +587,10 @@ mod tests {
     }
 
     async fn serve_snapshot(listener: &UnixListener, pane: Value) {
+        serve_panes(listener, vec![pane]).await;
+    }
+
+    async fn serve_panes(listener: &UnixListener, panes: Vec<Value>) {
         let mut wire = accept(listener).await;
         let request = wire.frame().await.unwrap();
         assert_eq!(request["method"], "session.snapshot");
@@ -542,14 +600,14 @@ mod tests {
                 "id": request["id"],
                 "result": {
                     "type": "session_snapshot",
-                    "snapshot": {"panes": [pane]}
+                    "snapshot": {"panes": panes}
                 }
             }),
         )
         .await;
     }
 
-    async fn subscribe(listener: &UnixListener, label: &str) -> Wire {
+    async fn accept_subscription(listener: &UnixListener) -> (Wire, Value) {
         let mut subscription = accept(listener).await;
         let frame = subscription.frame().await.unwrap();
         assert_eq!(frame["method"], "events.subscribe");
@@ -558,8 +616,154 @@ mod tests {
             json!({"id": frame["id"], "result": {"type": "subscription_started"}}),
         )
         .await;
+        (subscription, frame)
+    }
+
+    fn status_targets(request: &Value) -> Vec<String> {
+        request["params"]["subscriptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["type"] == "pane.agent_status_changed")
+            .map(|entry| entry["pane_id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    async fn subscribe(listener: &UnixListener, label: &str) -> Wire {
+        let (subscription, request) = accept_subscription(listener).await;
+        assert!(status_targets(&request).is_empty());
         serve_snapshot(listener, json!({"pane_id": "w1:p1", "label": label})).await;
         subscription
+    }
+
+    async fn observe_scoped(
+        path: Arc<PathBuf>,
+        listener: &UnixListener,
+        label: &str,
+    ) -> (ObservationSubscription, Wire) {
+        let (updates, bootstrap) = tokio::join!(super::subscribe(path), subscribe(listener, label));
+        let mut updates = updates.unwrap();
+        let scoped = async {
+            let (subscription, request) = accept_subscription(listener).await;
+            assert_eq!(status_targets(&request), ["w1:p1"]);
+            serve_snapshot(listener, json!({"pane_id": "w1:p1", "label": label})).await;
+            subscription
+        };
+        let (result, subscription) = tokio::join!(updates.refresh(), scoped);
+        result.unwrap();
+        drop(bootstrap);
+        (updates.into_subscription(), subscription)
+    }
+
+    #[tokio::test]
+    async fn tracks_status_without_a_pane_updated_event_and_retargets_after_a_split() {
+        timeout(Duration::from_secs(5), async {
+            let directory = tempfile::tempdir().unwrap();
+            let path = Arc::new(directory.path().join("herdr.sock"));
+            let listener = UnixListener::bind(path.as_ref()).unwrap();
+            let pane = |id, status| {
+                json!({
+                    "pane_id": id,
+                    "agent_status": status,
+                    "agent_session": {
+                        "kind": "id", "source": "herdr:codex", "agent": "codex", "value": id
+                    }
+                })
+            };
+            let fixture = async {
+                let (bootstrap, request) = accept_subscription(&listener).await;
+                assert!(status_targets(&request).is_empty());
+                serve_panes(&listener, vec![pane("first", "idle")]).await;
+                bootstrap
+            };
+            let (observed, bootstrap) = tokio::join!(observe(path), fixture);
+            let mut observed = observed.unwrap();
+            let status_only = async {
+                let (mut host, request) = accept_subscription(&listener).await;
+                assert_eq!(status_targets(&request), ["first"]);
+                serve_panes(&listener, vec![pane("first", "idle")]).await;
+                send(
+                    &mut host,
+                    json!({"event": "pane.agent_status_changed", "data": {}}),
+                )
+                .await;
+                serve_panes(&listener, vec![pane("first", "working")]).await;
+                host
+            };
+            let (change, mut host) = tokio::join!(observed.updates.next(), status_only);
+            drop(bootstrap);
+            let ObservationChange::PaneUpdated(updated) = change.unwrap() else {
+                panic!("expected a status-only update");
+            };
+            assert_eq!(updated.target.0, "first");
+            assert_eq!(
+                updated.session.unwrap().activity.as_deref(),
+                Some("working")
+            );
+
+            send(&mut host, json!({"event": "pane_created", "data": {}})).await;
+            let add = async {
+                let panes = vec![pane("first", "working"), pane("second", "idle")];
+                serve_panes(&listener, panes.clone()).await;
+                let (host, request) = accept_subscription(&listener).await;
+                assert_eq!(status_targets(&request), ["first", "second"]);
+                serve_panes(&listener, panes).await;
+                host
+            };
+            let (change, mut host) = tokio::join!(observed.updates.next(), add);
+            let ObservationChange::PaneUpdated(added) = change.unwrap() else {
+                panic!("expected an added pane");
+            };
+            assert_eq!(added.target.0, "second");
+
+            send(&mut host, json!({"event": "pane_closed", "data": {}})).await;
+            let remove = async {
+                serve_panes(&listener, vec![pane("second", "idle")]).await;
+                let (host, request) = accept_subscription(&listener).await;
+                assert_eq!(status_targets(&request), ["second"]);
+                serve_panes(&listener, vec![pane("second", "idle")]).await;
+                host
+            };
+            let (change, _host) = tokio::join!(observed.updates.next(), remove);
+            assert_eq!(
+                change.unwrap(),
+                ObservationChange::PaneRemoved(TargetId("first".into()))
+            );
+        })
+        .await
+        .expect("provider must subscribe to each pane and apply status changes");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quiet_reconciliation_reports_only_differences() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = Arc::new(directory.path().join("herdr.sock"));
+        let listener = UnixListener::bind(path.as_ref()).unwrap();
+        let (mut observed, _host) = observe_scoped(path, &listener, "initial").await;
+        let mut change = observed.updates.next();
+
+        // Wait through the quiet interval and serve an identical snapshot.
+        // The same update future should remain pending until a later change.
+        let unchanged = async {
+            serve_snapshot(&listener, json!({"pane_id": "w1:p1", "label": "initial"})).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        tokio::select! {
+            result = &mut change => panic!("unchanged snapshot emitted {result:?}"),
+            () = unchanged => {}
+        }
+
+        let (result, ()) = tokio::join!(
+            change,
+            serve_snapshot(
+                &listener,
+                json!({"pane_id": "w1:p1", "label": "changed quietly"})
+            ),
+        );
+        let ObservationChange::PaneUpdated(updated) = result.unwrap() else {
+            panic!("expected the quiet change");
+        };
+        assert_eq!(updated.label.as_deref(), Some("changed quietly"));
     }
 
     #[tokio::test]
@@ -568,9 +772,8 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let path = Arc::new(directory.path().join("herdr.sock"));
             let listener = UnixListener::bind(path.as_ref()).unwrap();
-            let (observed, mut host) =
-                tokio::join!(observe(Arc::clone(&path)), subscribe(&listener, "initial"));
-            let mut observed = observed.unwrap();
+            let (mut observed, mut host) =
+                observe_scoped(Arc::clone(&path), &listener, "initial").await;
             assert_eq!(observed.initial.panes[0].label.as_deref(), Some("initial"));
 
             for label in ["updated", "updated again"] {
@@ -594,8 +797,7 @@ mod tests {
             assert_eq!(observed.updates.next().await, Err(ContinuityLost::Gap));
             drop(host);
 
-            let (observed, host) = tokio::join!(observe(path), subscribe(&listener, "fresh"));
-            let mut observed = observed.unwrap();
+            let (mut observed, host) = observe_scoped(path, &listener, "fresh").await;
             assert_eq!(observed.initial.panes[0].label.as_deref(), Some("fresh"));
             drop(host);
             assert_eq!(
@@ -613,8 +815,7 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let path = Arc::new(directory.path().join("herdr.sock"));
             let listener = UnixListener::bind(path.as_ref()).unwrap();
-            let (observed, mut host) = tokio::join!(observe(path), subscribe(&listener, "initial"));
-            let mut observed = observed.unwrap();
+            let (mut observed, mut host) = observe_scoped(path, &listener, "initial").await;
             let event = json!({"event": "pane_updated", "data": {}});
             send(&mut host, event.clone()).await;
 
@@ -651,8 +852,7 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let path = Arc::new(directory.path().join("herdr.sock"));
             let listener = UnixListener::bind(path.as_ref()).unwrap();
-            let (observed, mut host) = tokio::join!(observe(path), subscribe(&listener, "Codex"));
-            let mut observed = observed.unwrap();
+            let (mut observed, mut host) = observe_scoped(path, &listener, "Codex").await;
             let initial = &observed.initial.panes[0];
             assert!(initial.session.is_none());
 
