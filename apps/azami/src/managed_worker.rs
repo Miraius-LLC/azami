@@ -933,6 +933,10 @@ async fn wait_prepared(child: &mut DeliveryChild, transition: &str) -> Result<bo
     .map_err(|_| Error::Timeout)?
 }
 
+fn parse_host_origin(origin: &str) -> Result<String, Error> {
+    azami_config::canonical_worker_origin(origin).ok_or(Error::Protocol)
+}
+
 pub(crate) async fn run_host(
     plan: HostPlan,
     receipt_path: &Path,
@@ -942,7 +946,7 @@ pub(crate) async fn run_host(
     provider: Option<Arc<dyn WorkerHost>>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), Error> {
-    let origin = azami_config::canonical_worker_origin(origin).ok_or(Error::Protocol)?;
+    let origin = parse_host_origin(origin)?;
     let installer = Socket::bind(installer_socket(receipt_path))?;
     let child_socket = Socket::bind(receipt_path.with_file_name("child.sock"))?;
     let receipts = Arc::new(ReceiptHost::new(store)?);
