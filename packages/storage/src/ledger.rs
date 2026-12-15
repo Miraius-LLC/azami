@@ -14,6 +14,7 @@ use crate::{Backend, Pool, Storage};
 pub(super) mod event_registry;
 // Frozen persistence codecs own serialized vocabulary; domain names are not
 pub(super) mod member_entry;
+pub mod messages;
 use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_in_transaction};
 // storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
 mod cancellation;
@@ -1654,6 +1655,7 @@ async fn delivery_run_for_node(
 
 fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskId>) {
     match transition {
+        RunTransition::RecordMessage { .. } => (messages::EVENT_KIND, None),
         RunTransition::RegisterCancellationNotice { task, .. } => (
             GatedEventKind::CancellationNoticeRegistered.name(),
             Some(task),
@@ -2461,6 +2463,12 @@ async fn append_in_transaction(
     command: &str,
     mut write: CommandWrite<'_>,
 ) -> Result<CommandAppend, LedgerError> {
+    if entries
+        .iter()
+        .any(|entry| matches!(entry.event.transition, RunTransition::RecordMessage { .. }))
+    {
+        return Err(LedgerError::InvalidCommand);
+    }
     let run = &first.event.run;
     let content = write.take_content();
     let actor = write.actor();

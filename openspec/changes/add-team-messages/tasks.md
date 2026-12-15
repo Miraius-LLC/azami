@@ -1,5 +1,19 @@
 # Tasks
 
+## Immutable-ID storage slice
+
+- [x] Implement the storage portions of 1.1–1.4 and 2.1 with immutable
+  Team IDs, a verified source placement, and no native notice registration.
+  The SQLite and PostgreSQL contract exercises the private inbox and exact
+  reads, authorization, atomic rollback and replay, seat changes, quota
+  rejection, expiry, and Operator and Node boundaries.
+- [ ] Finish source selection and name allocation pinning at the server
+  boundary. Exercise name reuse, missing and ambiguous source selection,
+  detailed read and write fence interleavings, and the integrated
+  response-loss paths once the new protocol operations are available.
+- [ ] Exercise the dedicated Message operations from the CLI and attach
+  the durable notice disposition in the same write transaction.
+
 ## 1. Authorization and durable write
 
 - [ ] 1.1 Reuse verified seat selection and the Team name resolver to pin one

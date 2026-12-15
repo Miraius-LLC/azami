@@ -101,6 +101,13 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
+        // Private Message tables start empty. The MessageRecorded event has
+        // its own reader gate. No existing content is backfilled.
+        (Backend::Sqlite, 9) | (Backend::Postgres, 5) => Some(Policy {
+            fresh_bound: Duration::from_secs(1),
+            additive_upgrade_bound: None,
+            minimum: BASELINE_GENERATION,
+        }),
         #[cfg(test)]
         // Synthetic upgrade shared by the rollback and old-image tests.
         (_, 997) => Some(Policy {
