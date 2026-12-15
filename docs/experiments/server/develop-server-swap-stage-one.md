@@ -133,3 +133,9 @@ first client-only change. Use `549c63a0` → the reviewed candidate for the
 end-to-end sample. Build each changed CLI in its own empty target and
 intermediate build directories, and retain the build logs. A single
 sample of each is a screen before the qualification cohorts.
+
+The first isolated-build attempt stopped before compilation when the
+toolchain shim rejected the archived checkout's local configuration.
+It produced no operational samples. The repeat uses the already
+selected Cargo and Nextest executables directly and leaves the
+operator's toolchain trust configuration alone.
