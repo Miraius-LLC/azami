@@ -11,7 +11,8 @@ checks they ran and the results as ordinary Task evidence.
 Repositories and their tools own check capacity and scheduling, CI, Git
 integration, and shipping. A coordinator can accept a Result and close a Task
 without an integration record. If Azami ever handles shipping, it belongs in
-a separate shipping plugin.
+a separate shipping plugin. Each repository chooses whether to use it
+through its own settings.
 
 This supersedes the check scheduling, Candidate acceptance, and Integration
 plans in [ADR 0007](0007-phase-1-scope-and-central-server.md) and
