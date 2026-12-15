@@ -34,18 +34,13 @@ Experiments for the command-line interface in `apps/cli`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | Latency | Start the five-second Task wait hold with its first snapshot | On hold | The fixed-hold candidate passed the four idle count comparisons; the original latency tail gate remains unmeasured. | [Record](../cli/held-task-wait.md#fixed-hold-follow-up) |
 | 2026-12-14 | Diagnosis | Preregister novice-agent help discovery trials | On hold | The pilot exposed missing guidance. Provider variation, sample bias and operating cost need a controlled comparison. | [Record](../cli/help-discovery-trial.md#preregistration) |
 | 2026-12-12 | Wall | Measure baseline Member Report CLI fixture duration | On hold | The passing runs establish a baseline; one run per backend cannot establish a backend difference. | [Record](../decisions/split-member-report-cli-fixture.md#baseline-timing-observation) |
 | 2026-12-11 | Latency | Renewed-control and second-pass loopback CLI survey | On hold | The load bands differ and the optimized executable chooses its own runtime. This survey retains observations without attributing a wall-time change. | [Record](../cli/cli-runtime-startup.md#trial-renewed-loopback) |
 | Unknown | Diagnosis | Apple Silicon first-output diagnosis | On hold | Whole Member-path gap identifies where to investigate. Stacks cannot isolate waiting or attribute a wall-time saving. | [Record](../cli/cli-runtime-startup.md#trial-apple-silicon-profile) |
 | Unknown | Diagnosis | Shared Linux first-output diagnosis | On hold | The profiled cost and the elapsed-time gap have different boundaries. The fixture does not isolate a removable cost. | [Record](../cli/cli-runtime-startup.md#trial-linux-profile) |
 | Unknown | Latency | Initial CLI and loopback survey | On hold | The elapsed result was inside A/A variation. The Worker did not renew its lease, and the growing Assignment workload varied with run order. | [Record](../decisions/cli-runtime-startup.md#trial-initial-loopback) |
-
-## In progress
-
-| Date | Category | Title | Decision | Reason | Details |
-| --- | --- | --- | --- | --- | --- |
-| 2026-12-15 | Latency | Start the five-second Task wait hold with its first snapshot | In progress | Measure the same idle and Report cohorts after correcting the startup and deadline pacing. | [Record](../cli/held-task-wait.md#fixed-hold-follow-up) |
 
 ## Stopped
 
@@ -57,6 +52,7 @@ Experiments for the command-line interface in `apps/cli`.
 ## Revisit conditions
 
 - **Hold Task wait in the Server and return the matching Report body** — Repeat the same idle workload without the duplicate startup and deadline reads, then qualify latency and CPU. ([Record](../cli/held-task-wait.md#original-implementation))
+- **Start the five-second Task wait hold with its first snapshot** — Run the registered ten-pair latency and CPU qualification with the same bounds and authority checks. ([Record](../cli/held-task-wait.md#fixed-hold-follow-up))
 - **Preregister novice-agent help discovery trials** — When help navigation changes, pin both binaries and the rubric, validate isolation and run the capped A/A and A/B pairs. ([Record](../cli/help-discovery-trial.md#preregistration))
 - **Measure baseline Member Report CLI fixture duration** — Repeat the same Member Report selectors on both backends under matched conditions and establish A/A spread. Measure the deadline and replacement phases separately while preserving the test inventory and fault assertions. ([Record](../decisions/split-member-report-cli-fixture.md#baseline-timing-observation))
 - **Renewed-control and second-pass loopback CLI survey** — Repeat fixed CLI inputs with matched load and verified periodic renewals. For config explain and picker, hold outputs and ordering constant and isolate each path before choosing a candidate. No numeric cutoff for these follow-ups was recorded. ([Record](../cli/cli-runtime-startup.md#trial-renewed-loopback))

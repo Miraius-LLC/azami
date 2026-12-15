@@ -49,8 +49,8 @@ without its body. JSON SHALL emit no intermediate records.
 ### Requirement: Reuse read authority and back off idle polling
 
 Wait SHALL reuse the prepared reader and check the pinned local binding
-before each request. After an idle sweep it SHALL use a bounded held
-read when available. Unsuccessful short reads SHALL keep the existing
+before each request. The initial complete batch and idle sweeps SHALL
+use a bounded held read when available. Unsuccessful short reads SHALL keep the existing
 idle sweep cap. New evidence or pending pages SHALL resume immediate
 visits. Renewal SHALL retain the original placement and unconsumed
 positions within the original deadline. The selected Report SHALL remain
