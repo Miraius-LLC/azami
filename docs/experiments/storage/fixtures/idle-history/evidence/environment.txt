@@ -1,0 +1,13 @@
+postgres (PostgreSQL) 19.0 (Homebrew)
+Darwin arm64
+current 8c31880560bb84e66a26464f0975ad488364bc1f0f9f8ebeaafaff00a553b5dd
+before 072c31b07c028162ff638a7c69041dac069e1db3b4439c972e754e911d6096cd
+load workers  36.41 28.83 25.88
+load server  29.10 28.09 25.76
+load clean  24.94 27.19 25.54
+load wait  18.75 25.23 24.90
+load double  21.02 24.91 24.79
+load before  21.35 24.41 24.62
+load dense  20.82 24.00 24.46
+current CLI d89781ccce66041d2be0ff597ad732934710b5a1f20cddf75b0c77a4995cb93b
+before CLI ac7646084d0f6dbc65585547d75b22949d94d0c030475e6a51846b8774565c4f

@@ -1,0 +1,6 @@
+postgres (PostgreSQL) 19.0 (Homebrew)
+Darwin arm64
+current 8c31880560bb84e66a26464f0975ad488364bc1f0f9f8ebeaafaff00a553b5dd
+before 8c31880560bb84e66a26464f0975ad488364bc1f0f9f8ebeaafaff00a553b5dd
+load workers  27.85 26.08 25.09
+load dense  24.65 25.53 24.93

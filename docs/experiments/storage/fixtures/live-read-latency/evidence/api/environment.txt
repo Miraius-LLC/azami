@@ -1,0 +1,4 @@
+postgres (PostgreSQL) 19.0 (Homebrew)
+b290720b3f6f36f878fde7779e038dff27663ed0fb99a86e5de948e710f03c20 cli_smoke-fbb71304c6717845
+588cbaaa4dbcb9b016cfa01db0f1f3424ecf332b1dfff55d3bb15537f44a8cd1 azami
+load 0  29.82 27.10 24.06

@@ -19,6 +19,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-16 | storage | Use read snapshots for Team status, seat discovery and Message lookup | Adopted | Team status 2 to 0, lookup 4 to 2 and send 5 to 4 locks. Mixed send and Progress waits cleared the variance gate. | [Record](../storage/read-snapshots-without-writer.md#results) |
+| 2026-12-16 | storage | Reuse one Team restoration per delivery candidate page | Adopted | The same snapshot under three idle Workers used 9–11 MiB/s after page-local restoration, down from 141–251 MiB/s. | [Record](../storage/restore-team-once.md) |
 | 2026-12-15 | check | Reuse the nextest CLI for rendered help | Adopted | The workspace check uses its existing nextest run for rendered help and drops the separate Cargo build. The warm standalone comparison did not show a speedup. | [Record](../check/rendered-help-nextest.md) |
 | 2026-12-15 | check | Compare APFS and RAM-backed scratch for skills recovery | Adopted | RAM-backed scratch shortened the recovery test by 13.147 seconds in paired median with all 17 checkpoints and 255 sync calls preserved. It is opt-in through AZAMI_TEST_SKILLS_SCRATCH; the default check does not use it. | [Record](../check/slow-test-fixture-trials.md#skills-scratch) |
 | 2026-12-15 | herdr | Choose a Herdr observation snapshot cadence | Adopted | Both 30-pane cohorts fit the five-second cadence thresholds. | [Record](../herdr/observation-snapshot-cadence.md) |
@@ -56,7 +57,9 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-16 | cli | Qualify five-second Task wait holds | On hold | The fixed candidate meets the registered loopback resource, p95, CPU and drain gates. Adoption is pending coordinator approval. | [Record](../cli/held-task-wait-qualification.md) |
+| 2026-12-16 | storage | Attribute idle PostgreSQL reads and CPU by Server loop | On hold | Completed Delivery registrations drove steady full-Team replays. A per-snapshot reuse candidate has not been prototyped. | [Record](../storage/idle-history-reads.md#results) |
 | 2026-12-16 | storage | Measure Ledger writer contention with eight seated callers | On hold | Eight-seat PostgreSQL baseline measured. Read-only writer occupancy is the first candidate. | [Record](../storage/ledger-lock-contention.md) |
+| 2026-12-16 | storage | Attribute seated command latency across CLI, RPC and PostgreSQL | On hold | Client timing and independent latency injection identify serial exchanges as the largest measured opportunity. | [Record](../storage/live-read-latency.md#results) |
 | 2026-12-16 | worker | Measure Codex native queue pickup in an idle standalone session | On hold | The standalone baseline isolates a Codex-side wait. A queue call to the app server that owns the session needs a comparable measurement. | [Record](../worker/codex-native-queue-pickup.md#preregistration) |
 | 2026-12-16 | worker | Compare Codex external queue pickup with direct App Server submission | On hold | Direct submission avoids the queue poll. Shared App Server execution inherits the daemon's pane environment and can break seated commands. | [Record](../worker/codex-native-queue-pickup.md#shared-app-server-preregistration) |
 | 2026-12-16 | worker | Measure one Codex App Server per Herdr pane | On hold | Dedicated owners preserve the pane environment and direct queue pickup, with an extra process, higher RSS, and launch and cleanup responsibilities per pane. | [Record](../worker/codex-native-queue-pickup.md#per-pane-app-server-preregistration) |
@@ -123,6 +126,8 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | storage | Seed the initial idle Delivery history fixture | Stopped | The domain rejected a standalone seat change without a seating batch header, before measurement. | [Record](../storage/idle-history-reads.md#stopped-fixture) |
+| 2026-12-16 | storage | Open the initial 40 ms database-link fixture | Stopped | The original setup deadline expired during disposable Team creation, before any timed command. | [Record](../storage/live-read-latency.md#stopped-setup) |
 | 2026-12-16 | storage | Trace the first read snapshot candidate | Stopped | The shared transaction lost a completion trace for the retained Progress preparation lock. | [Record](../storage/read-snapshots-without-writer.md#discarded-trace-comparison) |
 | 2026-12-15 | cli | Hold Task wait in the Server and return the matching Report body | Stopped | One idle Task increased from 7 to 9 batch RPCs and from 39 to 47 SQL exchanges in 15 seconds. | [Record](../cli/held-task-wait.md#original-implementation) |
 | 2026-12-15 | server | Qualify command recovery with 67-operation Server swaps | Stopped | Three local samples passed. The isolated TLS runner stopped before its workload because PostgreSQL Server executables were absent. | [Record](../server/develop-server-swap-stage-one.md#67-operation-qualification) |
@@ -150,7 +155,11 @@ No recorded trials.
 ## Revisit conditions
 
 - **Qualify five-second Task wait holds** — Review the pinned candidate against these samples and qualify any additional deployment conditions before integration. ([Record](../cli/held-task-wait-qualification.md))
+- **Attribute idle PostgreSQL reads and CPU by Server loop** — Resolve a Team once per candidate page and compare the identical terminal-registration and active-recovery fixtures. ([Record](../storage/idle-history-reads.md#results))
+- **Seed the initial idle Delivery history fixture** — Use a validated seating batch with shared command identity before collecting the idle samples. ([Record](../storage/idle-history-reads.md#stopped-fixture))
 - **Measure Ledger writer contention with eight seated callers** — Compare against 10,000 Events and eight simultaneous callers with the same lock boundaries and authority checks. ([Record](../storage/ledger-lock-contention.md))
+- **Attribute seated command latency across CLI, RPC and PostgreSQL** — Pair a live client trace with a warm Server-to-database RTT baseline and correlated Server spans. ([Record](../storage/live-read-latency.md#results))
+- **Open the initial 40 ms database-link fixture** — Start a fresh database with the expanded setup-only deadline, and retain the original uncertain outcome. ([Record](../storage/live-read-latency.md#stopped-setup))
 - **Trace the first read snapshot candidate** — Use the read and write transaction wrappers to complete the shared placement check, then require both Progress lock samples in every measured run. ([Record](../storage/read-snapshots-without-writer.md#discarded-trace-comparison))
 - **Measure Codex native queue pickup in an idle standalone session** — Compare external queue and same-owner queue in disposable Codex sessions using matched idle samples and one turn per enqueue. ([Record](../worker/codex-native-queue-pickup.md#preregistration))
 - **Compare Codex external queue pickup with direct App Server submission** — Verify window-specific seat context and Receipt handling on the actual Herdr setup before an opt-in trial. ([Record](../worker/codex-native-queue-pickup.md#shared-app-server-preregistration))
