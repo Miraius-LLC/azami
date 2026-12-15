@@ -112,11 +112,17 @@ cli-delivery-reason = { $reason ->
     [recovery_unavailable] required Worker or Ledger reader support is unavailable
     [handoff_outcome_unknown] the handoff outcome is unknown
     [worker_unavailable] the Worker is unavailable
+    [worker_offline] the destination Worker is disconnected
+    [worker_maintenance] the Worker paused delivery for maintenance
+    [worker_incompatible] the connected Worker lacks delivery support
+    [native_executable_missing] the Worker could not find the Codex executable on its PATH
+    [native_agent_unsupported] the destination agent has no supported native route
+    [native_socket_missing] the destination session has no native socket
     [binding_changed] the seat binding changed
     [no_eligible_native_route] no eligible native route was available
     [observation_unavailable] the pane observation is unavailable
     [payload_too_large] the rendered message exceeds the Codex queue limit
-    [worker_at_capacity] the Worker is at capacity
+    [worker_at_capacity] the Worker delivery queue is full
     [operator_reported_unknown_outcome] the Operator recorded an unknown input outcome
    *[other] the reason is unknown
     }
@@ -671,3 +677,11 @@ cli-service-admission-confirmation-failed = Delivery is closed. The host sent Op
 cli-service-admission-open = Delivery is open.
 cli-service-admission-child-disconnected = Delivery is closed. The child disconnected from the host. Check the Worker logs below.
 cli-service-admission-activation-pending = Delivery is closed while the host verifies the committed handover.
+
+cli-delivery-check-worker = On the destination machine, inspect { $command } and its logs before taking further action.
+cli-delivery-check-compatibility = On the destination machine, inspect { $command } and compare the Worker and server versions for delivery support.
+cli-delivery-wait-maintenance = Wait for Worker maintenance to finish, then check the Task again. Azami retries when automatic recovery is available.
+cli-delivery-wait-capacity = Leave the original delivery pending. Azami retries when capacity returns and automatic recovery is available.
+cli-delivery-check-executable = On the destination machine, use { $command } to check whether the Worker can find Codex on its saved PATH.
+cli-delivery-check-agent = Use { $command } to check that the target pane is running a supported agent.
+cli-delivery-check-socket = On the destination machine, use { $command } to inspect the Worker logs and check that the destination session has opened its native socket.

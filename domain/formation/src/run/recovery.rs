@@ -108,7 +108,7 @@ impl Run {
                 .recovery_outcome
                 .is_some_and(DeliveryRecoveryOutcome::is_blocked)
             || !matches!(
-                state.deferred,
+                state.deferred.map(DeliveryDeferralReason::without_detail),
                 Some(
                     DeliveryDeferralReason::WorkerUnavailable
                         | DeliveryDeferralReason::WorkerAtCapacity
@@ -264,12 +264,29 @@ impl Run {
                 ("retrying", "awaiting_handoff")
             } else {
                 match current.deferred {
+                    Some(DeliveryDeferralReason::WorkerOffline) => ("waiting", "worker_offline"),
+                    Some(DeliveryDeferralReason::WorkerMaintenance) => {
+                        ("waiting", "worker_maintenance")
+                    }
+                    Some(DeliveryDeferralReason::WorkerIncompatible) => {
+                        ("waiting", "worker_incompatible")
+                    }
+                    Some(DeliveryDeferralReason::NativeExecutableMissing) => {
+                        ("waiting", "native_executable_missing")
+                    }
+                    Some(DeliveryDeferralReason::NativeAgentUnsupported) => {
+                        ("waiting", "native_agent_unsupported")
+                    }
+                    Some(DeliveryDeferralReason::NativeSocketMissing) => {
+                        ("waiting", "native_socket_missing")
+                    }
                     Some(DeliveryDeferralReason::WorkerUnavailable) => {
                         ("waiting", "worker_unavailable")
                     }
-                    Some(DeliveryDeferralReason::WorkerAtCapacity) => {
-                        ("waiting", "worker_at_capacity")
-                    }
+                    Some(
+                        DeliveryDeferralReason::WorkerAtCapacity
+                        | DeliveryDeferralReason::WorkerQueueFull,
+                    ) => ("waiting", "worker_at_capacity"),
                     Some(DeliveryDeferralReason::ObservationUnavailable) => {
                         ("waiting", "observation_unavailable")
                     }

@@ -240,12 +240,30 @@ fn wire_abandonment(
 
 fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryDeferralNotice {
     use azami_formation::DeliveryDeferralReason as Reason;
+    use azami_protocol::azami::v1::DeliveryWaitingDetail as Detail;
+    let waiting_detail = match notice.reason {
+        Reason::WorkerOffline => Detail::WorkerOffline,
+        Reason::WorkerMaintenance => Detail::WorkerMaintenance,
+        Reason::WorkerIncompatible => Detail::WorkerIncompatible,
+        Reason::NativeExecutableMissing => Detail::NativeExecutableMissing,
+        Reason::NativeAgentUnsupported => Detail::NativeAgentUnsupported,
+        Reason::NativeSocketMissing => Detail::NativeSocketMissing,
+        _ => Detail::Unspecified,
+    };
     let reason = match notice.reason {
-        Reason::WorkerUnavailable => DeliveryDeferralReason::WorkerUnavailable,
+        Reason::WorkerUnavailable
+        | Reason::WorkerOffline
+        | Reason::WorkerMaintenance
+        | Reason::WorkerIncompatible => DeliveryDeferralReason::WorkerUnavailable,
         Reason::ObservationUnavailable => DeliveryDeferralReason::ObservationUnavailable,
         Reason::BindingChanged => DeliveryDeferralReason::BindingChanged,
-        Reason::NoEligibleNativeRoute => DeliveryDeferralReason::NoEligibleNativeRoute,
-        Reason::WorkerAtCapacity => DeliveryDeferralReason::WorkerAtCapacity,
+        Reason::NoEligibleNativeRoute
+        | Reason::NativeExecutableMissing
+        | Reason::NativeAgentUnsupported
+        | Reason::NativeSocketMissing => DeliveryDeferralReason::NoEligibleNativeRoute,
+        Reason::WorkerAtCapacity | Reason::WorkerQueueFull => {
+            DeliveryDeferralReason::WorkerAtCapacity
+        }
         Reason::PayloadTooLarge => DeliveryDeferralReason::PayloadTooLarge,
         Reason::WorkerCancellationUnsupported => {
             DeliveryDeferralReason::WorkerCancellationUnsupported
@@ -279,6 +297,7 @@ fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryD
         assignment_id: notice.task.0,
         reason: reason.into(),
         non_submission: non_submission.into(),
+        waiting_detail: waiting_detail.into(),
         ..Default::default()
     }
 }

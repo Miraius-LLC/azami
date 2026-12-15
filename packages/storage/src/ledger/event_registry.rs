@@ -128,6 +128,10 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
                 GatedEventKind::DeliveryDeferred.name(),
                 PAYLOAD_SIZE_DEFERRAL_VERSION,
             ),
+            (
+                GatedEventKind::DeliveryDeferred.name(),
+                super::DETAILED_DEFERRAL_VERSION,
+            ),
         ])
 }
 
@@ -142,6 +146,11 @@ pub(super) async fn register_reader_without_payload_size_version(
                     GatedEventKind::DeliveryDeferred.name(),
                     PAYLOAD_SIZE_DEFERRAL_VERSION,
                 )
+                && *pair
+                    != (
+                        GatedEventKind::DeliveryDeferred.name(),
+                        super::DETAILED_DEFERRAL_VERSION,
+                    )
         })
         .collect();
     advertise(storage, &readable, |_| {}).await.unwrap()

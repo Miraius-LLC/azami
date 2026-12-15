@@ -102,6 +102,11 @@ impl TryFrom<DeliveryDeferralReason> for DeferralReason {
                     "payload-size deferral requires codec version 2",
                 ));
             }
+            _ => {
+                return Err(serde::ser::Error::custom(
+                    "detailed deferral requires codec version 3",
+                ));
+            }
         })
     }
 }

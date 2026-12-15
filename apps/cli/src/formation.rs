@@ -13,7 +13,7 @@ use azami_client::{
     CancelAssignmentRequest, Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest,
     Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryDeferralNotice,
     DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmissionReason,
-    DeliveryPendingNotice, DeliveryReceipt, EndRunRequest, InboxEntryKind,
+    DeliveryPendingNotice, DeliveryReceipt, DeliveryWaitingDetail, EndRunRequest, InboxEntryKind,
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, ObservationFreshness, PickerSeat,
     ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
     ReceiptSource, ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate,
@@ -334,6 +334,58 @@ struct DeliveryNoticeOutput<'a> {
     message_key: &'static str,
 }
 
+#[derive(Clone, Copy)]
+struct DeliveryGuidance {
+    key: &'static str,
+    command: Option<&'static str>,
+}
+
+impl DeliveryGuidance {
+    fn render(self, language: Language) -> Option<String> {
+        let command = self.command.unwrap_or_default();
+        render_run_message(
+            language,
+            self.key,
+            &[("command", MessageValue::Text(command))],
+        )
+    }
+
+    fn next_commands(self) -> Option<[&'static str; 1]> {
+        self.command.map(|command| [command])
+    }
+}
+
+fn delivery_guidance(reason: &str) -> Option<DeliveryGuidance> {
+    let (key, command) = match reason {
+        "worker_offline" | "worker_unavailable" => {
+            ("cli-delivery-check-worker", Some("azami worker status"))
+        }
+        "worker_incompatible" => (
+            "cli-delivery-check-compatibility",
+            Some("azami worker status"),
+        ),
+        "worker_maintenance" => ("cli-delivery-wait-maintenance", None),
+        "worker_at_capacity" => ("cli-delivery-wait-capacity", None),
+        "native_executable_missing" => {
+            ("cli-delivery-check-executable", Some("azami worker status"))
+        }
+        "native_agent_unsupported" | "unsupported_runtime" => {
+            ("cli-delivery-check-agent", Some("azami pane list --json"))
+        }
+        "native_socket_missing" => ("cli-delivery-check-socket", Some("azami worker status")),
+        "no_eligible_native_route" | "native_route_unavailable" => (
+            "cli-delivery-check-native-route",
+            Some("azami pane list --json"),
+        ),
+        "observation_unavailable" => (
+            "cli-delivery-check-observation",
+            Some("azami pane list --json"),
+        ),
+        _ => return None,
+    };
+    Some(DeliveryGuidance { key, command })
+}
+
 impl<'a> From<&'a DeliveryPendingNotice> for DeliveryNoticeOutput<'a> {
     fn from(notice: &'a DeliveryPendingNotice) -> Self {
         Self {
@@ -352,7 +404,7 @@ impl<'a> From<&'a DeliveryPendingNotice> for DeliveryNoticeOutput<'a> {
 
 impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
     fn from(notice: &'a DeliveryDeferralNotice) -> Self {
-        let reason_code = match notice.reason.as_known() {
+        let base_code = match notice.reason.as_known() {
             Some(DeliveryDeferralReason::WorkerUnavailable) => "worker_unavailable",
             Some(DeliveryDeferralReason::BindingChanged) => "binding_changed",
             Some(DeliveryDeferralReason::NoEligibleNativeRoute) => "no_eligible_native_route",
@@ -364,6 +416,33 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             }
             Some(DeliveryDeferralReason::Unspecified) => "unspecified",
             None => "unknown",
+        };
+        let reason_code = match (notice.reason.as_known(), notice.waiting_detail.as_known()) {
+            (
+                Some(DeliveryDeferralReason::WorkerUnavailable),
+                Some(DeliveryWaitingDetail::WorkerOffline),
+            ) => "worker_offline",
+            (
+                Some(DeliveryDeferralReason::WorkerUnavailable),
+                Some(DeliveryWaitingDetail::WorkerMaintenance),
+            ) => "worker_maintenance",
+            (
+                Some(DeliveryDeferralReason::WorkerUnavailable),
+                Some(DeliveryWaitingDetail::WorkerIncompatible),
+            ) => "worker_incompatible",
+            (
+                Some(DeliveryDeferralReason::NoEligibleNativeRoute),
+                Some(DeliveryWaitingDetail::NativeExecutableMissing),
+            ) => "native_executable_missing",
+            (
+                Some(DeliveryDeferralReason::NoEligibleNativeRoute),
+                Some(DeliveryWaitingDetail::NativeAgentUnsupported),
+            ) => "native_agent_unsupported",
+            (
+                Some(DeliveryDeferralReason::NoEligibleNativeRoute),
+                Some(DeliveryWaitingDetail::NativeSocketMissing),
+            ) => "native_socket_missing",
+            _ => base_code,
         };
         let non_submission = notice
             .non_submission
@@ -400,15 +479,18 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             } else if reason_code == "payload_too_large" {
                 render_run_message(Language::English, PAYLOAD_SIZE_GUIDANCE, &[])
             } else {
-                None
+                delivery_guidance(reason_code)
+                    .filter(|guidance| {
+                        !matches!(
+                            guidance.key,
+                            "cli-delivery-check-native-route" | "cli-delivery-check-observation"
+                        )
+                    })
+                    .and_then(|guidance| guidance.render(Language::English))
             },
             next_commands: match notice.reason.as_known() {
-                Some(
-                    DeliveryDeferralReason::NoEligibleNativeRoute
-                    | DeliveryDeferralReason::ObservationUnavailable,
-                ) => Some(["azami pane list --json"]),
                 Some(DeliveryDeferralReason::PayloadTooLarge) => Some(["azami task list --help"]),
-                _ => None,
+                _ => delivery_guidance(reason_code).and_then(DeliveryGuidance::next_commands),
             },
             detail: None,
             non_submission,
@@ -456,7 +538,11 @@ impl DeliveryNoticeOutput<'_> {
         let message = render_run_message(language, self.message_key, &values)
             .unwrap_or_else(|| format!("{}: {}", self.delivery_id, self.reason_code));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
-        if let Some(english) = &self.guidance {
+        if let Some(guidance) = delivery_guidance(self.reason_code) {
+            if let Some(message) = guidance.render(language) {
+                writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+            }
+        } else if let Some(english) = &self.guidance {
             let key = if self.reason_code == "worker_cancellation_unsupported" {
                 "cli-cancellation-worker-unsupported"
             } else if self.reason_code == "payload_too_large" {
@@ -477,15 +563,13 @@ impl DeliveryNoticeOutput<'_> {
                 .unwrap_or_else(|| format!("{}: {}", details.route_code, details.reason_code));
             writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         }
-        if let Some([command]) = self.next_commands {
+        if self.reason_code == "payload_too_large"
+            && let Some([command]) = self.next_commands
+        {
             let values = [("command", MessageValue::Text(command))];
-            let guidance = match self.reason_code {
-                "observation_unavailable" => "cli-delivery-check-observation",
-                "payload_too_large" => "cli-delivery-payload-size-task-list",
-                _ => "cli-delivery-check-native-route",
-            };
-            let message = render_run_message(language, guidance, &values)
-                .unwrap_or_else(|| command.to_owned());
+            let message =
+                render_run_message(language, "cli-delivery-payload-size-task-list", &values)
+                    .unwrap_or_else(|| command.to_owned());
             writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         }
         Ok(())
@@ -531,10 +615,15 @@ struct RecoveryOutput<'a> {
     reason_code: &'a str,
     proof_kind: &'a str,
     next_retry_at_unix_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guidance: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_commands: Option<[&'static str; 1]>,
 }
 
 impl<'a> From<&'a azami_client::DeliveryRecoverySummary> for RecoveryOutput<'a> {
     fn from(value: &'a azami_client::DeliveryRecoverySummary) -> Self {
+        let guidance = delivery_guidance(&value.reason_code);
         Self {
             task_id: &value.task_id,
             root_delivery_id: &value.root_delivery_id,
@@ -544,6 +633,8 @@ impl<'a> From<&'a azami_client::DeliveryRecoverySummary> for RecoveryOutput<'a> 
             reason_code: &value.reason_code,
             proof_kind: &value.proof_kind,
             next_retry_at_unix_ms: value.next_retry_at_unix_ms,
+            guidance: guidance.and_then(|guidance| guidance.render(Language::English)),
+            next_commands: guidance.and_then(DeliveryGuidance::next_commands),
         }
     }
 }
@@ -568,7 +659,13 @@ impl RecoveryOutput<'_> {
         ];
         let message = render_run_message(language, "cli-delivery-recovery", &values)
             .unwrap_or_else(|| format!("{task}: {}", self.state));
-        writeln!(output, "{message}").map_err(Failure::OutputFailed)
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+        if let Some(guidance) =
+            delivery_guidance(self.reason_code).and_then(|guidance| guidance.render(language))
+        {
+            writeln!(output, "{guidance}").map_err(Failure::OutputFailed)?;
+        }
+        Ok(())
     }
 }
 
@@ -2935,6 +3032,82 @@ mod tests {
             DeliveryNoticeOutput::from(&route).reason_code,
             "no_eligible_native_route"
         );
+    }
+
+    #[test]
+    fn waiting_details_explain_the_cause_and_next_step_in_both_languages() {
+        for (base, detail, reason, command, english, japanese) in [
+            (
+                DeliveryDeferralReason::WorkerUnavailable,
+                DeliveryWaitingDetail::WorkerOffline,
+                "worker_offline",
+                Some("azami worker status"),
+                "destination machine",
+                "届け先の機械",
+            ),
+            (
+                DeliveryDeferralReason::WorkerUnavailable,
+                DeliveryWaitingDetail::WorkerMaintenance,
+                "worker_maintenance",
+                None,
+                "maintenance to finish",
+                "メンテナンスが終わったら",
+            ),
+            (
+                DeliveryDeferralReason::WorkerUnavailable,
+                DeliveryWaitingDetail::WorkerIncompatible,
+                "worker_incompatible",
+                Some("azami worker status"),
+                "compare the Worker and server versions",
+                "サーバーのバージョン",
+            ),
+            (
+                DeliveryDeferralReason::WorkerAtCapacity,
+                DeliveryWaitingDetail::Unspecified,
+                "worker_at_capacity",
+                None,
+                "capacity returns",
+                "空きができ",
+            ),
+            (
+                DeliveryDeferralReason::NoEligibleNativeRoute,
+                DeliveryWaitingDetail::NativeExecutableMissing,
+                "native_executable_missing",
+                Some("azami worker status"),
+                "saved PATH",
+                "保存済みの PATH",
+            ),
+            (
+                DeliveryDeferralReason::NoEligibleNativeRoute,
+                DeliveryWaitingDetail::NativeAgentUnsupported,
+                "native_agent_unsupported",
+                Some("azami pane list --json"),
+                "supported agent",
+                "対応するエージェント",
+            ),
+            (
+                DeliveryDeferralReason::NoEligibleNativeRoute,
+                DeliveryWaitingDetail::NativeSocketMissing,
+                "native_socket_missing",
+                Some("azami worker status"),
+                "opened its native socket",
+                "ネイティブソケットを開いている",
+            ),
+        ] {
+            let notice = DeliveryDeferralNotice {
+                reason: base.into(),
+                waiting_detail: detail.into(),
+                ..Default::default()
+            };
+            let output = DeliveryNoticeOutput::from(&notice);
+            let json = serde_json::to_value(&output).unwrap();
+            assert_eq!(json["reason_code"], reason);
+            assert!(json["guidance"].as_str().unwrap().contains(english));
+            assert_eq!(output.next_commands, command.map(|command| [command]));
+            let mut text = Vec::new();
+            output.write(&mut text, Language::Japanese).unwrap();
+            assert!(String::from_utf8(text).unwrap().contains(japanese));
+        }
     }
 
     #[test]
