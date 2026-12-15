@@ -541,6 +541,7 @@ message Delivery {
 enum DeliveryPurpose {
   DELIVERY_PURPOSE_WORK = 0;
   DELIVERY_PURPOSE_TASK_CANCELLATION = 1;
+  DELIVERY_PURPOSE_TEAM_MESSAGE = 2;
 }
 
 message CancellationNotice {

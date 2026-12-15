@@ -2255,7 +2255,7 @@ id = 'lead'
                         },
                         (5_000, 20_000),
                         Some((origin, &credential)),
-                        || Ok(()),
+                        |_| Ok(()),
                     )
                     .await
                     .unwrap()
@@ -2397,7 +2397,7 @@ id = 'lead'
                 },
                 (5_000, 20_000),
                 Some((origin, &credential)),
-                || Ok(()),
+                |_| Ok(()),
             )
             .await
             .unwrap()
@@ -3651,7 +3651,7 @@ id = 'lead'
                     binding,
                     (5000, 20000),
                     Some((origin, &credential)),
-                    || Ok(())
+                    |_| Ok(())
                 )
                 .await
                 .unwrap()
@@ -3669,7 +3669,7 @@ id = 'lead'
                     },
                     (5000, 20000),
                     Some((origin, &credential)),
-                    || Ok(())
+                    |_| Ok(())
                 )
                 .await,
             Err(LedgerError::DeliveryTransition(

@@ -1130,6 +1130,36 @@ pub mod native_input {
             .ok_or(ClientError::ProtocolIncompatible)?;
         let frame = DeliveryFrame::new(&offer.delivery_id, token)
             .ok_or(ClientError::ProtocolIncompatible)?;
+        if offer.purpose.as_known() == Some(azami_client::DeliveryPurpose::TeamMessage) {
+            if offer.run_id.is_empty()
+                || offer.member_id.is_empty()
+                || !offer.assignment_id.is_empty()
+                || !message.body.is_empty()
+                || !message.message_id.starts_with("message:")
+            {
+                return Err(ClientError::ProtocolIncompatible);
+            }
+            let run = display_id(&offer.run_id);
+            let member = display_id(&offer.member_id);
+            let message_id = display_id(&message.message_id);
+            let command = format!(
+                "azami message read {} --team={}",
+                shell_argument(&message.message_id),
+                shell_argument(&offer.run_id),
+            );
+            let header = catalog
+                .render(
+                    "worker-team-message",
+                    &[
+                        ("run", MessageValue::Text(&run)),
+                        ("member", MessageValue::Text(&member)),
+                        ("message", MessageValue::Text(&message_id)),
+                        ("command", MessageValue::Text(&command)),
+                    ],
+                )
+                .map_err(|_| ClientError::InvalidConfiguration)?;
+            return Ok(frame.append_to(&header));
+        }
         if [&offer.run_id, &offer.member_id, &offer.assignment_id]
             .into_iter()
             .any(|id| id.is_empty())
@@ -1148,7 +1178,9 @@ pub mod native_input {
         let header_key = match offer.purpose.as_known() {
             Some(azami_client::DeliveryPurpose::Work) => "worker-task-delivery",
             Some(azami_client::DeliveryPurpose::TaskCancellation) => "worker-task-cancellation",
-            None => return Err(ClientError::ProtocolIncompatible),
+            Some(azami_client::DeliveryPurpose::TeamMessage) | None => {
+                return Err(ClientError::ProtocolIncompatible);
+            }
         };
         let header = catalog
             .render(

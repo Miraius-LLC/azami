@@ -745,3 +745,14 @@ cli-message-recipient-can-read = 宛先は確認済みの席で azami message re
 cli-message-none = 受信したメッセージはありません。
 cli-message-expired = サーバーに保存された本文は期限切れです。
 cli-message-continue = 続きを読むには
+worker-team-message = { $run } の { $member } 宛てに非公開メッセージが届いています。
+    メッセージ { $message } は { $command } で読めます。
+cli-message-notice-pending = 宛先の窓への通知を待っています。
+cli-message-notice-capacity = 通知の待ち行列が満杯のため省略しました。
+cli-message-notice-expired = 通知を送る前に期限が切れました。
+cli-message-notice-suppressed = 指定した席が現在の席と合わないため省略しました。
+cli-message-notice-deferred = Worker が通知を送れませんでした。
+cli-message-notice-received = Worker が窓への受け渡しを確認しました。
+cli-message-notice-turn-started = 窓で会話が始まった記録があります。
+cli-message-notice-unknown = 窓への入力は許可されましたが、受け渡しは未確認です。
+cli-message-notice-unavailable = 通知の記録を確認できません。

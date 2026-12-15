@@ -178,7 +178,7 @@ struct BoundDeliveryHook {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DeliveryState {
-    task: TaskId,
+    task: Option<TaskId>,
     task_generation: usize,
     deferred: Option<DeliveryDeferralReason>,
     predecessor: Option<DeliveryId>,
@@ -195,7 +195,7 @@ struct DeliveryState {
 }
 
 impl DeliveryState {
-    fn new(task: TaskId, task_generation: usize, destination: SeatBinding) -> Self {
+    fn new(task: Option<TaskId>, task_generation: usize, destination: SeatBinding) -> Self {
         Self {
             task,
             task_generation,
@@ -275,6 +275,11 @@ pub enum RunTransition {
     RecordReport {
         task: TaskId,
         report: Report,
+    },
+    RegisterMessageNotice {
+        delivery: DeliveryId,
+        member: MemberId,
+        destination: SeatBinding,
     },
     RegisterCancellationNotice {
         delivery: DeliveryId,
@@ -369,6 +374,7 @@ impl RunTransition {
             | Self::ChangeSeat(_)
             | Self::SeatMember { .. }
             | Self::RegisterCancellationNotice { .. }
+            | Self::RegisterMessageNotice { .. }
             | Self::RegisterDeliverySuccessor { .. }
             | Self::RecordDeliveryRecovery { .. }
             | Self::RegisterDelivery { .. }
@@ -525,6 +531,7 @@ pub struct Run {
     report_ids: HashSet<ReportId>,
     deliveries: HashMap<DeliveryId, DeliveryState>,
     cancellation_notices: HashMap<DeliveryId, CancellationNotice>,
+    message_notices: HashMap<DeliveryId, MemberId>,
     event_count: usize,
     last_seating_change: usize,
     last_open_work_change: HashMap<MemberId, usize>,
@@ -550,6 +557,7 @@ impl Run {
             report_ids: HashSet::new(),
             deliveries: HashMap::new(),
             cancellation_notices: HashMap::new(),
+            message_notices: HashMap::new(),
             event_count: 1,
             last_seating_change: 0,
             last_open_work_change: HashMap::new(),
@@ -780,6 +788,11 @@ impl Run {
                 Ok(())
             }
             RunTransition::RecordReport { task, report } => self.record_report(task, report),
+            RunTransition::RegisterMessageNotice {
+                delivery,
+                member,
+                destination,
+            } => self.register_message_notice(delivery, member, destination),
             RunTransition::RegisterCancellationNotice {
                 delivery,
                 task,
@@ -895,7 +908,7 @@ impl Run {
         }
         self.deliveries.insert(
             delivery.clone(),
-            DeliveryState::new(task.clone(), state.generation, destination.clone()),
+            DeliveryState::new(Some(task.clone()), state.generation, destination.clone()),
         );
         Ok(())
     }
@@ -905,7 +918,14 @@ impl Run {
     pub fn delivery_binding(&self, delivery: &DeliveryId) -> Option<(&TaskId, &SeatBinding)> {
         self.deliveries
             .get(delivery)
-            .map(|state| (&state.task, &state.destination))
+            .and_then(|state| Some((state.task.as_ref()?, &state.destination)))
+    }
+
+    /// The original binding for validating evidence even after the seat has moved.
+    pub fn delivery_destination(&self, delivery: &DeliveryId) -> Option<&SeatBinding> {
+        self.deliveries
+            .get(delivery)
+            .map(|state| &state.destination)
     }
 
     /// The deferral recorded for this Delivery in the projected history.
@@ -922,9 +942,14 @@ impl Run {
     pub fn delivery_is_pending(&self, delivery: &DeliveryId) -> bool {
         self.deliveries.get(delivery).is_some_and(|state| {
             state.offered_generation.is_some()
-                && self.tasks.get(&state.task).is_some_and(|task| {
-                    task.cancellation_reason.is_none() || self.is_cancellation_delivery(delivery)
-                })
+                && state
+                    .task
+                    .as_ref()
+                    .and_then(|id| self.tasks.get(id))
+                    .is_some_and(|task| {
+                        task.cancellation_reason.is_none()
+                            || self.is_cancellation_delivery(delivery)
+                    })
                 && state.deferred.is_none()
                 && !state.input_abandoned
                 && state.receipts.is_empty()
@@ -943,7 +968,11 @@ impl Run {
                     || !self.delivery_is_pending(delivery)
                     || (!state.input_unresolved()
                         && !self.is_cancellation_delivery(delivery)
-                        && self.task(&state.task).is_some_and(TaskState::is_closed))
+                        && state
+                            .task
+                            .as_ref()
+                            .and_then(|task| self.task(task))
+                            .is_some_and(TaskState::is_closed))
                     || self.delivery_reoffer_target(delivery).is_some()
             })
     }
@@ -961,7 +990,7 @@ impl Run {
     pub fn delivery_reoffer_target(&self, delivery: &DeliveryId) -> Option<(&SeatBinding, &str)> {
         let generation = self.fenced_delivery_generation(delivery)?;
         let state = self.deliveries.get(delivery)?;
-        let task = self.eligible_delivery_task(delivery).ok()?;
+        self.eligible_delivery(delivery).ok()?;
         if state.predecessor.is_some() && self.require_recovery_admission(delivery).is_err() {
             return None;
         }
@@ -970,8 +999,6 @@ impl Run {
             || state.deferred.is_some()
             || state.input_abandoned
             || !state.receipts.is_empty()
-            || task.generation != state.task_generation
-            || self.seat_bindings.get(&task.task.member) != Some(&state.destination)
         {
             return None;
         }
@@ -1030,7 +1057,7 @@ impl Run {
         delivery: &DeliveryId,
         generation: &str,
     ) -> Result<(), TransitionError> {
-        self.eligible_delivery_task(delivery)?;
+        self.eligible_delivery(delivery)?;
         if generation.trim().is_empty() {
             return Err(TransitionError::InvalidDeliveryDestination);
         }
@@ -1076,7 +1103,9 @@ impl Run {
         if let Some(delivery) = self
             .deliveries
             .iter()
-            .filter(|(_, state)| state.input_unresolved() && affected(&state.task))
+            .filter(|(_, state)| {
+                state.input_unresolved() && state.task.as_ref().is_some_and(&affected)
+            })
             .map(|(id, _)| id)
             .min_by(|left, right| left.0.cmp(&right.0))
         {
@@ -1098,7 +1127,7 @@ impl Run {
             .deliveries
             .get(delivery)
             .ok_or(TransitionError::UnknownDelivery)?;
-        let task = self.eligible_delivery_task(delivery)?;
+        self.eligible_delivery(delivery)?;
         if state.input.is_some() {
             return Err(TransitionError::DeliveryInputAlreadyAdmitted);
         }
@@ -1108,9 +1137,7 @@ impl Run {
         if state.offered_generation.as_deref() != Some(&admission.generation) {
             return Err(TransitionError::DeliveryOfferGenerationMismatch);
         }
-        if task.generation != state.task_generation
-            || self.seat_bindings.get(&task.task.member) != Some(&state.destination)
-            || state.destination.session_id != admission.expected_session_id
+        if state.destination.session_id != admission.expected_session_id
             || !state.hook.as_ref().is_some_and(|hook| {
                 hook.binding.session_id == admission.expected_session_id
                     && (replaying || hook.native_session_id.is_some())
@@ -1195,8 +1222,8 @@ impl Run {
         evidence: &DeliveryHookEvidence,
         native_session_id: Option<&str>,
     ) -> Result<(), TransitionError> {
-        if self.is_cancellation_delivery(delivery) {
-            self.eligible_delivery_task(delivery)?;
+        if self.is_cancellation_delivery(delivery) || self.is_message_notice(delivery) {
+            self.eligible_delivery(delivery)?;
         }
         let state = self
             .deliveries
@@ -1234,7 +1261,7 @@ impl Run {
         if state.deferred.is_some() {
             return Err(TransitionError::DeliveryOutcomeRecorded);
         }
-        if receipt.after_run_end != self.ended {
+        if (state.task.is_none() && state.input.is_none()) || receipt.after_run_end != self.ended {
             return Err(TransitionError::InvalidReceiptEvidence);
         }
         let verified = match (receipt.stage, receipt.source, hook_evidence) {
@@ -1393,5 +1420,73 @@ impl TaskState {
             return Err(TransitionError::TaskClosed);
         }
         Ok(self)
+    }
+}
+
+impl Run {
+    fn register_message_notice(
+        &mut self,
+        delivery: &DeliveryId,
+        member: &MemberId,
+        destination: &SeatBinding,
+    ) -> Result<(), TransitionError> {
+        if delivery.0.trim().is_empty() || self.seat_binding(member) != Some(destination) {
+            return Err(TransitionError::InvalidDeliveryDestination);
+        }
+        if self.deliveries.contains_key(delivery) {
+            return Err(TransitionError::DuplicateDelivery);
+        }
+        self.message_notices
+            .insert(delivery.clone(), member.clone());
+        self.deliveries.insert(
+            delivery.clone(),
+            DeliveryState::new(None, 0, destination.clone()),
+        );
+        Ok(())
+    }
+
+    /// Optional notices share the input fence without owning a Task.
+    pub fn is_message_notice(&self, delivery: &DeliveryId) -> bool {
+        self.deliveries
+            .get(delivery)
+            .is_some_and(|state| state.task.is_none())
+    }
+
+    fn eligible_delivery(&self, delivery: &DeliveryId) -> Result<(), TransitionError> {
+        if !self.is_message_notice(delivery) {
+            return self.eligible_delivery_task(delivery).map(|_| ());
+        }
+        self.message_notice_destination(delivery)
+            .map(|_| ())
+            .ok_or(TransitionError::InvalidDeliveryDestination)
+    }
+
+    /// A moved seat cannot regain its old pending notices.
+    pub fn message_notice_destination(&self, delivery: &DeliveryId) -> Option<&SeatBinding> {
+        let member = self.message_notices.get(delivery)?;
+        let destination = &self.deliveries.get(delivery)?.destination;
+        (!self.ended && self.seat_binding(member) == Some(destination)).then_some(destination)
+    }
+
+    /// Return the binding and the previous unadmitted generation, if any.
+    pub fn message_notice_offer_target(
+        &self,
+        delivery: &DeliveryId,
+        generation: &str,
+    ) -> Option<(&SeatBinding, Option<String>)> {
+        let destination = self.message_notice_destination(delivery)?;
+        let state = self.deliveries.get(delivery)?;
+        if state.input.is_some()
+            || state.deferred.is_some()
+            || state.input_abandoned
+            || !state.receipts.is_empty()
+        {
+            return None;
+        }
+        if state.offered_generation.is_none() {
+            return state.hook.is_none().then_some((destination, None));
+        }
+        self.delivery_reoffer_target_for(delivery, generation)
+            .map(|(_, previous)| (destination, Some(previous.to_owned())))
     }
 }

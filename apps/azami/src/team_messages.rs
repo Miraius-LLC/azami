@@ -315,7 +315,21 @@ fn write_receipt(
         receipt.recipient_team_id.escape_debug(),
         receipt.recipient_member_id.escape_debug(),
         render(language, "cli-message-notice", &[]),
-        receipt.notice_state.escape_debug(),
+        render(
+            language,
+            match receipt.notice_state.as_str() {
+                "pending" => "cli-message-notice-pending",
+                "skipped_capacity" => "cli-message-notice-capacity",
+                "expired" => "cli-message-notice-expired",
+                "suppressed" => "cli-message-notice-suppressed",
+                "deferred" => "cli-message-notice-deferred",
+                "received" => "cli-message-notice-received",
+                "turn_started" => "cli-message-notice-turn-started",
+                "input_unknown" => "cli-message-notice-unknown",
+                _ => "cli-message-notice-unavailable",
+            },
+            &[]
+        ),
         render(language, "cli-message-recipient-can-read", &[]),
     )
     .map_err(Failure::OutputFailed)
@@ -338,6 +352,9 @@ fn write_page(
                     .as_option()
                     .map(receipt_json)
                     .unwrap_or_else(|| json!({}));
+                if let Some(fields) = result.as_object_mut() {
+                    fields.remove("notice_state");
+                }
                 result["body"] = json!(item.body);
                 result
             })

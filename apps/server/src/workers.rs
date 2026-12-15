@@ -197,7 +197,10 @@ impl WorkerTransport {
             (credential.0.to_owned(), credential.1),
             admission_wait,
         );
-        let stream = futures_util::stream::select(subscription, recovery);
+        let stream =
+            futures_util::stream::select_with_strategy(subscription, recovery, |_: &mut ()| {
+                futures_util::stream::PollNext::Left
+            });
         if let Some(mut phase) = self.server_phase.clone() {
             use futures_util::StreamExt as _;
 
@@ -222,7 +225,13 @@ impl WorkerTransport {
     pub(crate) fn router(self: Arc<Self>, tls: bool) -> Router {
         let service = HandshakeServiceExt::register(Arc::clone(&self), connectrpc::Router::new());
         let service = EnrollmentServiceExt::register(Arc::clone(&self), service);
-        let service = WorkerServiceExt::register(Arc::clone(&self), service);
+        let message_envelope = 2 * azami_formation::message::MESSAGE_BODY_LIMIT + 1024;
+        let service = WorkerServiceExt::register(Arc::clone(&self), service).with_route_limits(
+            azami_protocol::azami::v1::WORKER_SERVICE_TEAM_MESSAGE_SPEC.procedure,
+            connectrpc::Limits::default()
+                .with_max_request_body_size(message_envelope)
+                .with_max_message_size(message_envelope),
+        );
         let service = service.into_axum_service();
         let manager = crate::authenticated_api(
             Router::new()
@@ -1121,9 +1130,16 @@ impl WorkerService for WorkerTransport {
                 },
                 timing,
                 Some((origin, &digest)),
-                || {
+                |notice_destination| {
                     self.connections
-                        .confirm_input_subscription(&node, &request.connection_generation)
+                        .confirm_input_subscription(&node, &request.connection_generation)?;
+                    if let Some(destination) = notice_destination {
+                        self.connections.confirm_message_notice_binding(
+                            destination,
+                            &request.connection_generation,
+                        )?;
+                    }
+                    Ok(())
                 },
             )
             .await;
