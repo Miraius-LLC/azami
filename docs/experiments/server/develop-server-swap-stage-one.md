@@ -262,3 +262,47 @@ separate, empty Cargo target and intermediate directories, and use the
 selected Cargo, Nextest, Bun and jq binaries directly. Capture new binary
 digests before sampling. The superseded result is retained as evidence
 of that run only.
+
+### Revised candidate results
+
+The local `8470aff5` development binary has SHA-256
+`672616bf07b0182b053aea3cf457c15bd9797a9e9b880f9ae61ace9afad41200`.
+The baseline binary digest is unchanged. Each macOS sample ran
+sequentially under one shared heavy-check admission on Apple Silicon
+with 18 logical CPUs and 64 GiB RAM. PostgreSQL reported 19.0 and
+each sample had its own SCRAM-authenticated database. Timings include
+the probe cadence and depend on scheduling, workload and host.
+
+| Sample | Operations | Failed | Duplicate effects | Missing effects | Manual recovery | Largest CLI response gap | SIGTERM to Worker subscription |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Local HTTP 1](develop-server-swap-qualification-http-1.jsonl) | 67 | 0 | 0 | 0 | 0 | 419.0 ms | 129.6 ms |
+| [Local HTTP 2](develop-server-swap-qualification-http-2.jsonl) | 67 | 0 | 0 | 0 | 0 | 479.9 ms | 187.6 ms |
+| [Local HTTP 3](develop-server-swap-qualification-http-3.jsonl) | 67 | 0 | 0 | 0 | 0 | 449.2 ms | 158.1 ms |
+
+Each local trace contains a matched start and finish for 13 operations
+of each CLI family and 15 Hooks. Each sample recorded 13 Task creates,
+13 Report writes and 15 Receipts, all with distinct expected IDs.
+The database was stopped and its temporary files were retained as
+evidence. Raw trace SHA-256, in sample order:
+
+- `6e98efd8d9805258eb6b2a4f2883b40af434e6cea910ac63de1456b2396ec102`
+- `f1f80ec7fd5a9910d98147a3b95ff3adf691a8163edb2767796c4cc6a18cf79d`
+- `bb121869fdfdabee4232f3a11817bb9c3c54ad9b38c73a9960fc9eaa856b444d`
+
+### Rollback of this development pair
+
+After local sample 3 wrote to the Ledger, the candidate drained and
+exited. Starting `549c63a0` on that Ledger failed before readiness
+during reader registration. The
+[filtered diagnostic](develop-server-swap-qualification-rollback.jsonl)
+has SHA-256
+`41cb1956eb2555552777185b26f934ff34ff9c097d73ddcbee95a0eb5e50c843`.
+It reports `server_failed` and asks for a Server that can read the
+activated Ledger Events. The earlier trial's Event registry inspection
+is documented in [the original swap record](develop-server-swap.md#results).
+
+1. Keep Workers connected and preserve the current Ledger when selecting a fallback.
+2. Drain the candidate and confirm its exit before starting the fallback.
+3. Use a fallback already verified on a disposable copy of the post-swap Ledger.
+4. For this pair, use a compatible roll-forward build because `549c63a0` fails reader registration.
+5. Check readiness, authenticated reads and Worker recovery. Treat restoring a pre-swap backup as separate data recovery.
