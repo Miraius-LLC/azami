@@ -14,6 +14,12 @@ Experiments for the Worker in `apps/worker`.
 
 <!-- Generated topic decisions -->
 
+## Adopted
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | Diagnosis | Diagnose managed Worker startup with software SHA-256 | Adopted | Optimizing the existing SHA-256 implementation keeps the same image checks within the existing deadline on the tested Linux configuration. | [Record](../worker/managed-startup-sha256.md#preregistration) |
+
 ## On hold
 
 | Date | Category | Title | Decision | Reason | Details |

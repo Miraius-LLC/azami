@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use azami_client::{ClientError, MemberBindingFailure};
 use azami_plugin::{
     ContinuityLost, HostUnavailable, ObservationChange, ObservationSubscription,
     ObservationUpdates, PaneObservation, SessionId, TargetId, WorkerHost,
@@ -81,10 +82,35 @@ pub async fn verify_local_binding(
         return Ok(false);
     }
     let ObservationSubscription { initial, .. } = host.observe().await?;
-    let mut matches = initial.panes.iter().filter(|pane| &pane.target == target);
-    let expected = matches
-        .next()
-        .and_then(|pane| pane.session.as_ref())
-        .is_some_and(|session| &session.id == expected_session);
-    Ok(expected && matches.next().is_none())
+    Ok(observed_member_session(&initial.panes, target) == Some(expected_session))
+}
+
+/// Select a unique usable session from the local provider snapshot.
+pub fn observed_member_session<'a>(
+    panes: &'a [PaneObservation],
+    target: &TargetId,
+) -> Option<&'a SessionId> {
+    let mut matches = panes.iter().filter(|pane| &pane.target == target);
+    let session = &matches.next()?.session.as_ref()?.id;
+    (!session.0.is_empty() && matches.next().is_none()).then_some(session)
+}
+
+pub(crate) async fn check_local_member_binding(
+    host: &dyn WorkerHost,
+    target: &TargetId,
+    expected: &SessionId,
+) -> Result<(), ClientError> {
+    let observation = host
+        .observe()
+        .await
+        .map_err(|_| ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable))?;
+    match observed_member_session(&observation.initial.panes, target) {
+        Some(session) if session == expected => Ok(()),
+        Some(_) => Err(ClientError::MemberBinding(
+            MemberBindingFailure::BindingChanged,
+        )),
+        None => Err(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationMissing,
+        )),
+    }
 }

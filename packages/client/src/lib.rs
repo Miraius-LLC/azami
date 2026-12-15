@@ -24,19 +24,20 @@ pub use azami_protocol::azami::v1::{
     DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryAction, DeliveryDeferralNotice,
     DeliveryDeferralReason, DeliveryHookEvidence, DeliveryInputLeaseActive, DeliveryNativeRoute,
     DeliveryNonSubmission, DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryPurpose,
-    DeliveryReceipt, DeliveryRecoveryOutcome, DeliveryRecoverySummary, DiscoverMemberSeatsRequest,
-    DiscoverMemberSeatsResponse, DiscoveredMemberSeat, EndRunRequest, EndRunResponse, InboxEntry,
-    InboxEntryKind, ListActiveTeamsRequest, ListActiveTeamsResponse, ListAssignmentReportsRequest,
-    ListAssignmentReportsResponse, ListMemberPanesRequest, ListMemberPanesResponse,
-    MemberCredentialBinding, MemberCredentialRevision, MemberPane, ObservationContinuityLost,
-    ObservationContinuityReason, ObservationFreshness, ObservationSnapshot, ObservedPane,
-    ObservedSession, PickerPaneObservation, PickerSeat, PickerSeating, ReadInboxRequest,
-    ReadInboxResponse, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
-    ReadRunStatusResponse, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
-    ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat,
-    SeatTarget, SeatTransfer, SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason,
-    SeatingRecoveryAction, StartRunRequest, StartRunResponse, SubmitReportRequest,
-    SubmitReportResponse, WorkerHandshake, WorkerResources,
+    DeliveryReceipt, DeliveryRecoveryOutcome, DeliveryRecoverySummary, DeliveryWaitingDetail,
+    DiscoverMemberSeatsRequest, DiscoverMemberSeatsResponse, DiscoveredMemberSeat, EndRunRequest,
+    EndRunResponse, InboxEntry, InboxEntryKind, ListActiveTeamsRequest, ListActiveTeamsResponse,
+    ListAssignmentReportsRequest, ListAssignmentReportsResponse, ListMemberPanesRequest,
+    ListMemberPanesResponse, MemberCredentialBinding, MemberCredentialRevision, MemberPane,
+    ObservationContinuityLost, ObservationContinuityReason, ObservationFreshness,
+    ObservationSnapshot, ObservedPane, ObservedSession, PickerPaneObservation, PickerSeat,
+    PickerSeating, ReadInboxRequest, ReadInboxResponse, ReadPickerViewRequest,
+    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource,
+    ReceiptStage, RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest,
+    ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer,
+    SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction,
+    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
+    TaskCreateDeliveryStatus, WorkerHandshake, WorkerResources,
     report_observations_request::Report as WorkerObservationReport, seating_change,
     worker_retirement::Action as WorkerRetirementAction,
 };
@@ -139,12 +140,39 @@ pub enum ClientError {
     WorkerPairingRevoked,
     WorkerPairingScopeMismatch,
     MemberCredentialRejected,
+    MemberBinding(MemberBindingFailure),
     ProtocolIncompatible,
     ServerErrorUnknown,
     RunRejected(RunRejection),
     DeadlineExceeded,
     Unavailable,
     OutcomeUnknown,
+}
+
+/// A Member verification stage established by local evidence or an allowlisted
+/// response from the Worker service. Carries no submitted identity or proof.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemberBindingFailure {
+    NoPaneContext,
+    ObservationMissing,
+    ObservationUnavailable,
+    BindingChanged,
+    PreparationExpired,
+    PreparationTimedOut,
+    ExchangeTimedOut,
+    VerificationTimedOut,
+}
+
+impl MemberBindingFailure {
+    fn classification(self) -> ClientError {
+        match self {
+            Self::ObservationUnavailable => ClientError::Unavailable,
+            Self::PreparationTimedOut | Self::ExchangeTimedOut | Self::VerificationTimedOut => {
+                ClientError::DeadlineExceeded
+            }
+            _ => ClientError::MemberCredentialRejected,
+        }
+    }
 }
 
 /// Failure to close or cancel a Task, with the unresolved Delivery when supplied.
@@ -155,9 +183,6 @@ pub enum TaskCompletionError {
     #[error(transparent)]
     Client(#[from] ClientError),
 }
-
-/// Failure to cancel a Task.
-pub type CancelTaskError = TaskCompletionError;
 
 fn unresolved_delivery(error: &ConnectError) -> Option<String> {
     use azami_protocol::azami::v1::UnresolvedDeliveryInput;
@@ -205,7 +230,9 @@ impl RunRejection {
         (ErrorCode::NotFound, "run_not_found", 5),
         (ErrorCode::PermissionDenied, "run_actor_required", 6),
         (ErrorCode::InvalidArgument, "invalid_arguments", 2),
+        (ErrorCode::InvalidArgument, "reserved_member_id", 2),
         (ErrorCode::InvalidArgument, "ledger_contains_secret", 2),
+        (ErrorCode::InvalidArgument, "invalid_task_list_cursor", 2),
     ];
     const INELIGIBLE_SESSION: &'static str = "target_session_ineligible";
     const IDENTITY_PENDING: &'static str = "seat_identity_pending";
@@ -216,6 +243,7 @@ impl RunRejection {
         "task_selection_no_match",
         "task_selection_ambiguous",
         "ledger_command_conflict",
+        "source_formation_mismatch",
         "ledger_event_kind_unavailable",
         "run_ended",
         "run_has_open_assignments",
@@ -357,6 +385,7 @@ impl ClientError {
             Self::WorkerPairingRevoked => "client_worker_pairing_revoked",
             Self::WorkerPairingScopeMismatch => "client_worker_pairing_scope_mismatch",
             Self::MemberCredentialRejected => "client_member_credential_rejected",
+            Self::MemberBinding(stage) => stage.classification().code(),
             Self::ProtocolIncompatible => "client_protocol_incompatible",
             Self::ServerErrorUnknown => "client_server_error_unknown",
             Self::RunRejected(rejection) => rejection.code,
@@ -368,7 +397,10 @@ impl ClientError {
 
     /// Whether the caller can repeat the operation with the original inputs.
     pub fn retry_safe(self) -> bool {
-        matches!(self, Self::DeadlineExceeded | Self::Unavailable)
+        match self {
+            Self::MemberBinding(stage) => stage.classification().retry_safe(),
+            _ => matches!(self, Self::DeadlineExceeded | Self::Unavailable),
+        }
     }
 
     /// Exit classification shared by command and tool surfaces.
@@ -390,6 +422,7 @@ impl ClientError {
             Self::ServerErrorUnknown => 14,
             Self::RunRejected(rejection) => rejection.exit_code,
             Self::MemberCredentialRejected => 15,
+            Self::MemberBinding(stage) => stage.classification().exit_code(),
         }
     }
 
@@ -405,6 +438,7 @@ impl ClientError {
             | Self::WorkerPairingRevoked
             | Self::WorkerPairingScopeMismatch => RecoveryAction::RestoreEnrollment,
             Self::MemberCredentialRejected => RecoveryAction::RestoreMember,
+            Self::MemberBinding(stage) => stage.classification().next_action(),
             Self::ProtocolIncompatible => RecoveryAction::UpdateClient,
             Self::ServerErrorUnknown => RecoveryAction::CheckVersion,
             Self::DeadlineExceeded | Self::Unavailable => RecoveryAction::RetrySameOperation,
@@ -597,7 +631,10 @@ impl MemberCredentialExchange {
                     .prepare_member_credential_with_options(binding, options)
                     .await
             })
-            .await?;
+            .await
+            .map_err(|error| {
+                member_stage_deadline(error, MemberBindingFailure::PreparationTimedOut)
+            })?;
         let (headers, revision, _) = response.into_owned_parts();
         if revision.connection_generation.is_empty() || revision.binding_token.is_empty() {
             return Err(ClientError::ProtocolIncompatible);
@@ -633,7 +670,10 @@ impl MemberCredentialExchange {
                     )
                     .await
             })
-            .await?;
+            .await
+            .map_err(|error| {
+                member_stage_deadline(error, MemberBindingFailure::ExchangeTimedOut)
+            })?;
         let (headers, _, _) = response.into_owned_parts();
         headers
             .get(MEMBER_CREDENTIAL_HEADER)
@@ -657,11 +697,38 @@ impl MemberCredentialExchange {
         )
         .await
         .map_err(|_| ClientError::DeadlineExceeded)?
-        .map_err(|error| match error.code {
-            ErrorCode::PermissionDenied => ClientError::MemberCredentialRejected,
-            ErrorCode::Unimplemented => ClientError::ProtocolIncompatible,
-            _ => worker_rpc_error(error),
-        })
+        .map_err(member_verification_rpc_error)
+    }
+}
+
+fn member_verification_rpc_error(error: ConnectError) -> ClientError {
+    use MemberBindingFailure as Stage;
+    use azami_protocol::{
+        MEMBER_OBSERVATION_CHANGED, MEMBER_OBSERVATION_UNAVAILABLE, MEMBER_PREPARATION_EXPIRED,
+    };
+    match (error.code, error.message.as_deref()) {
+        (ErrorCode::PermissionDenied, Some(MEMBER_OBSERVATION_UNAVAILABLE)) => {
+            ClientError::MemberBinding(Stage::ObservationMissing)
+        }
+        (ErrorCode::Unavailable, Some(MEMBER_OBSERVATION_UNAVAILABLE)) => {
+            ClientError::MemberBinding(Stage::ObservationUnavailable)
+        }
+        (ErrorCode::PermissionDenied, Some(MEMBER_OBSERVATION_CHANGED)) => {
+            ClientError::MemberBinding(Stage::BindingChanged)
+        }
+        (ErrorCode::PermissionDenied, Some(MEMBER_PREPARATION_EXPIRED)) => {
+            ClientError::MemberBinding(Stage::PreparationExpired)
+        }
+        (ErrorCode::PermissionDenied, _) => ClientError::MemberCredentialRejected,
+        (ErrorCode::Unimplemented, _) => ClientError::ProtocolIncompatible,
+        _ => worker_rpc_error(error),
+    }
+}
+
+fn member_stage_deadline(error: ClientError, stage: MemberBindingFailure) -> ClientError {
+    match error {
+        ClientError::DeadlineExceeded => ClientError::MemberBinding(stage),
+        _ => error,
     }
 }
 
@@ -1108,9 +1175,14 @@ impl Client {
         })
     }
 
+    /// Check the Node ID syntax accepted by the Worker revocation endpoint.
+    pub fn is_worker_node_id(node_id: &str) -> bool {
+        !node_id.is_empty() && node_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+
     /// Revoke both the outstanding pairing and issued credential for this Node.
     pub async fn revoke_worker(&self, node_id: &str) -> Result<(), ClientError> {
-        if node_id.is_empty() || !node_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if !Self::is_worker_node_id(node_id) {
             return Err(ClientError::InvalidConfiguration);
         }
         let response = self
@@ -1243,6 +1315,40 @@ impl Client {
             }
             _ => Err(ClientError::ProtocolIncompatible),
         }
+    }
+
+    /// Inspect the old enrollment without connecting a Worker generation.
+    pub async fn inspect_worker_enrollment(
+        &self,
+    ) -> Result<azami_protocol::azami::v1::InspectWorkerEnrollmentResponse, ClientError> {
+        let deadline = deadline_after(self.unary_budget)?;
+        timeout_at(deadline, async {
+            let channel = self
+                .member_channel(azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY)
+                .await?;
+            let response = channel
+                .member_credential_unary(async |client, options| {
+                    client
+                        .inspect_worker_enrollment_with_options(
+                            azami_protocol::azami::v1::InspectWorkerEnrollmentRequest::default(),
+                            options,
+                        )
+                        .await
+                })
+                .await?;
+            let (_, result, _) = response.into_owned_parts();
+            if result.node_id.is_empty()
+                || result
+                    .teams
+                    .iter()
+                    .any(|team| team.run_id.is_empty() || team.seat_count == 0)
+            {
+                return Err(ClientError::ProtocolIncompatible);
+            }
+            Ok(result)
+        })
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
     }
 
     /// Discover all active seats without opening a Worker generation or minting a token.
@@ -1556,7 +1662,7 @@ impl Client {
     pub async fn cancel_task(
         &self,
         request: CancelAssignmentRequest,
-    ) -> Result<CancelAssignmentResponse, CancelTaskError> {
+    ) -> Result<CancelAssignmentResponse, TaskCompletionError> {
         self.formation_unary(
             ReplayPolicy::Mutation,
             None,
@@ -1659,7 +1765,12 @@ impl Client {
             },
         )
         .await
-        .map_err(&map_client_error)??;
+        .map_err(|error| {
+            map_client_error(member_stage_deadline(
+                error,
+                MemberBindingFailure::VerificationTimedOut,
+            ))
+        })??;
         client
             .submit_report_with_refresh_until(request, deadline, async || {
                 prepare_member().await.map_err(|error| {
@@ -2125,10 +2236,7 @@ async fn retry_unavailable<T>(
 }
 
 fn retryable_report_preparation(error: ClientError) -> bool {
-    matches!(
-        error,
-        ClientError::Unavailable | ClientError::DeadlineExceeded
-    )
+    error.retry_safe()
 }
 
 async fn retry_unavailable_with_backoff<T>(

@@ -163,6 +163,13 @@ Status and inbox SHALL distinguish waiting, retrying, recovered, blocked and unc
 - **THEN** status and inbox show the specific blocking reason and existing inspection or inbox-continuation guidance
 - **AND** they do not instruct agents to blindly resend or invent a retry command
 
+#### Scenario: Explain why a handoff is waiting
+
+- **WHEN** a handoff is deferred because the queue is full, its Worker is offline, paused or incompatible, or native selection finds a missing executable, unsupported agent or missing socket
+- **THEN** Task list or Team status exposes the applicable reason and a safe next step
+- **AND** clients and readers that predate the detail continue to use the base deferral reason
+- **AND** recovery summaries retain their existing reason codes and carry additional waiting detail in a separate optional field
+
 ### Requirement: Gate recovery across supported upgrades
 
 Recovery events and protocol fields SHALL be versioned and capability gated. Existing histories SHALL remain readable, and recovery SHALL remain disabled where required reader or Worker support is absent. Historical Deliveries SHALL become eligible only when their stored evidence establishes the same proof and identity invariants as new Deliveries.

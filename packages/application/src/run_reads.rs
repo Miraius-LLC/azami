@@ -4,9 +4,10 @@ use std::collections::HashMap;
 
 use azami_formation::{
     DeliveryDeferralReason, DeliveryId, DeliveryNonSubmission, DeliveryReceiptRecord, MemberId,
-    Report, Run, RunId, RunTransition, TaskId,
+    Report, Run, RunId, RunTransition, SeatingChange, TaskId,
 };
 use azami_storage::{LedgerError, LedgerEvent, MemberReadScope};
+use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 use crate::{LoadRunError, RunIntent, RunLifecycle, RunPrincipal};
@@ -112,6 +113,62 @@ pub struct InboxEntry {
 pub struct InboxPage {
     pub entries: Vec<InboxEntry>,
     pub next_after: Option<i64>,
+    cursor_scope: String,
+}
+
+impl InboxPage {
+    /// Return the exclusive continuation for a sequence in this seat's read.
+    pub fn cursor_after(&self, sequence: i64) -> String {
+        format!("v1:{}:{sequence}", self.cursor_scope)
+    }
+
+    /// Return a continuation only when this page has more entries.
+    pub fn next_cursor(&self) -> Option<String> {
+        self.next_after.map(|after| self.cursor_after(after))
+    }
+}
+
+fn inbox_cursor_scope(id: &RunId, recipient: &MemberId, events: &[LedgerEvent]) -> String {
+    let placement = events
+        .iter()
+        .rev()
+        .find(|event| match &event.entry.event.transition {
+            RunTransition::ChangeSeat(
+                SeatingChange::Add { member, .. } | SeatingChange::Reseat { member, .. },
+            )
+            | RunTransition::SeatMember { member, .. } => member == recipient,
+            RunTransition::ChangeSeat(SeatingChange::Transfer { successor, .. }) => {
+                successor == recipient
+            }
+            _ => false,
+        });
+    let mut hash = Sha256::new();
+    for field in [&id.0, &recipient.0] {
+        hash.update((field.len() as u64).to_le_bytes());
+        hash.update(field.as_bytes());
+    }
+    // An authorized active recipient has a placement in this same snapshot.
+    // The sequence is stable through unrelated writes and changes on reseating.
+    hash.update(placement.map_or(0, |event| event.sequence).to_le_bytes());
+    hex::encode(hash.finalize())
+}
+
+fn inbox_cursor_sequence(cursor: Option<&str>, scope: &str) -> Result<i64, ReadRunError> {
+    let Some(cursor) = cursor else {
+        return Ok(0);
+    };
+    let (version_scope, after) = cursor.rsplit_once(':').ok_or(ReadRunError::InvalidCursor)?;
+    let supplied = version_scope
+        .strip_prefix("v1:")
+        .ok_or(ReadRunError::InvalidCursor)?;
+    if supplied != scope || after.len() > 19 || !after.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(ReadRunError::InvalidCursor);
+    }
+    after
+        .parse::<i64>()
+        .ok()
+        .filter(|sequence| *sequence > 0)
+        .ok_or(ReadRunError::InvalidCursor)
 }
 
 /// A visible report and its available content.
@@ -135,7 +192,7 @@ pub enum ReadRunError {
     Load(#[from] LoadRunError),
     #[error("The Run was not found")]
     NotFound,
-    #[error("The ledger cursor must be nonnegative")]
+    #[error("The cursor is invalid for this read")]
     InvalidCursor,
 }
 
@@ -298,9 +355,9 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         id: &RunId,
         recipient: &MemberId,
-        after: i64,
+        cursor: Option<&str>,
     ) -> Result<InboxPage, ReadRunError> {
-        self.read_inbox_with_entry(principal, id, recipient, after, None)
+        self.read_inbox_with_entry(principal, id, recipient, cursor, None)
             .await
     }
 
@@ -313,15 +370,14 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         id: &RunId,
         recipient: &MemberId,
-        after: i64,
+        cursor: Option<&str>,
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<InboxPage, ReadRunError> {
-        if after < 0 {
-            return Err(ReadRunError::InvalidCursor);
-        }
         let (run, events) = self
             .read_projection(principal, id, RunIntent::Inbox { recipient }, entry)
             .await?;
+        let cursor_scope = inbox_cursor_scope(id, recipient, &events);
+        let after = inbox_cursor_sequence(cursor, &cursor_scope)?;
         let mut entries = events
             .iter()
             .filter(|event| event.sequence > after)
@@ -365,6 +421,7 @@ impl RunLifecycle {
         Ok(InboxPage {
             entries: page,
             next_after,
+            cursor_scope,
         })
     }
 

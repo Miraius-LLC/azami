@@ -1471,6 +1471,9 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         net::{UnixListener, UnixStream},
     };
 
+    let started = Instant::now();
+    let stage =
+        move |step: &str| eprintln!("Managed Worker fixture: {step} at {:?}", started.elapsed());
     let directory = tempfile::tempdir_in("/tmp").unwrap();
     let root = fs::canonicalize(directory.path()).unwrap();
     let home = root.join("home");
@@ -1491,6 +1494,8 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         let reached = Arc::clone(&reached_replacement);
         tokio::spawn(async move {
             let mut subscriptions = Vec::new();
+            let mut original_pid = None;
+            let mut paused_replacement = false;
             let mut snapshots = 0;
 
             loop {
@@ -1506,7 +1511,16 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
                     "events.subscribe" => json!({"type":"subscription_started"}),
                     "session.snapshot" => {
                         snapshots += 1;
-                        if snapshots == 2 {
+                        let pid = peer.get_ref().peer_cred().unwrap().pid().unwrap();
+                        eprintln!(
+                            "Managed Worker fixture: snapshot {snapshots} from PID {pid} at {:?}",
+                            started.elapsed()
+                        );
+                        // The original child can reopen its subscription before
+                        // admission. Pause only the replacement process.
+                        let original = *original_pid.get_or_insert(pid);
+                        if pid != original && !paused_replacement {
+                            paused_replacement = true;
                             reached.notify_one();
                             release.notified().await;
                         }
@@ -1528,6 +1542,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     let url = format!("sqlite://{}?mode=rwc", root.join("ledger.db").display());
     let server_config_path = server_config(root.join("server.toml"), &url, &listeners);
     let server = listeners.start(&server_config_path).await;
+    stage("server ready");
     let operator = Client::new(
         &origin,
         RPC_DEADLINE_MS,
@@ -1543,11 +1558,13 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         .save_enrollment(&target, Ok(enrollment.credential))
         .unwrap();
     azami_config::save_worker_origin(&config_home.join("azami/worker-origin"), &origin).unwrap();
+    stage("worker enrolled");
 
     let executable = root.join("azami");
     let candidate = root.join("candidate");
     fs::copy(receipt_server_binary(), &executable).unwrap();
     fs::copy(receipt_server_binary(), &candidate).unwrap();
+    stage("images copied");
     #[cfg(target_os = "macos")]
     {
         let output = tokio::process::Command::new("/usr/bin/codesign")
@@ -1584,6 +1601,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     let previous = hash(&executable);
     let selected = hash(&candidate);
     assert_ne!(previous, selected);
+    stage("images fingerprinted");
 
     let environment = BTreeMap::from([
         (
@@ -1610,9 +1628,11 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     let listener = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
     let store = azami_worker::hook_receipts::ReceiptStore::open(&data, &origin).unwrap();
     let (stop_host, stop) = oneshot::channel::<()>();
+    stage("starting host");
     let mut host = {
         let receipt = receipt.clone();
-        let origin = origin.clone();
+        // The CLI passes a parsed URL, whose serialization includes the root slash.
+        let origin = format!("{origin}/");
         tokio::spawn(async move {
             managed_worker::run_host(plan, &receipt, listener, store, &origin, None, async {
                 let _ = stop.await;
@@ -1641,18 +1661,28 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     }
 
     tokio::time::timeout(Duration::from_secs(15), async {
+        let mut first_response = true;
         loop {
             assert!(!host.is_finished(), "host exited before readiness");
-            if let Ok(stream) = send_install(&install, &request(&previous)).await
-                && response(stream).await == "unchanged"
-            {
-                break;
+            if let Ok(stream) = send_install(&install, &request(&previous)).await {
+                let reply = response(stream).await;
+                if first_response {
+                    eprintln!(
+                        "Managed Worker fixture: initial installer response {reply} at {:?}",
+                        started.elapsed()
+                    );
+                    first_response = false;
+                }
+                if reply == "unchanged" {
+                    break;
+                }
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await
-    .unwrap();
+    .expect("installer did not confirm that the original delivery child opened admission");
+    stage("original child ready");
     let inode = fs::symlink_metadata(&receipt).unwrap().ino();
     fs::rename(&candidate, &executable).unwrap();
     let mut installer = send_install(&install, &request(&selected)).await.unwrap();
@@ -1668,6 +1698,13 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     })
     .await
     .unwrap();
+    stage("replacement paused");
+    let waiting = managed_worker::status(&receipt, pid)
+        .await
+        .expect("managed status must answer during a committed activation");
+    assert!(waiting.recovery_pending);
+    assert!(!waiting.delivery_ready);
+    assert!(waiting.running_fingerprint.is_none());
     // Lose the installer after the host commits, while the new child is
     // waiting on its first snapshot and cannot yet open admission.
     drop(installer);
@@ -1698,6 +1735,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     })
     .await
     .unwrap();
+    stage("activation complete");
 
     assert_eq!(
         response(send_install(&install, &request(&selected)).await.unwrap()).await,
@@ -1710,12 +1748,10 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
             let _ = kill_process(self.0, Signal::CONT);
         }
     }
-    let delivery_pid = managed_worker::status(&receipt, pid)
-        .await
-        .unwrap()
-        .delivery_pid
-        .unwrap();
-    let delivery_pid = Pid::from_raw(delivery_pid.try_into().unwrap()).unwrap();
+    let running = managed_worker::status(&receipt, pid).await.unwrap();
+    assert!(running.delivery_ready);
+    let running_pid = running.delivery_pid.unwrap();
+    let delivery_pid = Pid::from_raw(running_pid.try_into().unwrap()).unwrap();
     // Suspend only this test's delivery child so shutdown must outlive the
     // host's eight-second wait budget. The receipt listener stays reachable.
     kill_process(delivery_pid, Signal::STOP).unwrap();
@@ -1726,6 +1762,16 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
             .await
             .is_err()
     );
+    let stopping = managed_worker::status(&receipt, pid)
+        .await
+        .expect("managed status must answer while shutdown waits for its child");
+    assert_eq!(
+        stopping.admission.unwrap().state,
+        managed_worker::AdmissionState::Stopping
+    );
+    assert_eq!(stopping.delivery_pid, Some(running_pid));
+    assert!(!stopping.delivery_ready);
+    assert!(stopping.running_fingerprint.is_none());
     assert_eq!(fs::symlink_metadata(&receipt).unwrap().ino(), inode);
     assert!(UnixStream::connect(&receipt).await.is_ok());
     drop(resume);

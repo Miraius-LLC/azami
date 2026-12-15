@@ -242,6 +242,20 @@ observing panes and applying Seating plans. See the
 
 - Which uninstall invocation removes the shell startup block?
 
+## Start from a delivered Task
+
+Run the delivered `task list` command before working. Read the allowed paths
+and acceptance criteria, then send your actual result on stdin using the
+delivered `task write` command. For blockers, use `--kind progress` and say
+what help you need. If reporting is unavailable, tell the coordinator in
+the current conversation. A Report records work evidence. Delivery
+Receipts are recorded by the existing Worker and agent hook path.
+
+Top-level `azami --help` explains Task reporting and links to the optional
+role guides. The delivery includes the commands needed to begin work from
+a verified seat. See the [guarded stdin example](../getting-started.md#create-write-read-and-close-a-task)
+when you need a complete report invocation.
+
 ## Bundled role skills
 
 `azami skills show member` or `azami skills show coordinator` prints the bundled
@@ -269,7 +283,14 @@ entries to retained backups and preserves foreign or edited files. A fresh sessi
 already loaded conversation guidance. Default removal includes owned installations
 even if the provider executable is no longer present.
 
-Custom CODEX_HOME/CLAUDE_CONFIG_DIR, linked roots/files, legacy same-name entries
+Codex rules come from `$CODEX_HOME/config.toml`, or `~/.codex/config.toml` by
+default. Azami reads that file, including a symlink to a regular file, and
+installs in `~/.agents/skills`.
+Automatic installation skips disabled Codex role skills, warns with the
+effective rule's file and line, and continues with the other selected skills.
+It excludes legacy Codex copies of skipped roles from duplicate checks.
+An explicit Codex install still refuses if a role is disabled.
+Custom CLAUDE_CONFIG_DIR, linked roots/files, legacy same-name entries
 and current-workspace shadowing are rejected before installation. Checks cover
 standard personal roots and the current directory's ancestors through the repository
 root, not every future workspace or cloud distribution. Use separate standard
@@ -286,9 +307,10 @@ Keep both locations on the same filesystem, or read `azami skills show` instead.
 
 Replacement files and their ownership manifest are staged together under `new`
 in that same unique directory, then published with one rename. Interrupted staging
-is left untouched: the next install reports retained paths and starts fresh.
-Status and JSON output include `retained_paths`. Users decide when to remove these
-backups manually. There is no cleanup or operation journal. Legacy staging remnants
+with material is left untouched. The next install reports retained paths and starts
+fresh. An operation removes its own workspace if it is empty. Status and JSON
+output include `retained_paths` and omit older empty directories. Users decide when
+to remove existing backups manually. Legacy staging remnants
 are preserved with instructions to inspect and move them aside. Default uninstall
 selects providers with installed ownership records, even without their executable.
 

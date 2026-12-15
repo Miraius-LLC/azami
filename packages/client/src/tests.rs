@@ -1024,6 +1024,18 @@ async fn classifies_only_known_run_rejections_as_actionable() {
 }
 
 #[test]
+fn reserved_member_id_is_an_unsafe_to_retry_usage_error() {
+    let rejection = super::RunRejection::from_rpc(&connectrpc::ConnectError::invalid_argument(
+        "reserved_member_id",
+    ))
+    .unwrap();
+    let error = ClientError::RunRejected(rejection);
+    assert_eq!(error.code(), "reserved_member_id");
+    assert_eq!(error.exit_code(), 2);
+    assert!(!error.retry_safe());
+}
+
+#[test]
 fn run_rejection_reads_recovery_from_a_known_seating_detail() {
     use super::{
         ClientError, RecoveryAction, RunRejection, SeatingIssue, SeatingIssueReason,
@@ -2053,5 +2065,48 @@ async fn team_directory_is_capability_gated_without_actor_fallback() {
                 "client_protocol_incompatible"
             );
         }
+    }
+}
+
+#[test]
+fn member_verification_accepts_only_known_status_and_reason_pairs() {
+    use super::{MemberBindingFailure as Stage, member_verification_rpc_error};
+    use azami_protocol::{
+        MEMBER_OBSERVATION_CHANGED, MEMBER_OBSERVATION_UNAVAILABLE, MEMBER_PREPARATION_EXPIRED,
+    };
+    use connectrpc::ConnectError;
+    for (error, expected) in [
+        (
+            ConnectError::permission_denied("Member binding is no longer current"),
+            ClientError::MemberCredentialRejected,
+        ),
+        (
+            ConnectError::permission_denied("private-session-or-unknown-reason"),
+            ClientError::MemberCredentialRejected,
+        ),
+        (
+            ConnectError::unauthenticated(MEMBER_PREPARATION_EXPIRED),
+            ClientError::RemoteAuthenticationRejected,
+        ),
+        (
+            ConnectError::permission_denied(MEMBER_PREPARATION_EXPIRED),
+            ClientError::MemberBinding(Stage::PreparationExpired),
+        ),
+        (
+            ConnectError::permission_denied(MEMBER_OBSERVATION_CHANGED),
+            ClientError::MemberBinding(Stage::BindingChanged),
+        ),
+        (
+            ConnectError::permission_denied(MEMBER_OBSERVATION_UNAVAILABLE),
+            ClientError::MemberBinding(Stage::ObservationMissing),
+        ),
+        (
+            ConnectError::unavailable(MEMBER_OBSERVATION_UNAVAILABLE),
+            ClientError::MemberBinding(Stage::ObservationUnavailable),
+        ),
+    ] {
+        let error = member_verification_rpc_error(error);
+        assert_eq!(error, expected);
+        assert!(!error.to_string().contains("private-session"));
     }
 }

@@ -191,6 +191,11 @@ supply only the first line without a prompt. With `--json`, terminal input
 remains hidden and the prose prompt is suppressed. Pairing and revoke keep
 their existing Operator-token input behavior.
 
+If this Worker is already enrolled, join asks before replacing its
+registration. Use `azami worker recover SERVER` to keep the current Node.
+See [Worker enrollment replacement](conventions/cli.md#setup-and-remote-access)
+for unattended replacement and how to retire the previous Node.
+
 Ctrl+C, SIGTERM and SIGHUP also stop join while it waits for the server after
 Enter. At that point registration may have completed remotely even though no
 new credential was saved; follow the

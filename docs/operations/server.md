@@ -81,6 +81,16 @@ azami server migrate --config server.toml
 azami server start --config server.toml
 ```
 
+### Roll back detailed delivery deferrals
+
+The Ledger keeps writing base deferral reasons while a live reader does not
+support `delivery_deferred` v3. Once all live readers support v3, the reader
+registry can activate it permanently during registration, renewal, or
+retirement, even before the first detailed event is written.
+After activation, use a rollback binary that supports v3 with the current
+Ledger. To return to a binary without v3 support, restore a Ledger backup
+taken before activation and account for writes made since the backup.
+
 ### Check readiness
 
 Check readiness from the server host with

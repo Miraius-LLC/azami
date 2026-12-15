@@ -2380,6 +2380,100 @@ async fn cancellation_notice_reader_gate_rolls_back_the_whole_command() {
 }
 
 #[tokio::test]
+async fn a_route_deadline_is_recorded_before_admission() {
+    use azami_formation::{
+        DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmission,
+        DeliveryNonSubmissionReason, DeliveryNonSubmissionReport, DeliveryRecoveryProof,
+    };
+
+    for old_reader in [false, true] {
+        let f = Fixture::with_reader_support(
+            old_reader.then_some(&[("delivery_capacity_deferred", 1)][..]),
+        )
+        .await;
+        f.storage
+            .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
+                Ok(("generation".into(), true))
+            })
+            .await
+            .unwrap();
+        let delivery = DeliveryId("delivery:assign".into());
+        let worker = (f.worker_binding.node_id.as_str(), "generation");
+        let details = DeliveryNonSubmission {
+            route: DeliveryNativeRoute::SessionQueue,
+            reason: DeliveryNonSubmissionReason::DeadlineExpired,
+        };
+        let deadline = f
+            .storage
+            .append_worker_delivery_deferral(
+                &delivery,
+                worker,
+                DeliveryDeferralReason::NoEligibleNativeRoute,
+                4,
+                Some(DeliveryNonSubmissionReport {
+                    admission_event_id: None,
+                    details,
+                }),
+                || Ok(()),
+            )
+            .await;
+        let recorded = if old_reader {
+            assert_eq!(deadline, Err(LedgerError::EventKindUnavailable));
+            f.storage
+                .append_worker_delivery_deferral(
+                    &delivery,
+                    worker,
+                    DeliveryDeferralReason::ObservationUnavailable,
+                    4,
+                    None,
+                    || Ok(()),
+                )
+                .await
+                .unwrap()
+        } else {
+            deadline.unwrap()
+        }
+        .unwrap();
+        let events = f.storage.read_run_events(&f.run).await.unwrap();
+        let last = events.last().unwrap();
+        assert_eq!(last.entry.event_id, recorded);
+        let transition = &last.entry.event.transition;
+        if old_reader {
+            assert!(matches!(
+                transition,
+                RunTransition::DeferDelivery {
+                    delivery: id,
+                    reason: DeliveryDeferralReason::ObservationUnavailable,
+                    ..
+                } if id == &delivery
+            ));
+        } else {
+            assert!(matches!(
+                transition,
+                RunTransition::ConfirmDeliveryNoInput {
+                    delivery: id,
+                    admission_event_id: None,
+                    details: persisted,
+                    ..
+                } if id == &delivery && *persisted == details
+            ));
+        }
+        let projection = azami_formation::Run::replay(
+            &events
+                .into_iter()
+                .map(|event| event.entry.event)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert_eq!(
+            projection.delivery_recovery_proof(&delivery),
+            Some(DeliveryRecoveryProof::BeforeAdmission)
+        );
+        assert!(projection.delivery_recovery_target(&delivery).is_some());
+    }
+}
+
+#[tokio::test]
 async fn worker_retirement_rejects_unfenced_reservations_even_after_event_activation() {
     let f = Fixture::with_reader_support(Some(&[("delivery_capacity_deferred", 1)])).await;
     let node = &f.worker_binding.node_id;
@@ -2461,7 +2555,12 @@ async fn worker_retirement_rejects_unfenced_reservations_even_after_event_activa
 
 #[tokio::test]
 async fn worker_retirement_ignores_closed_task_reservations() {
-    verify_closed_task_retirement(Fixture::new().await).await;
+    verify_closed_task_retirement(Fixture::new().await, false).await;
+}
+
+#[tokio::test]
+async fn worker_retirement_ignores_closed_task_fenced_reservations() {
+    verify_closed_task_retirement(Fixture::new().await, true).await;
 }
 
 #[tokio::test]
@@ -2482,6 +2581,7 @@ async fn postgres_worker_retirement_ignores_closed_task_reservations() {
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     verify_closed_task_retirement(
         Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await,
+        false,
     )
     .await;
     sqlx::query("DROP SCHEMA azami_closed_task_retirement CASCADE")
@@ -2490,29 +2590,28 @@ async fn postgres_worker_retirement_ignores_closed_task_reservations() {
         .unwrap();
 }
 
-async fn verify_closed_task_retirement(f: Fixture) {
+async fn verify_closed_task_retirement(f: Fixture, fenced: bool) {
     let node = &f.worker_binding.node_id;
     let delivery = DeliveryId("delivery:assign".into());
     let task = TaskId("assignment".into());
     let assigned = f
         .storage
         .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
-            Ok(("retiring".into(), false))
+            Ok(("retiring".into(), fenced))
         })
         .await
         .unwrap();
     assert!(assigned.projection.delivery_is_pending(&delivery));
-    assert!(
-        assigned
-            .projection
-            .fenced_delivery_generation(&delivery)
-            .is_none()
+    assert_eq!(
+        assigned.projection.fenced_delivery_generation(&delivery),
+        fenced.then_some("retiring")
     );
-    assert!(
-        !f.storage
-            .delivery_retirement_ready(node, "retiring", || unreachable!())
+    assert_eq!(
+        f.storage
+            .delivery_retirement_ready(node, "retiring", || Ok(()))
             .await
-            .unwrap()
+            .unwrap(),
+        fenced
     );
 
     let report = f.event(

@@ -42,7 +42,7 @@ cargo xtask release-workflow --write
 cargo xtask release-workflow
 ```
 
-These commands require `dist` 0.33.0 on PATH and generate local YAML only.
+These commands require `dist` 0.34.0 on PATH and generate local YAML only.
 `allow-dirty = ["ci"]` disables cargo-dist’s internal generated-CI equality
 check during plan/build/host; otherwise the required guard makes even a
 stable plan fail. The xtask copies tracked and nonignored source files into

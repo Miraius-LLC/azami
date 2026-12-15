@@ -1,4 +1,4 @@
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 
 use azami_client::formation_entry::Intent;
 use azami_client::formation_entry::{
@@ -109,7 +109,7 @@ async fn prepare_report(
             ),
         )
         .await
-        .map_err(|_| Failure::MemberConnection(ClientError::DeadlineExceeded))?;
+        .map_err(|_| Failure::MemberPreparationTimedOut)?;
         match next {
             Err(Failure::MemberConnection(
                 ClientError::Unavailable | ClientError::DeadlineExceeded,
@@ -245,11 +245,14 @@ pub(super) async fn dispatch_single_task(
             let WireResult::CreatedTask(result) = outcome else {
                 return Err(incompatible());
             };
-            azami_cli::write_recorded_command_result(
+            azami_cli::write_task_create_result(
                 &mut output,
-                ("task_id", "cli-assigned"),
-                result.assignment_id,
+                *result,
                 id,
+                &format!(
+                    "azami team show --team={}",
+                    azami_cli::quote_shell_word(&selected.run)
+                ),
                 json,
                 language,
             )?;
@@ -259,14 +262,7 @@ pub(super) async fn dispatch_single_task(
             let configuration = MemberConfiguration::capture()?;
             let settings = configuration.resolve()?;
             // Read stdin once, keeping the original bytes for confirmed legacy fallback.
-            let mut body = String::new();
-            io::stdin()
-                .lock()
-                .read_to_string(&mut body)
-                .map_err(|_| Failure::ReportInput)?;
-            if body.trim().is_empty() {
-                return Err(Failure::ReportInput);
-            }
+            let body = azami_cli::read_report_input(io::stdin().lock())?;
             let (mut request, supplied) = args.prepare_request(body);
             let kind = request.kind.as_known().ok_or(Failure::InvalidArguments)?;
             let reconcile_only = supplied && request.assignment_id.is_empty();
@@ -450,9 +446,9 @@ pub(super) async fn contexts(
         })
         .collect::<Vec<_>>();
     let request = match intent {
-        Intent::TaskList { after } => WireCommand::from(azami_client::ReadInboxRequest {
+        Intent::TaskList { cursor } => WireCommand::from(azami_client::ReadInboxRequest {
             run_id: selector.run,
-            after_sequence: after,
+            cursor: cursor.map(str::to_owned),
             ..Default::default()
         }),
         Intent::MemberShow | Intent::TeamShow => {
@@ -469,7 +465,12 @@ pub(super) async fn contexts(
         .map_err(Failure::MemberConnection)?;
     let views = match (intent, result) {
         (Intent::TaskList { .. }, WireResult::TaskList(pages))
-            if pages.contexts.len() == actors.len() =>
+            if pages.contexts.len() == actors.len()
+                && pages.contexts.iter().all(|page| {
+                    page.scoped_cursors
+                        || !matches!(intent, Intent::TaskList { cursor: Some(_) })
+                            && page.next_after.is_none()
+                }) =>
         {
             ContextViews::Inbox(pages.contexts)
         }
@@ -552,7 +553,11 @@ pub(super) fn write_prepared_scoped_read(
     for actor in prepared.actors {
         let mut body = Vec::new();
         if let Some(page) = pages.next() {
-            azami_cli::InboxArgs::render_page(page, &mut body, json, language)?;
+            let restart = format!(
+                "azami task list --team={}",
+                azami_cli::quote_shell_word(&actor.run)
+            );
+            azami_cli::InboxArgs::render_page(page, &restart, &mut body, json, language)?;
         } else {
             let status = statuses.next().ok_or_else(incompatible)?;
             azami_cli::write_prepared_member_status(

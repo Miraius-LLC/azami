@@ -254,19 +254,48 @@ fn wire_abandonment(
     }
 }
 
-fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryDeferralNotice {
+fn wire_waiting_detail(
+    reason: azami_formation::DeliveryDeferralReason,
+) -> azami_protocol::azami::v1::DeliveryWaitingDetail {
     use azami_formation::DeliveryDeferralReason as Reason;
-    let reason = match notice.reason {
-        Reason::WorkerUnavailable => DeliveryDeferralReason::WorkerUnavailable,
+    use azami_protocol::azami::v1::DeliveryWaitingDetail as Detail;
+    match reason {
+        Reason::WorkerOffline => Detail::WorkerOffline,
+        Reason::WorkerMaintenance => Detail::WorkerMaintenance,
+        Reason::WorkerIncompatible => Detail::WorkerIncompatible,
+        Reason::NativeExecutableMissing => Detail::NativeExecutableMissing,
+        Reason::NativeAgentUnsupported => Detail::NativeAgentUnsupported,
+        Reason::NativeSocketMissing => Detail::NativeSocketMissing,
+        _ => Detail::Unspecified,
+    }
+}
+
+pub(crate) fn wire_deferral_reason(
+    reason: azami_formation::DeliveryDeferralReason,
+) -> DeliveryDeferralReason {
+    use azami_formation::DeliveryDeferralReason as Reason;
+    match reason {
+        Reason::WorkerUnavailable
+        | Reason::WorkerOffline
+        | Reason::WorkerMaintenance
+        | Reason::WorkerIncompatible => DeliveryDeferralReason::WorkerUnavailable,
         Reason::ObservationUnavailable => DeliveryDeferralReason::ObservationUnavailable,
         Reason::BindingChanged => DeliveryDeferralReason::BindingChanged,
-        Reason::NoEligibleNativeRoute => DeliveryDeferralReason::NoEligibleNativeRoute,
-        Reason::WorkerAtCapacity => DeliveryDeferralReason::WorkerAtCapacity,
+        Reason::NoEligibleNativeRoute
+        | Reason::NativeExecutableMissing
+        | Reason::NativeAgentUnsupported
+        | Reason::NativeSocketMissing => DeliveryDeferralReason::NoEligibleNativeRoute,
+        Reason::WorkerAtCapacity | Reason::WorkerQueueFull => {
+            DeliveryDeferralReason::WorkerAtCapacity
+        }
         Reason::PayloadTooLarge => DeliveryDeferralReason::PayloadTooLarge,
         Reason::WorkerCancellationUnsupported => {
             DeliveryDeferralReason::WorkerCancellationUnsupported
         }
-    };
+    }
+}
+
+fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryDeferralNotice {
     let non_submission = notice.non_submission.map(|details| {
         use azami_formation::{
             DeliveryNativeRoute as Route, DeliveryNonSubmissionReason as Reason,
@@ -293,8 +322,9 @@ fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryD
     DeliveryDeferralNotice {
         delivery_id: notice.delivery.0,
         assignment_id: notice.task.0,
-        reason: reason.into(),
+        reason: wire_deferral_reason(notice.reason).into(),
         non_submission: non_submission.into(),
+        waiting_detail: wire_waiting_detail(notice.reason).into(),
         ..Default::default()
     }
 }
@@ -327,14 +357,25 @@ pub(super) async fn read_inbox_with_entry(
     entry: Option<azami_storage::MemberReadScope<'_>>,
 ) -> ServiceResult<ReadInboxResponse> {
     let id = run_id(request.run_id)?;
-    let after = i64::try_from(request.after_sequence)
-        .map_err(|_| ConnectError::invalid_argument("Invalid ledger cursor"))?;
-    let page = lifecycle
-        .read_inbox_with_entry(principal, &id, &MemberId(request.member_id), after, entry)
+    if request.after_sequence != 0 {
+        return Err(ConnectError::invalid_argument("invalid_task_list_cursor"));
+    }
+    let mut page = lifecycle
+        .read_inbox_with_entry(
+            principal,
+            &id,
+            &MemberId(request.member_id),
+            request.cursor.as_deref(),
+            entry,
+        )
         .await
-        .map_err(read_error)?;
-    let entries = page
-        .entries
+        .map_err(|error| match error {
+            ReadRunError::InvalidCursor => {
+                ConnectError::invalid_argument("invalid_task_list_cursor")
+            }
+            error => read_error(error),
+        })?;
+    let entries = std::mem::take(&mut page.entries)
         .into_iter()
         .map(|entry| {
             let kind = match entry.kind {
@@ -365,6 +406,7 @@ pub(super) async fn read_inbox_with_entry(
                     .map(|summary| wire_recovery(summary, connections))
                     .collect(),
                 sequence: sequence(entry.sequence)?,
+                cursor: Some(page.cursor_after(entry.sequence)),
                 assignment_id: entry.task.0,
                 kind: kind.into(),
                 command_id: entry.command_id,
@@ -387,6 +429,8 @@ pub(super) async fn read_inbox_with_entry(
     Response::ok(ReadInboxResponse {
         entries,
         next_after: page.next_after.map(sequence).transpose()?,
+        next_cursor: page.next_cursor(),
+        scoped_cursors: true,
         ..ReadInboxResponse::default()
     })
 }
@@ -474,6 +518,7 @@ fn wire_recovery(
     {
         summary.state = "blocked".into();
         summary.reason_code = "recovery_unavailable".into();
+        summary.waiting_detail = None;
     }
     azami_protocol::azami::v1::DeliveryRecoverySummary {
         next_retry_at_unix_ms: (summary.state == "waiting")
@@ -486,8 +531,39 @@ fn wire_recovery(
         state: summary.state,
         reason_code: summary.reason_code,
         proof_kind: summary.proof_kind,
+        waiting_detail: summary
+            .waiting_detail
+            .map(wire_waiting_detail)
+            .unwrap_or_default()
+            .into(),
         ..Default::default()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn recovery_wire_retains_the_base_reason_for_older_clients() {
+    use azami_formation::{DeliveryDeferralReason as DomainReason, DeliveryRecoverySummary};
+    use azami_protocol::azami::v1::DeliveryWaitingDetail;
+
+    let connections = crate::workers::WorkerConnections::new(std::time::Duration::from_secs(30));
+    let summary = DeliveryRecoverySummary {
+        node_id: "node".into(),
+        task_id: "task".into(),
+        root_delivery_id: "delivery".into(),
+        current_delivery_id: "delivery".into(),
+        attempt_count: 1,
+        state: "waiting".into(),
+        reason_code: "worker_unavailable".into(),
+        waiting_detail: Some(DomainReason::WorkerOffline),
+        proof_kind: "before_admission".into(),
+    };
+    let result = wire_recovery(summary, &connections);
+    assert_eq!(result.reason_code, "worker_unavailable");
+    assert_eq!(
+        result.waiting_detail.as_known(),
+        Some(DeliveryWaitingDetail::WorkerOffline)
+    );
 }
 
 pub(crate) fn wire_cancellation_notice(
