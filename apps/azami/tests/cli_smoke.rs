@@ -3234,15 +3234,20 @@ mod worker_connection {
     #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_member_cli_round_trip_budget() {
-        postgres_member_cli_round_trip_fixture("AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL", 0).await;
-        postgres_member_cli_round_trip_fixture("AZAMI_TEST_POSTGRES_ROUND_TRIPS_MANY_TEAMS_URL", 9)
-            .await;
+        for (database, additional_teams, keep_active) in [
+            ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL", 0, false),
+            ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_MANY_TEAMS_URL", 9, false),
+            ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_ACTIVE_TEAMS_URL", 2, true),
+        ] {
+            postgres_member_cli_round_trip_fixture(database, additional_teams, keep_active).await;
+        }
     }
 
     #[cfg(unix)]
     async fn postgres_member_cli_round_trip_fixture(
         database_variable: &'static str,
-        ended_teams: u8,
+        additional_teams: u8,
+        keep_active: bool,
     ) {
         use tracing_subscriber::prelude::*;
 
@@ -3254,10 +3259,13 @@ mod worker_connection {
         let _subscriber = tracing::subscriber::set_default(subscriber);
         member_report_contract(
             ServerFixture::with_database_url("postgres-round-trips", Some(&database_url)),
-            Addition::Count { ended_teams },
+            Addition::Count {
+                additional_teams,
+                keep_active,
+            },
         )
         .await;
-        sql.check();
+        sql.check(keep_active);
     }
 
     #[cfg(unix)]
@@ -3299,9 +3307,9 @@ mod worker_connection {
             });
         }
 
-        fn check(&self) {
+        fn check(&self, keep_active: bool) {
             let counts = self.0.lock().unwrap();
-            let budgets = [
+            let mut budgets = vec![
                 ("task create", 19, 2),
                 ("task write", 14, 2),
                 ("task read", 12, 4),
@@ -3311,9 +3319,15 @@ mod worker_connection {
                 ("team show --operator", 1, 1),
                 ("task wait", 12, 4),
             ];
+            if keep_active {
+                budgets[4] = ("member show", 13, 5);
+                // Two singleton pages use the same prepared reader. The
+                // continued page adds its own authority and body snapshots.
+                budgets.push(("task wait with continuation", 17, 6));
+            }
             assert_eq!(counts.len(), budgets.len());
             let mut actual = Vec::with_capacity(budgets.len());
-            for (count, (command, _, _)) in counts.iter().zip(budgets) {
+            for (count, (command, _, _)) in counts.iter().zip(budgets.iter().copied()) {
                 assert_eq!(count.command, command);
                 let entry = count.entry.successful_exchanges();
                 let body = count.body.successful_exchanges();
@@ -3455,7 +3469,10 @@ mod worker_connection {
         Vacant,
         Legacy,
         New,
-        Count { ended_teams: u8 },
+        Count {
+            additional_teams: u8,
+            keep_active: bool,
+        },
     }
 
     #[cfg(unix)]
@@ -3747,9 +3764,13 @@ mod worker_connection {
         .unwrap();
         assert!(start.status.success(), "{start:?}");
         let run = "run:member-cli";
-        if let Addition::Count { ended_teams } = addition {
-            for index in 0..ended_teams {
-                let start_id = format!("ended-fixture-{index}");
+        if let Addition::Count {
+            additional_teams,
+            keep_active,
+        } = addition
+        {
+            for index in 0..additional_teams {
+                let start_id = format!("additional-fixture-{index}");
                 let ended_team = format!("run:{start_id}");
                 let close_id = format!("close-fixture-{index}");
                 let started = invoke(
@@ -3772,6 +3793,9 @@ mod worker_connection {
                 .await
                 .unwrap();
                 assert!(started.status.success(), "{started:?}");
+                if keep_active {
+                    continue;
+                }
                 let closed = invoke(
                     "lead-pane",
                     &[
@@ -3794,6 +3818,114 @@ mod worker_connection {
             let sql = tracing::dispatcher::get_default(|dispatcher| {
                 dispatcher.downcast_ref::<SqlExchanges>().unwrap().clone()
             });
+            if keep_active {
+                let created = invoke(
+                    "lead-pane",
+                    &[
+                        "task",
+                        "create",
+                        "--team",
+                        run,
+                        "--member",
+                        "reviewer",
+                        "--summary",
+                        "Fixture for two reader pages",
+                        "--acceptance",
+                        "Find the final report",
+                        "--command-id",
+                        "continuation-task",
+                    ],
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(created.status.success(), "{created:?}");
+                let offer = timeout(Duration::from_secs(2), offers.receive())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(offer.delivery_id, "delivery:continuation-task");
+                let recovered = invoke(
+                    "lead-pane",
+                    &[
+                        "task",
+                        "create",
+                        "--member",
+                        "reviewer",
+                        "--summary",
+                        "Fixture for two reader pages",
+                        "--acceptance",
+                        "Find the final report",
+                        "--command-id",
+                        "continuation-task",
+                    ],
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(recovered.status.success(), "{recovered:?}");
+                assert_eq!(created.stdout, recovered.stdout);
+                for index in 0..=50 {
+                    let kind = if index == 50 { "result" } else { "progress" };
+                    let id = format!("continuation-{index}");
+                    let written = invoke(
+                        "review-pane",
+                        &[
+                            "task",
+                            "write",
+                            "--team",
+                            run,
+                            "--task",
+                            "task:continuation-task",
+                            "--kind",
+                            kind,
+                            "--command-id",
+                            &id,
+                        ],
+                        Some("Retain this page entry"),
+                    )
+                    .await
+                    .unwrap();
+                    assert!(written.status.success(), "{written:?}");
+                }
+            }
+            if additional_teams == 0 {
+                let missing = invoke(
+                    "lead-pane",
+                    &[
+                        "task",
+                        "create",
+                        "--member",
+                        "reviewer",
+                        "--summary",
+                        "Never create a replacement",
+                        "--acceptance",
+                        "Check the original Team",
+                        "--command-id",
+                        "missing-create-command",
+                    ],
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(!missing.status.success());
+                let diagnostic: serde_json::Value =
+                    serde_json::from_slice(&missing.stderr).unwrap();
+                assert_eq!(diagnostic["code"], "client_outcome_unknown", "{diagnostic}");
+                let ledger = azami_storage::Storage::connect(&fixture.database_url)
+                    .await
+                    .unwrap();
+                let events = ledger
+                    .read_run_events(&azami_formation::RunId(run.into()))
+                    .await
+                    .unwrap();
+                assert!(
+                    !events.iter().any(
+                        |row| row.entry.command_id.as_deref() == Some("missing-create-command")
+                    )
+                );
+            }
             let commands: [(&str, &str, &[&str], Option<&str>); 8] = [
                 (
                     "task create",
@@ -3886,6 +4018,9 @@ mod worker_connection {
                 let decoded: serde_json::Value =
                     serde_json::from_slice(&output.stdout).expect("valid CLI success JSON");
                 let result = decoded.get("result").expect("CLI success result");
+                if keep_active && name == "member show" {
+                    assert_eq!(result["contexts"].as_array().unwrap().len(), 3);
+                }
                 assert!(
                     result.to_string().contains(expected),
                     "{name}: expected marker {expected} in {result}"
@@ -3911,6 +4046,32 @@ mod worker_connection {
                             if delivery.0 == offer.delivery_id
                     )));
                 }
+            }
+            if keep_active {
+                sql.start("task wait with continuation");
+                let output = invoke(
+                    "lead-pane",
+                    &[
+                        "task",
+                        "wait",
+                        "task:continuation-task",
+                        "--team",
+                        run,
+                        "--timeout",
+                        "5",
+                    ],
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(output.status.success(), "{output:?}");
+                let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert!(
+                    result["result"]
+                        .to_string()
+                        .contains("report:continuation-50"),
+                    "{result}"
+                );
             }
             heartbeat.finish().await;
             server.abort();

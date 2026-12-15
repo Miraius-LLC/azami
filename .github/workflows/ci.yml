@@ -72,7 +72,7 @@ jobs:
               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_tables WHERE schemaname = 'public')
             FROM pg_catalog.pg_database
             WHERE datname = current_database()"
-          for database in azami_test_report_ledger azami_test_report_e2e azami_test_round_trips azami_test_round_trips_many azami_test_entry_locks; do
+          for database in azami_test_report_ledger azami_test_report_e2e azami_test_round_trips azami_test_round_trips_many azami_test_round_trips_active azami_test_entry_locks; do
             docker exec "$POSTGRES_SERVICE_ID" sh -ec '
               export PGPASSWORD="$POSTGRES_PASSWORD"
               createdb --host=127.0.0.1 --username="$POSTGRES_USER" --template=template0 -- "$1"
@@ -96,6 +96,7 @@ jobs:
           AZAMI_TEST_POSTGRES_REPORT_E2E_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_report_e2e
           AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_round_trips
           AZAMI_TEST_POSTGRES_ROUND_TRIPS_MANY_TEAMS_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_round_trips_many
+          AZAMI_TEST_POSTGRES_ROUND_TRIPS_ACTIVE_TEAMS_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_round_trips_active
           AZAMI_TEST_POSTGRES_ENTRY_LOCKS_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_entry_locks
           COMPILER_CACHE_KEY: ${{ steps.compiler-cache.outputs.cache-primary-key }}
           COMPILER_CACHE_MATCH: ${{ steps.compiler-cache.outputs.cache-matched-key }}

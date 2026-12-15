@@ -191,6 +191,39 @@ For PostgreSQL, use eight fresh databases named
 `AZAMI_TEST_POSTGRES_SHARED_ENTRY_MATRIX_URL` to the disposable database
 URL with `/shared_entry_matrix_` as the database-name prefix.
 
+### Active Teams and continuation page
+
+A separate cohort kept three Teams active on the same observed panes.
+Unscoped `member show` returned all three contexts and took 23
+exchanges (6 prepare, 17 body) instead of 15 for one active context.
+The other explicitly scoped commands retained their previous budgets.
+A Task with 50 Progress reports followed by one Result took 29
+exchanges through `task wait`, compared with 20 for a Result on the
+first page. The continued nonempty page added nine exchanges.
+The fixture initially seeded 101 reports and visited three pages
+(38 exchanges). The guard uses 51 reports to exercise one continuation.
+
+[Active cohort counts](fixtures/shared-command-entry/active-team-counts.txt)
+have SHA-256 `e88078996be362ef0020c5126081c6b81f354ece5e25a0fec7762a3d21a22ebf`.
+The exact count test covers all three cohorts using independent
+disposable PostgreSQL databases.
+
+### Writer occupancy with long histories
+
+Without a Team selector, preparation streams the Event rows for every
+Team, including ended Teams, and replays each history before checking
+seat eligibility. The writer fence stays held across the fetch, decoding
+and replay. This scan is one counted SQL exchange, so the exchange
+budget cannot detect growing row volume. For example, ten Teams with
+10,000 Events each require about 100,000 Event rows during one
+unscoped preparation. A fresh write with an omitted Team repeats that
+scan during admission and reads the selected Team's history again for
+the decision. In this example that is about 210,000 row reads across
+two separate writer acquisitions. These are estimates from the query
+and replay path. Lock duration was not measured. It depends on row
+size, transfer time and replay cost, so the SQL count does not give an
+elapsed-time bound.
+
 ## Decision
 
 Keep the exact measured budgets as regression checks. The count results
