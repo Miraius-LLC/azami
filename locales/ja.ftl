@@ -393,7 +393,7 @@ cli-repair-value = 引数に有効な値が必要です: { $arguments }。
 cli-repair-integer = { $option } には{ $minimum }以上{ $maximum }以下の整数を指定してください。
 cli-repair-equals = 値がハイフンで始まる場合は、{ $option }='--example' のように = で渡してください（例の文字は実際の本文に置き換えてください）。別の引数を引用符で囲むだけでは渡せません。
 cli-repair-candidate = 候補: { $candidate }。
-cli-repair-local-credential = 手元にOperatorの資格情報が設定されていません。Memberの席からOperatorの資格情報は得られません。Operatorに、資格情報を設定した端末からこの操作を行うよう依頼してください。手元の設定は設定ヘルプで確認できます。資格情報をagentの会話に貼らないでください。
+cli-repair-local-credential = Azami がこの端末で設定済みの Operator 資格情報を見つけられませんでした。Member の席から Operator 資格情報は得られません。準備したコマンドを渡し、設定済みの端末での実行を Operator に一度だけ頼んでください。Team 作成なら名前・Formation ファイル・初期配席を含めます。資格情報を探す、聞く、表示する、移すことはしないでください。
 cli-repair-remote-credential = サーバーが指定された資格情報を拒否しました。Operatorに、設定済みの端末で登録と権限を確認するよう依頼してください。
 cli-worker-pairing-operator-rejected = サーバーが標準入力で渡された Operator トークンを拒否しました。このサーバー用の Operator トークンか確認し、標準入力で渡してください。
 cli-worker-pairing-operator-reference = 標準入力で渡された Operator トークンはサーバーに送信されませんでした。1Password の参照が解決されないまま渡されています。参照を解決し、トークンの値を標準入力で渡してください。
@@ -564,7 +564,11 @@ cli-self-default = 省いたら自分。席が2つ以上なら --team（team lis
 
 cli-command-team = Team を管理します。
 
-cli-command-team-create = Team を初期配席とともに作ります。
+cli-command-team-create = 名前付きの Team を初期配席とともに作ります。
+cli-example-team-create =
+    利用者から Operator 権限での Team 作成を任されたら、自分で実行してください。Azami が設定済みの Operator 資格情報を使います。
+    例: azami team create example --operator --formation formation.toml --seat lead=lead@lead
+    Team 名・Formation ファイル・必要な初期配席を指定します。この端末で資格情報を使えない場合は、完成したコマンドを Operator に一度だけ渡してください。資格情報を探す、聞く、表示する、移すことはしないでください。
 
 cli-command-team-show = Team の状態と、閲覧できる Member ごとの未完了 Task ID を確認します。
 
