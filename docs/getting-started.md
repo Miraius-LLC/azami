@@ -39,8 +39,8 @@ TOML
 
 ### Pair and join
 
-In another terminal in the same working directory, check that the server is
-ready, then ask it for one-time pairing input. Keep both credentials private.
+In another terminal in the same directory, check readiness and request one-time
+pairing input without redirecting its output. Keep both credentials private.
 
 ```sh
 azami server check-ready --config azami-preview/server.toml &&
@@ -86,7 +86,7 @@ Follow any Codex hook trust prompts. Give each agent one short turn, such as
 ### Create a Team
 
 In the same terminal, write the two-Role Formation, then start the Worker.
-Keep it running and wait for its connection notice.
+Keep it running. Once both agents have replied, wait for `Worker connected and running.`
 
 ```sh
 cat > azami-preview/formation.toml <<'TOML'
@@ -115,9 +115,9 @@ azami team create first-review --formation formation.toml \
   --command-id first-review-team
 ```
 
-If Azami cannot verify a pane, check that the Worker is connected and both
-agents have finished a turn. When retrying the same creation, keep its command
-ID.
+The `Team … recorded` message confirms that both panes are seated.
+If Azami cannot verify a pane, check both agent turns and the Worker connection
+before retrying with the same command ID.
 
 ## 3. Send one Task and read the Result
 
@@ -130,10 +130,14 @@ azami --json task create --team first-review --member reviewer \
   --command-id first-review-task
 ```
 
-A successful create records the Task. When the Task notification arrives in
-the `reviewer` pane, the agent uses the included `azami task list` command to
-read the scope and acceptance criteria. It does the work and sends the actual
-Result through standard input using the included `azami task write` command.
+If the notification is missing after create succeeds, check `result.delivery` and run the returned `team show` command to inspect delivery.
+
+When the notification reaches `reviewer`, the agent uses the included
+`azami task list` command to read the scope and acceptance criteria.
+
+<a id="create-write-read-and-close-a-task"></a>
+
+In `reviewer`, send the actual Result on standard input using the delivered `azami task write` command.
 
 After `reviewer` reports, ask `lead` to read the Result. Replace `TASK_ID`
 with the ID returned by create.
@@ -163,19 +167,6 @@ azami task read TASK_ID --team first-review
   and [Worker connection notices](operations/server.md#worker-connection-notices).
 - For enrollment or Delivery errors, follow the command's recovery guidance
   and see the [CLI conventions](conventions/cli.md#failure-codes-and-recovery).
-
-<a id="create-write-read-and-close-a-task"></a>
-
-### Report a Result from the receiving pane
-
-Use the Team and Task values in the delivered command. Replace the example
-body with the actual Result and checks before running it in `reviewer`.
-
-```sh
-azami task write --team first-review --task TASK_ID --kind result <<'AZAMI_REPORT'
-[Replace with your actual Result and the checks you ran]
-AZAMI_REPORT
-```
 
 ## Install Azami
 

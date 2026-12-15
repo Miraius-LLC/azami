@@ -269,8 +269,8 @@ Receipts are recorded by the existing Worker and agent hook path.
 
 Top-level `azami --help` explains Task reporting and links to the optional
 role guides. The delivery includes the commands needed to begin work from
-a verified seat. See the [guarded stdin example](../getting-started.md#create-write-read-and-close-a-task)
-when you need a complete report invocation.
+a verified seat. See the [first Task walkthrough](../getting-started.md#create-write-read-and-close-a-task)
+for the receiving pane's steps.
 
 ## Bundled role skills
 
