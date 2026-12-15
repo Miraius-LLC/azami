@@ -132,6 +132,7 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
                 GatedEventKind::DeliveryDeferred.name(),
                 super::DETAILED_DEFERRAL_VERSION,
             ),
+            (super::messages::EVENT_KIND, SCHEMA_VERSION),
         ])
 }
 

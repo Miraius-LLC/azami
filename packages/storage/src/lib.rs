@@ -21,6 +21,7 @@ pub use ledger::member_entry::{
     MemberEntryQuery, MemberPlacement, MemberReadScope, MemberTaskSelection, MemberWriteAdmission,
     MemberWriteOutcome, RecordedMemberCommand,
 };
+pub use ledger::messages;
 pub use ledger::{
     ActiveMemberSeat, CancellationOffer, DeliveryRecoveryCandidate, DeliveryReoffer, LedgerActor,
     LedgerCommandResult, LedgerError, LedgerEvent, NewLedgerEvent,

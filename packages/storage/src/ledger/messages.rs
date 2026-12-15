@@ -1,0 +1,821 @@
+//! Private correspondence stored under the existing ledger writer fence.
+
+use azami_formation::message::{MessageBodyError, MessageEndpoint, MessagePlacement, MessageRoute};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use sqlx::FromRow;
+use thiserror::Error;
+
+use super::{
+    LedgerActor, LedgerConnection, LedgerError, LedgerWriteTx, NewLedgerEvent, Run, RunEvent,
+    RunId, RunTransition, SCHEMA_VERSION, Storage, append, database_time_ms,
+    member_entry::placement_event_id, read_run_events_through, record_command_range,
+    recorded_range, require_active, write_secrets,
+};
+use crate::MemberReadScope;
+use azami_formation::{MemberId, SeatBinding};
+
+const PREPARE_MS: i64 = 120_000;
+const BODY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const RATE_MS: i64 = 60_000;
+const CLEANUP_BATCH: i64 = 128;
+pub(super) const EVENT_KIND: &str = "message_recorded";
+
+macro_rules! query {
+    ($tx:expr, |$conn:ident| $query:expr) => {
+        match $tx.connection() {
+            LedgerConnection::Sqlite($conn) => $query.await,
+            LedgerConnection::Postgres($conn) => $query.await,
+        }
+        .map_err(|_| MessageError::Storage)
+    };
+}
+
+macro_rules! execute {
+    ($tx:expr, |$conn:ident| $query:expr) => {
+        match $tx.connection() {
+            LedgerConnection::Sqlite($conn) => $query.await.map(|result| result.rows_affected()),
+            LedgerConnection::Postgres($conn) => $query.await.map(|result| result.rows_affected()),
+        }
+        .map_err(|_| MessageError::Storage)
+    };
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Private correspondence failures. None includes submitted text or credentials.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum MessageError {
+    #[error(transparent)]
+    Body(#[from] MessageBodyError),
+    #[error("the Message body contains a recognized credential")]
+    Secret,
+    #[error("the original Member seat could not be verified")]
+    Source,
+    #[error("the destination is unavailable")]
+    DestinationUnavailable,
+    #[error("the verified destination has changed")]
+    DestinationChanged,
+    #[error("the Message command conflicts with the original intent")]
+    Conflict,
+    #[error("the Message outcome could not be verified")]
+    OutcomeUnavailable,
+    #[error("the Message could not be found")]
+    NotFound,
+    #[error("the Message page cursor is invalid for this mailbox")]
+    Page,
+    #[error("the Message rate limit was reached")]
+    Rate { retry_after_ms: i64 },
+    #[error("the Message capacity limit was reached")]
+    Capacity,
+    #[error("the Message ledger operation failed")]
+    Storage,
+    #[error("the Message commit could not be confirmed")]
+    CommitUnknown,
+}
+
+impl From<LedgerError> for MessageError {
+    fn from(error: LedgerError) -> Self {
+        match error {
+            LedgerError::WorkerCredentialRejected | LedgerError::SeatBindingChanged => Self::Source,
+            LedgerError::ContainsSecret => Self::Secret,
+            LedgerError::CommandConflict => Self::Conflict,
+            _ => Self::Storage,
+        }
+    }
+}
+
+/// The public part of a committed Message, independent of content retention.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageReceipt {
+    pub id: String,
+    pub source: MessageEndpoint,
+    pub recipient: MessageEndpoint,
+    pub accepted_ms: i64,
+}
+
+/// A preparation accepted under the original sender's verified placement.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MessagePreparation {
+    pub command_id: String,
+    pub deadline_ms: i64,
+    pub recipient: MessageEndpoint,
+}
+
+/// A side-effect-free reconciliation result.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MessageOutcome {
+    Recorded(MessageReceipt),
+    Pending { remaining_ms: i64 },
+    Unavailable,
+}
+
+/// An authorized view of a Message. A missing body has expired.
+pub struct MessageRead {
+    pub receipt: MessageReceipt,
+    pub body: Option<String>,
+}
+
+/// Inbox contents in newest-first order.
+pub struct MessagePage {
+    pub messages: Vec<MessageRead>,
+    pub next: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Intent {
+    source: MessagePlacement,
+    recipient: MessagePlacement,
+    route: MessageRoute,
+    digest: [u8; 32],
+}
+
+#[derive(Serialize, Deserialize)]
+struct PagePosition {
+    version: u8,
+    endpoint: MessageEndpoint,
+    high: i64,
+    before: i64,
+}
+
+#[derive(FromRow)]
+struct PreparationRow {
+    intent: String,
+    deadline_ms: i64,
+}
+
+#[derive(FromRow)]
+struct StoredMessage {
+    command_id: String,
+    intent: String,
+    accepted_ms: i64,
+}
+
+#[derive(FromRow)]
+struct ReadRow {
+    sequence: i64,
+    command_id: String,
+    source_team: String,
+    source_member: String,
+    recipient_team: String,
+    recipient_member: String,
+    accepted_ms: i64,
+    body: Option<Vec<u8>>,
+}
+
+impl ReadRow {
+    fn into_message(self) -> Result<MessageRead, MessageError> {
+        Ok(MessageRead {
+            receipt: MessageReceipt {
+                id: message_id(&self.command_id),
+                source: MessageEndpoint {
+                    team: RunId(self.source_team),
+                    member: MemberId(self.source_member),
+                },
+                recipient: MessageEndpoint {
+                    team: RunId(self.recipient_team),
+                    member: MemberId(self.recipient_member),
+                },
+                accepted_ms: self.accepted_ms,
+            },
+            body: self
+                .body
+                .map(String::from_utf8)
+                .transpose()
+                .map_err(|_| MessageError::Storage)?,
+        })
+    }
+}
+
+fn message_id(command: &str) -> String {
+    format!("message:{command}")
+}
+
+fn encode<T: Serialize>(value: &T) -> Result<String, MessageError> {
+    serde_json::to_string(value).map_err(|_| MessageError::Storage)
+}
+
+fn decode_intent(value: &str) -> Result<Intent, MessageError> {
+    serde_json::from_str(value).map_err(|_| MessageError::Storage)
+}
+
+fn intent_digest(command: &str, body_sha256: [u8; 32]) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(b"azami/team-message/v1\0");
+    digest.update(command.as_bytes());
+    digest.update(body_sha256);
+    digest.finalize().into()
+}
+
+fn receipt(command: &str, accepted_ms: i64, intent: Intent) -> MessageReceipt {
+    MessageReceipt {
+        id: message_id(command),
+        source: intent.source.endpoint,
+        recipient: intent.recipient.endpoint,
+        accepted_ms,
+    }
+}
+
+async fn finish<T>(
+    tx: LedgerWriteTx,
+    result: Result<T, MessageError>,
+    writes_message: bool,
+) -> Result<T, MessageError> {
+    match result {
+        Ok(value) => {
+            tx.0.complete(true).await.map_err(|_| {
+                if writes_message {
+                    MessageError::CommitUnknown
+                } else {
+                    MessageError::Storage
+                }
+            })?;
+            Ok(value)
+        }
+        Err(error) => {
+            tx.0.complete(false).await?;
+            Err(error)
+        }
+    }
+}
+
+async fn load_team(
+    tx: &mut LedgerWriteTx,
+    team: &RunId,
+) -> Result<Option<(Run, Vec<super::LedgerEvent>)>, MessageError> {
+    let rows = read_run_events_through(tx.connection(), team, i64::MAX).await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let events = rows
+        .iter()
+        .map(|row| row.entry.event.clone())
+        .collect::<Vec<_>>();
+    let run = Run::replay(&events).map_err(|_| MessageError::Storage)?;
+    Ok(Some((run, rows)))
+}
+
+fn placement(
+    team: &Run,
+    history: &[super::LedgerEvent],
+    member: &MemberId,
+) -> Option<MessagePlacement> {
+    Some(MessagePlacement {
+        endpoint: MessageEndpoint {
+            team: team.id().clone(),
+            member: member.clone(),
+        },
+        role: team.member_role(member)?.clone(),
+        epoch: placement_event_id(history, member)?.into(),
+    })
+}
+
+async fn source(
+    tx: &mut LedgerWriteTx,
+    scope: MemberReadScope<'_>,
+) -> Result<(Run, Vec<super::LedgerEvent>, MessagePlacement), MessageError> {
+    let expected = &scope.placement.seat;
+    let (origin, digest) = scope.credential;
+    crate::workers::require_worker(tx, &scope.binding.node_id, origin, digest).await?;
+    let (team, history) = load_team(tx, &expected.run)
+        .await?
+        .ok_or(MessageError::Source)?;
+    let current = placement(&team, &history, &expected.member).ok_or(MessageError::Source)?;
+    if team.is_ended()
+        || team.occupant(&current.role) != Some(&expected.member)
+        || current.role != expected.role
+        || current.epoch != scope.placement.event_id
+        || team.seat_binding(&expected.member) != Some(scope.binding)
+    {
+        return Err(MessageError::Source);
+    }
+    (scope.confirm_live)()?;
+    Ok((team, history, current))
+}
+
+async fn destination(
+    tx: &mut LedgerWriteTx,
+    source: &Run,
+    history: &[super::LedgerEvent],
+    actor: &MessagePlacement,
+    route: &MessageRoute,
+) -> Result<MessagePlacement, MessageError> {
+    let target_team = route.team(source.id());
+    let same_team = target_team == source.id();
+    let is_coordinator = actor.role == source.start_facts().definition.coordinator;
+    if !same_team && (!is_coordinator || source.operator_id().is_none()) {
+        return Err(MessageError::DestinationUnavailable);
+    }
+    let other = if same_team {
+        None
+    } else {
+        Some(
+            load_team(tx, target_team)
+                .await?
+                .ok_or(MessageError::DestinationUnavailable)?,
+        )
+    };
+    let (target, history) = other
+        .as_ref()
+        .map_or((source, history), |(team, rows)| (team, rows.as_slice()));
+    if target.is_ended()
+        || !route.allows(
+            same_team,
+            source.operator_id() == target.operator_id(),
+            is_coordinator,
+        )
+    {
+        return Err(MessageError::DestinationUnavailable);
+    }
+    let recipient = match route {
+        MessageRoute::OwnMember(member) => Some(member),
+        _ => target.occupant(&target.start_facts().definition.coordinator),
+    }
+    .ok_or(MessageError::DestinationUnavailable)?;
+    let binding: &SeatBinding = target
+        .seat_binding(recipient)
+        .ok_or(MessageError::DestinationUnavailable)?;
+    let registered = query!(tx, |conn| {
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM azami_worker_registrations WHERE node_id = $1 AND worker_digest IS NOT NULL AND NOT revoked)")
+            .bind(&binding.node_id).fetch_one(conn)
+    })?;
+    if !registered {
+        return Err(MessageError::DestinationUnavailable);
+    }
+    placement(target, history, recipient).ok_or(MessageError::DestinationUnavailable)
+}
+
+async fn preparation(
+    tx: &mut LedgerWriteTx,
+    command: &str,
+) -> Result<Option<PreparationRow>, MessageError> {
+    query!(tx, |conn| {
+        sqlx::query_as::<_, PreparationRow>(
+            "SELECT intent, deadline_ms FROM azami_message_preparations WHERE command_id = $1",
+        )
+        .bind(command)
+        .fetch_optional(conn)
+    })
+}
+
+async fn recorded(
+    tx: &mut LedgerWriteTx,
+    command: &str,
+) -> Result<Option<StoredMessage>, MessageError> {
+    query!(tx, |conn| {
+        sqlx::query_as::<_, StoredMessage>(
+            "SELECT command_id, intent, accepted_ms FROM azami_messages WHERE command_id = $1",
+        )
+        .bind(command)
+        .fetch_optional(conn)
+    })
+}
+
+async fn remove_preparation(tx: &mut LedgerWriteTx, command: &str) -> Result<(), MessageError> {
+    execute!(tx, |conn| {
+        sqlx::query("DELETE FROM azami_message_preparations WHERE command_id = $1")
+            .bind(command)
+            .execute(conn)
+    })?;
+    Ok(())
+}
+
+impl Storage {
+    /// Pin the source and immutable recipient before the body is submitted.
+    ///
+    /// # Errors
+    /// Returns an authority, quota, or storage error without recording text.
+    pub async fn prepare_message(
+        &self,
+        scope: MemberReadScope<'_>,
+        route: MessageRoute,
+        body_sha256: [u8; 32],
+    ) -> Result<MessagePreparation, MessageError> {
+        let mut tx = self.begin_ledger_write().await?;
+        let result = async {
+            let (team, history, actor) = source(&mut tx, scope).await?;
+            let recipient = destination(&mut tx, &team, &history, &actor, &route).await?;
+            let full = query!(tx, |conn| {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM azami_message_preparations LIMIT 1 OFFSET 4095)
+                     OR EXISTS (SELECT 1 FROM azami_message_preparations WHERE source_team = $1 AND source_member = $2 LIMIT 1 OFFSET 63)"
+                ).bind(&actor.endpoint.team.0).bind(&actor.endpoint.member.0).fetch_one(conn)
+            })?;
+            if full { return Err(MessageError::Capacity); }
+            let mut random = [0_u8; 32];
+            getrandom::fill(&mut random).map_err(|_| MessageError::Storage)?;
+            let command_id = format!("message-write-{}", hex::encode(random));
+            let deadline_ms = database_time_ms(&mut tx).await? + PREPARE_MS;
+            let intent = Intent { source: actor, recipient, route, digest: intent_digest(&command_id, body_sha256) };
+            let encoded = encode(&intent)?;
+            execute!(tx, |conn| {
+                sqlx::query("INSERT INTO azami_message_preparations (command_id, source_team, source_member, deadline_ms, intent) VALUES ($1, $2, $3, $4, $5)")
+                    .bind(&command_id).bind(&intent.source.endpoint.team.0).bind(&intent.source.endpoint.member.0)
+                    .bind(deadline_ms).bind(encoded).execute(conn)
+            })?;
+            (scope.confirm_live)()?;
+            Ok(MessagePreparation { command_id, deadline_ms, recipient: intent.recipient.endpoint })
+        }.await;
+        finish(tx, result, false).await
+    }
+
+    /// Commit an open preparation once, or replay its original receipt.
+    ///
+    /// # Errors
+    /// Returns a redacted validation, authority, quota or storage failure.
+    pub async fn submit_message(
+        &self,
+        scope: MemberReadScope<'_>,
+        command: &str,
+        body: &str,
+    ) -> Result<MessageReceipt, MessageError> {
+        if body.len() > azami_formation::message::MESSAGE_BODY_LIMIT {
+            return Err(MessageBodyError::TooLarge.into());
+        }
+        let mut tx = self.begin_ledger_write().await?;
+        let result = async {
+            let (team, history, actor) = source(&mut tx, scope).await?;
+            let digest = intent_digest(command, Sha256::digest(body.as_bytes()).into());
+            if let Some(row) = recorded(&mut tx, command).await? {
+                let intent = decode_intent(&row.intent)?;
+                if intent.source != actor {
+                    return Err(MessageError::OutcomeUnavailable);
+                }
+                if intent.digest != digest {
+                    return Err(MessageError::Conflict);
+                }
+                (scope.confirm_live)()?;
+                return Ok(receipt(&row.command_id, row.accepted_ms, intent));
+            }
+            let prepared = preparation(&mut tx, command)
+                .await?
+                .ok_or(MessageError::OutcomeUnavailable)?;
+            let intent = decode_intent(&prepared.intent)?;
+            if intent.source != actor {
+                return Err(MessageError::OutcomeUnavailable);
+            }
+            let now = database_time_ms(&mut tx).await?;
+            if prepared.deadline_ms <= now {
+                return Err(MessageError::OutcomeUnavailable);
+            }
+            if intent.digest != digest || recorded_range(tx.connection(), command).await?.is_some()
+            {
+                return Err(MessageError::Conflict);
+            }
+            if destination(&mut tx, &team, &history, &actor, &intent.route).await?
+                != intent.recipient
+            {
+                return Err(MessageError::DestinationChanged);
+            }
+            MessageBodyError::validate(body)?;
+            if write_secrets::contains_secret(body) {
+                return Err(MessageError::Secret);
+            }
+            check_rate(&mut tx, &intent, now).await?;
+            charge_body(&mut tx, &intent.recipient.endpoint, body.len() as i64).await?;
+            require_active(&mut tx, EVENT_KIND, SCHEMA_VERSION).await?;
+            let event = NewLedgerEvent {
+                event_id: message_id(command),
+                occurred_at: now,
+                source_at: None,
+                actor: LedgerActor {
+                    member: Some(actor.endpoint.member.clone()),
+                    role: Some(actor.role.clone()),
+                    session_id: Some(scope.binding.session_id.clone()),
+                },
+                node_id: Some(scope.binding.node_id.clone()),
+                command_id: Some(command.into()),
+                causation_id: None,
+                event: RunEvent {
+                    run: actor.endpoint.team.clone(),
+                    transition: RunTransition::RecordMessage {
+                        by: actor.endpoint.member,
+                    },
+                },
+            };
+            let sequence = append(tx.connection(), &event, None, None, None).await?;
+            record_command_range(tx.connection(), command, &event.event.run, &[sequence]).await?;
+            insert_message(
+                &mut tx,
+                sequence,
+                command,
+                now,
+                &intent,
+                &prepared.intent,
+                body.as_bytes(),
+            )
+            .await?;
+            remove_preparation(&mut tx, command).await?;
+            (scope.confirm_live)()?;
+            Ok(receipt(command, now, intent))
+        }
+        .await;
+        finish(tx, result, true).await
+    }
+
+    /// Inspect the current outcome without submitting or consuming a preparation.
+    ///
+    /// # Errors
+    /// Returns an authority or storage error without revealing another outcome.
+    pub async fn lookup_message(
+        &self,
+        scope: MemberReadScope<'_>,
+        command: &str,
+    ) -> Result<MessageOutcome, MessageError> {
+        let mut tx = self.begin_ledger_write().await?;
+        let result = async {
+            let actor = match source(&mut tx, scope).await {
+                Ok((_, _, actor)) => actor,
+                Err(MessageError::Source) => return Ok(MessageOutcome::Unavailable),
+                Err(error) => return Err(error),
+            };
+            if let Some(row) = recorded(&mut tx, command).await? {
+                let intent = decode_intent(&row.intent)?;
+                if intent.source == actor {
+                    return Ok(MessageOutcome::Recorded(receipt(
+                        &row.command_id,
+                        row.accepted_ms,
+                        intent,
+                    )));
+                }
+            } else if let Some(row) = preparation(&mut tx, command).await? {
+                let remaining_ms = row.deadline_ms - database_time_ms(&mut tx).await?;
+                if remaining_ms > 0 && decode_intent(&row.intent)?.source == actor {
+                    return Ok(MessageOutcome::Pending { remaining_ms });
+                }
+            }
+            Ok(MessageOutcome::Unavailable)
+        }
+        .await;
+        finish(tx, result, false).await
+    }
+
+    /// Seal a definitively rejected preparation after checking its original source.
+    ///
+    /// # Errors
+    /// Returns an authority or storage failure. This cannot erase a receipt.
+    pub async fn seal_message(
+        &self,
+        scope: MemberReadScope<'_>,
+        command: &str,
+    ) -> Result<(), MessageError> {
+        let mut tx = self.begin_ledger_write().await?;
+        let result = async {
+            let (_, _, actor) = source(&mut tx, scope).await?;
+            if let Some(row) = preparation(&mut tx, command).await?
+                && decode_intent(&row.intent)?.source == actor
+            {
+                remove_preparation(&mut tx, command).await?;
+            }
+            Ok(())
+        }
+        .await;
+        finish(tx, result, false).await
+    }
+}
+
+async fn check_rate(tx: &mut LedgerWriteTx, intent: &Intent, now: i64) -> Result<(), MessageError> {
+    let source = &intent.source.endpoint;
+    let recipient = &intent.recipient.endpoint;
+    let retry_from = query!(tx, |conn| {
+        sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT MAX(accepted_ms) FROM (
+                SELECT accepted_ms FROM (
+                    SELECT accepted_ms FROM azami_messages
+                    WHERE source_team = $1 AND source_member = $2 AND accepted_ms > $5
+                    ORDER BY accepted_ms DESC LIMIT 1 OFFSET 19
+                ) AS sender
+                UNION ALL
+                SELECT accepted_ms FROM (
+                    SELECT accepted_ms FROM azami_messages
+                    WHERE recipient_team = $3 AND recipient_member = $4 AND accepted_ms > $5
+                    ORDER BY accepted_ms DESC LIMIT 1 OFFSET 59
+                ) AS recipient
+            ) AS exceeded",
+        )
+        .bind(&source.team.0)
+        .bind(&source.member.0)
+        .bind(&recipient.team.0)
+        .bind(&recipient.member.0)
+        .bind(now - RATE_MS)
+        .fetch_one(conn)
+    })?;
+    if let Some(accepted_ms) = retry_from {
+        return Err(MessageError::Rate {
+            retry_after_ms: accepted_ms.saturating_add(RATE_MS).saturating_sub(now),
+        });
+    }
+    Ok(())
+}
+
+async fn charge_body(
+    tx: &mut LedgerWriteTx,
+    recipient: &MessageEndpoint,
+    size: i64,
+) -> Result<(), MessageError> {
+    let changed = query!(tx, |conn| {
+        sqlx::query_scalar::<_, i64>(
+            "UPDATE azami_message_body_usage SET bytes = bytes + $1
+             WHERE team = '' AND member = '' AND bytes + $1 <= 1073741824 RETURNING bytes",
+        )
+        .bind(size)
+        .fetch_optional(conn)
+    })?;
+    if changed.is_none() {
+        return Err(MessageError::Capacity);
+    }
+    let changed = query!(tx, |conn| {
+        sqlx::query_scalar::<_, i64>(
+            "INSERT INTO azami_message_body_usage (team, member, bytes) VALUES ($1, $2, $3)
+             ON CONFLICT (team, member) DO UPDATE SET bytes = azami_message_body_usage.bytes + excluded.bytes
+             WHERE azami_message_body_usage.bytes + excluded.bytes <= 67108864 RETURNING bytes"
+        ).bind(&recipient.team.0).bind(&recipient.member.0).bind(size).fetch_optional(conn)
+    })?;
+    if changed.is_none() {
+        return Err(MessageError::Capacity);
+    }
+    Ok(())
+}
+
+async fn insert_message(
+    tx: &mut LedgerWriteTx,
+    sequence: i64,
+    command: &str,
+    now: i64,
+    intent: &Intent,
+    encoded: &str,
+    body: &[u8],
+) -> Result<(), MessageError> {
+    let source = &intent.source.endpoint;
+    let recipient = &intent.recipient.endpoint;
+    execute!(tx, |conn| {
+        sqlx::query("INSERT INTO azami_messages (sequence, command_id, source_team, source_member, recipient_team, recipient_member, accepted_ms, expires_ms, schema_version, intent)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9)")
+            .bind(sequence).bind(command).bind(&source.team.0).bind(&source.member.0)
+            .bind(&recipient.team.0).bind(&recipient.member.0).bind(now).bind(now + BODY_MS)
+            .bind(encoded).execute(conn)
+    })?;
+    execute!(tx, |conn| {
+        sqlx::query(
+            "INSERT INTO azami_message_bodies (sequence, expires_ms, body) VALUES ($1, $2, $3)",
+        )
+        .bind(sequence)
+        .bind(now + BODY_MS)
+        .bind(body)
+        .execute(conn)
+    })?;
+    Ok(())
+}
+
+const MESSAGE_VIEW: &str = "SELECT m.sequence, m.command_id, m.source_team, m.source_member,
+    m.recipient_team, m.recipient_member, m.accepted_ms, b.body
+    FROM azami_messages m LEFT JOIN azami_message_bodies b ON b.sequence = m.sequence AND b.expires_ms > $1";
+
+fn parse_position(token: &str, endpoint: &MessageEndpoint) -> Result<PagePosition, MessageError> {
+    if token.len() > 16_384 {
+        return Err(MessageError::Page);
+    }
+    let bytes = hex::decode(token).map_err(|_| MessageError::Page)?;
+    let position: PagePosition = serde_json::from_slice(&bytes).map_err(|_| MessageError::Page)?;
+    if position.version != 1
+        || &position.endpoint != endpoint
+        || position.before <= 0
+        || position.before > position.high
+    {
+        return Err(MessageError::Page);
+    }
+    Ok(position)
+}
+
+impl Storage {
+    /// Read one private Message as its original sender or recipient.
+    ///
+    /// # Errors
+    /// Returns the same not-found error for missing and unauthorized IDs.
+    pub async fn read_message(
+        &self,
+        scope: MemberReadScope<'_>,
+        id: &str,
+    ) -> Result<MessageRead, MessageError> {
+        let mut tx = self.begin_ledger_write().await?;
+        let result = async {
+            let (_, _, actor) = source(&mut tx, scope).await?;
+            let command = id.strip_prefix("message:").ok_or(MessageError::NotFound)?;
+            let now = database_time_ms(&mut tx).await?;
+            let sql = format!(
+                "{MESSAGE_VIEW} WHERE m.command_id = $2 AND
+                 ((m.recipient_team = $3 AND m.recipient_member = $4) OR (m.source_team = $3 AND m.source_member = $4))"
+            );
+            query!(&mut tx, |conn| {
+                sqlx::query_as::<_, ReadRow>(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(now).bind(command).bind(&actor.endpoint.team.0).bind(&actor.endpoint.member.0)
+                    .fetch_optional(conn)
+            })?.ok_or(MessageError::NotFound)?.into_message()
+        }.await;
+        finish(tx, result, false).await
+    }
+
+    /// Read one received page under current verified Member authority.
+    ///
+    /// # Errors
+    /// Returns an authority, paging or storage error without exposing an inbox.
+    pub async fn message_inbox(
+        &self,
+        scope: MemberReadScope<'_>,
+        cursor: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<MessagePage, MessageError> {
+        let mut tx = self.begin_ledger_write().await?;
+        let result = async {
+            let (_, _, actor) = source(&mut tx, scope).await?;
+            let limit = i64::from(limit.unwrap_or(20));
+            if !(1..=50).contains(&limit) {
+                return Err(MessageError::Page);
+            }
+            let position = cursor
+                .map(|token| parse_position(token, &actor.endpoint))
+                .transpose()?;
+            let now = database_time_ms(&mut tx).await?;
+            let (high, before) = position.map_or((i64::MAX, i64::MAX), |position| {
+                (position.high, position.before)
+            });
+            let sql = format!(
+                "{MESSAGE_VIEW} WHERE m.recipient_team = $2 AND m.recipient_member = $3
+                 AND m.sequence <= $4 AND m.sequence < $5 ORDER BY m.sequence DESC LIMIT $6"
+            );
+            let mut rows = query!(&mut tx, |conn| {
+                sqlx::query_as::<_, ReadRow>(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(now)
+                    .bind(&actor.endpoint.team.0)
+                    .bind(&actor.endpoint.member.0)
+                    .bind(high)
+                    .bind(before)
+                    .bind(limit + 1)
+                    .fetch_all(conn)
+            })?;
+            let next = if rows.len() > limit as usize {
+                rows.pop();
+                let token = PagePosition {
+                    version: 1,
+                    endpoint: actor.endpoint,
+                    high: high.min(rows[0].sequence),
+                    before: rows.last().expect("nonempty page").sequence,
+                };
+                Some(hex::encode(encode(&token)?))
+            } else {
+                None
+            };
+            let messages = rows
+                .into_iter()
+                .map(ReadRow::into_message)
+                .collect::<Result<_, _>>()?;
+            Ok(MessagePage { messages, next })
+        }
+        .await;
+        finish(tx, result, false).await
+    }
+
+    /// Seal one bounded batch of expired preparations and purge expired bodies.
+    ///
+    /// # Errors
+    /// Returns a storage error, leaving the batch available for a later sweep.
+    pub async fn sweep_messages(&self) -> Result<(u64, u64), MessageError> {
+        let mut tx = self.begin_ledger_write().await?;
+        let result = async {
+            let now = database_time_ms(&mut tx).await?;
+            let sealed = execute!(&mut tx, |conn| {
+                sqlx::query("DELETE FROM azami_message_preparations WHERE command_id IN
+                    (SELECT command_id FROM azami_message_preparations WHERE deadline_ms <= $1
+                     ORDER BY deadline_ms, command_id LIMIT $2)")
+                    .bind(now).bind(CLEANUP_BATCH).execute(conn)
+            })?;
+            let expired = query!(&mut tx, |conn| {
+                sqlx::query_as::<_, (i64, String, String, i64)>(
+                    "SELECT b.sequence, m.recipient_team, m.recipient_member, CAST(length(b.body) AS BIGINT)
+                     FROM azami_message_bodies b JOIN azami_messages m ON m.sequence = b.sequence
+                     WHERE b.expires_ms <= $1 ORDER BY b.expires_ms, b.sequence LIMIT $2"
+                ).bind(now).bind(CLEANUP_BATCH).fetch_all(conn)
+            })?;
+            let mut refunds = std::collections::BTreeMap::<(String, String), i64>::new();
+            let mut total = 0;
+            for (sequence, team, member, bytes) in &expired {
+                execute!(&mut tx, |conn| {
+                    sqlx::query("DELETE FROM azami_message_bodies WHERE sequence = $1").bind(sequence).execute(conn)
+                })?;
+                *refunds.entry((team.clone(), member.clone())).or_default() += bytes;
+                total += bytes;
+            }
+            if total != 0 { refunds.insert((String::new(), String::new()), total); }
+            for ((team, member), bytes) in refunds {
+                let changed = execute!(&mut tx, |conn| {
+                    sqlx::query("UPDATE azami_message_body_usage SET bytes = bytes - $1 WHERE team = $2 AND member = $3")
+                        .bind(bytes).bind(team).bind(member).execute(conn)
+                })?;
+                if changed != 1 { return Err(MessageError::Storage); }
+            }
+            Ok((sealed, expired.len() as u64))
+        }.await;
+        finish(tx, result, false).await
+    }
+}

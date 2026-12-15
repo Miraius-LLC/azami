@@ -344,6 +344,10 @@ pub enum RunTransition {
         by: MemberId,
         task: TaskId,
     },
+    /// A private Message was recorded in the correspondence stream.
+    RecordMessage {
+        by: MemberId,
+    },
 }
 
 impl RunTransition {
@@ -353,7 +357,8 @@ impl RunTransition {
             Self::IssueTask { by, .. }
             | Self::HandoverTask { by, .. }
             | Self::AcknowledgeTask { by, .. }
-            | Self::CloseTask { by, .. } => Some(by),
+            | Self::CloseTask { by, .. }
+            | Self::RecordMessage { by } => Some(by),
             Self::RecordReport { report, .. } => Some(&report.by),
             Self::SeatingHandover { by, .. } => by.as_ref(),
             Self::Start(_)
@@ -753,6 +758,12 @@ impl Run {
             | RunTransition::ChangeSeat(_)
             | RunTransition::SeatingHandover { .. } => Err(TransitionError::InvalidSeatingBatch),
             RunTransition::SeatMember { member, role } => self.seat_member(member, role),
+            RunTransition::RecordMessage { by } => {
+                if self.member_role(by).is_none() {
+                    return Err(TransitionError::MemberNotSeated);
+                }
+                Ok(())
+            }
             RunTransition::IssueTask { by, task } => self.issue_task(by, task),
             RunTransition::HandoverTask {
                 by,

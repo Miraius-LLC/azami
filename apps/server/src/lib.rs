@@ -49,6 +49,7 @@ const REQUEST_DRAIN: Duration = Duration::from_secs(2);
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(10);
 const REPORT_PURGE_INTERVAL: Duration = Duration::from_secs(60);
 const REPORT_PURGE_BUDGET: Duration = Duration::from_secs(2);
+const MESSAGE_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 
 /// The server reached its time budget while registering a ledger reader.
 #[derive(Debug, thiserror::Error)]
@@ -237,6 +238,20 @@ async fn purge_expired_reports(storage: &Storage) -> ! {
             Ok(Ok(deleted)) => tracing::debug!(deleted, "Expired report bodies deleted"),
             Ok(Err(error)) => tracing::warn!(%error, "Could not delete expired report bodies"),
             Err(_) => tracing::warn!("Expired report body cleanup reached its deadline"),
+        }
+    }
+}
+
+async fn sweep_expired_messages(storage: &Storage) -> ! {
+    let mut interval = tokio::time::interval(MESSAGE_SWEEP_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        match timeout(REPORT_PURGE_BUDGET, storage.sweep_messages()).await {
+            Ok(Ok((0, 0))) => {}
+            Ok(Ok((sealed, deleted))) => tracing::debug!(sealed, deleted, "Expired Messages swept"),
+            Ok(Err(error)) => tracing::warn!(%error, "Could not sweep expired Messages"),
+            Err(_) => tracing::warn!("Expired Message cleanup reached its deadline"),
         }
     }
 }
@@ -664,13 +679,15 @@ async fn serve_inner(
         tokio::pin!(api_server, renew_reader);
         let (signal_result, renewal_stopped) = {
             let purge_reports = purge_expired_reports(&storage);
-            tokio::pin!(purge_reports);
+            let sweep_messages = sweep_expired_messages(&storage);
+            tokio::pin!(purge_reports, sweep_messages);
             tokio::select! {
                 result = &mut api_server => return result,
                 result = &mut probe_server => return result,
                 result = &mut signal => (result, false),
                 result = &mut renew_reader => (result, true),
                 never = &mut purge_reports => match never {},
+                never = &mut sweep_messages => match never {},
             }
         };
 

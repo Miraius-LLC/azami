@@ -221,6 +221,8 @@ enum Payload {
         source_run_id: Option<String>,
         initial_seats: usize,
     },
+    #[serde(rename = "message_recorded")]
+    MessageRecorded { by: String },
     #[serde(rename = "run_roles_added")]
     RunRolesAdded {
         roles: Vec<String>,
@@ -473,6 +475,7 @@ impl TryFrom<&RunTransition> for Payload {
 
     fn try_from(transition: &RunTransition) -> Result<Self, Self::Error> {
         Ok(match transition {
+            RunTransition::RecordMessage { by } => Self::MessageRecorded { by: by.0.clone() },
             RunTransition::RegisterCancellationNotice { .. }
             | RunTransition::RegisterDeliverySuccessor { .. }
             | RunTransition::RecordDeliveryRecovery { .. } => {
@@ -722,6 +725,7 @@ impl Payload {
         use RunTransition::*;
 
         match self {
+            Payload::MessageRecorded { by } => RecordMessage { by: MemberId(by) },
             Payload::RunStarted(start) => Start(start.into()),
             Payload::RunStartedWithCommunication {
                 start,

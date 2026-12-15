@@ -1,0 +1,807 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use azami_formation::{RoleId, SeatingActor, SeatingChange};
+
+use super::*;
+use crate::{ActiveMemberSeat, MemberPlacement, MigrationMode, Pool, ledger::v1};
+
+const ORIGIN: &str = "https://messages.example.test";
+
+struct Seat {
+    placement: MemberPlacement,
+    binding: SeatBinding,
+    digest: [u8; 32],
+}
+
+impl Seat {
+    fn scope(&self) -> MemberReadScope<'_> {
+        MemberReadScope {
+            placement: &self.placement,
+            binding: &self.binding,
+            credential: (ORIGIN, &self.digest),
+            confirm_live: &|| Ok(()),
+        }
+    }
+
+    fn team(&self) -> RunId {
+        self.placement.seat.run.clone()
+    }
+}
+
+async fn worker(storage: &Storage, node: &str, id: u8) {
+    storage
+        .create_worker_pairing(node, ORIGIN, &[id; 32], std::time::Duration::from_secs(60))
+        .await
+        .unwrap();
+    storage
+        .redeem_worker_pairing(ORIGIN, &[id; 32], &[id + 64; 32])
+        .await
+        .unwrap();
+}
+
+async fn seed_team(
+    storage: &Storage,
+    id: &str,
+    owner: &str,
+    node: &str,
+    worker_id: u8,
+) -> [Seat; 2] {
+    let team = RunId(id.into());
+    let seats = ["lead", "worker"].map(|role| Seat {
+        placement: MemberPlacement {
+            seat: ActiveMemberSeat {
+                run: team.clone(),
+                member: MemberId(role.into()),
+                role: RoleId(role.into()),
+            },
+            event_id: format!("{id}-{role}"),
+            ended: false,
+            inferred_task: None,
+        },
+        binding: SeatBinding {
+            node_id: node.into(),
+            pane_id: format!("{id}-{role}"),
+            session_id: format!("session-{id}-{role}"),
+        },
+        digest: [worker_id + 64; 32],
+    });
+    let RunTransition::Start(start) = v1::decode(
+        include_str!("../../../tests/fixtures/ledger-v1.jsonl")
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap() else {
+        unreachable!()
+    };
+    let operator = SeatingActor::Operator {
+        operator_id: owner.into(),
+    };
+    let start_id = format!("{id}-start");
+    let entry = |event_id: &str, transition| NewLedgerEvent {
+        event_id: event_id.into(),
+        occurred_at: 1,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: None,
+        command_id: Some(start_id.clone()),
+        causation_id: None,
+        event: RunEvent {
+            run: team.clone(),
+            transition,
+        },
+    };
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    append(
+        tx.connection(),
+        &entry(
+            &start_id,
+            RunTransition::StartWithSeating {
+                start,
+                operator_id: owner.into(),
+                communication_tag: None,
+                source_run: None,
+                seats: 2,
+            },
+        ),
+        Some(&operator),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    for seat in &seats {
+        append(
+            tx.connection(),
+            &entry(
+                &seat.placement.event_id,
+                RunTransition::ChangeSeat(SeatingChange::Add {
+                    role: seat.placement.seat.role.clone(),
+                    member: seat.placement.seat.member.clone(),
+                    binding: seat.binding.clone(),
+                }),
+            ),
+            Some(&operator),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    tx.finish(Ok(())).await.unwrap();
+    seats
+}
+
+async fn existing_prepare(
+    storage: &Storage,
+    seat: &Seat,
+    route: MessageRoute,
+    body: &str,
+) -> MessagePreparation {
+    storage
+        .prepare_message(seat.scope(), route, Sha256::digest(body.as_bytes()).into())
+        .await
+        .unwrap()
+}
+
+async fn send(storage: &Storage, seat: &Seat, route: MessageRoute, body: &str) -> MessageReceipt {
+    let prepared = existing_prepare(storage, seat, route, body).await;
+    storage
+        .submit_message(seat.scope(), &prepared.command_id, body)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn sqlite_message_storage_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::connect(&format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("message.sqlite").display()
+    ))
+    .await
+    .unwrap();
+    contract(storage).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_message_storage_contract() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let control = Storage::connect(&url).await.unwrap();
+    let Pool::Postgres(pool) = &control.pool else {
+        unreachable!()
+    };
+    sqlx::query("CREATE SCHEMA azami_message_fixture")
+        .execute(pool)
+        .await
+        .unwrap();
+    let options = url
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", "azami_message_fixture")]);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Storage test uses an isolated disposable schema."
+    )]
+    let fixture = sqlx::PgPool::connect_with(options).await.unwrap();
+    contract(Storage::from_pool(Pool::Postgres(fixture))).await;
+    sqlx::query("DROP SCHEMA azami_message_fixture CASCADE")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn contract(storage: Storage) {
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    worker(&storage, "node-a", 1).await;
+    worker(&storage, "node-b", 2).await;
+    let [lead, member] = seed_team(&storage, "run:a", "owner", "node-a", 1).await;
+    let [other, bystander] = seed_team(&storage, "run:b", "owner", "node-b", 2).await;
+    let [foreign, _] = seed_team(&storage, "run:foreign", "different-owner", "node-b", 2).await;
+
+    for (sender, route) in [
+        (&member, MessageRoute::TeamCoordinator(other.team())),
+        (&lead, MessageRoute::TeamCoordinator(foreign.team())),
+        (
+            &lead,
+            MessageRoute::TeamCoordinator(RunId("run:missing".into())),
+        ),
+        (
+            &member,
+            MessageRoute::OwnMember(lead.placement.seat.member.clone()),
+        ),
+    ] {
+        assert_eq!(
+            storage
+                .prepare_message(sender.scope(), route, [0; 32])
+                .await,
+            Err(MessageError::DestinationUnavailable)
+        );
+    }
+    let unauthorized = MemberReadScope {
+        credential: (ORIGIN, &[0; 32]),
+        ..lead.scope()
+    };
+    assert_eq!(
+        storage
+            .prepare_message(unauthorized, MessageRoute::OwnCoordinator, [0; 32])
+            .await,
+        Err(MessageError::Source)
+    );
+
+    let question = send(
+        &storage,
+        &member,
+        MessageRoute::OwnCoordinator,
+        "Request a decision",
+    )
+    .await;
+    assert_eq!(
+        storage
+            .read_message(lead.scope(), &question.id)
+            .await
+            .unwrap()
+            .body
+            .as_deref(),
+        Some("Request a decision")
+    );
+    let reply = send(
+        &storage,
+        &lead,
+        MessageRoute::OwnMember(member.placement.seat.member.clone()),
+        "Yes",
+    )
+    .await;
+    assert_eq!(
+        storage
+            .read_message(member.scope(), &reply.id)
+            .await
+            .unwrap()
+            .body
+            .as_deref(),
+        Some("Yes")
+    );
+
+    let route = MessageRoute::TeamCoordinator(other.team());
+    let prepared =
+        existing_prepare(&storage, &lead, route.clone(), "First cross-Team Message").await;
+    assert!(matches!(
+        storage
+            .lookup_message(lead.scope(), &prepared.command_id)
+            .await
+            .unwrap(),
+        MessageOutcome::Pending { .. }
+    ));
+    assert_eq!(
+        storage
+            .lookup_message(other.scope(), &prepared.command_id)
+            .await
+            .unwrap(),
+        MessageOutcome::Unavailable
+    );
+    let checks = AtomicUsize::new(0);
+    let fail_after_insert = || {
+        if checks.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(())
+        } else {
+            Err(LedgerError::SeatBindingChanged)
+        }
+    };
+    let source = MemberReadScope {
+        confirm_live: &fail_after_insert,
+        ..lead.scope()
+    };
+    assert_eq!(
+        storage
+            .submit_message(source, &prepared.command_id, "First cross-Team Message")
+            .await,
+        Err(MessageError::Source)
+    );
+    assert!(
+        storage
+            .message_inbox(other.scope(), None, None)
+            .await
+            .unwrap()
+            .messages
+            .is_empty()
+    );
+    assert!(matches!(
+        storage
+            .lookup_message(lead.scope(), &prepared.command_id)
+            .await
+            .unwrap(),
+        MessageOutcome::Pending { .. }
+    ));
+
+    let (first, replay) = tokio::join!(
+        storage.submit_message(
+            lead.scope(),
+            &prepared.command_id,
+            "First cross-Team Message"
+        ),
+        storage.submit_message(
+            lead.scope(),
+            &prepared.command_id,
+            "First cross-Team Message"
+        ),
+    );
+    let first = first.unwrap();
+    assert_eq!(replay.unwrap(), first);
+    assert_eq!(
+        storage
+            .lookup_message(lead.scope(), &prepared.command_id)
+            .await
+            .unwrap(),
+        MessageOutcome::Recorded(first.clone())
+    );
+    storage
+        .seal_message(lead.scope(), &prepared.command_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        storage
+            .lookup_message(lead.scope(), &prepared.command_id)
+            .await
+            .unwrap(),
+        MessageOutcome::Recorded(first.clone())
+    );
+    assert_eq!(
+        storage
+            .submit_message(lead.scope(), &prepared.command_id, "changed body")
+            .await,
+        Err(MessageError::Conflict)
+    );
+    assert_eq!(
+        storage
+            .submit_message(
+                other.scope(),
+                &prepared.command_id,
+                "First cross-Team Message"
+            )
+            .await,
+        Err(MessageError::OutcomeUnavailable)
+    );
+    for outsider in [&bystander, &foreign] {
+        assert!(matches!(
+            storage.read_message(outsider.scope(), &first.id).await,
+            Err(MessageError::NotFound)
+        ));
+    }
+
+    let second = send(&storage, &lead, route.clone(), "Second cross-Team Message").await;
+    let first_page = storage
+        .message_inbox(other.scope(), None, Some(1))
+        .await
+        .unwrap();
+    assert_eq!(first_page.messages[0].receipt, second);
+    let cursor = first_page.next.unwrap();
+    let third = send(&storage, &lead, route.clone(), "Third cross-Team Message").await;
+    let next_page = storage
+        .message_inbox(other.scope(), Some(&cursor), Some(1))
+        .await
+        .unwrap();
+    assert_eq!(next_page.messages[0].receipt, first);
+    assert!(next_page.next.is_none());
+    assert!(matches!(
+        storage
+            .message_inbox(bystander.scope(), Some(&cursor), None)
+            .await,
+        Err(MessageError::Page)
+    ));
+    assert_eq!(
+        storage
+            .message_inbox(other.scope(), None, Some(1))
+            .await
+            .unwrap()
+            .messages[0]
+            .receipt,
+        third
+    );
+
+    let expired = existing_prepare(&storage, &lead, route.clone(), "Try after expiry").await;
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_message_preparations SET deadline_ms = 1 WHERE command_id = $1")
+            .bind(&expired.command_id)
+            .execute(conn)
+    })
+    .unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_message_bodies SET expires_ms = 1 WHERE sequence IN (SELECT sequence FROM azami_messages WHERE recipient_team = $1)")
+            .bind(&other.placement.seat.run.0).execute(conn)
+    }).unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    assert_eq!(
+        storage
+            .lookup_message(lead.scope(), &expired.command_id)
+            .await
+            .unwrap(),
+        MessageOutcome::Unavailable
+    );
+    assert_eq!(
+        storage
+            .submit_message(lead.scope(), &expired.command_id, "Try after expiry")
+            .await,
+        Err(MessageError::OutcomeUnavailable)
+    );
+    assert!(
+        storage
+            .read_message(other.scope(), &first.id)
+            .await
+            .unwrap()
+            .body
+            .is_none()
+    );
+    assert_eq!(storage.sweep_messages().await.unwrap(), (1, 3));
+    assert_eq!(
+        storage
+            .submit_message(lead.scope(), &expired.command_id, "Try after expiry")
+            .await,
+        Err(MessageError::OutcomeUnavailable)
+    );
+    assert_eq!(
+        storage
+            .lookup_message(lead.scope(), &prepared.command_id)
+            .await
+            .unwrap(),
+        MessageOutcome::Recorded(first.clone())
+    );
+    assert!(
+        storage
+            .read_message(other.scope(), &first.id)
+            .await
+            .unwrap()
+            .body
+            .is_none()
+    );
+
+    let unused = existing_prepare(&storage, &lead, route.clone(), "Seal first").await;
+    storage
+        .seal_message(lead.scope(), &unused.command_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        storage
+            .submit_message(lead.scope(), &unused.command_id, "Seal first")
+            .await,
+        Err(MessageError::OutcomeUnavailable)
+    );
+    let secret = "Bearer aSyntheticFixtureValue123456";
+    let rejected = existing_prepare(&storage, &lead, route.clone(), secret).await;
+    assert_eq!(
+        storage
+            .submit_message(lead.scope(), &rejected.command_id, secret)
+            .await,
+        Err(MessageError::Secret)
+    );
+
+    placement_changes(&storage, &lead, &other, &bystander, &first, route.clone()).await;
+    quotas(&storage, &lead, &other, route.clone()).await;
+    let [closing, _] = seed_team(&storage, "run:closing", "owner", "node-a", 1).await;
+    let closing_route = MessageRoute::TeamCoordinator(closing.team());
+    let pending = existing_prepare(&storage, &lead, closing_route.clone(), "Before close").await;
+    let committed = send(&storage, &lead, closing_route.clone(), "Commit first").await;
+    storage
+        .append_run_end(
+            &NewLedgerEvent {
+                event_id: "close-message-fixture".into(),
+                occurred_at: 2,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: None,
+                command_id: Some("close-message-fixture".into()),
+                causation_id: None,
+                event: RunEvent {
+                    run: closing.team(),
+                    transition: RunTransition::End,
+                },
+            },
+            &SeatingActor::Operator {
+                operator_id: "owner".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        storage
+            .prepare_message(lead.scope(), closing_route, [0; 32])
+            .await,
+        Err(MessageError::DestinationUnavailable)
+    );
+    assert_eq!(
+        storage
+            .submit_message(lead.scope(), &pending.command_id, "Before close")
+            .await,
+        Err(MessageError::DestinationUnavailable)
+    );
+    assert_eq!(
+        storage
+            .read_message(lead.scope(), &committed.id)
+            .await
+            .unwrap()
+            .body
+            .as_deref(),
+        Some("Commit first")
+    );
+    assert!(matches!(
+        storage.read_message(closing.scope(), &committed.id).await,
+        Err(MessageError::Source)
+    ));
+    let before_revocation = existing_prepare(&storage, &lead, route, "No replacement").await;
+    storage.revoke_worker_registration("node-b").await.unwrap();
+    assert_eq!(
+        storage
+            .submit_message(
+                lead.scope(),
+                &before_revocation.command_id,
+                "No replacement"
+            )
+            .await,
+        Err(MessageError::DestinationUnavailable)
+    );
+    assert!(matches!(
+        storage.read_message(other.scope(), &first.id).await,
+        Err(MessageError::Source)
+    ));
+    assert!(matches!(
+        storage
+            .message_inbox(other.scope(), Some(&cursor), None)
+            .await,
+        Err(MessageError::Source)
+    ));
+    assert!(
+        storage
+            .read_message(lead.scope(), &first.id)
+            .await
+            .unwrap()
+            .body
+            .is_none()
+    );
+}
+
+async fn swap(storage: &Storage, first: &Seat, second: &Seat, command: &str) -> [Seat; 2] {
+    let operator = SeatingActor::Operator {
+        operator_id: "owner".into(),
+    };
+    let entry = |event_id: String, transition| NewLedgerEvent {
+        event_id,
+        occurred_at: 2,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: None,
+        command_id: Some(command.into()),
+        causation_id: None,
+        event: RunEvent {
+            run: first.team(),
+            transition,
+        },
+    };
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    append(
+        tx.connection(),
+        &entry(
+            command.into(),
+            RunTransition::SeatingPlanApplied { entries: 2 },
+        ),
+        Some(&operator),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let mut updated = Vec::new();
+    for (from, to) in [(first, second), (second, first)] {
+        let mut placement = from.placement.clone();
+        let source = placement.seat.role.clone();
+        placement.seat.role = to.placement.seat.role.clone();
+        placement.event_id = format!("{command}-{}", placement.seat.member.0);
+        append(
+            tx.connection(),
+            &entry(
+                placement.event_id.clone(),
+                RunTransition::ChangeSeat(SeatingChange::Reseat {
+                    source,
+                    destination: placement.seat.role.clone(),
+                    member: placement.seat.member.clone(),
+                    binding: from.binding.clone(),
+                }),
+            ),
+            Some(&operator),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        updated.push(Seat {
+            placement,
+            binding: from.binding.clone(),
+            digest: from.digest,
+        });
+    }
+    tx.finish(Ok(())).await.unwrap();
+    updated.try_into().ok().unwrap()
+}
+
+async fn placement_changes(
+    storage: &Storage,
+    lead: &Seat,
+    other: &Seat,
+    bystander: &Seat,
+    previous: &MessageReceipt,
+    route: MessageRoute,
+) {
+    let pinned = existing_prepare(storage, lead, route, "Pinned to the old epoch").await;
+    let [moved, successor] = swap(storage, other, bystander, "fixture-move").await;
+    assert!(matches!(
+        storage.read_message(other.scope(), &previous.id).await,
+        Err(MessageError::Source)
+    ));
+    assert!(matches!(
+        storage.read_message(successor.scope(), &previous.id).await,
+        Err(MessageError::NotFound)
+    ));
+    assert_eq!(
+        storage
+            .read_message(moved.scope(), &previous.id)
+            .await
+            .unwrap()
+            .receipt,
+        *previous
+    );
+
+    let [returned, _] = swap(storage, &moved, &successor, "fixture-return").await;
+    assert_eq!(
+        storage
+            .submit_message(lead.scope(), &pinned.command_id, "Pinned to the old epoch")
+            .await,
+        Err(MessageError::DestinationChanged)
+    );
+    assert_eq!(
+        storage
+            .read_message(returned.scope(), &previous.id)
+            .await
+            .unwrap()
+            .receipt,
+        *previous
+    );
+    assert!(matches!(
+        storage.read_message(other.scope(), &previous.id).await,
+        Err(MessageError::Source)
+    ));
+    storage
+        .seal_message(lead.scope(), &pinned.command_id)
+        .await
+        .unwrap();
+}
+
+async fn quotas(storage: &Storage, lead: &Seat, other: &Seat, route: MessageRoute) {
+    // Fixture rows exercise the open caps without changing production limits.
+    for (cap, team, member) in [
+        (
+            64_i64,
+            lead.placement.seat.run.0.as_str(),
+            lead.placement.seat.member.0.as_str(),
+        ),
+        (4096, "fixture-team", "fixture-member"),
+    ] {
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        execute!(&mut tx, |conn| {
+            sqlx::query("DELETE FROM azami_message_preparations").execute(conn)
+        })
+        .unwrap();
+        execute!(&mut tx, |conn| {
+            sqlx::query(
+                "WITH RECURSIVE numbers(n) AS (
+                     SELECT CAST(1 AS BIGINT) UNION ALL SELECT n + 1 FROM numbers WHERE n < $1
+                 ) INSERT INTO azami_message_preparations (command_id, source_team, source_member, deadline_ms, intent)
+                   SELECT 'fixture-' || CAST(n AS TEXT), $2, $3, 0, '{}' FROM numbers"
+            ).bind(cap - 1).bind(team).bind(member).execute(conn)
+        }).unwrap();
+        tx.finish(Ok(())).await.unwrap();
+        let last = existing_prepare(storage, lead, route.clone(), "Last slot").await;
+        assert_eq!(
+            storage
+                .prepare_message(lead.scope(), route.clone(), [0; 32])
+                .await,
+            Err(MessageError::Capacity)
+        );
+        storage
+            .seal_message(lead.scope(), &last.command_id)
+            .await
+            .unwrap();
+        existing_prepare(storage, lead, route.clone(), "Freed slot").await;
+    }
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("DELETE FROM azami_message_preparations").execute(conn)
+    })
+    .unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_message_body_usage SET bytes = 1073741823 WHERE team = '' AND member = ''")
+            .execute(conn)
+    }).unwrap();
+    tx.finish(Ok(())).await.unwrap();
+
+    let a = existing_prepare(storage, lead, route.clone(), "a").await;
+    let b = existing_prepare(storage, lead, route.clone(), "b").await;
+    let (a, b) = tokio::join!(
+        storage.submit_message(lead.scope(), &a.command_id, "a"),
+        storage.submit_message(lead.scope(), &b.command_id, "b"),
+    );
+    assert!(matches!(
+        (a, b),
+        (Ok(_), Err(MessageError::Capacity)) | (Err(MessageError::Capacity), Ok(_))
+    ));
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_message_body_usage SET bytes = 0 WHERE team = '' AND member = ''")
+            .execute(conn)
+    })
+    .unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query(
+            "UPDATE azami_message_body_usage SET bytes = 67108864 WHERE team = $1 AND member = $2",
+        )
+        .bind(&other.placement.seat.run.0)
+        .bind(&other.placement.seat.member.0)
+        .execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    let cap = existing_prepare(storage, lead, route.clone(), "Recipient full").await;
+    assert_eq!(
+        storage
+            .submit_message(lead.scope(), &cap.command_id, "Recipient full")
+            .await,
+        Err(MessageError::Capacity)
+    );
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let server_bytes = query!(&mut tx, |conn| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT bytes FROM azami_message_body_usage WHERE team = '' AND member = ''",
+        )
+        .fetch_one(conn)
+    })
+    .unwrap();
+    assert_eq!(
+        server_bytes, 0,
+        "recipient rejection must roll back the Server charge"
+    );
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_message_body_usage SET bytes = 0 WHERE team = $1 AND member = $2")
+            .bind(&other.placement.seat.run.0)
+            .bind(&other.placement.seat.member.0)
+            .execute(conn)
+    })
+    .unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_messages SET accepted_ms = 1").execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    for _ in 0..20 {
+        send(storage, lead, route.clone(), "Recent").await;
+    }
+    let throttled = existing_prepare(storage, lead, route, "Wait for capacity").await;
+    assert!(matches!(
+        storage
+            .submit_message(lead.scope(), &throttled.command_id, "Wait for capacity")
+            .await,
+        Err(MessageError::Rate {
+            retry_after_ms: 1..=60_000
+        })
+    ));
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_messages SET accepted_ms = 1").execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    storage
+        .submit_message(lead.scope(), &throttled.command_id, "Wait for capacity")
+        .await
+        .unwrap();
+}
