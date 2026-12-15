@@ -162,14 +162,14 @@ Ask these three questions in every review of a failure or refusal path:
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
 | `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server check-ready` with the same server settings. |
 | `hook_install_failed`, `hook_uninstall_failed` | 1 | No | Check the indicated provider settings and follow `azami hooks install --help` or `azami hooks uninstall --help`. |
-| `hook_settings_conflict` | 1 | No | Let the competing update finish before repeating the indicated hook command. A diagnostic may report that the other provider was already updated. |
+| `hook_settings_conflict` | 1 | No | Wait for a held settings lock or review settings changed during the edit. Use the supplied hook command help. A diagnostic may report that the other provider was already updated. |
 | `worker_input_empty` | 2 | Yes | Supply the expected input on stdin. The diagnostic links to the corresponding Worker command help. |
 | `worker_input_cancelled` | 130 | Yes | Join was cancelled before enrollment. See `azami worker join --help`. |
 | `worker_input_failed` | 74 | Yes | Check the terminal before retrying; enrollment was not attempted. See `azami worker join --help`. |
 | `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Verify any prior saved credential with `azami worker recover SERVER`; unresolved enrollment needs Operator revocation of the pairing Node before a fresh pairing. |
 | `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami worker recover --help` to keep the existing identity or `azami worker join --help` to explicitly replace it. |
 | `worker_enrollment_busy` | 75 | Yes | Wait for the concurrent local join or recovery to finish, then repeat the original operation. |
-| `output_failed` | 74 | No | Check the output destination and inspect the command's effects before retrying. See `azami --help`. |
+| `output_failed` | 74 | No | When a Task write or Team creation was recorded, use the supplied read-only command to inspect the record. For other output failures, check the output destination and the command's effects. |
 | `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
 | `worker_origin_save_failed` | 78 | No | Fix the Worker configuration directory and run `azami worker recover SERVER` with the original server origin. |
 | `ledger_reader_registration_timeout` | 124 | Only when a retry command is supplied | Use the supplied command to retry server startup. Otherwise use `azami server --help` and check the settings. |
@@ -208,7 +208,7 @@ and Member reports.
 | `client_outcome_unknown` | 9 | No | Inspect the affected Team with the supplied `azami team show --team` command before submitting another write. For reports, see [Report recovery](#report-recovery). |
 | `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config explain` to inspect the resolved origin and settings. |
 | `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami worker join --help`. |
-| `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. |
+| `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. If Role addition is unavailable, ask the Operator to update the server before sending the request again. |
 | `client_member_credential_rejected` | 15 | No | Restore the intended Member's Worker binding without changing actors. Member connection diagnostics point to `azami worker --help`. Team command diagnostics point to `azami config explain`. |
 | `team_actor_required` | 6 | No | Check the configured server with `azami config explain` and use an actor authorized for the Team. |
 | `team_not_found` | 5 | No | Verify the Team ID and check the resolved origin with `azami config explain`. |

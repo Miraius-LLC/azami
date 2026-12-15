@@ -1115,6 +1115,7 @@ fn ledger_error(error: LedgerError) -> ConnectError {
         | LedgerError::ReservedMemberId
         | LedgerError::ReportBodyTooLarge
         | LedgerError::ContainsSecret => ConnectError::invalid_argument(error.code()),
+        LedgerError::InvalidEvent => ConnectError::internal(error.code()),
         LedgerError::InvalidSeatingPlan(_) if error.code() == "invalid_arguments" => {
             ConnectError::invalid_argument(error.code())
         }
