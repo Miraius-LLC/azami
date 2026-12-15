@@ -58,8 +58,11 @@ before continuing. Resolve uninstall errors with that same executable.
 
 For a source that implements the Ledger startup guard, also
 [capture its recovery record](server.md#back-up-an-admitted-ledger) before
-resuming writes. The commands below create the database backup and trial
-restore for that procedure as well as for the v0.0.2 archive.
+resuming writes. For a routine backup, follow the two phases below in the
+order given by the server guide. For this cutover, complete both phases
+before installing the candidate.
+
+#### Create the backup artifact
 
 For a direct SQLite deployment, in the server's working directory, set
 `ledger_file` to the file selected by the existing database configuration.
@@ -70,14 +73,11 @@ continuing. These commands require the SQLite CLI:
 ledger_file='[absolute path to the existing SQLite ledger]'
 umask 077
 test -f "$ledger_file" && mkdir azami-cutover-backup &&
-  sqlite3 "$ledger_file" ".backup 'azami-cutover-backup/ledger.sqlite'" &&
-  cp azami-cutover-backup/ledger.sqlite azami-cutover-backup/restore-check.sqlite &&
-  sqlite3 azami-cutover-backup/restore-check.sqlite 'PRAGMA integrity_check;'
+  sqlite3 "$ledger_file" ".backup 'azami-cutover-backup/ledger.sqlite'"
 ```
 
-Require `ok`. Keep the backup and the original deployment configuration
-private and retain them through acceptance. For PostgreSQL, use the deployment's
-existing authenticated backup connection (without putting a password in argv):
+For PostgreSQL, use the deployment's existing authenticated backup
+connection (without putting a password in argv):
 
 ```sh
 export PGDATABASE='[existing deployment database name]'
@@ -86,8 +86,23 @@ mkdir azami-cutover-backup &&
   pg_dump --format=custom --file=azami-cutover-backup/ledger.dump
 ```
 
-Here PostgreSQL must already use the deployment's normal authenticated host
-and user configuration. Create a new disposable database on the restore-test
+PostgreSQL must already use the deployment's normal authenticated host and
+user configuration. Require the backup command for your backend to succeed.
+Keep the backup and the original deployment configuration private and
+retain them through acceptance.
+
+#### Verify the backup in a disposable target
+
+For SQLite, make a disposable copy and require `PRAGMA integrity_check`
+to return `ok`.
+
+```sh
+umask 077
+cp azami-cutover-backup/ledger.sqlite azami-cutover-backup/restore-check.sqlite &&
+  sqlite3 azami-cutover-backup/restore-check.sqlite 'PRAGMA integrity_check;'
+```
+
+For PostgreSQL, create a new disposable database on the restore-test
 server, then restore the dump. Replace the deliberately non-routable example
 host with the isolated restore-test server, and select its port and dedicated
 restore-only role. Both commands explicitly use that same destination.

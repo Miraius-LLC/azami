@@ -137,6 +137,30 @@ existing schema, codec, and migration checks at both boundaries.
    Machine checks cover evidence collection and comparison. The human
    decision is whether to adopt that target with that candidate.
 
+### Define the logical snapshot
+
+Use one versioned SHA-256 digest for backup capture, restore inspection,
+and the locked pre-write recheck. Cover these durable tables on both
+backends:
+
+| Table | Content covered |
+| --- | --- |
+| `azami_ledger_events` | All Event rows, including ordering, actor fields and payloads |
+| `azami_report_content` | Report bodies and their redaction and retention metadata |
+| `azami_ledger_command_results` | Command IDs and their saved Event ranges |
+| `azami_ledger_active_events` | Activated Event kinds and versions |
+| `azami_worker_registrations` | Worker registration and revocation state |
+| `_sqlx_migrations` | Applied migration versions, checksums and success status |
+
+Read all covered rows from one consistent snapshot. Frame table and column
+identities and typed values unambiguously, including NULLs, and order rows
+by primary key. A required table that cannot be read fails verification.
+Keep the digest independent of physical storage identity and SQL dump
+ordering. Reader leases are transient. Check the admission marker and
+destination identity separately under the admission contract. Emit only
+the digest, with no row values in evidence or diagnostics. Replay remains
+a separate check on the verified snapshot.
+
 ### Capture recovery evidence during backups
 
 Use the normal SQLite backup or PostgreSQL dump procedure. Stop writers
@@ -155,10 +179,12 @@ and backup cutoff captured in that same stopped interval. A copied
 marker or a source with missing admission state cannot produce a record.
 The backup procedure saves successful output in the protected backup
 archive alongside the artifact and exact executable or pinned image
-reference, separate from the serving state. Before treating the backup as
-recoverable, restore it to a disposable target and run the recovery check
-below to verify that the artifact actually contains the recorded snapshot.
-No approval is needed for backup capture or verification.
+reference, separate from the serving state. The source can resume normal
+writes after the artifact and record are saved. Then restore the artifact
+to a disposable target and run the recovery check below. Treat the backup
+as recoverable after that check succeeds. A cutover still requires a
+verified backup before replacement. No approval is needed for backup
+capture or verification.
 
 ### Re-admit a verified backup with its original executable
 
