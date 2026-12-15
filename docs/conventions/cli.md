@@ -178,7 +178,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `worker_input_failed` | 74 | Yes | Check the terminal before retrying. No request was sent. Follow the help for that command. |
 | `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Do not reuse the pairing input. Verify any prior saved credential with `azami worker recover SERVER`. Before joining again, have the Operator revoke the Node from the pairing output and issue fresh input. |
 | `worker_pairing_interrupted` | 130 | No | The server may have issued a pairing input. If none was displayed, run `azami worker pairing` again for fresh input. Unseen input expires on the server. |
-| `worker_revocation_interrupted` | 130 | No | Revocation may have completed remotely. Check the intended server and Node before repeating it. See `azami worker revoke --help`. |
+| `worker_revocation_interrupted` | 130 | No | Revocation may have completed remotely. Verify the original server and Node ID before repeating revocation for that same Node. See `azami worker revoke --help`. |
 | `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami worker recover --help` to keep the existing identity or `azami worker join --help` to explicitly replace it. |
 | `worker_enrollment_busy` | 75 | Yes | Wait for the concurrent local join or recovery to finish, then repeat the original operation. |
 | `output_failed` | 74 | No | Check the output destination and inspect the command's effects before retrying. See `azami --help`. |
@@ -218,7 +218,7 @@ and Member reports.
 | Client or Team code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
 | `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the supplied retry command when `retry_safe` is true. For a start or seating write with no confirmed result, `retry_safe` is false and the CLI supplies `azami team show --team` with the affected Team ID. For a connection or picker read failure, follow the command-specific help or configuration guidance supplied with the diagnostic. |
-| `client_outcome_unknown` | 9 | No | Inspect the affected Team with the supplied `azami team show --team` command before submitting another write. For reports, see [Report recovery](#report-recovery). For Worker enrollment, follow [the enrollment recovery instructions](#setup-and-remote-access). |
+| `client_outcome_unknown` | 9 | No | Follow the supplied command-specific guidance before submitting another write. See [Report recovery](#report-recovery) or [Worker pairing, enrollment and revocation](#setup-and-remote-access) when applicable. |
 | `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config explain` to inspect the resolved origin and settings. |
 | `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami worker join --help`. |
 | `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. |
@@ -466,9 +466,11 @@ not revoke the old Node or move its seats.
 During hidden input, Ctrl+C, SIGTERM, SIGHUP and SIGQUIT cancel before the
 request is sent. Terminal settings and file flags are restored while the
 terminal still exists. After Enter, these signals also interrupt the network
-wait. Pairing reports that the server may already have issued an input.
-Revocation may already have completed. Check the server and Node before
-repeating it.
+wait. If pairing is interrupted or its reply is lost, the server may
+have issued an input. If none was displayed, request a new one. Any unseen
+input expires on the server. If revocation is interrupted or its reply is
+lost, verify the original server and Node ID. Repeating revocation for
+that same server and Node is safe.
 
 If join reports `worker_enrollment_interrupted` or `client_outcome_unknown`,
 the server may already have enrolled the Node. No new credential was saved.

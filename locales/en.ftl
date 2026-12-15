@@ -401,7 +401,9 @@ cli-join-prompt = Paste the pairing input and press Enter (input is hidden):
 cli-pairing-operator-prompt = Paste the Operator token and press Enter (input is hidden):
 cli-operator-token-input-cancelled = Operator token entry was cancelled. No request was sent.
 cli-operator-token-input-failed = Could not read the Operator token with echo disabled or restore the terminal. No request was sent. Check your terminal settings, then use hidden terminal input or redirect standard input from a private token file.
-cli-error-worker-pairing-interrupted = Pairing was interrupted while awaiting confirmation from the server. The server may have issued a pairing input. If none was displayed, run azami worker pairing again to get a fresh one. Any unseen pairing input expires on the server.
+cli-error-worker-pairing-interrupted = Pairing was interrupted while awaiting confirmation from the server. { -worker-pairing-recovery }
+cli-error-worker-pairing-outcome-unknown = The server did not confirm the result of Worker pairing. { -worker-pairing-recovery }
+-worker-pairing-recovery = The server may have issued a pairing input. If none was displayed, run azami worker pairing again to get a fresh one. Any unseen pairing input expires on the server.
 
 cli-error-worker-input-cancelled = Worker pairing input was cancelled. No enrollment was attempted.
 cli-error-worker-input-failed = Could not read hidden Worker pairing input or restore terminal settings. Check the terminal before retrying; no enrollment was attempted.
@@ -409,7 +411,9 @@ cli-error-worker-input-failed = Could not read hidden Worker pairing input or re
 cli-error-worker-enrollment-interrupted = The wait for Worker enrollment was interrupted. { -worker-enrollment-recovery }
 cli-error-worker-enrollment-outcome-unknown = The server did not confirm the result of Worker enrollment. { -worker-enrollment-recovery }
 -worker-enrollment-recovery = Enrollment may have completed on the server. No new credential was saved. Do not reuse the pairing input. Verify any previously saved credential with azami worker recover SERVER. This only checks that saved credential. Before attempting enrollment again, ask the Operator to revoke the Node ID from the pairing output with azami worker revoke SERVER NODE, then issue fresh pairing input.
-cli-error-worker-revocation-interrupted = The wait for Worker revocation was interrupted. The server may have revoked the Node. Use azami worker revoke --help to verify the server and Node before repeating the revocation.
+cli-error-worker-revocation-interrupted = The wait for Worker revocation was interrupted. { -worker-revocation-recovery }
+cli-error-worker-revocation-outcome-unknown = The server did not confirm the result of Worker revocation. { -worker-revocation-recovery }
+-worker-revocation-recovery = The server may have revoked the Node. Verify the original server and Node ID, then run azami worker revoke again with that same server and Node ID. Revoking the same Node twice is safe.
 
 cli-heading-advanced = Advanced
 cli-command-pane = Inspect observed panes.
@@ -473,6 +477,7 @@ cli-skills-retained = Retained files (not loaded as skills; inspect before manua
 cli-skills-cross-device = Skills at { $path } are on a different filesystem from HOME backups. Cross-filesystem installation is unsupported; files were preserved. Use azami skills show.
 
 cli-error-member-selection-no-match = No active seat matches. Use azami member show to check your seats. If retrying, confirm the original Team ID in the record and keep that Team on retry.
+cli-error-member-pane-unseated = This pane has no active Member seat. Open a seated pane to act as a Member.
 cli-error-member-selection-ambiguous = Several seats match. Use azami member show and choose the intended Team explicitly with --team.
 
 cli-member-added = Added { $count } Members.

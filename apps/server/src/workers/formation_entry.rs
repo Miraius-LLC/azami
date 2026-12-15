@@ -270,9 +270,14 @@ impl WorkerTransport {
             .reconcile_only
             .then(|| scope.command_id.clone())
             .flatten();
-        let issue = |mut scope: RequestedEntry, placements| {
+        let issue = |mut scope: RequestedEntry, placements, unseated| {
             if discovery_revision(&self.connections, &binding).as_ref() != Some(&observation) {
                 return Err(LedgerError::SeatBindingChanged);
+            }
+            if unseated {
+                return Ok(Err(ConnectError::failed_precondition(
+                    "member_pane_unseated",
+                )));
             }
             Ok(self.prepare_observed_scope(
                 &mut scope,
@@ -302,16 +307,21 @@ impl WorkerTransport {
                             if let RecordedMemberCommand::Report { task, .. } = record {
                                 scope.targets = vec![task.0];
                             }
-                            issue(scope, vec![placement])
+                            issue(scope, vec![placement], false)
                         },
                     )
                     .await
             }
             None => {
+                let distinguish_unseated =
+                    matches!(scope.route, Route::TeamShow | Route::MemberShow);
                 self.storage
-                    .with_member_entry(query, (origin, &digest), |placements| {
-                        issue(scope, placements)
-                    })
+                    .with_member_entry_presence(
+                        query,
+                        (origin, &digest),
+                        distinguish_unseated,
+                        |placements, unseated| issue(scope, placements, unseated),
+                    )
                     .await
             }
         }
