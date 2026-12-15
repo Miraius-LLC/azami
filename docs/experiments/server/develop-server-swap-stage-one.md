@@ -33,8 +33,9 @@ date = "2026-12-15"
 topic = "server"
 trial_kind = "latency"
 title = "Verify seat discovery recovery in repeated TLS swaps"
-status = "In progress"
-reason = "Repeat the pinned HTTPS workload with the discovery-specific typed observation recovery."
+status = "Stopped"
+reason = "The first updated TLS sample still had four failed commands during the old Server drain."
+revisit_when = "Attribute the failure by RPC on the HTTP drain fixture, then rerun the registered HTTPS repeat series once the drain failure is fixed."
 anchor = "tls-seat-discovery-repeat"
 +++
 
@@ -455,3 +456,45 @@ databases in order under one queue admission, with no added warm-up or
 control. Each sample has the same 67-operation target and 45-second
 cap. Stop the series at the first unsuccessful sample and preserve
 all observed counts.
+
+#### Repeat series stopped after sample 1
+
+The candidate binary SHA-256 was
+`f41f87c4466dc5114d54e04be0150609673a1fe90dbc9b7671a9c2b2f915659e`.
+PostgreSQL 19.0 answered `SELECT 1` over the private socket. The
+qualification stopped after the first TLS sample. The two remaining
+samples were not started.
+
+| Sample | Planned | Executed | Failed | Duplicate effects | Missing acknowledged effects | Manual recovery | Largest CLI response gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Discovery fix TLS 1](develop-server-swap-seat-discovery-tls-1.jsonl) | 67 | 66 | 4 | 0 | 0 | 0 | 868.4 ms |
+
+Write, wait, and read returned `client_member_credential_rejected`
+(exit 15) at 7.2, 7.6, and 7.9 ms after SIGTERM. Create returned
+`client_unavailable` (exit 8) at 13.5 ms. The unsuccessful create and
+write had no Ledger records. The corresponding create produced no
+Hook. All 52 CLI probes and 14 Hooks completed. The Ledger contains
+12 probe creates, 12 writes and 14 Receipts. The private forward closed
+and the disposable database stopped.
+
+The Worker reported interruption after 3.4 ms. All four failures
+finished before the old Server exited at 24.0 ms. The replacement was
+ready at 141.0 ms. The Worker subscribed at 337.3 ms and the
+new-generation snapshot became current at 382.2 ms. The replacement
+could not have returned these four failures. There was no TLS
+intermediary. The failing legacy RPC and remote versus local origin of
+the create transport error are unverified.
+
+On the old revision, drain ends the Worker delivery stream
+(`549c63a0:apps/server/src/workers.rs:184`). Dropping its subscription
+clears the connection and expires its projection
+(`549c63a0:apps/server/src/workers/registry.rs:789`, `:1102`).
+An already admitted request can then fall through the generic refusal
+in legacy Member authentication or seat discovery
+(`549c63a0:apps/server/src/workers.rs:398`, `:684`).
+These paths are consistent with the timestamps, but the trace lacks
+the RPC discriminant. Extending the new Server's wait for a verified
+seat cannot change a refusal from the old Server during its drain.
+
+Raw trace SHA-256
+`7c68591a3e58844968bfef9fb9f1d3776b9241c551e4cfecf9fe00c9f42efdbd`.
