@@ -59,12 +59,15 @@ explicit active Team from the status read. The read checks the existing
 Member binding in its ledger snapshot. Recipient IDs come from the current
 bound occupants and follow the same self-address rule as Message writes.
 
-The Server resolves once to the source Team and Member, the destination Team
-and Member, the applicable roles, and placement epochs. A fresh submission
-carries that pinned intent. If the caller used a name, pin its allocation
-Event ID from the active-name projection alongside the Team ID. Populate
-that projection field on creation and every rename, including a rename
-back to a previous name. Inside the shared naming fence compare both the
+Each preparation resolves the source and destination Teams and Members,
+their roles, and their placement epochs. If the CLI does not receive the
+preparation response, it can prepare again within the original invocation
+deadline and use the newly resolved destination. Once the CLI receives
+the preparation it will use to submit, submission, retries, and lookup
+keep its pinned intent and Command ID. If the caller used a name, pin its
+allocation Event ID from the active-name projection alongside the Team ID.
+Populate that projection field on creation and every rename, including a
+rename back to a previous name. Inside the shared naming fence compare both the
 Team ID and allocation Event ID. A release, reassignment, or return to the
 same Team invalidates the pinned name. An immutable Team ID address needs
 only the endpoint and authority checks. A verified source seat
@@ -73,7 +76,7 @@ offline. Native route liveness is unnecessary for a durable write. An absent,
 vacant, revoked, closed, or unauthorized destination fails with the same
 outward classification. A known placement change produces a stale-target
 diagnostic only after the Server establishes authority to see that target.
-A new explicit send can resolve a new occupant. An earlier attempt cannot.
+A new explicit send can resolve a new occupant.
 
 The write and read show immutable endpoint IDs. A name shown as send-time
 context can become stale. Use `message write member --member MEMBER-ID` to
