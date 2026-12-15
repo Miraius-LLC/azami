@@ -218,6 +218,7 @@ cli-error-ledger-connect-permission-denied = 台帳へのアクセスが拒否�
 cli-error-ledger-connect-unknown = 台帳への接続に失敗しました。再試行の前に database_url とデータベースサービスを確認してください。 { -cli-ledger-deployment-source }
 cli-error-ledger-migration-required = 台帳に明示的なマイグレーションが必要です。台帳のバックアップを取り、同じサーバー設定でマイグレーションを実行してください。 { -cli-server-repeat-environment }
 cli-error-ledger-migration-timeout = 台帳のマイグレーションが時間切れになりました。データベースの稼働を確認し、競合する操作が終わったら、同じサーバー設定で元のコマンドを再実行してください。 { -cli-server-repeat-environment }
+cli-error-ledger-fresh-required = v0.0.3 は新しい台帳から始めます。新しい SQLite ファイルまたは空の PostgreSQL データベースを指定し、既存の台帳は元のリリースで保管してください。
 cli-error-ledger-generation-incompatible = このサーバーのリリースでは台帳の世代を扱えません。互換性のあるリリースへ切り替えてから、同じ設定でサーバーを起動するかマイグレーションを実行してください。
 cli-error-ledger-metadata-invalid = 台帳の互換性メタデータが無効です。台帳の復旧手順に従い、メタデータを確認してからサーバーを再起動してください。
 cli-error-ledger-history-invalid = 台帳のマイグレーション履歴が無効です。台帳の復旧手順に従い、履歴を確認してからサーバーを再起動してください。
@@ -527,6 +528,7 @@ cli-command-team-create = Team を初期配席とともに作ります。
 
 cli-command-team-show = Team の状態と、閲覧できる Member ごとの未完了 Task ID を確認します。
 
+cli-command-team-rename = 不変の Team ID を指定して Team の名前を変更します。
 cli-command-team-close = 対象を明示し、終了条件を満たした Team を終えます。
 
 cli-command-team-list = 同じ Operator の動いている Team を機械をまたいで一覧表示します。
@@ -630,7 +632,7 @@ cli-error-conflicting-target = 位置引数と { $flag } の対象が一致し�
 
 cli-error-task-create-stdin-not-supported = Task の詳細は --summary に書き、標準入力は空にしてください。
 
-cli-option-team = Team を ID で選びます。
+cli-option-team = 稼働中の Team の正確な名前か、不変の Team ID で選びます。
 
 cli-option-move-entry = ROLE=MEMBER の形で Member を移動先の Role に移します。
 
@@ -641,7 +643,7 @@ cli-option-machine = 不変の機械 ID で絞り込みます。
 cli-repair-missing-subcommand = このコマンドのヘルプから動詞を選んでください。
 
 cli-root-shape = azami <物> <動詞>
-cli-details-team = 対象と権限: --team は Team ID を選びます。Member 操作は自分の席が既定で、close は対象の明示が必要です。--operator は対応する操作だけで使います。list は閲覧できる Team を機械 ID で絞れます。
+cli-details-team = 対象と権限: --team は稼働中の Team の名前か不変 ID を受け付けます。Member 操作の既定は自分の席です。rename、close、abandon-input には対象の不変 Team ID が必要です。--operator は対応する操作だけで使います。list は閲覧できる Team を機械 ID で絞れます。
 cli-details-member = 対象と権限: --member は相手を選び、実行する席は選びません。show の既定は自分の席です。--team で Team を絞り、add、delete、move の対象は明示してください。
 cli-details-task = 対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。write と read の --task 省略は自分の未完了 Task が1つの場合だけです。create の宛先、wait、close、cancel の Task は明示してください。
 cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓を一覧表示します。--machine で機械 ID を選べます。管理者として見るには --operator を使います。
@@ -711,6 +713,8 @@ cli-delivery-check-socket = 届け先の機械で { $command } から Worker ロ
 cli-hook-settings-removed = { $provider }: 管理対象の受領フックを削除しました。
 cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見つかりませんでした。
 
+cli-error-invalid-team-selector = 稼働中の Team の正確な名前か、run: で始まる不変の Team ID を指定してください。
+cli-error-team-create-inspect-owner = 新しい Team に確認済みの席がない場合は、所有する Operator に、本人の端末から同じ Team ID を --operator 付きで確認するよう依頼してください。
 cli-error-team-name-invalid = 名前は小文字の ASCII 英数字で1〜63バイトとし、区切りにはハイフンを1個ずつ使ってください。
 cli-error-team-name-conflict = この Operator の別の稼働中の Team が同じ名前を使用しています。別の名前を選んでください。
 cli-error-team-name-not-found = この名前に一致する、参照可能な稼働中の Team がありません。

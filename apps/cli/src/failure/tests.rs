@@ -817,3 +817,29 @@ fn team_name_errors_point_to_verified_ids_and_original_authority() {
     assert_eq!(lost.next_commands, [operator_inspection.as_str()]);
     assert!(lost.message.contains("in their own terminal"));
 }
+
+#[test]
+fn team_create_unknown_keeps_its_new_id_in_member_mode() {
+    let source = crate::MemberArgs {
+        run: "run:source".into(),
+        as_member: "coordinator".into(),
+    };
+    let failure = Failure::RunWrite {
+        error: ClientError::OutcomeUnknown,
+        subcommand: "start",
+        command_id: Some("new-team".into()),
+        inspect_command: Some(crate::team_inspection_command("run:new-team", false)),
+    }
+    .for_member(&source);
+    let report = failure.report();
+    assert_eq!(report.actor.unwrap()["team_id"], "run:source");
+    assert_eq!(
+        report.next_commands,
+        ["azami team show --team='run:new-team'"]
+    );
+    assert!(report.message.contains("owning Operator"));
+    assert!(report.message.contains("same Team ID"));
+
+    let japanese = failure.terminal_report(Language::Japanese);
+    assert!(japanese.message.contains("同じ Team ID"));
+}

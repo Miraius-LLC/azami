@@ -35,6 +35,10 @@ pub enum Failure {
         flag: &'static str,
         help: String,
     },
+    #[error("The Team selector must be a name or an immutable Team ID.")]
+    InvalidTeamSelector {
+        help: String,
+    },
     #[error("The positional target conflicts with {flag}.")]
     ConflictingTarget {
         flag: &'static str,
@@ -325,14 +329,12 @@ impl Failure {
                 inspect_command: Some(command),
                 ..
             } => {
-                *command = if error.code() == "assignment_already_closed" {
-                    format!(
+                if error.code() == "assignment_already_closed" {
+                    *command = format!(
                         "azami task list --team={}",
                         crate::quote_shell_word(&actor.run)
-                    )
-                } else {
-                    inspect
-                };
+                    );
+                }
             }
             Self::RunEnd {
                 inspect_command, ..
@@ -357,6 +359,22 @@ impl Failure {
     pub fn terminal_report(&self, language: Language) -> FailureReport<'_> {
         if let Self::SelectedMember { run, member, error } = self {
             let mut report = error.terminal_report(language);
+            if let Self::RunWrite {
+                error:
+                    ClientError::OutcomeUnknown
+                    | ClientError::DeadlineExceeded
+                    | ClientError::Unavailable,
+                subcommand: "start",
+                ..
+            } = &**error
+            {
+                report.message.push(' ');
+                report.message.push_str(&crate::diagnostics::render(
+                    language,
+                    "cli-error-team-create-inspect-owner",
+                    &[],
+                ));
+            }
             report.actor = Some(
                 serde_json::json!({"mode":"member", "selection":"selected", "team_id":run, "member_id":member}),
             );
@@ -405,6 +423,7 @@ impl Failure {
                 ("seat_binding_changed", false, inspect.as_str(), 5)
             }
             Self::MissingTarget { help, .. } => ("missing_target", false, help.as_str(), 2),
+            Self::InvalidTeamSelector { help } => ("invalid_arguments", false, help.as_str(), 2),
             Self::ConflictingTarget { help, .. } => ("conflicting_target", false, help.as_str(), 2),
             Self::TaskIdPrefixRequired { help } => {
                 ("task_id_prefix_required", false, help.as_str(), 2)
@@ -527,6 +546,15 @@ impl Failure {
                 "ledger_migration_timeout",
                 retry_command.is_some(),
                 retry_command.as_deref().unwrap_or("azami server --help"),
+                1,
+            ),
+            Self::ServerMigrationFailed {
+                code: "ledger_fresh_required",
+                ..
+            } => (
+                "ledger_fresh_required",
+                false,
+                "azami server start --help",
                 1,
             ),
             Self::ServerMigrationFailed { code, .. } => (*code, false, "azami server --help", 1),
@@ -882,6 +910,7 @@ impl Failure {
         }
         match self {
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
+            Self::InvalidTeamSelector { .. } => "cli-error-invalid-team-selector".to_owned(),
             Self::TeamNameInvalid { .. } => "cli-error-team-name-invalid".to_owned(),
             Self::TeamRenameAuthorityLost { .. } => {
                 "cli-error-team-rename-authority-lost".to_owned()

@@ -218,6 +218,7 @@ cli-error-ledger-connect-permission-denied = Access to the Ledger was denied. Ch
 cli-error-ledger-connect-unknown = The Ledger connection failed. Check database_url and the database service before retrying. { -cli-ledger-deployment-source }
 cli-error-ledger-migration-required = The Ledger requires an explicit migration. Back it up, then run the migration with the same server settings. { -cli-server-repeat-environment }
 cli-error-ledger-migration-timeout = The Ledger migration timed out. Check database availability and wait for competing operations to finish, then repeat the original command with the same server settings. { -cli-server-repeat-environment }
+cli-error-ledger-fresh-required = v0.0.3 starts with a fresh Ledger. Select a new SQLite file or an empty PostgreSQL database and keep the existing Ledger with its original release.
 cli-error-ledger-generation-incompatible = This Server release cannot open the Ledger generation. Switch to a compatible release before starting the Server or migrating with the same settings.
 cli-error-ledger-metadata-invalid = The Ledger compatibility metadata is invalid. Follow the Ledger recovery procedure and verify the metadata before starting the Server again.
 cli-error-ledger-history-invalid = The Ledger migration history is invalid. Follow the Ledger recovery procedure and verify the history before starting the Server again.
@@ -527,6 +528,7 @@ cli-command-team-create = Create a Team with initial seating.
 
 cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member.
 
+cli-command-team-rename = Rename a Team using its immutable Team ID.
 cli-command-team-close = Close an explicit Team that satisfies its closure conditions.
 
 cli-command-team-list = List active same-owner Teams across machines.
@@ -630,7 +632,7 @@ cli-error-conflicting-target = The targets specified by position and { $flag } d
 
 cli-error-task-create-stdin-not-supported = Put Task details in --summary and leave standard input empty.
 
-cli-option-team = Select the Team by its ID.
+cli-option-team = Select an active Team by its exact name or select a Team by its immutable ID.
 
 cli-option-move-entry = Move a Member to the destination Role using ROLE=MEMBER.
 
@@ -641,7 +643,7 @@ cli-option-machine = Filter by immutable machine ID.
 cli-repair-missing-subcommand = Choose a verb listed in this command’s help.
 
 cli-root-shape = azami <object> <verb>
-cli-details-team = Targets and authority: --team selects an ID. Member commands default to your verified seat; close requires an explicit Team. Use --operator only for commands that support it. List spans authorized Teams and can filter by machine.
+cli-details-team = Targets and authority: --team accepts an active name or an immutable ID. Member commands default to your verified seat. Rename, close, and abandon-input require an immutable Team ID. Use --operator only for commands that support it. List spans authorized Teams and can filter by machine.
 cli-details-member = Targets and authority: --member selects the person, not the acting seat. Show defaults to your verified seats. --team narrows to one Team. Add, delete and move require explicit entries.
 cli-details-task = Targets and authority: --team selects your verified seat's Team. List shows your assigned work. Write and read can omit --task only for one currently held open Task. Create requires a recipient; wait, close and cancel require explicit Tasks.
 cli-details-pane = Targets and authority: list uses authorized panes across your verified seats. --machine filters by machine ID. Use --operator to inspect as the Operator.
@@ -711,6 +713,8 @@ cli-delivery-check-socket = On the destination machine, use { $command } to insp
 cli-hook-settings-removed = { $provider }: Removed the managed receipt hook.
 cli-hook-settings-absent = { $provider }: No managed receipt hook found.
 
+cli-error-invalid-team-selector = Use an exact active Team name or an immutable Team ID beginning with run:.
+cli-error-team-create-inspect-owner = If you have no verified seat in the new Team, ask its owning Operator to inspect the same Team ID in their own terminal with --operator.
 cli-error-team-name-invalid = Use 1 to 63 lowercase ASCII letters or digits with single hyphens between segments.
 cli-error-team-name-conflict = Another active Team owned by this Operator already uses that name. Choose a different name.
 cli-error-team-name-not-found = No authorized active Team matches that name.

@@ -15,7 +15,7 @@ pub(super) fn command(language: Language) -> Command {
 }
 
 const OBJECTS: &[(&str, &[&str])] = &[
-    ("team", &["create", "show", "list", "close"]),
+    ("team", &["create", "show", "list", "close", "rename"]),
     ("member", &["show", "list", "add", "delete", "move"]),
     (
         "task",
@@ -205,7 +205,8 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             .and_then(|names| names.first())
             .map(|name| name.as_str());
         let suffix = match target {
-            Some("TEAM") => "team",
+            Some("NAME-OR-ID" | "TEAM") => "team",
+            Some("TEAM-ID") => "run",
             Some("MEMBER") => "member",
             Some("TASK") => "task",
             Some("ROLE@LABEL") if id == "entries" => "add",
