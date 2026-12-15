@@ -339,7 +339,7 @@ fn placement(
 }
 
 /// Candidate identity from the Member credential registry. Storage verifies it
-/// against the current placement under the writer fence.
+/// against the placement in the ledger transaction.
 #[derive(Clone, Copy)]
 pub struct MessageScope<'a> {
     pub team: &'a RunId,
@@ -880,22 +880,26 @@ impl Storage {
         scope: MessageScope<'_>,
         id: &str,
     ) -> Result<MessageRead, MessageError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = self.begin_ledger_read().await?.0;
         let result = async {
-            let (_, _, actor) = source(&mut tx.0, scope).await?;
+            let (_, _, actor) = source(&mut tx, scope).await?;
             let command = id.strip_prefix("message:").ok_or(MessageError::NotFound)?;
-            let now = database_time_ms(&mut tx).await?;
+            let now = transaction_time_ms(&mut tx).await?;
             let sql = format!(
                 "{MESSAGE_VIEW} WHERE m.command_id = $2 AND
                  ((m.recipient_team = $3 AND m.recipient_member = $4) OR (m.source_team = $3 AND m.source_member = $4))"
             );
-            query!(&mut tx, |conn| {
+            let message = query!(&mut tx, |conn| {
                 sqlx::query_as::<_, ReadRow>(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(now).bind(command).bind(&actor.endpoint.team.0).bind(&actor.endpoint.member.0)
                     .fetch_optional(conn)
-            })?.ok_or(MessageError::NotFound)?.into_message(now)
+            })?.ok_or(MessageError::NotFound)?.into_message(now)?;
+            Ok::<_, MessageError>((message, actor))
         }.await;
-        finish(tx, result, false).await
+        tx.complete(result.is_ok()).await?;
+        let (message, actor) = result?;
+        (scope.confirm_live)(&actor)?;
+        Ok(message)
     }
 
     /// Read one received page under current verified Member authority.
@@ -908,9 +912,9 @@ impl Storage {
         cursor: Option<&str>,
         limit: Option<u32>,
     ) -> Result<MessagePage, MessageError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = self.begin_ledger_read().await?.0;
         let result = async {
-            let (_, _, actor) = source(&mut tx.0, scope).await?;
+            let (_, _, actor) = source(&mut tx, scope).await?;
             let limit = i64::from(limit.unwrap_or(20));
             if !(1..=50).contains(&limit) {
                 return Err(MessageError::Page);
@@ -918,7 +922,7 @@ impl Storage {
             let position = cursor
                 .map(|token| parse_position(token, &actor.endpoint))
                 .transpose()?;
-            let now = database_time_ms(&mut tx).await?;
+            let now = transaction_time_ms(&mut tx).await?;
             let (high, before) = position.map_or((i64::MAX, i64::MAX), |position| {
                 (position.high, position.before)
             });
@@ -940,7 +944,7 @@ impl Storage {
                 rows.pop();
                 let token = PagePosition {
                     version: 1,
-                    endpoint: actor.endpoint,
+                    endpoint: actor.endpoint.clone(),
                     high: high.min(rows[0].sequence),
                     before: rows.last().expect("nonempty page").sequence,
                 };
@@ -952,10 +956,13 @@ impl Storage {
                 .into_iter()
                 .map(|row| row.into_message(now))
                 .collect::<Result<_, _>>()?;
-            Ok(MessagePage { messages, next })
+            Ok::<_, MessageError>((MessagePage { messages, next }, actor))
         }
         .await;
-        finish(tx, result, false).await
+        tx.complete(result.is_ok()).await?;
+        let (page, actor) = result?;
+        (scope.confirm_live)(&actor)?;
+        Ok(page)
     }
 
     /// Seal one bounded batch of expired preparations and purge expired bodies.
