@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use std::{
+    collections::VecDeque,
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
@@ -494,6 +495,7 @@ const EXCHANGE_CREDENTIAL: &str = "WorkerService/ExchangeMemberCredential";
 const PREPARE_ENTRY: &str = "WorkerService/PrepareFormationEntry";
 const EXECUTE_ENTRY: &str = "WorkerService/ExecuteFormationEntry";
 const TEAM_MESSAGE: &str = "WorkerService/TeamMessage";
+const DISCOVER_SEATS: &str = "WorkerService/DiscoverMemberSeats";
 
 #[derive(Clone, Copy)]
 struct Refusal {
@@ -513,18 +515,25 @@ const PERMISSION_DENIED: Refusal = Refusal {
     status: 403,
     message: "permission denied",
 };
+#[derive(Clone, Copy)]
+enum RpcFault {
+    Refuse(Refusal),
+    Interrupted,
+    LostCommittedReply,
+}
 
 #[derive(Clone, Copy)]
 struct RefusalInjection {
     route: &'static str,
-    response: Refusal,
+    fault: RpcFault,
     repeat: bool,
+    skip: usize,
 }
 
 struct RpcTrace {
     address: SocketAddr,
     paths: Arc<Mutex<Vec<&'static str>>>,
-    refusal: Arc<Mutex<Option<RefusalInjection>>>,
+    refusal: Arc<Mutex<VecDeque<RefusalInjection>>>,
     listener: tokio::task::JoinHandle<()>,
 }
 
@@ -534,7 +543,7 @@ impl RpcTrace {
         let address = socket.local_addr().unwrap();
         let paths = Arc::new(Mutex::new(Vec::new()));
         let observations = Arc::clone(&paths);
-        let refusal = Arc::new(Mutex::new(None::<RefusalInjection>));
+        let refusal = Arc::new(Mutex::new(VecDeque::<RefusalInjection>::new()));
         let refused = Arc::clone(&refusal);
         let listener = tokio::spawn(async move {
             while let Ok((front, _)) = socket.accept().await {
@@ -547,70 +556,95 @@ impl RpcTrace {
                     let (mut front_read, mut front_write) = front.into_split();
                     let (mut server_read, mut server_write) = upstream.into_split();
                     let (inject, response) = tokio::sync::oneshot::channel();
-                    let send =
-                        async {
-                            let patterns: Vec<_> = PATHS
-                                .iter()
-                                .map(|path| (*path, format!("POST /azami.v1.{path} HTTP/1.1\r\n")))
-                                .collect();
-                            let mut tail = Vec::new();
-                            let mut buffer = [0; 8192];
-                            loop {
-                                let size = front_read.read(&mut buffer).await?;
-                                if size == 0 {
-                                    return server_write.shutdown().await;
-                                }
-                                let previous_end = tail.len();
-                                tail.extend_from_slice(&buffer[..size]);
-                                // Keep only recognized request paths in the observation record.
-                                for (path, pattern) in &patterns {
-                                    if tail.windows(pattern.len()).enumerate().any(
-                                        |(offset, bytes)| {
-                                            offset + pattern.len() > previous_end
-                                                && bytes == pattern.as_bytes()
-                                        },
-                                    ) {
-                                        observations.lock().unwrap().push(*path);
-                                        let refusal = {
-                                            let mut refusal = refused.lock().unwrap();
-                                            refusal
-                                                .filter(|injection| injection.route == *path)
-                                                .map(|injection| {
-                                                    if !injection.repeat {
-                                                        *refusal = None;
-                                                    }
-                                                    injection.response
-                                                })
-                                        };
-                                        if let Some(response) = refusal {
-                                            let _ = inject.send(response);
+                    let send = async {
+                        let patterns: Vec<_> = PATHS
+                            .iter()
+                            .map(|path| (*path, format!("POST /azami.v1.{path} HTTP/1.1\r\n")))
+                            .collect();
+                        let mut tail = Vec::new();
+                        let mut buffer = [0; 8192];
+                        loop {
+                            let size = front_read.read(&mut buffer).await?;
+                            if size == 0 {
+                                return server_write.shutdown().await;
+                            }
+                            let previous_end = tail.len();
+                            tail.extend_from_slice(&buffer[..size]);
+                            // Keep only recognized request paths in the observation record.
+                            for (path, pattern) in &patterns {
+                                if tail
+                                    .windows(pattern.len())
+                                    .enumerate()
+                                    .any(|(offset, bytes)| {
+                                        offset + pattern.len() > previous_end
+                                            && bytes == pattern.as_bytes()
+                                    })
+                                {
+                                    observations.lock().unwrap().push(*path);
+                                    let refusal = {
+                                        let mut refusal = refused.lock().unwrap();
+                                        refusal
+                                            .front()
+                                            .copied()
+                                            .filter(|injection| injection.route == *path)
+                                            .and_then(|injection| {
+                                                if injection.skip > 0 {
+                                                    refusal.front_mut().unwrap().skip -= 1;
+                                                    return None;
+                                                }
+                                                if !injection.repeat {
+                                                    refusal.pop_front();
+                                                }
+                                                Some(injection.fault)
+                                            })
+                                    };
+                                    if let Some(fault) = refusal {
+                                        let _ = inject.send(fault);
+                                        if !matches!(fault, RpcFault::LostCommittedReply) {
                                             return Ok(());
                                         }
+                                        server_write.write_all(&buffer[..size]).await?;
+                                        tokio::io::copy(&mut front_read, &mut server_write).await?;
+                                        return server_write.shutdown().await;
                                     }
                                 }
-                                tail.drain(..tail.len().saturating_sub(128));
-                                server_write.write_all(&buffer[..size]).await?;
                             }
-                        };
+                            tail.drain(..tail.len().saturating_sub(128));
+                            server_write.write_all(&buffer[..size]).await?;
+                        }
+                    };
                     let receive = async {
                         let forward = tokio::io::copy(&mut server_read, &mut front_write);
                         let refusal = tokio::select! {
-                            Ok(status) = response => Some(status),
+                            Ok(fault) = response => Some(fault),
                             result = forward => { result?; None }
                         };
-                        if let Some(Refusal { status, message }) = refusal {
-                            let (label, code) = match status {
-                                503 => ("Service Unavailable", "unavailable"),
-                                403 => ("Forbidden", "permission_denied"),
-                                _ => unreachable!("unsupported fixture response"),
-                            };
-                            let body =
-                                serde_json::json!({"code": code, "message": message}).to_string();
-                            let reply = format!(
-                                "HTTP/1.1 {status} {label}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                                body.len()
-                            );
-                            front_write.write_all(reply.as_bytes()).await?;
+                        match refusal {
+                            Some(
+                                fault @ (RpcFault::Interrupted | RpcFault::LostCommittedReply),
+                            ) => {
+                                if matches!(fault, RpcFault::LostCommittedReply) {
+                                    // The real response starts only after the command commits.
+                                    server_read.read_exact(&mut [0]).await?;
+                                }
+                                front_write.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: 2\r\nConnection: close\r\n\r\n\x00").await?;
+                            }
+                            Some(RpcFault::Refuse(Refusal { status, message })) => {
+                                let (label, code) = match status {
+                                    503 => ("Service Unavailable", "unavailable"),
+                                    403 => ("Forbidden", "permission_denied"),
+                                    412 => ("Precondition Failed", "failed_precondition"),
+                                    _ => unreachable!("unsupported fixture response"),
+                                };
+                                let body = serde_json::json!({"code": code, "message": message})
+                                    .to_string();
+                                let reply = format!(
+                                    "HTTP/1.1 {status} {label}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                                    body.len()
+                                );
+                                front_write.write_all(reply.as_bytes()).await?;
+                            }
+                            None => {}
                         }
                         front_write.shutdown().await
                     };
@@ -659,17 +693,16 @@ impl RpcTrace {
     }
 
     fn refuse(&self, route: &'static str, response: Refusal, repeat: bool) {
-        assert!(
-            self.refusal
-                .lock()
-                .unwrap()
-                .replace(RefusalInjection {
-                    route,
-                    response,
-                    repeat
-                })
-                .is_none()
-        );
+        self.refuse_after(route, RpcFault::Refuse(response), repeat, 0);
+    }
+
+    fn refuse_after(&self, route: &'static str, fault: RpcFault, repeat: bool, skip: usize) {
+        self.refusal.lock().unwrap().push_back(RefusalInjection {
+            route,
+            fault,
+            repeat,
+            skip,
+        });
     }
 }
 
@@ -972,6 +1005,250 @@ async fn message_write_reprepares_credentials_before_sending_once() {
 }
 
 #[tokio::test]
+async fn message_write_recovers_pre_dispatch_gate_and_uncertain_submit() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let trace = fixture.trace.as_ref().unwrap();
+    for (label, route, skip, refusal, calls) in [
+        (
+            "seat-gate",
+            DISCOVER_SEATS,
+            0,
+            RpcFault::Refuse(READER_UNAVAILABLE),
+            2,
+        ),
+        (
+            "credential-prepare-gate",
+            PREPARE_CREDENTIAL,
+            0,
+            RpcFault::Refuse(READER_UNAVAILABLE),
+            2,
+        ),
+        (
+            "credential-exchange-gate",
+            EXCHANGE_CREDENTIAL,
+            0,
+            RpcFault::Refuse(OBSERVATION_UNAVAILABLE),
+            2,
+        ),
+        (
+            "prepare-gate",
+            TEAM_MESSAGE,
+            0,
+            RpcFault::Refuse(READER_UNAVAILABLE),
+            3,
+        ),
+        (
+            "prepare-interrupted",
+            TEAM_MESSAGE,
+            0,
+            RpcFault::Interrupted,
+            3,
+        ),
+        (
+            "submit-gate",
+            TEAM_MESSAGE,
+            1,
+            RpcFault::Refuse(READER_UNAVAILABLE),
+            3,
+        ),
+        ("submit-pending", TEAM_MESSAGE, 1, RpcFault::Interrupted, 4),
+        (
+            "submit-committed",
+            TEAM_MESSAGE,
+            1,
+            RpcFault::LostCommittedReply,
+            3,
+        ),
+        (
+            "seat-interrupted",
+            DISCOVER_SEATS,
+            0,
+            RpcFault::Interrupted,
+            2,
+        ),
+        (
+            "credential-prepare-interrupted",
+            PREPARE_CREDENTIAL,
+            0,
+            RpcFault::Interrupted,
+            2,
+        ),
+        (
+            "credential-exchange-interrupted",
+            EXCHANGE_CREDENTIAL,
+            0,
+            RpcFault::Interrupted,
+            2,
+        ),
+    ] {
+        let before = history(&storage).await.len();
+        trace.take();
+        trace.refuse_after(route, refusal, false, skip);
+        let (exit, outcome) = fixture
+            .invoke_from(
+                binary,
+                REVIEW_PANE,
+                &["message", "write", "coordinator", "--team", TEAM],
+                Some(label),
+                false,
+            )
+            .await;
+        let entries = history(&storage).await;
+        let recorded = entries[before..]
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.entry.event.transition,
+                    azami_formation::RunTransition::RecordMessage { .. }
+                )
+            })
+            .count();
+        let rpc_calls = trace
+            .take()
+            .into_iter()
+            .filter(|path| *path == TEAM_MESSAGE)
+            .count();
+        eprintln!(
+            "MESSAGE_SWAP {label} exit={:?} code={} recorded={recorded} rpc={rpc_calls}",
+            exit.code(),
+            outcome["code"]
+        );
+        assert!(exit.success(), "{label}: {outcome}");
+        assert_eq!(recorded, 1, "{label}");
+        assert_eq!(rpc_calls, calls, "{label}");
+    }
+    let before = history(&storage).await.len();
+    trace.take();
+    trace.refuse_after(TEAM_MESSAGE, RpcFault::Interrupted, false, 1);
+    trace.refuse(
+        TEAM_MESSAGE,
+        Refusal {
+            status: 412,
+            message: "message_outcome_unavailable",
+        },
+        false,
+    );
+    let (exit, outcome) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &["message", "write", "coordinator", "--team", TEAM],
+            Some("Do not submit again without an open preparation"),
+            false,
+        )
+        .await;
+    assert_eq!(exit.code(), Some(9), "{outcome}");
+    assert_eq!(
+        history(&storage).await[before..]
+            .iter()
+            .filter(|entry| matches!(
+                entry.entry.event.transition,
+                azami_formation::RunTransition::RecordMessage { .. }
+            ))
+            .count(),
+        0
+    );
+    assert_eq!(
+        trace
+            .take()
+            .into_iter()
+            .filter(|path| *path == TEAM_MESSAGE)
+            .count(),
+        3
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let trace = fixture.trace.as_ref().unwrap();
+    for (index, (label, route, refusal, expected)) in [
+        (
+            "prepare-gate",
+            PREPARE_ENTRY,
+            RpcFault::Refuse(READER_UNAVAILABLE),
+            0,
+        ),
+        (
+            "prepare-interrupted",
+            PREPARE_ENTRY,
+            RpcFault::Interrupted,
+            0,
+        ),
+        (
+            "execute-gate",
+            EXECUTE_ENTRY,
+            RpcFault::Refuse(READER_UNAVAILABLE),
+            0,
+        ),
+        ("execute-pending", EXECUTE_ENTRY, RpcFault::Interrupted, 9),
+        (
+            "execute-committed",
+            EXECUTE_ENTRY,
+            RpcFault::LostCommittedReply,
+            0,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for kind in ["create", "progress", "result"] {
+            let id = format!("swap-{kind}-{index}");
+            let task_id = format!("task:{id}");
+            let write_id = format!("report-{id}");
+            let mut create = CREATE.to_vec();
+            *create.last_mut().unwrap() = &id;
+            let mut write = WRITE.to_vec();
+            write[5] = &task_id;
+            write[7] = kind;
+            *write.last_mut().unwrap() = &write_id;
+            let (pane, args, body, command_id) = if kind == "create" {
+                (PANE, create, None, id.as_str())
+            } else {
+                successful_member(&fixture, binary, PANE, &create, None).await;
+                (REVIEW_PANE, write, Some(REPORT), write_id.as_str())
+            };
+            trace.take();
+            trace.refuse_after(route, refusal, false, 0);
+            let (exit, outcome) = fixture.invoke_from(binary, pane, &args, body, false).await;
+            let count = history(&storage)
+                .await
+                .iter()
+                .filter(|entry| {
+                    entry.entry.command_id.as_deref() == Some(command_id)
+                        && matches!(
+                            entry.entry.event.transition,
+                            azami_formation::RunTransition::IssueTask { .. }
+                                | azami_formation::RunTransition::RecordReport { .. }
+                        )
+                })
+                .count();
+            eprintln!(
+                "TASK_SWAP {kind}/{label} exit={:?} code={} recorded={count}",
+                exit.code(),
+                outcome["code"]
+            );
+            assert_eq!(exit.code(), Some(expected), "{kind}/{label}: {outcome}");
+            assert_eq!(count, usize::from(expected == 0), "{kind}/{label}");
+        }
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
 async fn message_write_lookup_reprepares_credentials_without_sending() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -1019,6 +1296,33 @@ async fn message_write_lookup_reprepares_credentials_without_sending() {
             TEAM_MESSAGE
         ]
     );
+    for fault in [RpcFault::Refuse(READER_UNAVAILABLE), RpcFault::Interrupted] {
+        trace.refuse_after(TEAM_MESSAGE, fault, false, 0);
+        let lookup = successful_member(
+            &fixture,
+            binary,
+            PANE,
+            &[
+                "message",
+                "write",
+                "--team",
+                TEAM,
+                "--command-id",
+                command_id,
+            ],
+            None,
+        )
+        .await;
+        assert_eq!(lookup["result"]["message_id"], sent["result"]["message_id"]);
+        assert_eq!(
+            trace
+                .take()
+                .into_iter()
+                .filter(|path| *path == TEAM_MESSAGE)
+                .count(),
+            2
+        );
+    }
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
