@@ -70,8 +70,8 @@ the web UI, and bundled plugins.
 | `domain/formation` | Own the pure Formation vocabulary, models, and invariants. |
 | `plugins/herdr` | Implement Herdr I/O and register the bundled startup action. The UI manifest is planned. |
 
-[ADR 0005](0005-storage-and-speed.md) defines the storage boundary, including
-direct PostgreSQL connections for Supabase. [ADR 0006](0006-plugins.md)
+[ADR 0005](0005-storage-and-speed.md#storage-boundary) defines the storage
+boundary and PostgreSQL support requirements. [ADR 0006](0006-plugins.md)
 defines plugin compatibility and lifecycle. [ADR 0008](0008-separate-formation-from-integration.md)
 defines a separate integration domain for a future phase.
 
