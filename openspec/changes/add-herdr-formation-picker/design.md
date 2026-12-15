@@ -59,15 +59,7 @@ modal is active, tell the caller to close it before reopening Azami.
 
 Take one explicit local Formation TOML path and parse it through the
 same validator used for Team creation. Take the required name under the
-Team naming contract and one optional purpose, also available as
-`team create --purpose TEXT`. Trim surrounding whitespace and treat blank
-input as absent. Limit the purpose to one line of 160 Unicode scalar values
-and reject control characters. Validate on the Server before writing. Store
-it as part of the Team's creation facts and exact replay intent. Authorized
-`team show` displays it as user-supplied text or says no purpose is recorded
-yet (JSON uses null for absence). Escape it for terminal display. Omit it
-from the directory, notice payload and diagnostics. Begin with an empty
-draft. Show the Roles
+Team naming contract. Begin with an empty draft. Show the Roles
 in declaration order and mark the coordinator Role. Up and Down move
 among pane rows. Left and Right cycle eligible rows through the declared
 Roles and Unassigned. Show pane labels, available workspace/tab context,
@@ -87,8 +79,8 @@ The server validates and commits the whole draft. A rejected placement
 writes nothing when the server definitively refuses it before commit.
 After that refusal, refresh a stale or replaced binding, retain unaffected
 selections and require a new review. Show the coordinator as the initial
-notice recipient and normalized purpose in the confirmation. For a definitive name conflict,
-preserve the Formation input, typed name, purpose and seating draft and focus the
+notice recipient in the confirmation. For a definitive name conflict,
+preserve the Formation input, typed name and seating draft and focus the
 name field. A corrected draft requires fresh confirmation and a new
 Command ID. Unrelated updates leave valid selections alone.
 
@@ -124,10 +116,8 @@ another authority after a refusal.
 
 The unseated CLI reads the Worker origin remembered by enrollment when no
 origin is configured. That uses the saved Worker credential at its own
-origin. An explicit `--operator` requires a client origin selected by the user.
-If it is missing and the local Worker has a saved enrollment, report the
-original command prefixed by an explicit `AZAMI_SERVER_URL` assignment and
-send nothing. The suggested command does not include a credential.
+origin. The explicit `--operator` path retains its existing Client origin
+selection and authentication.
 
 For an explicit Command ID with no authority selectors, first allow the
 authenticated Node and recorded source to reconcile an exact prior Worker
@@ -209,7 +199,7 @@ session change that wins the guard first rejects the old draft; a change
 ordered after commit follows normal seat-loss handling. Test the ordering
 with barriers after vacancy and before the final checks, and verify that
 revocation holding the writer first blocks create while revocation waiting
-behind commit takes effect afterwards. Commit Team, name, purpose, seats and
+behind commit takes effect afterwards. Commit Team, name, seats and
 source audit atomically, together with the notice when stage 2 is available.
 A stale, occupied, revoked, foreign or ambiguous target rejects the entire
 draft. Refresh and correct the affected selection using the existing
@@ -230,9 +220,7 @@ local state. Store the normalized server origin, create authority, original
 enrolled Node and source pane, Command ID and derived immutable Team ID.
 Include the nonsecret binding preconditions required for replay. Require the complete
 credential-free create intent needed for exact replay, including the
-confirmed Formation snapshot, name, normalized purpose, seats and binding
-preconditions. Apply the secret check to the purpose before persisting any
-part of the request. On resumption reuse the same saved value.
+confirmed Formation snapshot, name, seats and binding preconditions.
 The record must reproduce the confirmed request even if the source TOML
 changes. Never save credentials, authorization headers or process
 environment. Keep the file private and publish it atomically without
@@ -376,9 +364,8 @@ Team <TEAM_ID> が作成されました。あなたはこの Team の司令塔�
 `azami team show --team '<TEAM_ID>'` を確認してください。
 ```
 
-The authorized Team detail supplies the roster and the user's optional
-purpose. With no purpose yet, the coordinator can verify the roster and
-wait for an objective.
+The authorized Team detail supplies the roster. The coordinator can verify
+the roster and wait for an objective.
 
 ### First installation through the first Team
 
@@ -402,7 +389,7 @@ the effective origin and enrolled machine, choose the file, supply a name, seat 
 coordinator, review and confirm. Verify the created name, ID and initial
 seating in the scoped create result. In the coordinator's window, verify
 that the initial notice arrives when enabled and that the first commands
-show the Team and purpose without Operator authority. Put the procedure
+show the Team without Operator authority. Put the procedure
 and recovery for install, action launch or
 missing configuration in the shipped guide outside the popup.
 
@@ -467,12 +454,13 @@ credential material.
 | Settings edits and code authentication | Operator-only operations need a setup flow on an untrusted machine. Worker-authorized Team create already uses pairing and join. |
 | Automatic pane names and Task-title display | Team and pane labels in the popup prove insufficient in daily use. Establish how to preserve manual labels and prevent two writers before changing stored labels. |
 | Formation file discovery and live refresh | Explicit file selection or manual refresh causes repeated selection or freshness problems in normal use. |
+| Team purpose at creation | Decide whether an objective field belongs in Team creation before defining any input, storage or protocol contract. |
 
 ## Verification
 
 Stage 1 builds on named Teams and ships Server and unseated CLI creation,
-including scoped CLI recovery and the saved Worker origin. Stage 2 adds the
-purpose and wires Picker creation to that path. It integrates automatic notice
+including scoped CLI recovery and the saved Worker origin. Stage 2 wires
+Picker creation to that path. It integrates automatic notice
 after Team Message and its temporary
 native route recovery are available. A stage 1 create produces no notice.
 

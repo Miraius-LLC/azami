@@ -11,8 +11,7 @@ first step without asking the person who created it.
 ## What Changes
 
 - Open one centered Herdr popup with three internal tabs. Picker reads one
-  local Formation TOML file, takes the required Team name and an optional
-  purpose, and confirms one
+  local Formation TOML file, takes the required Team name and confirms one
   atomic creation with the initial seats. Teams lists authorized active
   Teams by name and inspects one selected Team. Settings shows effective
   public settings and where to fix them.
@@ -26,7 +25,7 @@ first step without asking the person who created it.
   through the same native Delivery machinery used for private Message
   notices after the temporary native route recovery is integrated. Send the
   Team ID, fixed coordinator role statement and reading commands. Authorized
-  Team detail shows the Team name, roster and purpose.
+  Team detail shows the Team name and roster.
   Show Team creation and notice evidence separately.
 - Publish one first-install path through keyless launch and the first
   Team. Users can choose a launch key. Document Auto Title coexistence
