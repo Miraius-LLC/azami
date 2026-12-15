@@ -263,3 +263,46 @@ same-snapshot prefix verification and yields direct savings in
 transferred bytes and decode cost. Test both databases with stale
 authority, rollback, seat reassignment and late Receipts before
 reusing any state outside a single snapshot.
+
+## Authorization review follow-up
+
+A separate comparison used the same 11,800-Event seed on release
+builds of d04231f8 and 2bf9a76d. Scoped Task list returned identical
+JSON bytes. Scoped Team show matched after normalizing the
+loopback server port in next commands, generated Node IDs while
+preserving their identity relationships, and observation receipt
+times and ages while preserving their presence and types.
+[Comparison checksums](fixtures/one-snapshot-execute-read/evidence/scoped-json-comparison.txt)
+and [procedure](fixtures/one-snapshot-execute-read/README.md#compare-scoped-json).
+
+The new Server contract passed on SQLite and PostgreSQL. It issues
+a Task list preparation with one implicit seat, seats the same
+binding in a second Team and verifies rejection of the old proof.
+A preparation pinned to the original Team still returns one inbox.
+Another Server transport with its own storage pool then revokes
+the Worker. The first transport retains its live observation and
+the original Team's returned ledger Events are identical. Both open
+scoped proofs are rejected by the
+first Server. [Server contract](../../../apps/server/src/workers/formation_entry.rs#L1807).
+
+For implicit selection, Execute still compares the complete
+current placement set, including role, placement Event and
+ended state. The optimized path applies only to a resolved Team
+and rechecks Worker registration and the placement in the
+snapshot that supplies the response. The paired SQLite and
+PostgreSQL storage contract rejects a seat that moved away and
+returned to the same role and binding with another placement
+Event. The CLI smoke checks on both backends confirm that the
+ended Team's coordinator can see late Receipts and that its
+ordinary Member cannot. [Placement contract](../../../packages/storage/src/ledger/member_discovery_tests.rs#L898)
+and [late Receipt CLI check](../../../apps/azami/tests/cli_smoke.rs#L10045).
+
+Task list and Team show use the current placement and command
+authorization to construct the view. Execute performs the final
+Worker observation check before returning. Task read and wait
+keep their independent body transaction, which checks current
+Worker registration, seat, Task authorization and the body
+retention cutoff before releasing any body. They use their
+existing authentication and observation paths.
+[Execute](../../../apps/server/src/workers/formation_entry.rs#L1059)
+and [body transaction](../../../packages/storage/src/ledger/member_entry.rs#L444).

@@ -28,3 +28,15 @@ Member show alongside the original implicit Member show case.
 Review termination status and filter out any private output. Preserve
 the numerical originals, environment and SHA-256 before cleaning up
 the dedicated archive's synthetic CLI settings directories.
+
+## Compare scoped JSON
+
+Apply capture-scoped-json.ts after the two existing overlays in both
+archives. Build the release smoke binaries and run the census
+runner with AZAMI_CHECK_SCOPED_JSON=1, zero timed rounds and the
+base-1 case. Pass the two private log files to compare-scoped-json.ts.
+Record the two matching hashes. The script compares Task list
+verbatim and preserves structure in Team show while normalizing
+the disposable API port, generated Node IDs and observation times.
+The original product-sources.sha256 identifies the measured
+implementation at commit 2bf9a76d.

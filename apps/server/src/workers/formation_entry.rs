@@ -1523,7 +1523,10 @@ mod tests {
     const NAMED_PAIRING: [u8; 32] = [173; 32];
     const NAMED_CREDENTIAL: [u8; 32] = [174; 32];
 
-    async fn named_team_fixture(storage: &Arc<Storage>) -> (RunLifecycle, SeatBinding, TeamName) {
+    async fn named_team_fixture(
+        storage: &Arc<Storage>,
+        include_review: bool,
+    ) -> (RunLifecycle, SeatBinding, TeamName) {
         let lifecycle = RunLifecycle::new(Arc::clone(storage));
         let binding = SeatBinding {
             node_id: "named-team-filter".into(),
@@ -1558,6 +1561,9 @@ mod tests {
             ("run:named-team-lead", "lead", true),
             ("run:named-team-review", "review", false),
         ] {
+            if !seats_lead && !include_review {
+                continue;
+            }
             let operator = SeatingActor::Operator {
                 operator_id: id.into(),
             };
@@ -1619,7 +1625,7 @@ mod tests {
         let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let _reader = storage.register_ledger_reader().await.unwrap();
-        let (_lifecycle, binding, name) = named_team_fixture(&storage).await;
+        let (_lifecycle, binding, name) = named_team_fixture(&storage, true).await;
         let origin = NAMED_ORIGIN;
         let credential = NAMED_CREDENTIAL;
         let requested = RequestedEntry {
@@ -1675,7 +1681,7 @@ mod tests {
         let storage = Arc::new(storage);
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let _reader = storage.register_ledger_reader().await.unwrap();
-        let (lifecycle, binding, name) = named_team_fixture(&storage).await;
+        let (lifecycle, binding, name) = named_team_fixture(&storage, true).await;
         let lead = RunId("run:named-team-lead".into());
         let review = RunId("run:named-team-review".into());
         let actor = MemberId("actor".into());
@@ -1794,6 +1800,242 @@ mod tests {
             );
             assert_eq!(error.details.len(), 1);
             assert_eq!(error.details[0].value, detail.value);
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_prepared_views_recheck_seat_set_and_remote_revocation() {
+        let directory = tempfile::tempdir().unwrap();
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            directory.path().join("ledger").display()
+        );
+        prepared_view_changes(&url).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+    async fn postgres_prepared_views_recheck_seat_set_and_remote_revocation() {
+        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ENTRY_LOCKS_URL").unwrap();
+        prepared_view_changes(&url).await;
+    }
+
+    async fn prepared_view_changes(url: &str) {
+        use azami_protocol::{
+            WORKER_OBSERVATIONS_CAPABILITY,
+            azami::v1::{
+                ObservationSnapshot, ObservedPane, ObservedSession, ReadInboxRequest,
+                ReadRunStatusRequest, ReportObservationsRequest, WorkerResources,
+            },
+        };
+
+        let storage = Arc::new(Storage::connect(url).await.unwrap());
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let (lifecycle, binding, name) = named_team_fixture(&storage, false).await;
+        let transport = WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(60),
+            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: None,
+                worker: None,
+            },
+        );
+        transport.connections.connect(
+            &binding.node_id,
+            "generation",
+            WorkerResources::default(),
+            vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+        transport
+            .connections
+            .report_observations(
+                &binding.node_id,
+                ReportObservationsRequest {
+                    connection_generation: "generation".into(),
+                    sequence: 1,
+                    report: Some(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: binding.pane_id.clone(),
+                                session: ObservedSession {
+                                    session_id: binding.session_id.clone(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }
+                        .into(),
+                    ),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let list = Intent::TaskList {
+            cursor: None,
+            open_only: true,
+        };
+        let prepare = async |intent: Intent<'_>, team: Option<&RunId>| {
+            let placements = storage
+                .with_member_entry_authority(
+                    MemberEntryQuery {
+                        binding: &binding,
+                        team_name: None,
+                        authorize: None,
+                        team,
+                        allow_ended_coordinator: false,
+                        infer_task: false,
+                    },
+                    (NAMED_ORIGIN, &NAMED_CREDENTIAL),
+                    placement_access(intent.route()),
+                    false,
+                    |_, _| true,
+                    |placements, _, _| Ok(placements),
+                )
+                .await
+                .unwrap();
+            let pending = PreparedEntry {
+                request: RequestedEntry {
+                    route: intent.route(),
+                    team: team.map(|team| team.0.clone()),
+                    targets: vec![],
+                    command_id: None,
+                    payload_digest: intent.payload_digest(),
+                    reconcile_only: false,
+                },
+                origin: NAMED_ORIGIN.into(),
+                worker_digest: NAMED_CREDENTIAL,
+                observation: discovery_revision(&transport.connections, &binding).unwrap(),
+                binding: binding.clone(),
+                placements,
+            };
+            let proof = transport
+                .formation_preparations
+                .lock()
+                .unwrap()
+                .issue(pending.clone(), Instant::now(), Duration::from_secs(30))
+                .unwrap();
+            (pending, proof)
+        };
+        let lead = RunId("run:named-team-lead".into());
+        let (implicit, implicit_proof) = prepare(list, None).await;
+        assert_eq!(implicit.placements.len(), 1);
+        let (scoped, scoped_proof) = prepare(list, Some(&lead)).await;
+        let second = RunId("run:another-team".into());
+        let start = lifecycle
+            .load_run(&lead)
+            .await
+            .unwrap()
+            .unwrap()
+            .start_facts()
+            .clone();
+        lifecycle
+            .start_named_with_seating(
+                &SeatingCommand {
+                    run: &second,
+                    command_id: &second.0,
+                    occurred_at: 2,
+                    actor: &SeatingActor::Operator {
+                        operator_id: second.0.clone(),
+                    },
+                },
+                InitialSeating {
+                    start,
+                    operator_id: second.0.clone(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![SeatingChange::Add {
+                        role: RoleId("lead".into()),
+                        member: MemberId("actor".into()),
+                        binding: binding.clone(),
+                    }],
+                },
+                name,
+                |_| true,
+            )
+            .await
+            .unwrap();
+        let list_command = |team: String| {
+            WireCommand::from(ReadInboxRequest {
+                run_id: team,
+                open_only: true,
+                ..Default::default()
+            })
+        };
+        let denied = transport
+            .execute_prepared_read(
+                list_command(String::new()),
+                implicit,
+                implicit_proof.expose_secret(),
+            )
+            .await
+            .expect_err("the new Team changed the complete placement set");
+        assert_eq!(
+            denied.message.as_deref(),
+            Some("formation_preparation_rejected")
+        );
+        let scoped = transport
+            .execute_prepared_read(
+                list_command(lead.0.clone()),
+                scoped,
+                scoped_proof.expose_secret(),
+            )
+            .await
+            .unwrap();
+        let Some(WireResult::TaskList(inboxes)) = scoped.body.result else {
+            panic!("expected the selected Team's inbox");
+        };
+        assert_eq!(inboxes.contexts.len(), 1);
+
+        let (pending_list, list_proof) = prepare(list, Some(&lead)).await;
+        let (pending_show, show_proof) = prepare(Intent::TeamShow, Some(&lead)).await;
+        let before = storage.read_run_events(&lead).await.unwrap();
+        let other = Arc::new(WorkerTransport::new(
+            Arc::new(Storage::connect(url).await.unwrap()),
+            Duration::from_secs(60),
+            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: None,
+                worker: None,
+            },
+        ));
+        let revoked = super::super::revoke_worker(
+            axum::extract::State(other),
+            axum::Extension(RunPrincipal::Operator {
+                operator_id: "operator".into(),
+            }),
+            axum::extract::Path(binding.node_id.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(revoked, axum::http::StatusCode::NO_CONTENT);
+        assert_eq!(storage.read_run_events(&lead).await.unwrap(), before);
+        assert_eq!(
+            discovery_revision(&transport.connections, &binding),
+            Some(pending_list.observation.clone())
+        );
+        for (command, pending, proof) in [
+            (list_command(lead.0.clone()), pending_list, list_proof),
+            (
+                WireCommand::from(ReadRunStatusRequest {
+                    run_id: lead.0.clone(),
+                    ..Default::default()
+                }),
+                pending_show,
+                show_proof,
+            ),
+        ] {
+            let denied = transport
+                .execute_prepared_read(command, pending, proof.expose_secret())
+                .await
+                .expect_err("a revocation on another Server must reject the proof");
+            assert_eq!(
+                denied.message.as_deref(),
+                Some("formation_preparation_rejected")
+            );
         }
     }
 
