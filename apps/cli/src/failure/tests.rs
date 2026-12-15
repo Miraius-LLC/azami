@@ -135,15 +135,6 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             "台帳の reader 登録が commit の段階で 10 秒の上限に達しました。SQLite が使用中の場合は、実行中のトランザクションが終了してから同じ設定で再試行してください。",
         ),
         (
-            Failure::MemberPreparationTimedOut,
-            "client_deadline_exceeded",
-            false,
-            "azami worker --help",
-            7,
-            "Preparing the Member credential timed out. Check the local Herdr session and the Worker connection.",
-            "Member 資格情報の準備がタイムアウトしました。ローカルの Herdr セッションと Worker の接続を確認してください。",
-        ),
-        (
             Failure::ReportRetry {
                 error: ClientError::DeadlineExceeded,
                 retry_command: "azami task write --team='fixture-run' --as-member='fixture-member' --task='fixture-assignment' --kind=result --command-id='fixture-report'".into(),
@@ -194,6 +185,132 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
                 "next_commands": [next],
                 "exit_code": exit_code,
             }),
+        );
+    }
+}
+
+#[test]
+fn member_verification_has_localized_value_free_guidance_and_parseable_commands() {
+    use MemberBindingFailure as Stage;
+    use clap::Parser as _;
+    use serde_json::json;
+
+    for (failure, reason, code, exit, next, english, japanese) in [
+        (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::NoPaneContext)),
+            "member_pane_context_missing",
+            "client_member_credential_rejected",
+            15,
+            "azami member show",
+            "before observation",
+            "観察に進む前",
+        ),
+        (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationMissing)),
+            "member_observation_unavailable",
+            "client_member_credential_rejected",
+            15,
+            "azami worker status",
+            "no usable pane",
+            "確認できる観察がなく",
+        ),
+        (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable)),
+            "member_observation_unavailable",
+            "client_unavailable",
+            8,
+            "azami worker status",
+            "no usable pane",
+            "確認できる観察がなく",
+        ),
+        (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::BindingChanged)),
+            "member_binding_changed",
+            "client_member_credential_rejected",
+            15,
+            "azami member show",
+            "binding changed",
+            "結び付きが変わった",
+        ),
+        (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::PreparationExpired)),
+            "member_preparation_expired",
+            "client_member_credential_rejected",
+            15,
+            "azami member show",
+            "preparation expired",
+            "準備が期限切れ",
+        ),
+        (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::PreparationTimedOut)),
+            "member_preparation_timed_out",
+            "client_deadline_exceeded",
+            7,
+            "azami worker status",
+            "complete Member credential preparation",
+            "準備が期限を超えました",
+        ),
+        (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::ExchangeTimedOut)),
+            "member_exchange_timed_out",
+            "client_deadline_exceeded",
+            7,
+            "azami worker status",
+            "complete Member credential exchange",
+            "交換が期限を超えました",
+        ),
+        (
+            Failure::MemberPreparationTimedOut,
+            "member_verification_timed_out",
+            "client_deadline_exceeded",
+            7,
+            "azami member show",
+            "Verifying the Member seat timed out",
+            "Member の席の確認が期限を超えました",
+        ),
+    ] {
+        let diagnostic = failure.report();
+        let localized = failure.terminal_report(Language::Japanese);
+        assert!(diagnostic.message.contains(english), "{diagnostic}");
+        assert!(localized.message.contains(japanese), "{localized}");
+        assert_eq!(localized.next_commands, diagnostic.next_commands);
+        assert_eq!(localized.code, code);
+        assert_eq!(localized.exit_code, exit);
+        assert!(!localized.retry_safe);
+        crate::Cli::try_parse_from(next.split_whitespace()).unwrap();
+
+        let mut output = Vec::new();
+        crate::write_json(&mut output, &diagnostic).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output).unwrap(),
+            json!({
+                "code": code,
+                "exit_code": exit,
+                "retry_safe": false,
+                "message": diagnostic.message,
+                "next_commands": [next, "azami worker --help"],
+                "diagnostic": { "reason": reason },
+            })
+        );
+    }
+
+    for (language, message) in [
+        (
+            Language::English,
+            "Verifying the Member seat timed out before the binding could be confirmed. Check the local Herdr session and Worker connection, then run azami member show.",
+        ),
+        (
+            Language::Japanese,
+            "結び付きが確認できる前に、Member の席の確認が期限を超えました。ローカルの Herdr セッションと Worker の接続を確認し、azami member show を実行してください。",
+        ),
+    ] {
+        assert_eq!(
+            Failure::MemberPreparationTimedOut
+                .terminal_report(language)
+                .to_string(),
+            format!(
+                "client_deadline_exceeded: {message}\nretry_safe: false\nnext: azami member show\nnext: azami worker --help"
+            ),
         );
     }
 }

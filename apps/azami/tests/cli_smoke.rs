@@ -2019,6 +2019,12 @@ fn client_entries_preserve_local_config_failure_diagnostics() {
             missing_pane.contains(r#""code":"client_member_credential_rejected""#),
             "{missing_pane}"
         );
+        let diagnostic: serde_json::Value = serde_json::from_str(&missing_pane).unwrap();
+        assert_eq!(
+            diagnostic["diagnostic"]["reason"],
+            "member_pane_context_missing"
+        );
+        assert_eq!(diagnostic["next_commands"][0], "azami member show");
         let (status, configured_pane) = run(&member, &[("HERDR_PANE_ID", "fixture-pane")]);
         assert_eq!(status, Some(78), "{configured_pane}");
         let mut member: serde_json::Value = serde_json::from_str(&configured_pane).unwrap();
@@ -4251,7 +4257,7 @@ mod worker_connection {
         assert!(output.status.success(), "{output:?}");
         assert!(snapshot_replies.lock().unwrap().is_empty());
 
-        let english = "Preparing the Member credential timed out. Check the local Herdr session and the Worker connection.";
+        let english = "Verifying the Member seat timed out before the binding could be confirmed. Check the local Herdr session and Worker connection, then run azami member show.";
         // The observation after the server prepares the credential stalls.
         snapshot_replies
             .lock()
@@ -4276,7 +4282,8 @@ mod worker_connection {
         for field in [
             r#""code":"client_deadline_exceeded""#,
             r#""retry_safe":false"#,
-            r#""next_commands":["azami worker --help"]"#,
+            r#""next_commands":["azami member show","azami worker --help"]"#,
+            r#""diagnostic":{"reason":"member_verification_timed_out"}"#,
             r#""exit_code":7"#,
             &format!(r#""message":"{english}""#),
         ] {

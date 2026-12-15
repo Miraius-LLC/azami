@@ -1,6 +1,6 @@
 use std::fmt;
 
-use azami_client::{ClientError, RecoveryAction};
+use azami_client::{ClientError, MemberBindingFailure, RecoveryAction};
 use azami_i18n::{Language, MessageValue};
 use serde::Serialize;
 use thiserror::Error;
@@ -608,8 +608,14 @@ impl Failure {
                 })
             }
             Self::MemberPreparationTimedOut => {
-                ("client_deadline_exceeded", false, "azami worker --help", 7)
+                ("client_deadline_exceeded", false, "azami member show", 7)
             }
+            Self::MemberConnection(error @ ClientError::MemberBinding(stage)) => (
+                error.code(),
+                false,
+                member_binding_guidance(*stage).2,
+                error.exit_code(),
+            ),
             Self::MemberConnection(error) => {
                 client_classification(*error, None, |action| match action {
                     RecoveryAction::RestoreEnrollment => "azami worker join --help",
@@ -725,6 +731,8 @@ impl Failure {
                 Self::ParseArguments(detail) if detail.help != next_command => {
                     vec![detail.help.as_str(), next_command]
                 }
+                Self::MemberConnection(ClientError::MemberBinding(_))
+                | Self::MemberPreparationTimedOut => vec![next_command, "azami worker --help"],
                 _ => vec![next_command],
             },
             diagnostic: match self {
@@ -734,6 +742,12 @@ impl Failure {
                 )),
                 _ if self.remote_credential_rejected() => Some(crate::Diagnostic::credential(
                     crate::DiagnosticReason::RemoteCredentialRejected,
+                )),
+                Self::MemberConnection(ClientError::MemberBinding(stage)) => Some(
+                    crate::Diagnostic::credential(member_binding_guidance(*stage).0),
+                ),
+                Self::MemberPreparationTimedOut => Some(crate::Diagnostic::credential(
+                    crate::DiagnosticReason::MemberVerificationTimedOut,
                 )),
                 _ if code == "client_member_credential_rejected" => Some(
                     crate::Diagnostic::credential(crate::DiagnosticReason::MemberBindingRejected),
@@ -818,6 +832,9 @@ impl Failure {
                 "cli-error-hook-settings-conflict-partial".to_owned()
             }
             Self::MemberPreparationTimedOut => "cli-error-member-preparation-timeout".to_owned(),
+            Self::MemberConnection(ClientError::MemberBinding(stage)) => {
+                member_binding_guidance(*stage).1.to_owned()
+            }
             Self::InvalidSeatingSelection { .. } => {
                 "cli-error-invalid-seating-selection".to_owned()
             }
@@ -968,6 +985,50 @@ fn formation_write_help(subcommand: &str) -> &'static str {
         "close" => "azami task close --help",
         "cancel" => "azami task cancel --help",
         _ => "azami member add --help",
+    }
+}
+
+fn member_binding_guidance(
+    stage: MemberBindingFailure,
+) -> (crate::DiagnosticReason, &'static str, &'static str) {
+    use crate::DiagnosticReason as Reason;
+    use MemberBindingFailure as Stage;
+    match stage {
+        Stage::NoPaneContext => (
+            Reason::MemberPaneContextMissing,
+            "cli-member-no-pane",
+            "azami member show",
+        ),
+        Stage::ObservationMissing | Stage::ObservationUnavailable => (
+            Reason::MemberObservationUnavailable,
+            "cli-member-observation-unavailable",
+            "azami worker status",
+        ),
+        Stage::BindingChanged => (
+            Reason::MemberBindingChanged,
+            "cli-member-binding-changed",
+            "azami member show",
+        ),
+        Stage::PreparationExpired => (
+            Reason::MemberPreparationExpired,
+            "cli-member-preparation-expired",
+            "azami member show",
+        ),
+        Stage::PreparationTimedOut => (
+            Reason::MemberPreparationTimedOut,
+            "cli-member-prepare-rpc-timeout",
+            "azami worker status",
+        ),
+        Stage::ExchangeTimedOut => (
+            Reason::MemberExchangeTimedOut,
+            "cli-member-exchange-rpc-timeout",
+            "azami worker status",
+        ),
+        Stage::VerificationTimedOut => (
+            Reason::MemberVerificationTimedOut,
+            "cli-error-member-preparation-timeout",
+            "azami member show",
+        ),
     }
 }
 
