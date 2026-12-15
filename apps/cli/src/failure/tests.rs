@@ -247,8 +247,8 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "client_deadline_exceeded",
             7,
             "azami worker status",
-            "complete Member credential preparation",
-            "準備が期限を超えました",
+            "could not confirm the Member credential preparation response",
+            "準備の応答を期限内に確認できませんでした",
         ),
         (
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ExchangeTimedOut)),
@@ -256,8 +256,8 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "client_deadline_exceeded",
             7,
             "azami worker status",
-            "complete Member credential exchange",
-            "交換が期限を超えました",
+            "could not confirm the Member credential exchange response",
+            "交換の応答を期限内に確認できませんでした",
         ),
         (
             Failure::MemberPreparationTimedOut,
@@ -273,6 +273,15 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
         let localized = failure.terminal_report(Language::Japanese);
         assert!(diagnostic.message.contains(english), "{diagnostic}");
         assert!(localized.message.contains(japanese), "{localized}");
+        if next == "azami worker status" {
+            for phrase in ["For a managed Worker", "For a manually started Worker"] {
+                assert!(diagnostic.message.contains(phrase), "{diagnostic}");
+            }
+            for phrase in ["管理下の Worker は", "手動で起動した Worker はその出力で"]
+            {
+                assert!(localized.message.contains(phrase), "{localized}");
+            }
+        }
         assert_eq!(localized.next_commands, diagnostic.next_commands);
         assert_eq!(localized.code, code);
         assert_eq!(localized.exit_code, exit);

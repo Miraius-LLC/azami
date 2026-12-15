@@ -2634,6 +2634,10 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
     ] {
         assert!(stderr.contains(field), "{stderr}");
     }
+    assert!(
+        stderr.contains(r#""reason":"member_verification_timed_out""#),
+        "{stderr}"
+    );
     assert!(stderr.contains(english), "{stderr}");
     assert!(!stderr.contains(body), "{stderr}");
 }
@@ -3981,6 +3985,7 @@ mod worker_connection {
             ),
             Reply,
             Replaced,
+            Unavailable,
             WaitForDisconnect,
         }
         let snapshot_replies = Arc::new(Mutex::new(VecDeque::<SnapshotReply>::new()));
@@ -4011,6 +4016,9 @@ mod worker_connection {
                         if matches!(reply, Some(SnapshotReply::WaitForDisconnect)) {
                             request.clear();
                             let _ = stream.read_line(&mut request).await;
+                            return;
+                        }
+                        if matches!(reply, Some(SnapshotReply::Unavailable)) {
                             return;
                         }
                         if matches!(reply, Some(SnapshotReply::Replaced)) {
@@ -4852,24 +4860,76 @@ mod worker_connection {
             "{diagnostic}"
         );
 
-        let progress = invoke(
-            "review-pane",
-            &[
-                "task",
-                "write",
-                "--team",
-                run,
-                "--task",
-                "task:assign-fixture",
-                "--kind",
-                "progress",
-                "--command-id",
-                "progress-fixture",
-            ],
-            Some("Review underway"),
-        )
-        .await
-        .unwrap();
+        let progress_args = [
+            "task",
+            "write",
+            "--team",
+            run,
+            "--task",
+            "task:assign-fixture",
+            "--kind",
+            "progress",
+            "--command-id",
+            "progress-fixture",
+        ];
+        let progress_body = "Review underway";
+        if addition == Addition::Vacant {
+            let command = "azami task write --team='run:member-cli' --task='task:assign-fixture' --kind=progress --command-id='progress-fixture'";
+            for (observations, exit, code, reason, stage) in [
+                (
+                    vec![SnapshotReply::Unavailable],
+                    8,
+                    "client_unavailable",
+                    "member_observation_unavailable",
+                    "verification stopped at observation",
+                ),
+                (
+                    // Seat discovery reads three snapshots. The binding check
+                    // after reading stdin then stalls through the Report deadline.
+                    vec![
+                        SnapshotReply::Reply,
+                        SnapshotReply::Reply,
+                        SnapshotReply::Reply,
+                        SnapshotReply::WaitForDisconnect,
+                    ],
+                    7,
+                    "client_deadline_exceeded",
+                    "member_verification_timed_out",
+                    "Verifying the Member seat timed out",
+                ),
+            ] {
+                snapshot_replies.lock().unwrap().extend(observations);
+                let failed = invoke("review-pane", &progress_args, Some(progress_body))
+                    .await
+                    .unwrap();
+                assert_eq!(failed.status.code(), Some(exit), "{failed:?}");
+                assert!(failed.stdout.is_empty(), "{failed:?}");
+                let stderr = String::from_utf8(failed.stderr).unwrap();
+                assert!(!stderr.contains(progress_body), "{stderr}");
+                let diagnostic: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+                assert_eq!(diagnostic["code"], code);
+                assert_eq!(diagnostic["exit_code"], exit);
+                assert_eq!(diagnostic["retry_safe"], true);
+                assert_eq!(diagnostic["next_commands"], serde_json::json!([command]));
+                assert_eq!(diagnostic["diagnostic"]["reason"], reason);
+                let message = diagnostic["message"].as_str().unwrap();
+                assert!(message.contains(stage), "{message}");
+                assert!(
+                    message.contains("pass the original Report body on standard input"),
+                    "{message}"
+                );
+                assert!(snapshot_replies.lock().unwrap().is_empty());
+                assert!(
+                    !source_history()
+                        .await
+                        .iter()
+                        .any(|row| { row.entry.command_id.as_deref() == Some("progress-fixture") })
+                );
+            }
+        }
+        let progress = invoke("review-pane", &progress_args, Some(progress_body))
+            .await
+            .unwrap();
         assert!(progress.status.success(), "{progress:?}");
 
         let wait = [
