@@ -6989,6 +6989,26 @@ mod worker_connection {
             "--command-id",
             "assign-fixture",
         ];
+        if addition == Addition::Vacant {
+            let before = source_history().await;
+            let mut without_seat = assign;
+            without_seat[5] = "missing-member";
+            *without_seat.last_mut().unwrap() = "missing-target-assignment";
+            let denied = invoke("review-pane", &without_seat, None).await.unwrap();
+            assert!(!denied.status.success(), "{denied:?}");
+            let diagnostic: serde_json::Value = serde_json::from_slice(&denied.stderr).unwrap();
+            assert_ne!(diagnostic["code"], "target_member_not_seated");
+            let refused = invoke("lead-pane", &without_seat, None).await.unwrap();
+            assert_eq!(refused.status.code(), Some(5), "{refused:?}");
+            let diagnostic: serde_json::Value = serde_json::from_slice(&refused.stderr).unwrap();
+            assert_eq!(diagnostic["code"], "target_member_not_seated");
+            assert_eq!(diagnostic["retry_safe"], false);
+            assert_eq!(
+                diagnostic["next_commands"],
+                serde_json::json!([format!("azami team show --team='{run}'")])
+            );
+            assert_eq!(source_history().await, before);
+        }
         let mut invalid_assign = assign;
         *invalid_assign.last_mut().unwrap() = "invalid\ncommand-id";
         for (language, json, message) in [
@@ -9126,6 +9146,120 @@ mod worker_connection {
         assert!(started.status.success(), "{started:?}");
         let value: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
         let follow_run = value["result"]["team_id"].as_str().unwrap();
+        if addition == Addition::Vacant {
+            let team = azami_formation::RunId(follow_run.into());
+            let check = async |team| {
+                let output = invoke("review-pane", &["team", "show", "--team", team], None)
+                    .await
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(2), "{output:?}");
+                let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+                assert_eq!(
+                    diagnostic["code"], "member_selection_no_match",
+                    "{diagnostic}"
+                );
+                diagnostic["message"].clone()
+            };
+            let missing = check("run:missing-history-fixture").await;
+            let wrong_seat = check(follow_run).await;
+
+            let create = [
+                "task",
+                "create",
+                "--member",
+                "leader",
+                "--summary",
+                "Inspect the follow-on Team",
+                "--acceptance",
+                "Return the result",
+                "--command-id",
+                "follow-on-create",
+            ];
+            let report = [
+                "task",
+                "write",
+                "--kind",
+                "result",
+                "--command-id",
+                "follow-on-result",
+            ];
+            let body = "Follow-on result";
+            let reconcile = async || {
+                (
+                    invoke("review-pane", &create, None).await.unwrap(),
+                    invoke("review-pane", &report, Some(body)).await.unwrap(),
+                )
+            };
+            let missing_commands = reconcile().await;
+            for output in [&missing_commands.0, &missing_commands.1] {
+                assert!(
+                    !output.status.success() && output.stdout.is_empty(),
+                    "{output:?}"
+                );
+                let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+                assert_eq!(diagnostic["code"], "client_outcome_unknown", "{diagnostic}");
+                assert_eq!(diagnostic["retry_safe"], false, "{diagnostic}");
+            }
+
+            let mut create_scoped = create.to_vec();
+            create_scoped.extend(["--team", follow_run]);
+            let created = invoke("lead-pane", &create_scoped, None).await.unwrap();
+            assert!(created.status.success(), "{created:?}");
+            let mut report_scoped = report.to_vec();
+            report_scoped.extend(["--team", follow_run, "--task", "task:follow-on-create"]);
+            let reported = invoke("lead-pane", &report_scoped, Some(body))
+                .await
+                .unwrap();
+            assert!(reported.status.success(), "{reported:?}");
+            let healthy_commands = reconcile().await;
+
+            let prior = azami_storage::test_fixtures::replace_first_event_schema(
+                &source_ledger,
+                &team,
+                999,
+            )
+            .await
+            .unwrap();
+            let unreadable = check(follow_run).await;
+            let unreadable_commands = reconcile().await;
+            azami_storage::test_fixtures::replace_first_event_schema(&source_ledger, &team, prior)
+                .await
+                .unwrap();
+            assert_eq!(missing, wrong_seat);
+            assert_eq!(wrong_seat, unreadable);
+            for (missing, healthy, unreadable) in [
+                (
+                    missing_commands.0,
+                    healthy_commands.0,
+                    unreadable_commands.0,
+                ),
+                (
+                    missing_commands.1,
+                    healthy_commands.1,
+                    unreadable_commands.1,
+                ),
+            ] {
+                assert_eq!(missing.status, healthy.status, "{healthy:?}");
+                assert_eq!(missing.status, unreadable.status, "{unreadable:?}");
+                assert_eq!(missing.stdout, healthy.stdout, "{healthy:?}");
+                assert_eq!(missing.stdout, unreadable.stdout, "{unreadable:?}");
+                assert_eq!(missing.stderr, healthy.stderr, "{healthy:?}");
+                assert_eq!(missing.stderr, unreadable.stderr, "{unreadable:?}");
+            }
+            let closed = invoke_seated(
+                "lead-pane",
+                &[
+                    "task",
+                    "close",
+                    "task:follow-on-create",
+                    "--team",
+                    follow_run,
+                ],
+            )
+            .await
+            .unwrap();
+            assert!(closed.status.success(), "{closed:?}");
+        }
         if addition == Addition::New {
             let view = operator
                 .read_picker_view(azami_client::ReadPickerViewRequest {

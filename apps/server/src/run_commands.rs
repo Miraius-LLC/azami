@@ -1339,6 +1339,9 @@ fn run_not_found() -> ConnectError {
 }
 
 fn load_error(error: LoadRunError) -> ConnectError {
+    if let Some(diagnostic) = crate::formation_reads::ledger_read_diagnostic(&error) {
+        return diagnostic;
+    }
     match error {
         LoadRunError::Authorization(error) => authorization_error(error),
         LoadRunError::Ledger(error) => ledger_error(error),
@@ -1353,8 +1356,11 @@ fn command_error(error: RunCommandError) -> ConnectError {
         RunCommandError::TeamNameNotFound => {
             ConnectError::failed_precondition("team_name_not_found")
         }
+        RunCommandError::Load(error) => load_error(error),
+        RunCommandError::TargetNotSeated => {
+            ConnectError::failed_precondition("target_member_not_seated")
+        }
         RunCommandError::Ledger(error) => ledger_error(error),
-        _ => ConnectError::internal("The Run operation could not be recorded"),
     }
 }
 
@@ -1897,7 +1903,7 @@ pub(crate) mod tests {
                 .text()
                 .await
                 .unwrap()
-                .contains("target_session_ineligible")
+                .contains("target_seat_unavailable")
         );
         assert_eq!(
             storage.read_run_events(&run).await.unwrap().len(),

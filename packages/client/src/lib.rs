@@ -147,6 +147,7 @@ pub enum ClientError {
     ProtocolIncompatible,
     /// The server negotiated a wire version but lacks support for adding Roles.
     RoleAdditionUnsupported,
+    WorkerRetirement(WorkerRetirementRefusal),
     ServerErrorUnknown,
     RunRejected(RunRejection),
     DeadlineExceeded,
@@ -154,6 +155,24 @@ pub enum ClientError {
     LedgerReaderUnavailable,
     LedgerReaderDeadlineExceeded,
     OutcomeUnknown,
+}
+
+/// A definitive refusal from the Worker retirement protocol.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkerRetirementRefusal {
+    Unsupported,
+    Stale,
+    PendingEvidence,
+}
+
+impl WorkerRetirementRefusal {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Unsupported => "worker_retirement_unsupported",
+            Self::Stale => "worker_retirement_stale",
+            Self::PendingEvidence => "worker_retirement_pending",
+        }
+    }
 }
 
 /// A Member verification stage established by local evidence or an allowlisted
@@ -233,6 +252,10 @@ pub struct RunRejection {
 }
 
 impl RunRejection {
+    const LEDGER_READ_FAILURES: &[(ErrorCode, &'static str, u8)] = &[
+        (ErrorCode::Internal, "ledger_read", 14),
+        (ErrorCode::Internal, "ledger_history_unreadable", 14),
+    ];
     const TEAM_DIRECTORY_CURSOR: &'static str = "invalid_team_directory_cursor";
     const REPORT_TOO_LARGE: &'static str = "report_body_too_large";
     const INVALID_LEDGER_COMMAND: &'static str = "ledger_invalid_command";
@@ -273,6 +296,10 @@ impl RunRejection {
         "seating_plan_stale",
         "seat_binding_changed",
         Self::INELIGIBLE_SESSION,
+        "target_member_not_seated",
+        "target_seat_unavailable",
+        "target_observation_stale",
+        "target_selection_changed",
         "role_occupant_changed",
         "seating_plan_conflict",
         "member_has_open_assignments",
@@ -284,6 +311,7 @@ impl RunRejection {
     pub fn codes() -> impl Iterator<Item = &'static str> {
         Self::DIRECT_CODES
             .iter()
+            .chain(Self::LEDGER_READ_FAILURES)
             .map(|&(_, code, _)| code)
             .chain(Self::PRECONDITION_CODES.iter().copied())
             .chain([
@@ -475,6 +503,7 @@ impl ClientError {
             Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => {
                 "client_protocol_incompatible"
             }
+            Self::WorkerRetirement(reason) => reason.code(),
             Self::ServerErrorUnknown => "client_server_error_unknown",
             Self::RunRejected(rejection) => rejection.code,
             Self::DeadlineExceeded => "client_deadline_exceeded",
@@ -515,6 +544,7 @@ impl ClientError {
             | Self::WorkerPairingRevoked
             | Self::WorkerPairingScopeMismatch => 12,
             Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => 13,
+            Self::WorkerRetirement(_) => 5,
             Self::ServerErrorUnknown => 14,
             Self::RunRejected(rejection) => rejection.exit_code,
             Self::MemberCredentialRejected | Self::FormationIssuerChanged => 15,
@@ -546,7 +576,7 @@ impl ClientError {
             | Self::LedgerReaderUnavailable
             | Self::LedgerReaderDeadlineExceeded => RecoveryAction::RetrySameOperation,
             Self::RunRejected(rejection) => rejection.recovery,
-            Self::OutcomeUnknown => RecoveryAction::InspectOutcome,
+            Self::OutcomeUnknown | Self::WorkerRetirement(_) => RecoveryAction::InspectOutcome,
         }
     }
 }
@@ -908,7 +938,9 @@ impl ConnectedWorker {
         action: WorkerRetirementAction,
     ) -> Result<(), ClientError> {
         if !self.retirement_supported {
-            return Err(ClientError::ProtocolIncompatible);
+            return Err(ClientError::WorkerRetirement(
+                WorkerRetirementRefusal::Unsupported,
+            ));
         }
         let retirement = WorkerRetirement {
             action: action.into(),
@@ -931,7 +963,7 @@ impl ConnectedWorker {
             )
             .await
             .map_err(|_| ClientError::DeadlineExceeded)?
-            .map_err(worker_rpc_error)
+            .map_err(retirement_rpc_error)
         };
         // Only Check is read-only. A possibly executed Pause, Seal or Release
         // still follows the existing handover recovery.
@@ -2395,6 +2427,12 @@ impl Client {
     }
 
     fn classify_run_rpc_error(&self, error: ConnectError) -> ClientError {
+        if let Some(failure) = RunRejection::LEDGER_READ_FAILURES
+            .iter()
+            .find_map(|&(status, code, exit)| RunRejection::exact(&error, status, code, exit))
+        {
+            return failure;
+        }
         if let Some(rejection) = RunRejection::from_rpc(&error) {
             return ClientError::RunRejected(rejection);
         }
@@ -2531,6 +2569,28 @@ fn delivery_rpc_error(error: ConnectError) -> ClientError {
     })
 }
 
+fn retirement_rpc_error(error: ConnectError) -> ClientError {
+    use WorkerRetirementRefusal as Refusal;
+    let refusal = match (error.code, error.message.as_deref()) {
+        (ErrorCode::FailedPrecondition, Some("worker_retirement_unsupported"))
+        | (ErrorCode::Unimplemented, _) => Some(Refusal::Unsupported),
+        (ErrorCode::FailedPrecondition, Some("worker_retirement_stale")) => Some(Refusal::Stale),
+        (ErrorCode::FailedPrecondition, Some("worker_retirement_pending")) => {
+            Some(Refusal::PendingEvidence)
+        }
+        _ => None,
+    };
+    if let Some(refusal) = refusal {
+        return ClientError::WorkerRetirement(refusal);
+    }
+    if error.code == ErrorCode::FailedPrecondition
+        && error.message.as_deref() != Some("worker_delivery_connection_expired")
+    {
+        return ClientError::ServerErrorUnknown;
+    }
+    worker_rpc_error(error)
+}
+
 fn ledger_reader_unavailable(error: &ConnectError) -> bool {
     error.code == ErrorCode::Unavailable
         && error.message.as_deref() == Some(azami_protocol::LEDGER_READER_UNAVAILABLE)
@@ -2540,8 +2600,24 @@ fn worker_rpc_error(error: ConnectError) -> ClientError {
     if ledger_reader_unavailable(&error) {
         return ClientError::LedgerReaderUnavailable;
     }
+    if let Some(failure) = RunRejection::exact(
+        &error,
+        ErrorCode::FailedPrecondition,
+        "worker_delivery_connection_expired",
+        5,
+    ) {
+        return failure;
+    }
     match error.code {
         ErrorCode::Unauthenticated => ClientError::RemoteAuthenticationRejected,
+        ErrorCode::FailedPrecondition
+            if matches!(
+                error.message.as_deref(),
+                Some("worker_delivery_receipts_unsupported" | "worker_observations_unsupported")
+            ) =>
+        {
+            ClientError::ProtocolIncompatible
+        }
         ErrorCode::FailedPrecondition | ErrorCode::Aborted => ClientError::Unavailable,
         ErrorCode::DeadlineExceeded => ClientError::DeadlineExceeded,
         ErrorCode::Unavailable => error

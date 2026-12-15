@@ -366,6 +366,7 @@ dependencies = [
  "azami-storage",
  "azami-worker",
  "clap",
+ "connectrpc",
  "crossterm",
  "nix",
  "rustix",

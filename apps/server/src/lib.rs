@@ -86,7 +86,7 @@ async fn authorize(
     State(hashes): State<TokenHashes>,
     mut request: Request,
     next: Next,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, Response> {
     let headers = request.headers();
     let extensions = request.extensions();
     let principal = if request.uri().path()
@@ -95,26 +95,50 @@ async fn authorize(
         match bearer_principal(hashes, headers) {
             Ok(principal) => principal,
             Err(_) => workers_for_member(extensions)
-                .map_err(workers::MemberAuthFailure::status)?
+                .map_err(member_authorization_response)?
                 .authenticate_member(headers, true)
                 .await
-                .map_err(workers::MemberAuthFailure::status)?,
+                .map_err(member_authorization_response)?,
         }
     } else {
         match authenticated_principal(hashes, headers, extensions).await {
             Ok(principal) => principal,
             Err(workers::MemberAuthFailure::RunEnded)
                 if request.uri().path()
-                    == azami_protocol::azami::v1::FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC.procedure =>
+                    == azami_protocol::azami::v1::FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC
+                        .procedure
+                    || request.uri().path()
+                        == azami_protocol::azami::v1::FORMATION_SERVICE_READ_INBOX_SPEC
+                            .procedure =>
             {
-                request.extensions_mut().insert(formation_reads::EndedMember);
+                request
+                    .extensions_mut()
+                    .insert(formation_reads::EndedMember);
                 return Ok(next.run(request).await);
             }
-            Err(error) => return Err(error.status()),
+            Err(error) => return Err(member_authorization_response(error)),
         }
     };
     request.extensions_mut().insert(principal);
     Ok(next.run(request).await)
+}
+
+fn connect_unary_error(status: StatusCode, error: connectrpc::ConnectError) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/json")],
+        error.to_json(),
+    )
+        .into_response()
+}
+
+fn member_authorization_response(error: workers::MemberAuthFailure) -> Response {
+    let status = error.status();
+    if matches!(error, workers::MemberAuthFailure::RunEnded) {
+        connect_unary_error(status, error.rpc_error())
+    } else {
+        status.into_response()
+    }
 }
 
 async fn authenticated_principal(
@@ -1020,6 +1044,38 @@ mod tests {
         assert_eq!(
             response.headers()[READINESS_REASON_HEADER],
             "ledger_reader_lease_expired"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn team_read_reports_an_unavailable_ledger_reader_without_dispatch() {
+        use azami_protocol::azami::v1::FORMATION_SERVICE_READ_RUN_STATUS_SPEC;
+
+        let storage = migrate_at_startup(SecretString::from("sqlite://:memory:"))
+            .await
+            .unwrap();
+        let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
+        let procedure = FORMATION_SERVICE_READ_RUN_STATUS_SPEC.procedure;
+        let router = Router::new()
+            .route(procedure, axum::routing::post(|| async { StatusCode::OK }))
+            .layer(middleware::from_fn_with_state(
+                Arc::clone(&reader),
+                require_current_reader,
+            ));
+        let (base, task) = start_router(router).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let read = || client.post(format!("{base}{procedure}")).send();
+        assert_eq!(read().await.unwrap().status(), StatusCode::OK);
+
+        reader.retire().await.unwrap();
+        let response = read().await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(
+            response.bytes().await.unwrap(),
+            connectrpc::ConnectError::unavailable(azami_protocol::LEDGER_READER_UNAVAILABLE)
+                .to_json()
         );
         task.abort();
     }
