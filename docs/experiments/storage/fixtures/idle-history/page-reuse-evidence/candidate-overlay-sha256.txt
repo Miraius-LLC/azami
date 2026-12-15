@@ -1,0 +1,1 @@
+3dd6b3292315d83c3e40c493d4f55ab2368700c11defd891e92ec9fe9925cea2 candidate-overlay.patch

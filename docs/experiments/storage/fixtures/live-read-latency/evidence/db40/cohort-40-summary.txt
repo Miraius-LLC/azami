@@ -1,0 +1,5 @@
+Cohort | command | n | wall m/p95 | Herdr n/ms | cred n/ms | conn n/ms | RPC n/ms | added | server n/ms | SQL n/ms/query ms | lock wait | RPC remainder* | local remainder | RPC methods
+db40 | delay0:list:measured | 4 | 921.552/1793.076 | 2/0.594 | 1/0.120 | 1/0.182 | 2/904.724 | 0.000 | 2/903.773 | 15/579.375/44.357 | 88.870 | 0.760 | 17.200 | PrepareFormationEntry+ExecuteFormationEntry
+db40 | delay0:lookup:measured | 4 | 2158.104/2211.766 | 5/1.193 | 3/0.264 | 3/0.517 | 6/2143.987 | 0.000 | 6/2141.657 | 34/1354.547/44.356 | 88.572 | 1.752 | 13.233 | Handshake+DiscoverMemberSeats+Handshake+PrepareMemberCredential+ExchangeMemberCredential+TeamMessage
+db40 | delay0:send:measured | 4 | 3296.589/3313.703 | 5/0.986 | 3/0.184 | 4/0.612 | 7/3279.783 | 0.000 | 7/3276.846 | 58/2392.460/44.367 | 221.932 | 2.072 | 15.825 | Handshake+DiscoverMemberSeats+Handshake+PrepareMemberCredential+ExchangeMemberCredential+TeamMessage+TeamMessage
+db40 | delay0:show:measured | 4 | 843.631/856.509 | 2/0.462 | 1/0.078 | 1/0.157 | 2/823.893 | 0.000 | 2/822.937 | 13/490.972/44.398 | 0.000 | 0.674 | 17.224 | PrepareFormationEntry+ExecuteFormationEntry

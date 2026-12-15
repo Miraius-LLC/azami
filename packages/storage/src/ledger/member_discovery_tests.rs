@@ -271,7 +271,7 @@ async fn contract(storage: Storage) {
     ));
 }
 
-async fn seed(storage: &Storage, id: &str, binding: &SeatBinding, ended: bool) {
+pub(super) async fn seed(storage: &Storage, id: &str, binding: &SeatBinding, ended: bool) {
     seed_owned(storage, id, "operator", binding, ended).await;
 }
 
@@ -448,7 +448,7 @@ pub(super) fn count_history_statement() {
     let _ = HISTORY_STATEMENTS.try_with(|count| count.set(count.get() + 1));
 }
 
-async fn counted<T>(operation: impl Future<Output = T>) -> (T, usize) {
+pub(super) async fn counted<T>(operation: impl Future<Output = T>) -> (T, usize) {
     HISTORY_STATEMENTS
         .scope(std::cell::Cell::new(0), async {
             let result = operation.await;
