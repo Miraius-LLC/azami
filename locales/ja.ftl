@@ -761,17 +761,18 @@ cli-command-message = 確認済みの Member の席の間で、非公開のメ�
 cli-command-message-write = 最大 16 KiB の UTF-8 本文を標準入力から送るか、以前の書き込みを照合します。
 cli-command-message-read = 受信一覧か送受信した 1 件を読みます。サーバーが本文を削除した後も、出力は会話履歴や保存ファイルに残ることがあります。
 cli-example-message-write =
-    宛先は azami team list の team_id 列から選びます。
-    位置引数に宛先 Team ID を、--team に自分の送信元 Team ID を指定します。
-    送信: cat message.txt | azami message write run:target --team run:source
+    宛先は azami team list の team_name または team_id 列から選びます。
+    位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。
+    送信: cat message.txt | azami message write target --team source
+    保存した宛先や、名前が coordinator または member の Team には Team ID を使います。cat message.txt | azami message write run:target --team run:source
     同じ Team の Member に送信: cat reply.txt | azami message write member --team run:source --member MEMBER_ID
     送信結果の照合: azami message write --team run:source --command-id COMMAND </dev/null
 cli-example-message-read =
     別 Team への返信は、左側に表示された送信元 Team ID を宛先に指定します。
     cat reply.txt | azami message write run:original-source --team run:your-team
-    その Team の現在の司令塔に届きます。同じ Team の Member への返信は、表示された送信元 Member ID を message write member --member MEMBER_ID に指定します。
+    返信先はその Team の司令塔です。同じ Team の Member への返信は、表示された送信元 Member ID を message write member --member MEMBER_ID に指定します。
 cli-example-team-list-message =
-    team_id 列の値を azami message write の宛先に指定できます。
+    team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取る司令塔の席がありません。
 cli-option-message-page-size = 1 ページに 1〜50 件を返します。既定は 20 件です。
 cli-message-invalid-input = 宛先と必要な指定を確認してください。照合には元の Team と Command ID を使い、標準入力は端末か null デバイスにします。

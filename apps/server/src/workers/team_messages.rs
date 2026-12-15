@@ -13,8 +13,8 @@ use azami_protocol::{
 use azami_storage::{
     LedgerError,
     messages::{
-        MessageError, MessageOutcome, MessageRead, MessageReceipt, MessageScope,
-        MessageWriteReceipt,
+        MessageDestination, MessageError, MessageOutcome, MessageRead, MessageReceipt,
+        MessageScope, MessageWriteReceipt,
     },
 };
 
@@ -66,12 +66,17 @@ impl WorkerTransport {
         let result = match action {
             Action::Prepare(request) => {
                 let route = match request.destination {
-                    Some(Destination::OwnCoordinator(true)) => MessageRoute::OwnCoordinator,
+                    Some(Destination::OwnCoordinator(true)) => MessageRoute::OwnCoordinator.into(),
                     Some(Destination::CoordinatorTeamId(team)) if team_id(&team) => {
-                        MessageRoute::TeamCoordinator(RunId(team))
+                        MessageRoute::TeamCoordinator(RunId(team)).into()
+                    }
+                    Some(Destination::CoordinatorTeamName(team)) => {
+                        let name = azami_formation::TeamName::try_from(team)
+                            .map_err(|_| invalid_input())?;
+                        MessageDestination::TeamName(name)
                     }
                     Some(Destination::OwnMemberId(member)) if identifier(&member) => {
-                        MessageRoute::OwnMember(MemberId(member))
+                        MessageRoute::OwnMember(MemberId(member)).into()
                     }
                     _ => return Err(invalid_input()),
                 };

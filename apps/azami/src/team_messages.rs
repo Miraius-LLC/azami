@@ -49,12 +49,14 @@ pub(super) async fn run(
     #[cfg(unix)]
     {
         let mut binding = None;
-        let available = configured_member_seats_with_binding(&mut binding)
+        let mut available = configured_member_seats_with_binding(&mut binding)
             .await
             .map_err(message_seat_failure)?;
+        select_team_seats(&mut available, team)?;
+        let run = available.first().filter(|_| team.is_some());
         let actor = azami_cli::member_selection::resolve(
             &MemberArgs {
-                run: team.unwrap_or_default().into(),
+                run: run.map_or_else(String::new, |seat| seat.run_id.clone()),
                 as_member: String::new(),
             },
             &available,
@@ -121,6 +123,9 @@ pub(super) async fn run(
                     Some("coordinator") => Destination::OwnCoordinator(true),
                     Some("member") => {
                         Destination::OwnMemberId(args.member.expect("checked recipient"))
+                    }
+                    Some(target) if team_selector_is_name(target) => {
+                        Destination::CoordinatorTeamName(target.into())
                     }
                     Some(target) => Destination::CoordinatorTeamId(target.into()),
                     None => {
@@ -213,6 +218,10 @@ fn lookup_command(team: &str, command: &str) -> String {
 
 fn write_failure(error: MessageCallError, inspect: &str, recovery: Option<&str>) -> Failure {
     use MessageCallError as Error;
+    let error = match (error, recovery) {
+        (Error::Source, Some(_)) => Error::Unknown,
+        (error, _) => error,
+    };
     let next = match error {
         Error::DestinationUnavailable | Error::DestinationChanged => inspect,
         Error::Source => "azami member show",
@@ -425,5 +434,26 @@ mod tests {
         assert!(!diagnostic.message.contains("private fixture"));
         assert!(read_body(&vec![b'x'; MESSAGE_BODY_LIMIT + 1][..]).is_err());
         assert_eq!(read_body(" 日本語\n".as_bytes()).unwrap(), " 日本語\n");
+    }
+
+    #[test]
+    fn losing_the_source_at_submit_keeps_the_original_lookup() {
+        let lookup = lookup_command("run:fixture", "message-write-original");
+        let before = write_failure(MessageCallError::Source, "azami team list", None);
+        let before = before.report();
+        assert_eq!(before.code, "message_source_seat_required");
+        assert_eq!(before.next_commands, ["azami member show"]);
+
+        let after = write_failure(MessageCallError::Source, "azami team list", Some(&lookup));
+        let after = after.report();
+        assert_eq!(after.code, "client_outcome_unknown");
+        assert_eq!(after.exit_code, 9);
+        assert!(!after.retry_safe);
+        assert_eq!(
+            after.next_commands,
+            [
+                "azami message write --team='run:fixture' --command-id='message-write-original' </dev/null"
+            ]
+        );
     }
 }

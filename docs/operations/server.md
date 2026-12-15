@@ -601,6 +601,7 @@ Save the approved file with mode `0600` and set
 container, put the file in the protected state mount and use its path
 inside the container. Start the original build, verify readiness and the
 expected records, then retire the approval reference and resume Workers.
+After restoring a backup, wait until five minutes have elapsed since its cutoff before resuming Workers so previously displayed private Message notices cannot be sent again.
 Missing backup evidence prevents re-admission.
 
 ### Build and run from source

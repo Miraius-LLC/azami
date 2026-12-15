@@ -145,14 +145,6 @@ touching committed receipts. Do both in the admission transaction after
 verification, before serving reads or writes. Ordinary restarts leave open
 preparations intact. The startup guard owns this integration.
 
-Actual restore admission must also fence Message notices from the backup
-before dispatch resumes. Even a notice recorded as pending or unreserved
-in the backup may have reached native input after the cutoff. Suppress
-restored notices that could otherwise start a new native attempt and keep
-already admitted or uncertain input fenced for evidence-only reconciliation.
-Preserve terminal notice dispositions and the private inbox. Ordinary
-restart and notices created after restore use normal dispatch.
-
 Use the same authority fences as seating, naming, and Team closure. Follow
 the established ordering between Worker revocation, binding and Team
 fences. Within that ordering, take the affected Team fences in stable

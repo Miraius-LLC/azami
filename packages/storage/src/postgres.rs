@@ -210,7 +210,7 @@ mod target_tests {
     }
 }
 
-static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
+pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
 
 #[expect(
     clippy::disallowed_methods,
@@ -302,7 +302,7 @@ pub(super) async fn migrate(
     migrate_with(pool, &MIGRATIONS, deadline).await
 }
 
-async fn migrate_with(
+pub(crate) async fn migrate_with(
     pool: &PgPool,
     migrations: &Migrator,
     deadline: Option<Instant>,

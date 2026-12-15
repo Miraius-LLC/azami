@@ -5274,6 +5274,10 @@ mod worker_connection {
         let invoke_with_format =
             |pane: &str, prefix: &[&str], args: &[&str], body: Option<&'static str>| {
                 let mut command = fixture.directory.azami();
+                if addition == Addition::Messages && ["work-a-pane", "work-b-pane"].contains(&pane)
+                {
+                    command.env("XDG_DATA_HOME", &recipient_data);
+                }
                 command
                     .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
                     .env("HERDR_PANE_ID", pane)
@@ -5349,6 +5353,22 @@ mod worker_connection {
         assert!(start.status.success(), "{start:?}");
         let run = "run:member-cli";
         if addition == Addition::Messages {
+            let (language, language_flag, recorded_label, notice_label) =
+                if fixture.database_url.starts_with("postgres") {
+                    (
+                        azami_cli::Language::Japanese,
+                        "ja",
+                        "メッセージを記録しました",
+                        "宛てに非公開メッセージが届いています",
+                    )
+                } else {
+                    (
+                        azami_cli::Language::English,
+                        "en",
+                        "Recorded Message",
+                        "A private Team message is available",
+                    )
+                };
             let grant = operator.grant_worker_pairing().await.unwrap();
             let recipient = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
                 .await
@@ -5399,6 +5419,7 @@ mod worker_connection {
                 &[
                     "team",
                     "create",
+                    "message-target",
                     "--operator",
                     "--formation",
                     "formation.toml",
@@ -5440,11 +5461,11 @@ mod worker_connection {
             print_count();
             assert!(String::from_utf8_lossy(&listed.stdout).contains(target));
             const PRIVATE_TEXT: &str = "Distinct private cross-Team Message text";
-            start_count("message write");
+            start_count("message write by name");
             let sent = invoke_with_format(
                 "lead-pane",
-                &["--lang", "en"],
-                &["message", "write", target, "--team", run],
+                &["--lang", language_flag],
+                &["message", "write", "message-target", "--team", "member-cli"],
                 Some(PRIVATE_TEXT),
             )
             .await
@@ -5452,8 +5473,9 @@ mod worker_connection {
             assert!(sent.status.success(), "{sent:?}");
             print_count();
             let sent = String::from_utf8(sent.stdout).unwrap();
-            assert!(sent.contains("Recorded Message"), "{sent}");
+            assert!(sent.contains(recorded_label), "{sent}");
             assert!(!sent.contains(PRIVATE_TEXT), "{sent}");
+            println!("send ({language_flag}): {}", sent.trim());
             // The commit must be recoverable without a first reservation.
             heartbeat.finish().await;
             server.abort();
@@ -5482,8 +5504,7 @@ mod worker_connection {
             };
             let observation_host = Box::new(host.clone());
             let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
-            let catalog =
-                azami_worker::native_input::runtime_catalog(azami_cli::Language::English).unwrap();
+            let catalog = azami_worker::native_input::runtime_catalog(language).unwrap();
             let (wired, mut observed) = tokio::sync::mpsc::channel(2);
             let (stop, stopping) = tokio::sync::oneshot::channel();
             let worker_task = Box::pin(async move {
@@ -5564,23 +5585,30 @@ mod worker_connection {
                 assert_eq!(denied.status.code(), Some(5), "{denied:?}");
                 assert!(!String::from_utf8_lossy(&denied.stderr).contains(PRIVATE_TEXT));
                 start_count("message read");
-                let read = invoke_seated("work-a-pane", &read_command).await.unwrap();
+                let read = invoke_with_format(
+                    "work-a-pane",
+                    &["--lang", language_flag],
+                    &read_command,
+                    None,
+                )
+                .await
+                .unwrap();
                 assert!(read.status.success(), "{read:?}");
                 print_count();
-                assert!(
-                    String::from_utf8_lossy(&read.stdout).contains(PRIVATE_TEXT),
-                    "{read:?}"
-                );
-                println!("azami team list; azami message write {target} --team={run}");
+                let text = String::from_utf8(read.stdout).unwrap();
+                assert!(text.contains(PRIVATE_TEXT), "{text}");
+                assert!(text.contains(run), "{text}");
+                assert!(rendered.contains(notice_label));
                 println!(
-                    "{}",
+                    "notice ({language_flag}): {}",
                     rendered
                         .lines()
-                        .filter(|line| line.starts_with("A private Team")
-                            || line.contains(": Read it with azami message read"))
+                        .filter(|line| line.contains(notice_label)
+                            || line.contains("azami message read"))
                         .collect::<Vec<_>>()
                         .join("\n")
                 );
+                println!("read ({language_flag}): {}", text.trim());
                 let command = message.message_id.strip_prefix("message:").unwrap();
                 let mut lookup = fixture.directory.azami();
                 lookup
@@ -5617,6 +5645,26 @@ mod worker_connection {
                         .iter()
                         .all(|candidate| candidate.delivery.0 != offer.delivery_id)
                 );
+                const REPLY: &str = "Reply to the original Team";
+                let reply = invoke_with_format(
+                    "work-a-pane",
+                    &["--lang", language_flag],
+                    &["message", "write", run, "--team", "message-target"],
+                    Some(REPLY),
+                )
+                .await
+                .unwrap();
+                assert!(reply.status.success(), "{reply:?}");
+                let reply = String::from_utf8(reply.stdout).unwrap();
+                assert!(reply.contains(recorded_label), "{reply}");
+                let mailbox = invoke_seated("lead-pane", &["message", "read", "--team", run])
+                    .await
+                    .unwrap();
+                assert!(mailbox.status.success(), "{mailbox:?}");
+                let mailbox: serde_json::Value = serde_json::from_slice(&mailbox.stdout).unwrap();
+                assert_eq!(mailbox["result"]["messages"][0]["source_team_id"], target);
+                assert_eq!(mailbox["result"]["messages"][0]["body"], REPLY);
+                println!("reply ({language_flag}): {}", reply.trim());
                 stop.send(()).unwrap();
             });
             let (worker_result, ()) = tokio::join!(worker_task, exercise);

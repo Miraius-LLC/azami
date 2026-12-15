@@ -14,10 +14,6 @@
 - [x] Exercise immutable-ID discovery, cross-Node CLI write, restart before
   reservation, body-free native socket handoff, scoped read, and lookup
   after unconfirmed input on SQLite and PostgreSQL.
-- [ ] Integrate notice suppression with approved startup-guard restore
-  admission. Simulate a backup taken before admission, a native attempt
-  after the cutoff, and recovery of the backup. Verify no repeated input,
-  preserved terminal dispositions, and ordinary restart recovery.
 - [ ] Attach the Team name resolver after its migrations land and verify the
   documented migration prefix and saved name on both databases.
 
