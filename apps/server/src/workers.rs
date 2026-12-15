@@ -1217,6 +1217,25 @@ impl WorkerService for WorkerTransport {
             None if admission_event_id.is_none() => None,
             _ => return Err(delivery_receipt_error(DeliveryReceiptError::InvalidCommand)),
         };
+        // Details report earlier route selection only. An older server ignores
+        // the additive field and records the same base reason.
+        use azami_protocol::azami::v1::DeliveryWaitingDetail as Detail;
+        let reason = if reason == DeliveryDeferralReason::NoEligibleNativeRoute
+            && non_submission.is_none()
+        {
+            match request.waiting_detail.as_known() {
+                Some(Detail::NativeExecutableMissing) => {
+                    DeliveryDeferralReason::NativeExecutableMissing
+                }
+                Some(Detail::NativeAgentUnsupported) => {
+                    DeliveryDeferralReason::NativeAgentUnsupported
+                }
+                Some(Detail::NativeSocketMissing) => DeliveryDeferralReason::NativeSocketMissing,
+                _ => reason,
+            }
+        } else {
+            reason
+        };
         let id = DeliveryId(request.delivery_id);
         let command = DeliveryCommand {
             delivery: &id,

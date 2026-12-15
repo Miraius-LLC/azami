@@ -112,11 +112,17 @@ cli-delivery-reason = { $reason ->
     [recovery_unavailable] 必要な Worker または Ledger reader の対応がありません
     [handoff_outcome_unknown] 引き渡し結果が不明です
     [worker_unavailable] Worker を利用できません
+    [worker_offline] 届け先の Worker が接続していません
+    [worker_maintenance] Worker はメンテナンスのため配送受付を一時停止しています
+    [worker_incompatible] 接続中の Worker が配送に対応していません
+    [native_executable_missing] Worker の PATH で Codex 実行ファイルを見つけられません
+    [native_agent_unsupported] 届け先のエージェントに対応するネイティブ経路がありません
+    [native_socket_missing] 届け先のセッションにネイティブソケットがありません
     [binding_changed] 配席の紐付けが変わりました
     [no_eligible_native_route] 利用できるネイティブ経路がありません
     [observation_unavailable] ペインの観測を取得できません
     [payload_too_large] 組み立てたメッセージが Codex キューの上限を超えています
-    [worker_at_capacity] Worker が処理上限に達しています
+    [worker_at_capacity] Worker の配送キューが満杯です
     [operator_reported_unknown_outcome] Operator が入力結果を不明として記録しました
    *[other] 理由は不明です
     }
@@ -671,3 +677,11 @@ cli-service-admission-confirmation-failed = 配送受付は閉じています。
 cli-service-admission-open = 配送受付は開いています。
 cli-service-admission-child-disconnected = 配送受付は閉じています。配送プロセスとホストの接続が切れました。下の Worker ログを確認してください。
 cli-service-admission-activation-pending = 配送受付は閉じています。ホストが確定済みの引き継ぎを確認しています。
+
+cli-delivery-check-worker = 次の操作の前に、届け先の機械で { $command } とログを確認してください。
+cli-delivery-check-compatibility = 届け先の機械で { $command } を確認し、Worker とサーバーのバージョンが配送に対応しているか確かめてください。
+cli-delivery-wait-maintenance = Worker のメンテナンスが終わったら Task を確認してください。自動復旧を利用できる場合は azami が再提示します。
+cli-delivery-wait-capacity = 元の配送を保留したままお待ちください。空きができ、自動復旧を利用できる場合は azami が再提示します。
+cli-delivery-check-executable = 届け先の機械で { $command } を使い、Worker が保存済みの PATH で Codex を見つけられるか確認してください。
+cli-delivery-check-agent = { $command } で届け先のペインで対応するエージェントが動いているか確認してください。
+cli-delivery-check-socket = 届け先の機械で { $command } から Worker ログを確認し、届け先のセッションがネイティブソケットを開いているか確かめてください。

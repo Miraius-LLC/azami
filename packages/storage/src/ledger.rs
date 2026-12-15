@@ -34,6 +34,7 @@ const SCHEMA_VERSION: i64 = 1;
 const FENCED_OFFER_VERSION: i64 = 2;
 const NATIVE_BIND_VERSION: i64 = 2;
 const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
+const DETAILED_DEFERRAL_VERSION: i64 = 3;
 
 /// A current occupant of an active Run, without credential or session material.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1087,6 +1088,7 @@ impl Storage {
                 return Ok(None);
             };
             let event_id = format!("worker-delivery-deferral:{}", delivery.0);
+            let reason = compatible_deferral_reason(&mut transaction, reason).await?;
             let entry = NewLedgerEvent {
                 event_id: event_id.clone(),
                 occurred_at,
@@ -1839,7 +1841,9 @@ fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) ->
         ) => {
             recorded.node_id == retry.node_id
                 && delivery == retry_delivery
-                && reason == retry_reason
+                && (reason == retry_reason
+                    || (reason.has_detail() != retry_reason.has_detail()
+                        && reason.without_detail() == retry_reason.without_detail()))
                 && if *reason == DeliveryDeferralReason::WorkerAtCapacity {
                     generation == retry_generation
                 } else {
@@ -1880,6 +1884,9 @@ fn transition_schema_version(transition: &RunTransition) -> i64 {
             reason: DeliveryDeferralReason::PayloadTooLarge,
             ..
         } => PAYLOAD_SIZE_DEFERRAL_VERSION,
+        RunTransition::DeferDelivery { reason, .. } if reason.has_detail() => {
+            DETAILED_DEFERRAL_VERSION
+        }
         _ => SCHEMA_VERSION,
     }
 }
@@ -1898,6 +1905,33 @@ enum PayloadSizeEvent {
 #[serde(rename_all = "snake_case")]
 enum PayloadSizeReason {
     PayloadTooLarge,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DetailedDeferralEvent {
+    delivery: String,
+    generation: Option<String>,
+    reason: DeliveryDeferralReason,
+}
+
+async fn compatible_deferral_reason(
+    transaction: &mut LedgerWriteTx,
+    reason: DeliveryDeferralReason,
+) -> Result<DeliveryDeferralReason, LedgerError> {
+    let (kind, version, fallback) = if reason.has_detail() {
+        (
+            GatedEventKind::DeliveryDeferred,
+            DETAILED_DEFERRAL_VERSION,
+            reason.without_detail(),
+        )
+    } else {
+        return Ok(reason);
+    };
+    match require_active(transaction, kind.name(), version).await {
+        Ok(()) => Ok(reason),
+        Err(LedgerError::EventKindUnavailable) => Ok(fallback),
+        Err(error) => Err(error),
+    }
 }
 
 async fn append(
@@ -1965,6 +1999,15 @@ async fn append(
             delivery: delivery.0.clone(),
             generation: generation.clone(),
             reason: PayloadSizeReason::PayloadTooLarge,
+        }),
+        RunTransition::DeferDelivery {
+            delivery,
+            generation,
+            reason,
+        } if reason.has_detail() => serde_json::to_string(&DetailedDeferralEvent {
+            delivery: delivery.0.clone(),
+            generation: generation.clone(),
+            reason: *reason,
         }),
         _ => v1::encode(transition),
     }
@@ -2579,11 +2622,12 @@ async fn append_in_transaction(
                     Err(error) => return Err(error),
                 }
             }
-            Err(reason) => defer(reason),
+            Err(reason) => defer(compatible_deferral_reason(transaction, reason).await?),
         };
         let (kind, _) = transition_fields(&transition);
-        if is_gated(kind, SCHEMA_VERSION) && kinds.insert((kind, SCHEMA_VERSION)) {
-            require_active(transaction, kind, SCHEMA_VERSION).await?;
+        let version = transition_schema_version(&transition);
+        if is_gated(kind, version) && kinds.insert((kind, version)) {
+            require_active(transaction, kind, version).await?;
         }
         let outcome = NewLedgerEvent {
             event_id: format!("delivery-dispatch:{command}"),
@@ -3327,6 +3371,28 @@ impl EventRow {
                         delivery: DeliveryId(delivery),
                         generation,
                         reason: DeliveryDeferralReason::PayloadTooLarge,
+                    },
+                    None,
+                    None,
+                )
+            }
+            DETAILED_DEFERRAL_VERSION
+                if self.event_type == GatedEventKind::DeliveryDeferred.name() =>
+            {
+                let DetailedDeferralEvent {
+                    delivery,
+                    generation,
+                    reason,
+                } = serde_json::from_str(&self.transition)
+                    .map_err(|_| LedgerError::InvalidEvent)?;
+                if !reason.has_detail() {
+                    return Err(LedgerError::InvalidEvent);
+                }
+                (
+                    RunTransition::DeferDelivery {
+                        delivery: DeliveryId(delivery),
+                        generation,
+                        reason,
                     },
                     None,
                     None,
@@ -4851,6 +4917,22 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     let oversized_delivery = DeliveryId("delivery:worker-fence-oversized".into());
     let legacy = event_registry::register_reader_without_payload_size_version(&storage).await;
     let current = storage.register_ledger_reader().await.unwrap();
+    let offline = task("worker-fence-offline", "offline");
+    storage
+        .append_task_fenced_delivery(&offline, &binding, |_, _| {
+            Err(DeliveryDeferralReason::WorkerOffline)
+        })
+        .await
+        .unwrap();
+    let offline_event = storage.read_run_events(&run).await.unwrap().pop().unwrap();
+    assert_eq!(offline_event.schema_version, SCHEMA_VERSION);
+    assert!(matches!(
+        offline_event.entry.event.transition,
+        RunTransition::DeferDelivery {
+            reason: DeliveryDeferralReason::WorkerUnavailable,
+            ..
+        }
+    ));
     let defer_oversized = || {
         storage.append_worker_deferral_with_credential(
             &oversized_delivery,
@@ -4868,6 +4950,45 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     assert_eq!(after_deferral, before_deferral);
 
     legacy.retire().await.unwrap();
+    let no_socket = task("worker-fence-no-socket", "no-socket");
+    storage
+        .append_task_fenced_delivery(&no_socket, &binding, |_, _| Ok(("generation".into(), true)))
+        .await
+        .unwrap();
+    let no_socket_delivery = DeliveryId("delivery:worker-fence-no-socket".into());
+    let defer_no_socket = |reason| {
+        storage.append_worker_deferral_with_credential(
+            &no_socket_delivery,
+            (&binding.node_id, "generation"),
+            reason,
+            3,
+            (None, credential),
+            || Ok(()),
+        )
+    };
+    let saved_detail = defer_no_socket(DeliveryDeferralReason::NativeSocketMissing)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        defer_no_socket(DeliveryDeferralReason::NoEligibleNativeRoute).await,
+        Ok(Some(saved_detail.clone()))
+    );
+    assert_eq!(
+        defer_no_socket(DeliveryDeferralReason::NativeExecutableMissing).await,
+        Err(LedgerError::CommandConflict)
+    );
+    let detail_event = storage.read_run_events(&run).await.unwrap().pop().unwrap();
+    assert_eq!(detail_event.entry.event_id, saved_detail);
+    assert_eq!(detail_event.schema_version, DETAILED_DEFERRAL_VERSION);
+    assert!(matches!(
+        detail_event.entry.event.transition,
+        RunTransition::DeferDelivery {
+            reason: DeliveryDeferralReason::NativeSocketMissing,
+            ..
+        }
+    ));
+    let before_deferral = storage.read_run_events(&run).await.unwrap();
     let saved = defer_oversized().await.unwrap().unwrap();
     assert_eq!(defer_oversized().await, Ok(Some(saved.clone())));
     let events = storage.read_run_events(&run).await.unwrap();
