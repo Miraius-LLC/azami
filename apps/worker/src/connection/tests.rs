@@ -961,3 +961,38 @@ async fn exercise_capacity_with_live_subscription(worker: &ConnectedWorker) {
 }
 
 mod lifecycle;
+
+#[test]
+fn pending_message_notices_leave_the_work_queue_available() {
+    let delivery = |id: &str, purpose: DeliveryPurpose| Delivery {
+        delivery_id: id.into(),
+        purpose: purpose.into(),
+        ..Default::default()
+    };
+    let mut queued = QueuedOffers::default();
+    assert!(
+        queued
+            .push(delivery("notice", DeliveryPurpose::TeamMessage))
+            .is_none()
+    );
+    assert!(
+        queued
+            .push(delivery("later-notice", DeliveryPurpose::TeamMessage))
+            .is_none()
+    );
+    assert!(
+        queued
+            .push(delivery("work", DeliveryPurpose::Work))
+            .is_none()
+    );
+    assert_eq!(
+        queued
+            .push(delivery("overflow-work", DeliveryPurpose::Work))
+            .unwrap()
+            .delivery_id,
+        "overflow-work",
+    );
+    assert_eq!(queued.take().unwrap().delivery_id, "work");
+    assert_eq!(queued.take().unwrap().delivery_id, "notice");
+    assert!(queued.take().is_none());
+}
