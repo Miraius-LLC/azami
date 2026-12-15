@@ -59,6 +59,7 @@ impl Popup {
             .env_remove("AZAMI_SERVER_URL")
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "not-the-launching-window")
+            .env("HERDR_SOCKET_PATH", socket)
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
             .env(
                 "HERDR_PLUGIN_CONTEXT_JSON",
@@ -152,6 +153,7 @@ pub(super) async fn exercise(
     socket: &Path,
     operator: &Client,
     language: &str,
+    prompts: &std::sync::Mutex<Vec<serde_json::Value>>,
     change_window: impl AsyncFnOnce(),
 ) {
     let ja = language == "ja";
@@ -189,6 +191,7 @@ pub(super) async fn exercise(
     assert!(reviewed.contains("lead  →  lead desk"), "{reviewed}");
     assert!(reviewed.contains("verify  →  verify desk"), "{reviewed}");
     assert!(teams().await.is_empty());
+    assert!(prompts.lock().unwrap().is_empty());
 
     if !ja {
         // Escape returns to the draft without dispatch. A fresh review is required.
@@ -210,6 +213,7 @@ pub(super) async fn exercise(
     });
     assert!(refused.contains("demo") && refused.contains(if ja { "R を押し" } else { "Press R" }));
     assert!(teams().await.is_empty());
+    assert!(prompts.lock().unwrap().is_empty());
     println!("refusal {language}: {refused}");
     popup.press(b"r");
     let refreshed = tokio::task::block_in_place(|| {
@@ -224,6 +228,12 @@ pub(super) async fn exercise(
     tokio::task::block_in_place(|| popup.frame(review));
     popup.press(b"c");
     let success = tokio::task::block_in_place(|| popup.frame(created));
+    let notice = if ja {
+        "この窓で azami skills show coordinator を読むよう頼んでください。"
+    } else {
+        "Coordinator guide sent to this pane (accepted by Herdr)."
+    };
+    assert!(success.contains(notice), "{success}");
     let listed = teams().await;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].team_name.as_deref(), Some("demo"));
@@ -236,6 +246,28 @@ pub(super) async fn exercise(
         .await
         .unwrap();
     assert_eq!(status.seated_roles, 2);
+    popup.press(b"\rcc\x1b");
+    assert!(
+        tokio::task::block_in_place(|| popup.child.wait())
+            .unwrap()
+            .success()
+    );
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["params"]["target"], "lead-pane");
+    let text = prompts[0]["params"]["text"].as_str().unwrap();
+    assert_eq!(text.lines().count(), 4, "{text}");
+    assert!(text.contains(&listed[0].team_id), "{text}");
+    assert!(text.contains("`azami skills show coordinator`"), "{text}");
+    assert!(
+        text.contains(if ja {
+            "この Team で何をしますか？"
+        } else {
+            "What would you like this Team to do?"
+        }),
+        "{text}"
+    );
+    println!("prompt {language}: {text}");
     assert!(
         !fixture
             .directory

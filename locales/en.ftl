@@ -851,7 +851,13 @@ herdr-picker-create-denied = Team creation refused. The Worker or launching wind
 herdr-picker-create-connection = Could not connect to the server. Run azami worker status, then press R.
 herdr-picker-create-refused = The server refused this draft. Check the Formation and window choices, then review again.
 herdr-picker-created = Team created
-herdr-picker-created-next = Open the coordinator window to start work.
+herdr-picker-prompt-accepted = Coordinator guide sent to this pane (accepted by Herdr).
+herdr-picker-prompt-unconfirmed = Prompt unconfirmed. Ask the agent in this pane to read azami skills show coordinator.
+herdr-picker-coordinator-prompt =
+    You are seated as the coordinator of { $team } ({ $run }).
+    First, run `azami skills show coordinator` and read the guide.
+    If the user has not given this Team a job, ask “What would you like this Team to do?” and wait for the answer.
+    Once the user gives you the work, use `azami team show --team='{ $run }'` to find the assignee’s Member ID, then create the first Task in this Team.
 herdr-picker-unknown = Team creation is unconfirmed
 herdr-picker-unknown-next = Check this Team ID before creating another Team.
 herdr-picker-unknown-help = Enter check original result  ·  Esc close

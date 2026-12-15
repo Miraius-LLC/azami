@@ -3839,9 +3839,13 @@ mod worker_connection {
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let withhold_prompt_reply = matches!(popup, Some(picker::Scenario::Create("ja")));
+        let prompts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = prompts.clone();
         let herdr = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
+                let captured = captured.clone();
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut request = String::new();
@@ -3855,14 +3859,29 @@ mod worker_connection {
                     stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
                     stream.get_mut().write_all(b"\n").await.unwrap();
                     request.clear();
-                    let _ = stream.read_line(&mut request).await;
+                    if stream.read_line(&mut request).await.unwrap() != 0 {
+                        let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+                        assert_eq!(request["method"], "agent.prompt");
+                        captured.lock().unwrap().push(request.clone());
+                        if !withhold_prompt_reply {
+                            let reply = serde_json::json!({
+                                "id": request["id"],
+                                "result": {"type": "agent_prompted", "agent": {"pane_id": "lead-pane"}}
+                            });
+                            stream
+                                .get_mut()
+                                .write_all(format!("{reply}\n").as_bytes())
+                                .await
+                                .unwrap();
+                        }
+                    }
                 });
             }
         });
         if let Some(scenario) = popup {
             match scenario {
                 picker::Scenario::Create(language) => {
-                    picker::exercise(&fixture, &socket, &operator, language, || async {
+                    picker::exercise(&fixture, &socket, &operator, language, &prompts, || async {
                         report_panes(2, "replacement-session").await;
                     })
                     .await;

@@ -39,8 +39,11 @@ popup. No popup-specific durable record is needed for this stage.
 
 ## Existing views and deferred work
 
+Once creation is confirmed, the popup offers the localized coordinator
+guide once to the pane that opened it, using the Herdr provider boundary.
+See the [first coordinator notice](../../../docs/research/first-coordinator-notice.md).
+
 Teams retains its existing authorized reads and Settings its existing
-read-only view. The initial coordinator notice follows Task and Message
-delivery integration as a separate change. Popup recovery across process
+read-only view. Popup recovery across process
 restarts, an editable Settings view, a Team purpose field, changes to
 existing Teams, and a coordinator on a different window are separate work.

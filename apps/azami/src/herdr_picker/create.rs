@@ -1,6 +1,6 @@
 use azami_cli::{
-    Failure, enrolled_create_id, enrolled_create_source, lookup_enrolled_create,
-    read_enrolled_panes, submit_enrolled_create,
+    Failure, Language, enrolled_create_id, enrolled_create_source, lookup_enrolled_create,
+    product_catalog, read_enrolled_panes, submit_enrolled_create,
 };
 use azami_client::{
     Client, ClientError, ReadPickerViewResponse, SeatAdd, SeatTarget, StartRunResponse,
@@ -9,6 +9,7 @@ use azami_client::{
 
 use super::Intent;
 use crate::{MemberConfiguration, configured_member_binding, enrolled_worker_client};
+use azami_i18n::MessageValue;
 use azami_plugin::TargetId;
 
 pub(super) struct Enrolled {
@@ -23,7 +24,10 @@ pub(super) struct Unconfirmed {
 }
 
 pub(super) enum Outcome {
-    Created(StartRunResponse),
+    Created {
+        result: StartRunResponse,
+        prompted: bool,
+    },
     Unknown(Unconfirmed),
 }
 
@@ -58,6 +62,7 @@ impl Enrolled {
         &self,
         intent: Intent,
         formation_toml: String,
+        language: Language,
     ) -> Result<Outcome, ClientError> {
         let source = enrolled_create_source(
             (&self.pane, &self.session),
@@ -92,7 +97,7 @@ impl Enrolled {
         )
         .await
         {
-            Ok(result) => Ok(Outcome::Created(result)),
+            Ok(result) => Ok(self.created(result, language).await),
             Err(
                 ClientError::OutcomeUnknown
                 | ClientError::DeadlineExceeded
@@ -109,6 +114,33 @@ impl Enrolled {
             .ok()
             .flatten()
     }
+
+    pub(super) async fn created(&self, result: StartRunResponse, language: Language) -> Outcome {
+        let prompt = std::env::var_os("HERDR_SOCKET_PATH").zip(prompt(&result, language));
+        let prompted = if let Some((socket, text)) = prompt {
+            let socket = std::path::Path::new(&socket);
+            azami_plugin_herdr::prompt_opening_pane(socket, &self.pane, &self.session, &text)
+                .await
+                .is_ok()
+        } else {
+            false
+        };
+        Outcome::Created { result, prompted }
+    }
+}
+
+pub(super) fn prompt(result: &StartRunResponse, language: Language) -> Option<String> {
+    azami_cli::TeamName::parse(&result.team_name).ok()?;
+    product_catalog(language)
+        .ok()?
+        .render(
+            "herdr-picker-coordinator-prompt",
+            &[
+                ("team", MessageValue::Text(&result.team_name)),
+                ("run", MessageValue::Text(&result.run_id)),
+            ],
+        )
+        .ok()
 }
 
 pub(super) fn refusal(error: ClientError) -> &'static str {

@@ -332,6 +332,7 @@ impl Teams {
 }
 
 struct Popup {
+    language: Language,
     tab: Tab,
     draft: Draft,
     edit: Option<Editing>,
@@ -352,6 +353,7 @@ struct Popup {
 impl Popup {
     fn start(settings: Result<Settings, Failure>, client: Option<Client>) -> Self {
         Self {
+            language: Language::English,
             tab: Tab::Picker,
             draft: Draft::default(),
             edit: None,
@@ -521,7 +523,10 @@ impl Popup {
         let Some(intent) = self.review.take() else {
             return;
         };
-        match enrolled.confirm(intent, self.draft.source.clone()).await {
+        match enrolled
+            .confirm(intent, self.draft.source.clone(), self.language)
+            .await
+        {
             Ok(outcome) => self.outcome = Some(outcome),
             Err(error) => self.message = Some(create::refusal(error)),
         }
@@ -581,7 +586,7 @@ impl Popup {
             Tab::Picker if self.outcome.is_some() => match (&self.outcome, &self.enrolled, key) {
                 (Some(Outcome::Unknown(pending)), Some(enrolled), KeyCode::Enter) => {
                     if let Some(result) = enrolled.lookup(pending).await {
-                        self.outcome = Some(Outcome::Created(result));
+                        self.outcome = Some(enrolled.created(result, self.language).await);
                     }
                 }
                 _ => {}
@@ -676,6 +681,7 @@ pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
         .and_then(|json| serde_json::from_str::<Context>(&json).ok())
         .unwrap_or_default();
     let mut popup = Popup::start(public_settings(), operator_read_client().ok());
+    popup.language = language;
     popup.source_pane = context
         .focused_pane_id
         .filter(|pane| !pane.trim().is_empty());

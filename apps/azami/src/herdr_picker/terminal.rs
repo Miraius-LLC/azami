@@ -266,13 +266,17 @@ fn pane_identity(index: Option<usize>, node: &str, pane: &str) -> String {
 fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<String>, String) {
     if let Some(outcome) = &popup.outcome {
         return match outcome {
-            Outcome::Created(result) => (
+            Outcome::Created { result, prompted } => (
                 vec![
                     t("herdr-picker-created"),
                     format!("{}  {}", t("herdr-picker-name"), result.team_name),
                     t("herdr-picker-team-id"),
                     result.run_id.clone(),
-                    t("herdr-picker-created-next"),
+                    t(if *prompted {
+                        "herdr-picker-prompt-accepted"
+                    } else {
+                        "herdr-picker-prompt-unconfirmed"
+                    }),
                 ],
                 t("herdr-picker-tabs-help"),
             ),
