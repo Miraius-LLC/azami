@@ -4124,21 +4124,21 @@ pub mod hook_receipts {
     /// Resolve the per-user endpoint shared by the Worker and its hooks.
     ///
     /// # Errors
-    /// Returns an error if the current user cannot be identified for the fallback.
+    /// Kept fallible for callers that use the same interface for endpoint discovery.
     pub fn socket_path() -> io::Result<PathBuf> {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR");
-        socket_path_for(runtime.as_deref().map(Path::new), local_uid)
+        Ok(socket_path_for(
+            runtime.as_deref().map(Path::new),
+            local_uid,
+        ))
     }
 
     /// Resolve the hook address from the service's saved runtime directory.
     pub fn socket_path_for_runtime(runtime: Option<&Path>) -> io::Result<PathBuf> {
-        socket_path_for(runtime, local_uid)
+        Ok(socket_path_for(runtime, local_uid))
     }
 
-    fn socket_path_for(
-        runtime: Option<&Path>,
-        user_id: impl FnOnce() -> io::Result<u32>,
-    ) -> io::Result<PathBuf> {
+    fn socket_path_for(runtime: Option<&Path>, user_id: impl FnOnce() -> u32) -> PathBuf {
         let directory = runtime
             .filter(|directory| directory.is_absolute())
             .map(|directory| directory.join("azami-hooks"));
@@ -4146,9 +4146,9 @@ pub mod hook_receipts {
             Some(directory) => directory,
             // The Unix socket limit applies to the entire path. The OS temp
             // directory's short alias works even when TMPDIR or HOME is long.
-            None => PathBuf::from("/tmp").join(format!("azami-{}-hooks", user_id()?)),
+            None => PathBuf::from("/tmp").join(format!("azami-{}-hooks", user_id())),
         };
-        Ok(directory.join("receipt.sock"))
+        directory.join("receipt.sock")
     }
 
     #[cfg(target_os = "macos")]
@@ -4164,9 +4164,8 @@ pub mod hook_receipts {
         stream.peer_cred().map(|peer| peer.uid())
     }
 
-    fn local_uid() -> io::Result<u32> {
-        let (local, _peer) = UnixStream::pair()?;
-        peer_uid(&local)
+    fn local_uid() -> u32 {
+        nix::unistd::geteuid().as_raw()
     }
 
     /// A serialization boundary that carries neither the prompt nor a credential.
@@ -4297,7 +4296,7 @@ pub mod hook_receipts {
                 io::ErrorKind::NotFound => HookForwardFailure::SocketMissing,
                 kind => HookForwardFailure::Connect(kind),
             })?;
-        if !local_uid().is_ok_and(|uid| is_same_user(&stream, uid)) {
+        if !is_same_user(&stream, local_uid()) {
             return Err(HookForwardFailure::PermissionDenied);
         }
         if Instant::now() >= deadline {
@@ -4371,7 +4370,7 @@ pub mod hook_receipts {
     /// Rejects unsafe or invalid endpoint metadata.
     pub fn active_provider_socket(receipt_socket: &Path) -> io::Result<Option<PathBuf>> {
         let directory = receipt_socket.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        match read_active_provider_socket(directory, local_uid()?) {
+        match read_active_provider_socket(directory, local_uid()) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             result => result,
         }
@@ -4384,7 +4383,7 @@ pub mod hook_receipts {
     pub fn worker_running(receipt_socket: &Path) -> io::Result<bool> {
         let check = || {
             let directory = receipt_socket.parent().ok_or(io::ErrorKind::InvalidInput)?;
-            let uid = local_uid()?;
+            let uid = local_uid();
             check_private_path(directory, uid, true)?;
             let path = directory.join("receipt.lock");
             check_private_path(&path, uid, false)?;
@@ -4595,7 +4594,7 @@ pub mod hook_receipts {
         /// # Errors
         /// Returns errors for unsafe paths, a busy queue, or unavailable storage.
         pub fn open(data_directory: &Path, origin: &str) -> io::Result<Self> {
-            let uid = local_uid()?;
+            let uid = local_uid();
             let origin =
                 azami_config::canonical_worker_origin(origin).ok_or(io::ErrorKind::InvalidInput)?;
             fs::create_dir_all(data_directory)?;
@@ -4794,7 +4793,7 @@ pub mod hook_receipts {
 
     impl Listener {
         pub fn bind(path: &Path) -> io::Result<Self> {
-            let uid = local_uid()?;
+            let uid = local_uid();
             let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
             let parent = directory.parent().ok_or(io::ErrorKind::InvalidInput)?;
             fs::create_dir_all(parent)?;
@@ -4977,12 +4976,11 @@ pub mod hook_receipts {
         fn receipt_socket_uses_the_absolute_runtime_directory_or_a_short_user_path() {
             let explicit = socket_path_for(Some(Path::new("/runtime")), || {
                 panic!("the configured runtime directory does not need a user ID")
-            })
-            .unwrap();
+            });
             assert_eq!(explicit, Path::new("/runtime/azami-hooks/receipt.sock"));
 
             for runtime in [None, Some(Path::new("")), Some(Path::new("relative"))] {
-                let fallback = socket_path_for(runtime, || Ok(u32::MAX)).unwrap();
+                let fallback = socket_path_for(runtime, || u32::MAX);
                 assert_eq!(
                     fallback,
                     Path::new("/tmp/azami-4294967295-hooks/receipt.sock")
