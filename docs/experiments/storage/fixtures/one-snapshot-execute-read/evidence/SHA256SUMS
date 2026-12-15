@@ -22,3 +22,4 @@ d1880c7155dc286041665fb0c887eb7415fc63f11a79d85475764fdf161fefd2  ./wrong-source
 c78573a35e964fdeefb544e152af999ca98c7afe75ce832a692c899a0df2490e  ./wrong-source/candidate-1/environment.txt
 8547e84daa1cd8991c2db2b5e88a52f4c674602566467790b3a722e1c4565bed  ./wrong-source/candidate-2/base-1.txt.gz
 359c28fc92f1dc085cf7357c2d0f28a3ceaa03672d6dc661531c56f02130e9fb  ./wrong-source/candidate-2/environment.txt
+591f74390a53a0ebe1dda8c3eaaeb817b1bb2e050ec980dd0891d928281acd12  scoped-json-comparison.txt
