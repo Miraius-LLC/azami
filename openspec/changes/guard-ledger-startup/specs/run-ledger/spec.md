@@ -3,12 +3,11 @@
 ### Requirement: Admit the Ledger before startup changes
 
 On SQLite and PostgreSQL, the server SHALL admit only an empty destination,
-a Ledger instance already admitted for the exact server build, or a
-development Ledger with verified reuse approval for another development
-build. Startup and explicit migration SHALL
-apply the same admission check before persistent changes. A successful
-initialization or approved migration SHALL record admission atomically.
-Neither path SHALL clear a database or replace existing Ledger records.
+the same Ledger instance and build, a verified same-build recovery, or
+approved development-to-development reuse. Startup and explicit migration
+SHALL apply the same checks before persistent changes and record admission
+atomically with any changes. Neither path SHALL clear a database or replace
+existing Ledger records.
 
 #### Scenario: Initialize and restart a fresh Ledger
 
@@ -52,6 +51,37 @@ or invalidate the deployment record before restoring in place.
 - **WHEN** the Operator opens a copy at another destination or restores the database at its original destination
 - **THEN** the copied marker alone cannot authorize admission
 - **AND** a supported restore requires a new decision even if the executable and Ledger contents match the previous installation
+
+### Requirement: Recover a verified Ledger with its original executable
+
+Recovery SHALL require an already-restored snapshot, a verified backup
+record independent of the serving state directory, the original admitted
+executable, and approval for the new target and storage incarnation.
+Recovery SHALL preserve Ledger contents and migration history when it
+records new admission. It SHALL NOT authorize a different executable.
+
+#### Scenario: Recover an RC or stable Ledger
+
+- **WHEN** the deployment owner approves a verified restored snapshot from an admitted RC or stable deployment and the Operator runs the original executable
+- **THEN** the server admits that snapshot at the approved target with new admission records, even if the prior outside record was lost
+- **AND** the next same-build restart needs no repeated approval
+
+#### Scenario: Reject recovery without matching evidence
+
+- **WHEN** the independently recorded backup, restored contents, original executable, or approved target fails to match
+- **THEN** startup and explicit migration refuse before persistent Ledger changes
+
+### Requirement: Preserve admission state across container replacement
+
+The reference container deployment SHALL keep the owner-only admission
+state on durable storage outside the container writable layer. Startup and
+explicit migration for that deployment SHALL use the same state location.
+
+#### Scenario: Migrate once and recreate the container
+
+- **WHEN** the Operator initializes the Ledger with a disposable migration container and later recreates the server container from the same exact image
+- **THEN** all containers use the same protected state and Ledger instance
+- **AND** startup and recreation reach readiness without new approval
 
 ### Requirement: Serialize admission changes with reader registration
 

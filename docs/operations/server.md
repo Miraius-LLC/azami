@@ -462,6 +462,63 @@ After `Server listening` appears, check readiness.
 compose_server exec -T server azami server check-ready
 ```
 
+### Persist Ledger admission state
+
+For builds that implement the [Ledger startup guard](../../openspec/changes/guard-ledger-startup/design.md),
+keep admission state in a dedicated directory that survives service
+restarts and container replacement. Use the same deployment state directory
+for `server migrate` and `server start`. On direct installs, set
+`AZAMI_STATE_DIR` to its absolute path in both environments. Keep the
+directory outside the Ledger backup, owned by the service account with
+mode `0700`. Admission records use mode `0600`.
+
+For the reference container, provision the directory on the Docker host
+for the account that maps to container UID and GID `10001:10001`. Set
+`AZAMI_LEDGER_STATE_DIR` in `deployment.env` to its absolute host path.
+Use the [Ledger state overlay](../../deploy/compose.ledger-state.yaml)
+with the base file. It mounts that directory at `/var/lib/azami`. Use
+the same pinned image and the same Compose files for the one-off
+migration and the service. If the release requires explicit migration,
+run it after stopping the previous server and before starting the service.
+
+```sh
+compose_server() {
+  docker compose --env-file deployment.env -f deploy/compose.yaml \
+    -f deploy/compose.ledger-state.yaml "$@"
+}
+compose_server config --quiet
+# Run this migration only when the release requires it.
+compose_server run --rm --no-deps --pull never server migrate
+compose_server up -d --no-build --pull never server
+```
+
+For a direct `docker run` deployment, also bind the protected host
+directory read-write at `/var/lib/azami`, and pass
+`--env AZAMI_STATE_DIR=/var/lib/azami` to both invocations. Preserve the
+directory when replacing a container with the same image. If the state
+is lost, keep the Ledger intact and follow the recovery procedure below.
+
+### Recover a Ledger with the original build
+
+For builds implementing the guard, retain the exact executable or pinned
+image with a protected backup record captured from the admitted deployment.
+Keep the record separate from the serving state directory. It records the
+backup checksum, the logical snapshot digest, the Ledger admission ID, and
+the original executable digest.
+
+Stop writers and restore a verified backup to a separate destination. For
+same-target recovery, retire the old admission record before restoring.
+Use the original build and the intended server configuration to run
+`azami --json server migrate --check --config SERVER_TOML`. The read-only
+check verifies the evidence and replay and prepares a recovery approval for
+the restored target. The deployment owner approves the target and backup
+cutoff. Save the approved file with mode `0600` and set
+`ledger_reuse_approval` in the server configuration to its path. For a
+container, put the file in the protected state mount and use its path
+inside the container. Start the original build, verify readiness and the
+expected records, then retire the approval reference and resume Workers.
+Missing backup evidence prevents re-admission.
+
 ### Build and run from source
 
 Before a release image is published, build from a clean checkout on a
