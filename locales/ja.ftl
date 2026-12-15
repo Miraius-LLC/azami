@@ -845,10 +845,11 @@ cli-message-none = 受信したメッセージはありません。
 cli-message-expired = サーバーに保存された本文は期限切れです。
 cli-message-continue = 続きを読むには
 worker-team-message = { $run } の { $member } 宛てに非公開メッセージが届いています。
-    メッセージ { $message } は { $command } で読めます。
+    { $command }
+    読んだら、指示が変わらない限り今の作業を続けてください。返事は必要なときだけ Message で送り、Task の Result には仕事の結果を書いてください。
 cli-message-notice-pending = 宛先の窓への通知を待っています。
 cli-message-notice-capacity = 通知の待ち行列が満杯のため省略しました。
-cli-message-notice-expired = 通知の期限が切れました。
+cli-message-notice-expired = 通知の期限が切れました。受信者は本文の保存期限までメッセージを読めます。
 cli-message-notice-suppressed = 指定した席が現在の席と合わないため省略しました。
 cli-message-notice-deferred = Worker が通知を送れませんでした。
 cli-message-notice-received = Worker が窓への受け渡しを確認しました。

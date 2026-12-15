@@ -68,7 +68,7 @@ closure with submission so a delayed submission cannot reopen a preparation.
 - **WHEN** the original authorized actor looks up a recorded Message whose notice has since expired or been suppressed
 - **THEN** the result reports the Message as recorded and the present notice state separately
 - **AND** the CLI explains that the authorized recipient can use `azami message read` within the body's retention period
-- **AND** the CLI reports notice expiry independently of body retention and whether the recipient read the Message
+- **AND** the CLI explains that the recipient can still read the recorded Message until body retention ends when the notice expires
 
 #### Scenario: Reuse a command with a different intent
 
@@ -179,8 +179,11 @@ diagnostics, and commands SHALL omit the body.
 
 The Server and Worker SHALL reuse verified native Delivery and Receipt
 handling with a distinct Message notice purpose. The notice SHALL include a
-Message ID and a scoped `message read` command. Admission SHALL recheck the
-pinned recipient, current placement and authority, and the Node generation.
+scoped `message read` command on its own line, with the Message ID in the
+command. It SHALL tell agents to continue their current Task unless the Message
+changes it, reply by Message when needed, and use Task Results for outcomes.
+Admission SHALL recheck the pinned recipient, current placement and
+authority, and the Node generation.
 
 #### Scenario: Lose the native route or change the destination
 

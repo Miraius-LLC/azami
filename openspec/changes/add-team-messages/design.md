@@ -283,8 +283,10 @@ the local binding immediately before native input, using its existing
 Codex queue or Claude socket adapter. Render only an opaque reference
 and a command such as `azami message read MESSAGE-ID --team TEAM-ID`
 with the existing Delivery correlation frame. No body or user-entered label
-travels in any Worker-bound notice RPC. A notice asks the agent to read if
-appropriate.
+travels in any Worker-bound notice RPC. The notice gives one scoped command
+to read the Message, then tells the recipient when to continue, reply, and
+write a Task Result. The installed skills show how to read the inbox from a
+verified seat when an expected notice has not arrived.
 
 Use at most one native submission after admission. Recovery before
 admission keeps the same Delivery ID and existing generation fences.
