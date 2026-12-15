@@ -13,7 +13,7 @@ settings to the selected definition, verification, and authorization.
 - Apply eligible repository policy at a fixed Candidate base and enforce
   context-specific locks, review requirements, and check selection.
 - Keep the policy decision separate from Candidate authorization and
-  verified Git outcomes in [manual Integration](../record-manual-integration/proposal.md).
+  verified Git outcomes in [manual Integration](../2026-12-15-record-manual-integration/proposal.md).
   Automatic acceptance consumes effective policy there. It does not grant
   push permission or automate Git writes.
 - Build on the released Formation definition, shared configuration, and

@@ -131,11 +131,9 @@ is available when required.
 ### Separate policy settings from execution
 
 The resolver accepts and explains `shipping.automatic` and review and
-check settings. Hosts must wire those values to Candidate decisions.
-[Repository shipping policy](../configure-repository-shipping-policy/tasks.md)
-tracks reading policy at the fixed Integration base, enforcement and
-check execution. [Manual Integration](../record-manual-integration/proposal.md)
-defines the corresponding acceptance, handoff, and Git outcome records.
+check settings. This describes the existing configuration interface.
+[ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
+leaves check execution and shipping decisions to repository tools.
 
 ### Keep presentation, communication, and artifact languages independent
 
@@ -159,15 +157,11 @@ as settings. Its configuration validator can parse a standalone
 `[workflow]` table from Formation TOML and return a typed layer with
 source positions. The resolver can accept that layer when supplied by a
 caller. The Formation domain and configuration crate remain independent.
-[Repository shipping policy](../configure-repository-shipping-policy/tasks.md)
-tracks connecting the Formation parser and host, resolving references,
-recording policy provenance at Run start, and delivering guidance.
 
 ### Explain lock declarations
 
 The shared resolver reports `policy.locked_keys` declarations separately
-from the origins of effective settings. [Repository shipping policy](../configure-repository-shipping-policy/tasks.md)
-tracks enforcing each lock in its deployment or local-user context.
+from the origins of effective settings.
 
 ### Keep authorization and transport in their owning features
 

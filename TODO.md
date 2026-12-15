@@ -1,114 +1,89 @@
 # TODO
 
 Each item is one goal with its close condition. Remove an item when it
-closes; keep evidence in the linked change, review or experiment record.
+closes and keep evidence in the linked change, review, or experiment.
 
 ## v0.0.3
 
-Release v0.0.3 after the maintainer uses `develop` builds in daily work.
-The [v0.0.3 roadmap](docs/roadmap/v0-0-3.md) holds the longer-term plan.
+The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 
-### Daily use
+### Completion criteria
 
-- [ ] Use the Stage 1 CLI daily in three repositories at once. Close when a
-  working day needs no workaround outside azami and every stumble found is
-  either fixed or listed here as its own goal.
+1. [ ] Create a named Team from a verified, unseated pane on an enrolled
+   machine. Close when the [first-run flow](docs/getting-started.md) works
+   without an Operator token, a server URL override, or re-enrollment.
+2. [ ] Finish a Task across machines. Close when a coordinator sends work,
+   reads the Result, and closes the Task, with the matching Delivery and
+   Receipt visible. Use the [cross-machine acceptance procedure](docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance)
+   for the supported native routes.
+3. [ ] Replace the Server and the live Worker separately during normal work.
+   Close when the [Server replacement trial](docs/experiments/server/develop-server-swap.md)
+   and [Worker activation and recovery checks](openspec/changes/converge-local-installations/tasks.md#2-stage-2-activation-and-recovery)
+   show no failed command, missing or duplicate effect, or manual recovery.
+   Include TLS, a verified Server fallback build, and Worker Receipt continuity.
+4. [ ] Check the Ledger at startup. Initialize an empty database. Open an
+   existing Ledger when its Azami migration history matches, including
+   checksums. Otherwise, refuse startup before writing anything and
+   explain why. Verify these cases on SQLite and PostgreSQL in
+   [startup admission](openspec/changes/guard-ledger-startup/tasks.md).
+5. [ ] Make routine refusals actionable. Close when each remaining denial in
+   the [error review](docs/research/error-explanations-2026-12-15.md#do-in-order)
+   (Do 6, 8, and 9) says what happened, why, and what to do next.
+6. [ ] Run one full working day across repositories and machines. Close when
+   people use the Azami workflow without workarounds and record the outcome.
+   Record any issue that prevented completing the day.
 
-### Stage 2 CLI and Herdr plugin
+### Then, in v0.0.3
 
-[rename-run-to-team](openspec/changes/rename-run-to-team/design.md) owns the
-command table. Each goes through research, need reviews, design and reviews.
+1. [ ] [Finish the Herdr picker](openspec/changes/add-herdr-formation-picker/proposal.md).
+   Close when creating a Team from the popup delivers one initial Message
+   to the verified coordinator, who can start work from that seat.
+2. [ ] [Enable cross-Team Messages](openspec/changes/add-team-messages/tasks.md).
+   Close when a coordinator can contact a different Team's coordinator and
+   the recipient can read the Message.
 
-- [ ] Ship the remaining changes one at a time in this order: cross-Team
-  `message write/read`, `task create --title`, then
-  machine names (`worker join --name`, `worker rename`). Close when all are in daily use.
-- [ ] Build the Herdr plugin after cross-Team messaging and Task titles: the
-  [Formation picker](openspec/changes/add-herdr-formation-picker/proposal.md)
-  and pane labels `TEAM|MEMBER|TITLE` for panes azami seated.
+## Later releases
 
-### Finish shipped changes
-
-- [ ] Archive the remaining shipped changes. Close when their task lists match
-  the code and their real-agent checks are recorded.
-
-### Compatibility cleanup
-
-v0.0.3 starts with a fresh Ledger and matching builds; backward
-compatibility waits until azami matures. Do these in order
-([need reviews](docs/reviews/), `compat-cleanup-need-member-2.md` and `-member-6.md`).
-
-- [ ] Stage 1: cutover policy and documentation are complete. Implement the startup guard
-  for unknown existing Ledgers (`guard-ledger-startup`). Close when the
-  guard ships and no existing database is ever emptied on startup.
-- [ ] Stage 2: remove release-only v0.0.2 fixtures and tests and old-peer
-  branches; refuse unsupported peers with a typed reason. Close when no check
-  depends on a v0.0.2 binary or Ledger.
-- [ ] Stage 3: prune old stored write formats and migration compatibility
-  policy beyond the retained development Ledgers. Close when SQLite and
-  PostgreSQL pass from fresh and from each retained development Ledger.
-
-### Dependencies
-
-- [ ] Verify the keyring 4 cutover. Close after the hosted macOS Keychain test
-  passes and the documented Worker enrollment and restart checks pass on
-  macOS and Linux.
-
-### Error explanations
-
-- [ ] Finish Do 6, 8 and 9 in the
-  [consolidated decisions](docs/research/error-explanations-2026-12-15.md#do-in-order).
-  Close when each refusal says what happened, why, and what to do next.
-
-### Database round trips
-
-- [ ] Pre-register and measure time per round trip and TLS reconnects, then try
-  warm pools, keeping fences and commits. Close when results, decisions and
-  adopted changes are on develop.
-
-### Updates without manual work
-
-- [ ] Replace the server during normal work without anyone noticing
-  ([trial](docs/experiments/server/README.md)). Close when a replacement under
-  load completes with no failed command, no missing or duplicate effect and no
-  manual step, including over TLS, and the fallback build is verified.
-- [ ] Deliver automatic updates by default ([converge-local-installations](openspec/changes/converge-local-installations/tasks.md)
-  stages 2–3). Close when a stable upgrade switches the live Worker, hooks
-  and skills without user commands and passes acceptance with matching builds.
-  Verify a clear refusal when an unsupported peer connects.
-- [ ] Complete [publish-release-candidates](openspec/changes/publish-release-candidates/proposal.md).
-  Close when numbered RCs publish as opt-in prereleases and stable channels
-  stay unchanged.
-- [ ] Verify the Homebrew tap GitHub App on the next stable release, then
-  revoke `HOMEBREW_TAP_TOKEN` and delete the unused deploy key. Close before
-  2027-12-13.
-
-### Design and acceptance
-
-- [ ] Design identity verification for retries from historical seats. Close
-  when a retry after the source Team ends can prove its original actor.
-- [ ] Finish Stage B acceptance for
-  [seated-run-commands](openspec/changes/seated-run-commands/tasks.md#5-stage-b-after-stage-a):
-  the PostgreSQL retry and previous-CLI read checks passed. Run
-  [one native Delivery to an added Role](docs/reviews/stage-b-seated-team-acceptance.md#one-live-native-delivery).
-- [ ] Complete [guide-seated-agents](openspec/changes/guide-seated-agents/tasks.md)
-  with fresh Codex and Claude Code acceptance. Close after the live help use,
-  second distinct Task and post-compaction checks in 5.01 ([review](docs/reviews/guide-seated-agents.md)).
+- [ ] Revisit the proposed Task title and machine name commands in the
+  [command table](openspec/changes/rename-run-to-team/design.md).
+- [ ] Revisit [release candidates](openspec/changes/publish-release-candidates/proposal.md).
+  Numbered RCs must remain opt-in and leave stable channels unchanged.
+- [ ] Review the need for doctor and remaining CLI completion. Revisit the
+  [planned first-run tools](docs/architecture/agent-and-shell-integration.md#planned-first-run-flow)
+  after the basic flow has settled.
+- [ ] Revisit [additional metrics](docs/architecture/metrics.md) and
+  [monitoring views](docs/architecture/web-ui-and-monitoring.md) when daily
+  work exposes a need.
+- [ ] Finish compatibility cleanup after startup admission. Map development
+  Ledger coverage before removing release-only fixtures, old-peer branches,
+  or obsolete stored formats. Close when remaining development Ledgers
+  retain replay coverage on SQLite and PostgreSQL. See the
+  [Stage 2 plan](docs/reviews/compat-cleanup-stage-2-plan.md) and
+  [cutover decision](docs/adr/0013-fresh-ledger-release-cutover.md).
+- [ ] Verify the [keyring 4 cutover](openspec/changes/use-keyring-4/tasks.md)
+  with the hosted macOS Keychain check and Worker enrollment and restart
+  on macOS and Linux.
+- [ ] Revisit update acquisition and wider installation convergence after
+  live Worker replacement. See [local installation updates](openspec/changes/converge-local-installations/tasks.md).
+- [ ] Make stable updates converge managed hooks and skills without manual steps. Close when they match the new stable build without user commands.
+- [ ] Verify the [Homebrew tap GitHub App](docs/release.md#switch-homebrew-tap-authentication-to-a-github-app) on the next stable release, then revoke the old tap token, remove its secret, and delete the unused deploy key before 2027-12-13.
+- [ ] Verify [service autostart](openspec/changes/autostart-services/tasks.md)
+  on a real Linux session, then revisit Linux and macOS Server services.
+- [ ] Verify historical-seat retries after the source Team ends. Close when
+  a retry can prove its original actor.
+- [ ] Finish the remaining [Delivery to an added Role](docs/reviews/stage-b-seated-team-acceptance.md#one-live-native-delivery)
+  and [seated agent acceptance](openspec/changes/guide-seated-agents/tasks.md).
+- [ ] Revisit pane labels for seated Members after the picker is in use.
+- [ ] Revisit standalone [Formation measurements](openspec/changes/measure-formation-workflow/tasks.md)
+  and [Codex Delivery timing](docs/experiments/decisions/defer-codex-delivery-stage-measurement.md)
+  when their recorded revisit conditions apply.
+- [ ] Measure [database round trips, TLS reconnects, and warm pools](docs/experiments/storage/postgres-cli-round-trips.md). Close when the results, adoption decisions, and any adopted changes are on `develop`.
 - [ ] Automate the [help discovery trial](docs/experiments/cli/help-discovery-trial.md)
-  with isolated fresh Codex and Claude Code sessions. Close when one command
-  runs it within the recorded budget.
-- [ ] Finish [service autostart](openspec/changes/autostart-services/tasks.md):
-  real Linux session acceptance, then Linux and macOS server services.
-- [ ] Measure each stage of Codex Delivery when the
-  [deferred measurement](docs/experiments/decisions/defer-codex-delivery-stage-measurement.md)
-  meets its revisit conditions.
-- [ ] Complete the [Phase 1 acceptance Team](docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance)
-  across three Nodes and two clients.
-- [ ] Run the two drafted slow-test trials in the shared queue (review Do 9).
-  Close when both decisions are recorded in the experiment index.
-- [ ] Decide on `azami doctor` after Stage 2. Close when a need review
-  accepts or rejects it.
+  when fresh Codex and Claude Code sessions can run within the recorded budget.
+- [ ] Complete the remaining [three-Node Phase 1 acceptance](docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance).
+- [ ] Archive shipped OpenSpec changes after their task lists and live
+  acceptance evidence match what shipped.
 
-### At release
-
-- [ ] Remove the [v0.0.3 release preview](docs/release/v0-0-3.md) link from
-  the [v0.0.2 release notes](docs/release/v0-0-2.md#known-limitations).
+Repositories and their tools own CI, check queues, integration, and shipping.
+See [ADR 0014](docs/adr/0014-keep-checks-and-shipping-outside-core.md) and the
+[maintainer release guide](docs/release.md) for their respective boundaries.

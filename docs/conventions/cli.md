@@ -412,18 +412,9 @@ unavailable. Report metadata remains visible to authorized readers. See
 
 ### Load and failure classification
 
-The [work and check failure follow-up](../../openspec/changes/define-work-check-failures/tasks.md)
-tracks four classifications that currently have report-level coverage
-and await executable command paths. A failed check uses `check_failed`
-(exit status 3, retry safety false), a timeout uses `timeout` (124, true),
-and resource exhaustion uses `resource_exhausted` (75, true). A check
-handler supplies its next command. A retry uses the existing candidate
-and work item. A recognized but unavailable command uses
-`not_implemented` (69, false) with that command's help invocation.
-
-Node resource reservations for general builds, tests, and checks are
-planned. The [Nodes and checks design](../architecture/nodes-and-checks.md)
-describes the proposed concurrency limits and queueing.
+[ADR 0014](../adr/0014-keep-checks-and-shipping-outside-core.md) leaves check
+execution, scheduling, and failure classification to repository tools. The
+existing CLI failure contract still applies to Azami commands.
 
 ## Configuration
 
