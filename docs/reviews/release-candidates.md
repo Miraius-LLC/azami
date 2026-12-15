@@ -40,7 +40,7 @@ to reject a checkout SHA mismatch. Actual hosted runner execution remains unexec
 ## Release evidence still required
 
 Fixture success is not public channel or candidate runtime evidence. Real two-platform
-archive/attestation installation, Fujii's daily use, public latest/tap invariants,
+archive/attestation installation, the project owner's daily use, public latest/tap invariants,
 and candidate-specific SQLite/PostgreSQL upgrade/rollback exercises remain
 unexecuted. No in-place RC-to-0.0.2 downgrade is promised without old-reader evidence.
 The record template requires backup-only recovery with a stated data-loss cutoff

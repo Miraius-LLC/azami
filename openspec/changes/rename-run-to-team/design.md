@@ -105,7 +105,7 @@ but must not advertise obsolete forms as accepted commands.
 
 Stage 2 message destinations follow the common selectors: `message write
 coordinator` is shorthand for `message write --member coordinator`;
-`message write --team ai-lab` selects the destination Team, and --member selects
+`message write --team example-team` selects the destination Team, and --member selects
 the recipient under the eventual message policy. These are planned examples,
 not Stage 1 executable commands. Detailed recipient defaults/authorization belong
 to the Stage 2 message design; no new addressing flag is introduced.

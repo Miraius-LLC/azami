@@ -34,7 +34,7 @@ p95 regression above that A/A spread before adopting. If the gain is inside
 noise, record the comparison without adopting. Remaining command/cold
 estimates and tails are descriptive at these sample counts.
 
-**Environment and resource request for ai-lab.** Reserve an isolated Linux
+**Isolated test environment.** Reserve an isolated Linux
 server VM and a separate disposable PostgreSQL host connected by TCP with
 certificate-verified TLS. Match the deployment's network placement, routing
 and TLS/authentication mode without involving its infrastructure or data.
