@@ -97,7 +97,7 @@ The MCP lifecycle entry points are tracked in
 - [x] 6.4 Exercise replay, command retries, plan failures, swaps, and final seating invariants. Make start, apply-plan, and session observation available in the application independently of Delivery results and candidate Events.
 
 Popup integration is tracked in
-[Herdr picker tasks 1.2 and 1.3](../add-herdr-formation-picker/tasks.md#1-create-teams-through-enrolled-workers).
+[Herdr picker tasks 1.2 and 1.3](../add-herdr-formation-picker/specs/herdr-formation-picker/spec.md#requirement-review-and-create-a-named-team).
 
 ## 7. Candidate and Run completion
 
