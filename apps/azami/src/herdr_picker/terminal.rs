@@ -1,4 +1,7 @@
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    path::Path,
+};
 
 use azami_cli::Language;
 use azami_i18n::Catalog;
@@ -11,7 +14,7 @@ use crossterm::{
 };
 use unicode_width::UnicodeWidthChar;
 
-use super::{Edit, PaneState, Popup, Recovery, Tab, label};
+use super::{Edit, Outcome, PaneState, Popup, Recovery, Tab, label};
 
 struct Screen;
 
@@ -142,7 +145,7 @@ pub(super) fn draw(
         }
     }
     queue!(output, ResetColor)?;
-    let body_height = height.saturating_sub(9);
+    let body_height = height.saturating_sub(10);
     let (content, controls) = match popup.tab {
         Tab::Picker => picker(popup, &t, usize::from(body_height)),
         Tab::Teams => teams(popup, &t, usize::from(body_height)),
@@ -158,10 +161,10 @@ pub(super) fn draw(
     }
     if let Some(message) = popup.message {
         let lines = wrap(&t(message), available);
-        for (row, text) in lines.iter().take(2).enumerate() {
+        for (row, text) in lines.iter().take(3).enumerate() {
             queue!(
                 output,
-                MoveTo(margin, height.saturating_sub(5) + row as u16),
+                MoveTo(margin, height.saturating_sub(6) + row as u16),
                 SetForegroundColor(Color::Yellow),
                 Print(text),
                 ResetColor
@@ -194,8 +197,17 @@ fn wrap(value: &str, width: u16) -> Vec<String> {
             line.push(' ');
             columns += 1;
         }
-        line.push_str(&clip(word, width));
-        columns += length;
+        for character in plain(word).chars() {
+            let size = character.width().unwrap_or(0);
+            if columns + size > usize::from(width) && !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+                columns = 0;
+            }
+            if size <= usize::from(width) {
+                line.push(character);
+                columns += size;
+            }
+        }
     }
     lines.push(line);
     lines
@@ -240,6 +252,31 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
         }
         Recovery::Empty => {}
     }
+    if let Some(outcome) = &popup.outcome {
+        return match outcome {
+            Outcome::Created(result) => (
+                vec![
+                    t("herdr-picker-created"),
+                    format!("{}  {}", t("herdr-picker-name"), result.team_name),
+                    format!("{}  {}", t("herdr-picker-team-id"), result.run_id),
+                    t("herdr-picker-created-next"),
+                ],
+                t("herdr-picker-tabs-help"),
+            ),
+            Outcome::Unknown(pending) => (
+                vec![
+                    t("herdr-picker-unknown"),
+                    format!(
+                        "{}  {}",
+                        t("herdr-picker-team-id"),
+                        azami_client::start_run_id(&pending.command)
+                    ),
+                    t("herdr-picker-unknown-next"),
+                ],
+                t("herdr-picker-unknown-help"),
+            ),
+        };
+    }
     if let Some(edit) = &popup.edit {
         let field = match edit.field {
             Edit::File => "herdr-picker-file",
@@ -253,7 +290,6 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
     if let Some(intent) = &popup.review {
         let mut lines = vec![
             t("herdr-picker-review"),
-            t("herdr-picker-create-later"),
             format!("{}  {}", t("herdr-picker-name"), intent.name),
         ];
         let capacity = height.saturating_sub(lines.len()) / 2;
@@ -274,8 +310,22 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
                 &seat.binding.pane,
             ));
         }
-        return (lines, t("herdr-picker-review-help"));
+        return (
+            lines,
+            t(if popup.enrolled.is_some() {
+                "herdr-picker-review-create-help"
+            } else {
+                "herdr-picker-review-help"
+            }),
+        );
     }
+    let path = Path::new(&popup.draft.path);
+    let displayed_path = popup
+        .directory
+        .as_ref()
+        .and_then(|directory| path.strip_prefix(directory).ok())
+        .unwrap_or(path)
+        .to_string_lossy();
     let mut lines = vec![
         format!(
             "{}  {}",
@@ -283,7 +333,7 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
             if popup.draft.path.is_empty() {
                 "—"
             } else {
-                &popup.draft.path
+                &displayed_path
             }
         ),
         format!(
@@ -314,7 +364,9 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
             roles.join(" · ")
         ));
     }
-    if let Some(workspace) = &popup.workspace {
+    if popup.enrolled.is_some() {
+        lines.push(t("herdr-picker-source-hint"));
+    } else if let Some(workspace) = &popup.workspace {
         lines.push(format!("{}  {}", t("herdr-picker-workspace"), workspace));
     }
     lines.push(String::new());
@@ -341,6 +393,11 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
         } else {
             &pane.label
         };
+        let source = popup.enrolled.as_ref().is_some_and(|enrolled| {
+            pane.binding
+                .as_ref()
+                .is_some_and(|binding| enrolled.is_source(binding))
+        });
         lines.push(format!(
             "{} {}. {}  ·  {}  ·  {}",
             if index == popup.draft.focus {
@@ -350,7 +407,11 @@ fn picker(popup: &Popup, t: &impl Fn(&str) -> String, height: usize) -> (Vec<Str
             },
             index + 1,
             name,
-            t(state),
+            t(if source {
+                "herdr-picker-source-pane"
+            } else {
+                state
+            }),
             role
         ));
         lines.push(pane_identity(Some(index), &pane.node, &pane.id));

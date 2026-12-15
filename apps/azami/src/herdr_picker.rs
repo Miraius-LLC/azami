@@ -1,5 +1,6 @@
 //! Terminal application launched by the Herdr plugin manifest.
 
+mod create;
 mod recovery;
 mod terminal;
 #[cfg(test)]
@@ -14,14 +15,17 @@ use std::{
 
 use azami_cli::{Failure, Language, LocalConfig, operator_client, product_catalog};
 use azami_client::{
-    ActiveTeam, Client, ListActiveTeamsRequest, ObservationFreshness, ReadPickerViewRequest,
-    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, SeatingIssueReason,
+    ActiveTeam, Client, ListActiveTeamsRequest, ObservationFreshness, ReadPickerViewResponse,
+    ReadRunStatusRequest, ReadRunStatusResponse, SeatingIssueReason,
 };
 use azami_config::{CLIENT_TOKEN_ENV, CredentialStore, Invocation, PublicValue, resolve};
 use azami_formation::FormationDefinition;
 use azami_i18n::Catalog;
+use create::{Enrolled, Outcome};
 use crossterm::event::KeyCode;
-use recovery::{Intent, Operator, Pending, Slot};
+#[cfg(test)]
+use recovery::Operator;
+use recovery::{Intent, Pending, Slot};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -75,6 +79,7 @@ impl Intent {
 #[derive(Debug, PartialEq, Eq)]
 enum DraftError {
     Inputs,
+    Name,
     Conflict,
     Coordinator,
 }
@@ -98,6 +103,7 @@ struct Pane {
 #[derive(Default)]
 struct Draft {
     path: String,
+    source: String,
     name: String,
     formation: Option<FormationDefinition>,
     placements: Vec<(Binding, usize)>,
@@ -116,6 +122,7 @@ impl Draft {
             self.placements.clear();
         }
         self.formation = Some(formation);
+        self.source = source;
         true
     }
 
@@ -166,6 +173,7 @@ impl Draft {
         if name.is_empty() {
             return Err(DraftError::Inputs);
         }
+        azami_formation::TeamName::parse(name).map_err(|_| DraftError::Name)?;
         let mut roles = HashSet::new();
         let mut panes = HashSet::new();
         let mut seats = Vec::new();
@@ -371,7 +379,11 @@ struct Popup {
     client: Option<Client>,
     message: Option<&'static str>,
     recovery: Recovery,
+    #[cfg(test)]
     slot: Option<Slot>,
+    source_pane: Option<String>,
+    enrolled: Option<Enrolled>,
+    outcome: Option<Outcome>,
     workspace: Option<String>,
     directory: Option<PathBuf>,
 }
@@ -384,7 +396,7 @@ impl Popup {
     ) -> Self {
         let recovery = match slot.as_ref().map(Slot::load) {
             Some(Ok(Some(pending))) => Recovery::Pending(Box::new(pending)),
-            Some(Ok(None)) => Recovery::Empty,
+            Some(Ok(None)) | None => Recovery::Empty,
             _ => Recovery::Unreadable,
         };
         Self {
@@ -399,40 +411,59 @@ impl Popup {
             client,
             message: None,
             recovery,
+            #[cfg(test)]
             slot,
+            source_pane: None,
+            enrolled: None,
+            outcome: None,
             workspace: None,
             directory: None,
         }
     }
 
     async fn read_panes(&mut self) {
-        let Some(client) = &self.client else {
-            self.message = Some("herdr-picker-connect");
+        let Some(pane) = self.source_pane.clone() else {
+            self.message = Some("herdr-picker-create-window");
             return;
         };
-        match client
-            .read_picker_view(ReadPickerViewRequest::default())
-            .await
-        {
+        let Ok(enrolled) = Enrolled::connect(pane).await else {
+            self.message = Some("herdr-picker-create-connect");
+            self.enrolled = None;
+            self.clear_panes();
+            return;
+        };
+        let result = enrolled.panes().await;
+        self.enrolled = Some(enrolled);
+        match result {
             Ok(view) => {
                 self.panes = observations(view);
                 if self.draft.reconcile(&self.panes) {
                     self.review = None;
                     self.message = Some("herdr-picker-changed");
+                } else if self.enrolled.as_ref().is_some_and(|enrolled| {
+                    !self
+                        .panes
+                        .iter()
+                        .filter_map(|pane| pane.binding.as_ref())
+                        .any(|binding| enrolled.is_source(binding))
+                }) {
+                    self.message = Some("herdr-picker-create-window");
                 }
             }
             Err(error) => {
-                if !self.panes.is_empty() {
-                    for pane in &mut self.panes {
-                        pane.state = PaneState::Stale;
-                        pane.binding = None;
-                    }
-                    self.draft.reconcile(&self.panes);
-                    self.review = None;
-                }
-                self.message = Some(read_error(&error));
+                self.clear_panes();
+                self.message = Some(create::refusal(error));
             }
         }
+    }
+
+    fn clear_panes(&mut self) {
+        for pane in &mut self.panes {
+            pane.state = PaneState::Stale;
+            pane.binding = None;
+        }
+        self.draft.reconcile(&self.panes);
+        self.review = None;
     }
 
     async fn read_teams(&mut self, more: bool) {
@@ -508,25 +539,45 @@ impl Popup {
 
     fn begin_review(&mut self) {
         match self.draft.review() {
-            Ok(intent) => match recovery::screened_record(&intent) {
-                Ok(_) => {
-                    self.review = Some(intent);
-                    self.review_top = 0;
+            Ok(intent) => {
+                if let Some(enrolled) = &self.enrolled
+                    && !intent.seats.iter().any(|seat| {
+                        seat.role == intent.formation.coordinator.0
+                            && enrolled.is_source(&seat.binding)
+                    })
+                {
+                    self.message = Some("herdr-picker-coordinator-local");
+                    return;
                 }
-                Err(error) => self.note_recovery_error(&error),
-            },
+                self.review = Some(intent);
+                self.review_top = 0;
+            }
             Err(error) => {
                 self.message = Some(match error {
                     DraftError::Inputs => "herdr-picker-required",
+                    DraftError::Name => "herdr-picker-name-invalid",
                     DraftError::Conflict => "herdr-picker-conflict",
                     DraftError::Coordinator => "herdr-picker-coordinator-required",
-                })
+                });
             }
         }
     }
 
-    /// Named-live creation will supply a verified Operator and complete intent here.
-    /// The current build has no named-create adapter, so it cannot reach dispatch.
+    async fn confirm_create(&mut self) {
+        let Some(enrolled) = &self.enrolled else {
+            self.message = Some("herdr-picker-create-connect");
+            return;
+        };
+        let Some(intent) = self.review.take() else {
+            return;
+        };
+        match enrolled.confirm(intent, self.draft.source.clone()).await {
+            Ok(outcome) => self.outcome = Some(outcome),
+            Err(error) => self.message = Some(create::refusal(error)),
+        }
+    }
+
+    #[cfg(test)]
     fn stage_create(&mut self, prepare: impl FnOnce(&Intent) -> Option<(Operator, String)>) {
         let Recovery::Empty = self.recovery else {
             return;
@@ -551,6 +602,7 @@ impl Popup {
         }
     }
 
+    #[cfg(test)]
     fn note_recovery_error(&mut self, error: &recovery::Error) {
         if matches!(error, recovery::Error::ContainsSecret) {
             self.review = None;
@@ -605,8 +657,16 @@ impl Popup {
         }
         match self.tab {
             Tab::Picker if !matches!(self.recovery, Recovery::Empty) => {}
+            Tab::Picker if self.outcome.is_some() => match (&self.outcome, &self.enrolled, key) {
+                (Some(Outcome::Unknown(pending)), Some(enrolled), KeyCode::Enter) => {
+                    if let Some(result) = enrolled.lookup(pending).await {
+                        self.outcome = Some(Outcome::Created(result));
+                    }
+                }
+                _ => {}
+            },
             Tab::Picker if self.review.is_some() => match key {
-                KeyCode::Enter => self.stage_create(|_intent| None),
+                KeyCode::Char('c' | 'C') => self.confirm_create().await,
                 KeyCode::Up => self.review_top = self.review_top.saturating_sub(1),
                 KeyCode::Down => {
                     let count = self.review.as_ref().map_or(0, |intent| intent.seats.len());
@@ -695,6 +755,7 @@ fn state_directory() -> Option<Slot> {
 
 #[derive(Default, Deserialize)]
 struct Context {
+    focused_pane_id: Option<String>,
     workspace_label: Option<String>,
     tab_label: Option<String>,
     workspace_cwd: Option<PathBuf>,
@@ -715,7 +776,19 @@ pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
         public_settings(),
         operator_read_client().ok(),
     );
+    popup.source_pane = context
+        .focused_pane_id
+        .filter(|pane| !pane.trim().is_empty());
     popup.directory = context.focused_pane_cwd.or(context.workspace_cwd);
+    if let Some(directory) = &popup.directory {
+        popup.draft.path = directory
+            .join("formation.toml")
+            .to_string_lossy()
+            .into_owned();
+        if !popup.draft.load() {
+            popup.draft.path.clear();
+        }
+    }
     popup.workspace = match (context.workspace_label, context.tab_label) {
         (Some(workspace), Some(tab)) => Some(format!("{workspace} / {tab}")),
         (workspace, tab) => workspace.or(tab),

@@ -50,7 +50,7 @@ fn popup(root: &std::path::Path) -> Popup {
     let slot = Slot(root.join("state"));
     let mut popup = Popup::start(Some(slot), Ok(Settings::default()), None);
     popup.draft.formation = Some(FormationDefinition::from_toml(FORMATION).unwrap());
-    popup.draft.name = "Fixture Team".into();
+    popup.draft.name = "fixture-team".into();
     popup.panes = observations(ReadPickerViewResponse {
         panes: vec![
             pane(
@@ -93,9 +93,9 @@ async fn three_tabs_preserve_the_draft_without_saving_or_submitting() {
     popup.key(KeyCode::Enter).await;
     assert_eq!(popup.review.as_ref().unwrap().seats[0].role, "Lead");
     let review = frame(&popup);
-    assert!(review.contains("Team creation is unavailable in this build."));
-    assert!(!review.contains("Enter confirm"));
-    popup.key(KeyCode::Enter).await;
+    assert!(!review.contains("C create Team"));
+    popup.key(KeyCode::Char('c')).await;
+    assert_eq!(popup.message, Some("herdr-picker-create-connect"));
     assert!(popup.review.is_some());
     assert!(matches!(popup.recovery, Recovery::Empty));
     assert!(!home.path().join("state").exists());
@@ -200,34 +200,37 @@ fn teams_marks_available_but_stale_activity_as_stale() {
 }
 
 #[test]
-fn credential_material_blocks_review_preparation_and_private_storage() {
+fn invalid_team_name_cannot_be_confirmed_and_legacy_storage_rejects_secrets() {
     let home = tempfile::tempdir().unwrap();
     let fake = ["eyJfixture", "example", "signature"].join(".");
-    for field in ["name", "acceptance", "touching"] {
-        let mut popup = popup(home.path());
-        let formation = popup.draft.formation.as_mut().unwrap();
-        match field {
-            "name" => popup.draft.name = fake.clone(),
-            "acceptance" => formation.task_defaults.acceptance.push(fake.clone()),
-            _ => formation.task_defaults.touching.push(fake.clone()),
-        }
-        popup.draft.cycle(&popup.panes, true);
-        popup.begin_review();
-        assert!(popup.review.is_none(), "{field}");
-        assert_eq!(popup.message, Some("herdr-picker-secret"), "{field}");
+    let mut popup = popup(home.path());
+    popup.draft.cycle(&popup.panes, true);
+    popup.draft.name = fake.clone();
+    popup.begin_review();
+    assert!(popup.review.is_none());
+    assert_eq!(popup.message, Some("herdr-picker-name-invalid"));
 
-        // Exercise the preflight and on-disk boundary even if a caller skips review.
+    popup.draft.name = "fixture-team".into();
+    for field in ["acceptance", "touching"] {
+        let formation = popup.draft.formation.as_mut().unwrap();
+        formation.task_defaults.acceptance.clear();
+        formation.task_defaults.touching.clear();
+        match field {
+            "acceptance" => formation.task_defaults.acceptance.push(fake.clone()),
+            "touching" => formation.task_defaults.touching.push(fake.clone()),
+            _ => unreachable!(),
+        }
         let input = popup.draft.review().unwrap();
         popup.review = Some(input.clone());
         popup.stage_create(|_| panic!("credential material reached preparation"));
-        assert_eq!(popup.message, Some("herdr-picker-secret"), "{field}");
+        assert_eq!(popup.message, Some("herdr-picker-secret"));
         let pending = Pending::new(operator(), "fixture-command".into(), input);
         let slot = popup.slot.as_ref().unwrap();
-        assert!(
-            matches!(slot.save(&pending), Err(recovery::Error::ContainsSecret)),
-            "{field}"
-        );
-        assert!(!slot.0.exists(), "{field}");
+        assert!(matches!(
+            slot.save(&pending),
+            Err(recovery::Error::ContainsSecret)
+        ));
+        assert!(!slot.0.exists());
     }
 }
 

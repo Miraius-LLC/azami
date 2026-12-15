@@ -1,9 +1,12 @@
 use std::{
-    fs::{self, DirBuilder, File},
-    io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    fs::{self, File},
+    io::{self, Read},
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
+
+#[cfg(test)]
+use std::{fs::DirBuilder, io::Write, os::unix::fs::DirBuilderExt};
 
 use azami_formation::FormationDefinition;
 use serde::{Deserialize, Serialize};
@@ -38,6 +41,7 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    #[cfg(test)]
     pub fn new(operator: Operator, command_id: String, intent: Intent) -> Self {
         Self {
             operator,
@@ -66,6 +70,7 @@ impl Pending {
 pub(super) enum Error {
     #[error("the pending create directory or record is not private")]
     Private,
+    #[cfg(test)]
     #[error("there is already a pending create")]
     Occupied,
     #[error("the pending create cannot be saved or read completely")]
@@ -78,6 +83,7 @@ pub(super) enum Error {
 
 pub(super) struct Slot(pub PathBuf);
 
+#[cfg(test)]
 pub(super) fn screened_record(value: &impl Serialize) -> Result<serde_json::Value, Error> {
     let record = serde_json::to_value(value).map_err(|_| Error::Unreadable)?;
     check_record(&record)?;
@@ -128,6 +134,7 @@ impl Slot {
         Ok(Some(pending))
     }
 
+    #[cfg(test)]
     pub fn save(&self, pending: &Pending) -> Result<(), Error> {
         if !pending.valid() {
             return Err(Error::Unreadable);
