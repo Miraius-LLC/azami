@@ -1,0 +1,63 @@
+## 1. Integrate with the shared read path
+
+- [ ] 1.1 Wait for the single Execute snapshot and Message shared-entry
+  integration. Use the landed typed preparation, retry and observation checks.
+  Apply this delta after `wait-for-task-reports`, `batch-task-wait-reads` and
+  `return-task-reports-from-held-waits` when consolidating the specs.
+- [ ] 1.2 Extend prepared wait with all-open mode and regenerate protocol
+  bindings. Use current coordinator and Report-read authority and the
+  existing open predicate. Reuse Team wakes, body reads, capacity and drain.
+  Use the current authorized snapshot for both Report selection and empty
+  versus nonempty timeout evidence.
+- [ ] 1.3 Add the scoped cursor and localized, shell-quoted next actions.
+  Include the review-then-close action for Result and the continuation for
+  both Report kinds. Retain the retry and Task list on timeout in both output
+  modes. Keep explicit Task waits, their output and Result redisplay unchanged.
+
+## 2. Verify the wait contract
+
+- [ ] 2.1 Cover zero open Tasks followed by creation and a Report, commits
+  before and after subscription, a lost notification, and a match beyond
+  sixteen open Tasks. Exercise capacity fallback, interruption and Server
+  replacement using the original cursor and deadline.
+- [ ] 2.2 Reproduce three repeats of an unclosed Result without a cursor.
+  Show that closing after review and repeating the same wait reaches the
+  next Task. Show that keeping the Task open and passing the cursor skips the
+  duplicate and still observes a later Result. Cover a lost cursor, a filter
+  change, Progress without close, oversized or expired bodies, and a body
+  failure without cursor advancement.
+- [ ] 2.3 Exercise the new coordinator observing preexisting work and the old
+  seat losing authority. Cover regular Member refusal, assignee handover,
+  closed or canceled Task races and loss of authority at the body read.
+  Check a failure described in a Result and canceled work visible via
+  `task list --all`. Exercise SQLite and disposable PostgreSQL, verify
+  generated bindings and run the explicit wait regressions.
+- [ ] 2.4 Check Japanese and English text and JSON against the coordinator
+  replacement and timeout examples in [the design](design.md#acceptance-examples).
+  Cover an empty scope, a nonempty scope with no matching Report and
+  timeout before the first authorized check. Assert the exact continuation
+  arguments, Task list action, unchanged timeout exit and retry safety,
+  and omission of `unconfirmed_task_ids` in all-open success.
+- [ ] 2.5 Use the existing held-wait fixture to compare commit-to-body latency,
+  RPCs, SQL and decoded rows under idle, large-history and mixed-Report load.
+  Confirm that omitted targets add no ID refresh RPC or per-Task RPC and that
+  explicit waits retain their fast path and drain budget. Preregister any
+  timing trial and ship its result and generated index with the decision.
+
+## 3. Update help and instructions
+
+- [ ] 3.1 Update `task wait --help` and its English and Japanese messages.
+  Use the help copy in the design. Show the coordinator requirement, both
+  invocation forms, closing after checking the Result, and when to continue
+  with a cursor. Check rendered help and the canonical command table.
+- [ ] 3.2 Update `docs/task-wait.md` with the ordinary close-and-repeat
+  workflow, the open-Task continuation and recovery after losing the cursor.
+  Document timeout actions, `task list --all` for cancellations, and how
+  explicit wait differs. Include localized and JSON examples.
+- [ ] 3.3 Update the wait block of
+  `apps/cli/assets/skills/azami-coordinator/SKILL.md` and the OpenSpec draft
+  if still maintained. Teach repeating the same wait after verifying and
+  closing, and use the cursor when keeping a Task open. Keep the Member
+  skill focused on assigned work.
+- [ ] 3.4 Run OpenSpec strict, tracked documentation and the command surface
+  check after the implementation and documentation updates.
