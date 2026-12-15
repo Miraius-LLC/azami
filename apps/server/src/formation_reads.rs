@@ -500,7 +500,12 @@ pub(super) async fn list_reports_with_entry(
     let page = lifecycle
         .read_task_reports_with_entry(principal, &id, &task, after, entry)
         .await
-        .map_err(read_error)?;
+        .map_err(|error| match error {
+            ReadRunError::InvalidCursor => {
+                ConnectError::invalid_argument("invalid_task_report_page_token")
+            }
+            error => read_error(error),
+        })?;
     Response::ok(report_page(task, page, request.page_size)?)
 }
 

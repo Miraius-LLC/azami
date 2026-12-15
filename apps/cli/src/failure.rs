@@ -145,6 +145,9 @@ pub enum Failure {
     InvalidTaskListCursor {
         restart: String,
     },
+    InvalidTaskReportPageToken {
+        restart: String,
+    },
     InboxRead {
         error: ClientError,
         command: String,
@@ -683,6 +686,9 @@ impl Failure {
             }
             Self::InvalidTaskListCursor { restart } => {
                 ("invalid_task_list_cursor", false, restart.as_str(), 2)
+            }
+            Self::InvalidTaskReportPageToken { restart } => {
+                ("invalid_task_report_page_token", false, restart.as_str(), 2)
             }
             Self::InboxRead { error, command } => {
                 client_classification(*error, Some(command), |action| {

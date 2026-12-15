@@ -235,6 +235,27 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         Err(ReadRunError::Load(_))
     ));
 
+    let other_task = TaskId("task-0".into());
+    let foreign = lifecycle
+        .report(
+            &RunCommand {
+                command_id: "other-task-report",
+                ..modern
+            },
+            &coordinator,
+            &other_task,
+            ReportId("other-task-report".into()),
+            ReportKind::Progress,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        lifecycle
+            .read_task_reports(&coordinator, &run, &task, foreign.sequences[0])
+            .await,
+        Err(ReadRunError::InvalidCursor)
+    ));
+
     let register = async |delivery: &DeliveryId, destination: SeatBinding| {
         storage
             .append_run_event(&NewLedgerEvent {
