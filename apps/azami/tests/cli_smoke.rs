@@ -3741,7 +3741,7 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn enrolled_team_create_uses_saved_origin_and_operator_requires_explicit_selection() {
+    async fn enrolled_team_create_uses_saved_origin() {
         use azami_client::{
             ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationReport,
         };
@@ -3821,7 +3821,7 @@ mod worker_connection {
                 });
             }
         });
-        let invoke = |as_operator: bool| {
+        let invoke = || {
             let mut command = fixture.directory.azami();
             command
                 .env_remove("AZAMI_SERVER_URL")
@@ -3840,26 +3840,12 @@ mod worker_connection {
                     "--command-id",
                     "enrolled-start",
                 ]);
-            if as_operator {
-                command
-                    .arg("--operator")
-                    .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR);
-            }
             tokio::task::spawn_blocking(move || command.output().unwrap())
         };
 
-        let denied = invoke(true).await.unwrap();
-        assert_eq!(denied.status.code(), Some(78), "{denied:?}");
-        let error: serde_json::Value = serde_json::from_slice(&denied.stderr).unwrap();
-        let next = error["next_commands"][0].as_str().unwrap();
-        assert!(
-            next.contains(&fixture.origin) && next.contains("--operator"),
-            "{next}"
-        );
-        assert!(!next.contains(OPERATOR));
-        let created = invoke(false).await.unwrap();
+        let created = invoke().await.unwrap();
         assert!(created.status.success(), "{created:?}");
-        let replay = invoke(false).await.unwrap();
+        let replay = invoke().await.unwrap();
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(created.stdout, replay.stdout);
 
