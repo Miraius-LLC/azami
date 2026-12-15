@@ -2734,21 +2734,36 @@ mod pairing_terminal;
 #[cfg(unix)]
 #[tokio::test]
 async fn formation_reader_gate_notice_respects_the_terminal_and_json() {
-    use axum::{Json, Router, http::StatusCode};
     use pairing_terminal::{Terminal, finish};
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let router = Router::new().fallback(|| async {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "code": "unavailable", "message": azami_protocol::LEDGER_READER_UNAVAILABLE,
-                })),
-            )
-        });
-        axum::serve(listener, router).await.unwrap();
+        while let Ok((stream, _)) = listener.accept().await {
+            let mut request = BufReader::new(stream);
+            let mut line = String::new();
+            let mut length = 0;
+            while request.read_line(&mut line).await.unwrap() != 0 && line != "\r\n" {
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            request.read_exact(&mut vec![0; length]).await.unwrap();
+            let payload = r#"{"code":"unavailable","message":"ledger_reader_unavailable"}"#;
+            let response = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            request
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+        }
     });
     let root = tempfile::tempdir().unwrap();
     let config = root.path().join("config/azami");
@@ -6540,10 +6555,13 @@ mod worker_connection {
                 if proxy_miss_recovery.load(Ordering::Acquire)
                     && headers.starts_with("POST /azami.v1.WorkerService/PrepareFormationEntry ")
                 {
-                    let prepare: azami_client::formation_entry::PrepareFormationEntryRequest =
-                        connectrpc::codec::decode_proto(&body).unwrap();
-                    if prepare.reconcile_only {
-                        assert_eq!(prepare.command_id, "report-fixture");
+                    // Buf serialization emits the last field (reconcile_only,
+                    // protobuf bool field 9) only when the request is lookup-only.
+                    if body.ends_with(&[0x48, 1]) {
+                        assert!(
+                            body.windows(b"report-fixture".len())
+                                .any(|bytes| bytes == b"report-fixture")
+                        );
                         assert!(proxy_miss_recovery.swap(false, Ordering::AcqRel));
                         let error = r#"{"code":"failed_precondition","message":"formation_outcome_unknown"}"#;
                         let response = format!(
@@ -6779,6 +6797,28 @@ mod worker_connection {
         assert_eq!(missing.status.code(), Some(9), "{missing:?}");
         let diagnostic = String::from_utf8(missing.stderr).unwrap();
         assert!(diagnostic.contains(&next), "{diagnostic}");
+        assert!(diagnostic.contains(r#""retry_safe":false"#), "{diagnostic}");
+        assert!(!diagnostic.contains("azami task write"), "{diagnostic}");
+        miss_recovery.store(true, Ordering::Release);
+        let explicit_lookup = [
+            "task",
+            "write",
+            "--team",
+            run,
+            "--kind",
+            "result",
+            "--command-id",
+            "report-fixture",
+        ];
+        let unresolved = tokio::select! {
+            biased;
+            result = &mut proxy => panic!("Report proxy exited: {result:?}"),
+            output = invoke("review-pane", &explicit_lookup, Some("Review complete")) => output.unwrap(),
+        };
+        assert!(!miss_recovery.load(Ordering::Acquire));
+        assert_eq!(unresolved.status.code(), Some(9), "{unresolved:?}");
+        let diagnostic = String::from_utf8(unresolved.stderr).unwrap();
+        assert!(diagnostic.contains("report-fixture"), "{diagnostic}");
         assert!(diagnostic.contains(r#""retry_safe":false"#), "{diagnostic}");
         assert!(!diagnostic.contains("azami task write"), "{diagnostic}");
         proxy.abort();

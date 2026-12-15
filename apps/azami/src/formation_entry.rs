@@ -152,6 +152,9 @@ async fn execute_write(
                 drop(recovery.take());
             }
             Err(ClientError::OutcomeUnknown) if !reconcile_only => break,
+            Err(error) if reconcile_only && error.retry_safe() => {
+                return Err(ClientError::OutcomeUnknown);
+            }
             result => return result,
         }
     }
@@ -232,6 +235,23 @@ fn create_outcome_unknown(command_id: &str, team: Option<&str>) -> Failure {
     }
 }
 
+fn report_outcome_unknown(command_id: &str, team: &str) -> Failure {
+    let inspect = if team.is_empty() {
+        "azami task list".to_owned()
+    } else {
+        format!(
+            "azami task list --team={}",
+            azami_cli::quote_shell_word(team)
+        )
+    };
+    Failure::RunWrite {
+        error: ClientError::OutcomeUnknown,
+        subcommand: "report",
+        command_id: Some(command_id.to_owned()),
+        inspect_command: Some(inspect),
+    }
+}
+
 pub(super) async fn dispatch_single_task(
     command: &mut Command,
     binding: &mut Option<MemberConnectionBinding>,
@@ -261,6 +281,12 @@ pub(super) async fn dispatch_single_task(
             .await
             .map_err(|failure| match failure {
                 Failure::MemberConnection(ClientError::OutcomeUnknown) => {
+                    create_outcome_unknown(&request.command_id, None)
+                }
+                Failure::MemberConnection(error) if reconcile_only && error.retry_safe() => {
+                    create_outcome_unknown(&request.command_id, None)
+                }
+                Failure::MemberPreparationTimedOut if reconcile_only => {
                     create_outcome_unknown(&request.command_id, None)
                 }
                 _ => failure,
@@ -347,10 +373,23 @@ pub(super) async fn dispatch_single_task(
                 deadline,
             )
             .await
-            .map_err(|failure| args.selection_failure(failure))?
+            .map_err(|failure| {
+                let unresolved = match &failure {
+                    Failure::MemberPreparationTimedOut => true,
+                    Failure::MemberConnection(error) => {
+                        *error == ClientError::OutcomeUnknown || error.retry_safe()
+                    }
+                    _ => false,
+                };
+                if reconcile_only && unresolved {
+                    report_outcome_unknown(&request.command_id, &args.actor.run)
+                } else {
+                    args.selection_failure(failure)
+                }
+            })?
             else {
                 if reconcile_only {
-                    return Err(Failure::MemberConnection(ClientError::OutcomeUnknown));
+                    return Err(report_outcome_unknown(&request.command_id, &args.actor.run));
                 }
                 *saved_input = Some(request.body);
                 return Ok(false);
