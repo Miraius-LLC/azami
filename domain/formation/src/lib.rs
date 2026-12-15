@@ -29,6 +29,12 @@ pub struct FormationId(pub String);
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MemberId(pub String);
 
+/// Whether a new Member ID would conflict with a built-in selector.
+#[must_use]
+pub fn is_reserved_member_id(value: &str) -> bool {
+    value.eq_ignore_ascii_case("self") || value.eq_ignore_ascii_case("coordinator")
+}
+
 /// Identifier of a Task.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TaskId(pub String);

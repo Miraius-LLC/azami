@@ -191,11 +191,6 @@ pub fn select_overview(
         ));
     }
     if let Some(target) = target {
-        let target = if target == "self" {
-            own_member.ok_or(Failure::InvalidArguments)?
-        } else {
-            target
-        };
         if target == "coordinator" {
             if overview
                 .members
@@ -208,6 +203,11 @@ pub fn select_overview(
                 .members
                 .retain(|row| row.is_coordinator == Some(true));
         } else {
+            let target = if target == "self" {
+                own_member.ok_or(Failure::InvalidArguments)?
+            } else {
+                target
+            };
             overview.members.retain(|row| row.member_id == target);
         }
         if overview.members.len() != 1 {
