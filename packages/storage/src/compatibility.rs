@@ -102,15 +102,17 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             minimum: BASELINE_GENERATION,
         }),
         // Private Message tables start empty. The MessageRecorded event has
-        // its own reader gate. No existing content is backfilled.
+        // its own reader gate. On a fresh database these two migrations
+        // create empty tables and indexes, leaving time inside the shared
+        // startup deadline for work before and after the schema changes.
         (Backend::Sqlite, 9) | (Backend::Postgres, 5) => Some(Policy {
-            fresh_bound: Duration::from_secs(1),
+            fresh_bound: Duration::from_millis(500),
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
         // Optional Message notices add an empty table and a separately gated event.
         (Backend::Sqlite, 10) | (Backend::Postgres, 6) => Some(Policy {
-            fresh_bound: Duration::from_secs(1),
+            fresh_bound: Duration::from_millis(500),
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
