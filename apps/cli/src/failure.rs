@@ -118,7 +118,7 @@ pub enum Failure {
         observed_progress: Vec<crate::task_wait::TaskProgress>,
         next_cursor: String,
         rejected_task: Option<(String, Option<String>)>,
-        resume: Option<String>,
+        resume: Option<Box<str>>,
     },
     Skills(#[from] crate::skills::SkillsError),
     MemberAddRoleUnknown {

@@ -370,7 +370,7 @@ impl TaskWaitState {
             observed_progress: self.observed(),
             next_cursor: self.cursor(),
             rejected_task: None,
-            resume: Some(self.wait_command(None, true)),
+            resume: Some(self.wait_command(None, true).into_boxed_str()),
         }
     }
 
