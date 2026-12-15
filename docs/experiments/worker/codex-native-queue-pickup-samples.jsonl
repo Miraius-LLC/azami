@@ -1,0 +1,13 @@
+{"plan":"5 immediate idle and 5 >=65s idle; no Azami; no-daemon TUI; only native CLI queue; read-only history observer","started":"2026-12-15T15:46:36.321Z","loads":[16.38037109375,22.0439453125,25.2783203125]}
+{"warmup":true,"at":"2026-12-15T15:46:41.005Z","initialCompleted":1797349600}
+{"cohort":"immediate","sample":1,"at":"2026-12-15T15:46:41.050Z","idleMs":1005,"cliMs":45,"fromReturnToUserMs":5777,"fromReturnToObservedMs":5780,"turnStartedVsReturnMs":4950,"load":14.45556640625}
+{"cohort":"immediate","sample":2,"at":"2026-12-15T15:46:48.531Z","idleMs":489,"cliMs":42,"fromReturnToUserMs":8159,"fromReturnToObservedMs":8169,"turnStartedVsReturnMs":7469,"load":13.2978515625}
+{"cohort":"immediate","sample":3,"at":"2026-12-15T15:46:58.709Z","idleMs":652,"cliMs":57,"fromReturnToUserMs":7993,"fromReturnToObservedMs":7996,"turnStartedVsReturnMs":7291,"load":11.40673828125}
+{"cohort":"immediate","sample":4,"at":"2026-12-15T15:47:08.371Z","idleMs":329,"cliMs":42,"fromReturnToUserMs":8345,"fromReturnToObservedMs":8358,"turnStartedVsReturnMs":7629,"load":10.11376953125}
+{"cohort":"immediate","sample":5,"at":"2026-12-15T15:47:18.372Z","idleMs":315,"cliMs":57,"fromReturnToUserMs":8341,"fromReturnToObservedMs":8369,"turnStartedVsReturnMs":7628,"load":8.71240234375}
+{"cohort":"idle65","sample":1,"at":"2026-12-15T15:48:33.166Z","idleMs":65117,"cliMs":49,"fromReturnToUserMs":3501,"fromReturnToObservedMs":3515,"turnStartedVsReturnMs":2834,"load":10.66064453125}
+{"cohort":"idle65","sample":2,"at":"2026-12-15T15:49:43.316Z","idleMs":65265,"cliMs":51,"fromReturnToUserMs":3355,"fromReturnToObservedMs":3390,"turnStartedVsReturnMs":2684,"load":7.19384765625}
+{"cohort":"idle65","sample":3,"at":"2026-12-15T15:50:53.946Z","idleMs":65908,"cliMs":38,"fromReturnToUserMs":2718,"fromReturnToObservedMs":2753,"turnStartedVsReturnMs":2054,"load":12.19482421875}
+{"cohort":"idle65","sample":4,"at":"2026-12-15T15:52:03.247Z","idleMs":65193,"cliMs":54,"fromReturnToUserMs":3414,"fromReturnToObservedMs":3431,"turnStartedVsReturnMs":2753,"load":16.74658203125}
+{"cohort":"idle65","sample":5,"at":"2026-12-15T15:53:13.648Z","idleMs":65597,"cliMs":51,"fromReturnToUserMs":3049,"fromReturnToObservedMs":3102,"turnStartedVsReturnMs":2352,"load":22.94970703125}
+{"cleanup":"TUI exited and ephemeral auth removed","exit":null}

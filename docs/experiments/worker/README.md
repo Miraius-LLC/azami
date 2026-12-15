@@ -25,6 +25,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | Latency | Measure Codex native queue pickup in an idle standalone session | On hold | The standalone baseline isolates a Codex-side wait. A queue call to the app server that owns the session needs a comparable measurement. | [Record](../worker/codex-native-queue-pickup.md#preregistration) |
 | 2026-12-14 | Latency | Verify cancellation notice attention during native provider waits | On hold | Both private provider authentication checks report unauthenticated; no attention samples have run. | [Record](../worker/cancellation-notice-attention.md) |
 | 2026-12-14 | Diagnosis | Diagnose stderr pipe backpressure | On hold | The mechanism was observed in a small probe. It gives no production frequency or measured effect of the shipped change. | [Record](../worker/diagnostic-pipe-backpressure.md#preregistration) |
 | 2026-12-12 | Diagnosis | Measure the installed Codex Receipt hook deadline margin | On hold | Measure startup through exit under a missing or unresponsive Worker before changing the hook deadline or diagnostic lifecycle. | [Record](../decisions/measure-codex-receipt-hook-deadline-margin.md#trial-record) |
@@ -32,6 +33,7 @@ Experiments for the Worker in `apps/worker`.
 
 ## Revisit conditions
 
+- **Measure Codex native queue pickup in an idle standalone session** — Compare external queue and same-owner queue in disposable Codex sessions using matched idle samples and one turn per enqueue. ([Record](../worker/codex-native-queue-pickup.md#preregistration))
 - **Verify cancellation notice attention during native provider waits** — Use private authenticated Codex and Claude Code sessions on the pinned baseline to run the registered idle, active, question-wait and permission-wait matrix without touching existing sessions. ([Record](../worker/cancellation-notice-attention.md))
 - **Diagnose stderr pipe backpressure** — Repeat with a pinned Worker, a synthetic saturated sink and matching A/A and A/B conditions to measure transport impact. ([Record](../worker/diagnostic-pipe-backpressure.md#preregistration))
 - **Measure the installed Codex Receipt hook deadline margin** — Measure startup through exit for the installed hook with a missing or unresponsive Worker before changing the deadline. ([Record](../decisions/measure-codex-receipt-hook-deadline-margin.md#trial-record))
