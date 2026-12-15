@@ -346,10 +346,11 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             failure,
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationMissing))
         ) {
-            assert!(diagnostic.message.contains("If the sockets differ"));
-            assert!(localized.message.contains("異なる場合は"));
-            assert!(diagnostic.message.contains("AZAMI_WORKER_PROVIDER_SOCKET"));
-            assert!(localized.message.contains("AZAMI_WORKER_PROVIDER_SOCKET"));
+            for report in [&diagnostic, &localized] {
+                assert!(report.message.contains("azami worker status"));
+                assert!(!report.message.contains("azami worker uninstall"));
+                assert!(!report.message.contains("azami worker install"));
+            }
         } else if next == "azami worker status" {
             for phrase in ["For a managed Worker", "For a manually started Worker"] {
                 assert!(diagnostic.message.contains(phrase), "{diagnostic}");

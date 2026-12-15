@@ -803,18 +803,14 @@ async fn verify_install_provider(
     saved: bool,
     invoking_pane: Option<&str>,
 ) -> Result<(), Error> {
-    let snapshot = provider_snapshot(&plan.provider_socket).await;
+    let snapshot = provider_snapshot(&plan.provider_socket)
+        .await
+        .ok_or(Error::ProviderUnavailable)?;
     if let Some(pane) = invoking_pane
         .filter(|pane| !saved && plan.provider_source == "default" && !pane.trim().is_empty())
+        && !snapshot.panes.iter().any(|item| item.target.0 == pane)
     {
-        if !snapshot
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.panes.iter().any(|item| item.target.0 == pane))
-        {
-            return Err(Error::ProviderPaneUnverified);
-        }
-    } else if snapshot.is_none() {
-        return Err(Error::ProviderUnavailable);
+        return Err(Error::ProviderPaneUnverified);
     }
     Ok(())
 }

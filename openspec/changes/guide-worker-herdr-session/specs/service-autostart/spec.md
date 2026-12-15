@@ -7,11 +7,16 @@ from inside a Herdr pane SHALL verify that pane in the selected socket's
 read-only snapshot before creating a service registration. It SHALL NOT
 require an agent session ID or try another socket.
 
-#### Scenario: Current pane cannot be verified
+#### Scenario: Current pane is missing from the snapshot
 
-- **WHEN** the implicit default socket does not yield an observation of the invoking pane
+- **WHEN** the implicit default socket returns a snapshot without the invoking pane
 - **THEN** installation stops before writing or starting the service
 - **AND** the failure explains how to specify the intended socket
+
+#### Scenario: Provider snapshot is unavailable
+
+- **WHEN** the selected provider cannot return a snapshot
+- **THEN** installation reports the provider as unavailable and stops before writing or starting the service
 
 #### Scenario: An existing install path applies
 

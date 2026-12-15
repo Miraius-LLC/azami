@@ -11,4 +11,4 @@ be reported as proof of a different Herdr session.
 
 - **WHEN** Member verification reports a missing observation
 - **THEN** the localized diagnostic directs the user to compare the socket shown by `azami worker status` with the intended Herdr session
-- **AND** it explains what to do if the sockets differ or match
+- **AND** the getting-started guide explains how to proceed if the sockets differ or match
