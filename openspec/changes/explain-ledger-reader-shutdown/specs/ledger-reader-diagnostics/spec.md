@@ -64,3 +64,22 @@ The existing Worker status output SHALL distinguish local process and provider s
 - **WHEN** the Worker stays running while its server is down and later reconnects
 - **THEN** a running process alone does not produce connected status
 - **AND** the Worker log or foreground notice identifies reconnection independently of server readiness
+
+### Requirement: Retry known transient renewal acquisition failures
+
+The server SHALL retry an explicitly recognized pool or writer-lock failure
+while the last confirmed reader lease is current. Each attempt SHALL remain
+bounded by that lease. The deadline SHALL advance only after the existing
+successful renewal and commit checks. The server SHALL stop on expiry or on
+other renewal failures, including an unacknowledged transaction finish.
+
+#### Scenario: Writer contention clears within the confirmed lease
+
+- **WHEN** renewal fails to acquire the writer with a known transient error
+- **AND** the writer becomes available within the confirmed lease
+- **THEN** the next successful renewal allows the server to continue serving
+
+#### Scenario: The confirmed lease expires before renewal succeeds
+
+- **WHEN** transient acquisition failures persist until the confirmed lease expires
+- **THEN** the server stops under the existing expiry fence and logs the renewal stage and an operator action

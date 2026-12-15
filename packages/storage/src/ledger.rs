@@ -125,26 +125,30 @@ impl Storage {
     }
 
     pub(crate) async fn begin_ledger_write(&self) -> Result<LedgerWriteTx, LedgerError> {
+        self.begin_ledger_write_with(|_| LedgerError::Write).await
+    }
+
+    async fn begin_ledger_write_with(
+        &self,
+        mut acquire_error: impl FnMut(sqlx::Error) -> LedgerError + Send,
+    ) -> Result<LedgerWriteTx, LedgerError> {
         let transaction = match &self.pool {
             Pool::Sqlite(pool) => LedgerTransaction::Sqlite(
                 pool.begin_with("BEGIN IMMEDIATE")
                     .await
-                    .map_err(|_| LedgerError::Write)?,
+                    .map_err(&mut acquire_error)?,
             ),
             Pool::Postgres(pool) => {
                 let mut transaction = pool
                     .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
                     .await
-                    .map_err(|_| LedgerError::Write)?;
-                if crate::postgres::lock_ledger_writer(&mut transaction)
-                    .await
-                    .is_err()
-                {
+                    .map_err(&mut acquire_error)?;
+                if let Err(error) = crate::postgres::lock_ledger_writer(&mut transaction).await {
                     transaction
                         .rollback()
                         .await
                         .map_err(|_| LedgerError::Write)?;
-                    return Err(LedgerError::Write);
+                    return Err(acquire_error(error));
                 }
                 LedgerTransaction::Postgres(transaction)
             }

@@ -4,7 +4,7 @@ use std::sync::RwLock;
 use std::time::Duration;
 
 use sqlx::{Sqlite, Transaction};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 use super::{
     LedgerConnection, LedgerError, LedgerWriteTx, NATIVE_BIND_VERSION,
@@ -13,6 +13,7 @@ use super::{
 use crate::{Backend, Pool, Storage};
 
 const LEASE: Duration = Duration::from_secs(30);
+const RENEWAL_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy)]
 pub(super) enum GatedEventKind {
@@ -226,6 +227,7 @@ pub struct ReaderRenewalFailure {
     pub elapsed: Duration,
     pub budget: Option<Duration>,
     pub transaction_error: Option<&'static str>,
+    transient_acquisition: bool,
 }
 
 impl ReaderRenewalFailure {
@@ -236,11 +238,47 @@ impl ReaderRenewalFailure {
             _ => "ledger_reader_renewal_failed",
         }
     }
+
+    #[must_use]
+    pub fn next_action(&self) -> &'static str {
+        match self.stage {
+            RenewalStage::Commit => {
+                "Check database availability and the unconfirmed COMMIT before restarting."
+            }
+            RenewalStage::Rollback => {
+                "Check the original database error and ROLLBACK before restarting."
+            }
+            _ if self.transient_acquisition
+                || matches!(*self.error, LedgerError::ReaderLeaseExpired) =>
+            {
+                "Check database availability and writer contention, then check server readiness."
+            }
+            _ => "Check the renewal error and database schema or permissions before restarting.",
+        }
+    }
 }
 
 struct RenewalAttempt {
     stage: RenewalStage,
     transaction_error: Option<&'static str>,
+    transient_acquisition: bool,
+}
+
+fn transient_writer_acquisition(error: &sqlx::Error) -> bool {
+    if matches!(error, sqlx::Error::PoolTimedOut) {
+        return true;
+    }
+    let Some(database) = error.as_database_error() else {
+        return false;
+    };
+    if let Some(postgres) = database.try_downcast_ref::<sqlx::postgres::PgDatabaseError>() {
+        return postgres.code() == "55P03";
+    }
+    database
+        .try_downcast_ref::<sqlx::sqlite::SqliteError>()
+        .and_then(sqlx::error::DatabaseError::code)
+        .and_then(|code| code.parse::<u32>().ok())
+        .is_some_and(|code| code & 0xff == 5)
 }
 
 impl RenewalAttempt {
@@ -337,6 +375,32 @@ impl LedgerReaderLease {
             .await
     }
 
+    /// Retry known acquisition failures within the last confirmed lease.
+    ///
+    /// # Errors
+    /// Returns expiry or a renewal failure that cannot safely be retried.
+    pub async fn renew_with_retry(&self) -> Result<(), ReaderRenewalFailure> {
+        loop {
+            let mut failure = match self.renew_with_evidence().await {
+                Err(failure) if failure.transient_acquisition => failure,
+                outcome => return outcome,
+            };
+            let deadline = self
+                .local_deadline
+                .read()
+                .ok()
+                .and_then(|deadline| *deadline);
+            let Some(deadline) = deadline else {
+                return Err(failure);
+            };
+            sleep_until(deadline.min(Instant::now() + RENEWAL_RETRY_DELAY)).await;
+            if !self.is_current() {
+                *failure.error = LedgerError::ReaderLeaseExpired;
+                return Err(failure);
+            }
+        }
+    }
+
     async fn renew_with_finish(
         &self,
         finish: impl AsyncFnOnce(LedgerWriteTx, Result<(), LedgerError>) -> Result<(), LedgerError>,
@@ -345,6 +409,7 @@ impl LedgerReaderLease {
         let mut attempt = RenewalAttempt {
             stage: RenewalStage::BeforeTransaction,
             transaction_error: None,
+            transient_acquisition: false,
         };
         let mut budget = None;
         let result = async {
@@ -379,6 +444,7 @@ impl LedgerReaderLease {
             elapsed: requested_at.elapsed(),
             budget,
             transaction_error: attempt.transaction_error,
+            transient_acquisition: attempt.transient_acquisition,
         })
     }
 
@@ -388,7 +454,13 @@ impl LedgerReaderLease {
         finish: impl AsyncFnOnce(LedgerWriteTx, Result<(), LedgerError>) -> Result<(), LedgerError>,
     ) -> Result<(), LedgerError> {
         attempt.stage = RenewalStage::AcquireTransaction;
-        let mut transaction = self.storage.begin_ledger_write().await?;
+        let mut transaction = self
+            .storage
+            .begin_ledger_write_with(|error| {
+                attempt.transient_acquisition = transient_writer_acquisition(&error);
+                LedgerError::Write
+            })
+            .await?;
         attempt.stage = RenewalStage::UpdateRegistration;
         let outcome = async {
             const RENEW: &str = "UPDATE azami_ledger_readers SET expires_at = $1
@@ -718,7 +790,7 @@ mod tests {
             .unwrap();
         tx.finish(Ok(())).await.unwrap();
 
-        let failure = reader.renew_with_evidence().await.unwrap_err();
+        let failure = reader.renew_with_retry().await.unwrap_err();
         assert_eq!(failure.code(), "ledger_reader_renewal_failed");
         assert_eq!(failure.stage, RenewalStage::Rollback);
         assert_eq!(failure.transaction_error, Some(LedgerError::Write.code()));
@@ -792,11 +864,76 @@ mod tests {
         assert!(!reader.is_current());
         drop((first, second));
         reader.retire().await.unwrap();
+
+        reader_retries_writer_contention(&storage, &storage).await;
+    }
+
+    async fn reader_retries_writer_contention(storage: &Storage, writers: &Storage) {
+        let reader = storage.register_ledger_reader().await.unwrap();
+        let original_deadline = *reader.local_deadline.read().unwrap();
+        let blocker = writers.begin_ledger_write().await.unwrap();
+        let failure = reader.renew_with_evidence().await.unwrap_err();
+        assert!(failure.transient_acquisition, "{failure:?}");
+        assert_eq!(failure.stage, RenewalStage::AcquireTransaction);
+
+        let renewal = reader.renew_with_retry();
+        tokio::pin!(renewal);
+        tokio::select! {
+            outcome = &mut renewal => panic!("renewal completed while the writer was blocked: {outcome:?}"),
+            () = tokio::time::sleep(Duration::from_millis(125)) => {}
+        }
+        assert!(reader.is_current());
+        assert_eq!(*reader.local_deadline.read().unwrap(), original_deadline);
+        blocker.finish(Ok(())).await.unwrap();
+        renewal.await.unwrap();
+        assert!(*reader.local_deadline.read().unwrap() > original_deadline);
+
+        let blocker = writers.begin_ledger_write().await.unwrap();
+        let deadline = Instant::now() + Duration::from_millis(125);
+        *reader.local_deadline.write().unwrap() = Some(deadline);
+        let failure = reader.renew_with_retry().await.unwrap_err();
+        assert_eq!(failure.code(), "ledger_reader_lease_expired");
+        assert_eq!(failure.stage, RenewalStage::AcquireTransaction);
+        assert_eq!(*reader.local_deadline.read().unwrap(), Some(deadline));
+        assert!(!reader.is_current());
+        blocker.finish(Ok(())).await.unwrap();
+        reader.retire().await.unwrap();
     }
 
     #[tokio::test]
     #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
     async fn postgres_reader_expiry_reports_writer_wait_and_preserves_codec_gate() {
+        with_postgres_database(|storage, _| async move {
+            postgres_reader_waits_for_writer_and_expires(&storage).await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
+    async fn postgres_reader_retries_writer_contention_within_its_lease() {
+        with_postgres_database(|storage, options| async move {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "The reader retry test sets a short lock timeout in its disposable database."
+            )]
+            let readers = sqlx::postgres::PgPoolOptions::new()
+                .connect_with(options.options([("lock_timeout", "30ms")]))
+                .await
+                .unwrap();
+            reader_retries_writer_contention(
+                &Storage::from_pool(Pool::Postgres(readers.clone())),
+                &storage,
+            )
+            .await;
+            readers.close().await;
+        })
+        .await;
+    }
+
+    async fn with_postgres_database<Fut: Future<Output = ()> + Send + 'static>(
+        run: impl FnOnce(Storage, sqlx::postgres::PgConnectOptions) -> Fut + Send + 'static,
+    ) {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
         let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
@@ -817,10 +954,13 @@ mod tests {
                     clippy::disallowed_methods,
                     reason = "The contention test owns a disposable PostgreSQL database."
                 )]
-                let pool = PgPoolOptions::new().connect_with(options).await.unwrap();
+                let pool = PgPoolOptions::new()
+                    .connect_with(options.clone())
+                    .await
+                    .unwrap();
                 let storage = Storage::from_pool(Pool::Postgres(pool.clone()));
                 storage.migrate(MigrationMode::Explicit).await.unwrap();
-                postgres_reader_waits_for_writer_and_expires(&storage).await;
+                run(storage, options).await;
                 pool.close().await;
             }
         })
