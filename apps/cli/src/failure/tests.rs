@@ -323,8 +323,8 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "client_unavailable",
             8,
             "azami worker status",
-            "no current Worker observation",
-            "観察がサーバーにありません",
+            "verification stopped at observation",
+            "着席確認は観察段階で止まりました",
         ),
         (
             Failure::MemberConnection(ClientError::MemberBinding(Stage::BindingChanged)),
@@ -386,6 +386,9 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
                 assert!(!report.message.contains("azami worker install"));
             }
         } else if next == "azami worker status" {
+            for report in [&diagnostic, &localized] {
+                assert!(report.message.contains(next), "{report}");
+            }
             for phrase in ["For a managed Worker", "For a manually started Worker"] {
                 assert!(diagnostic.message.contains(phrase), "{diagnostic}");
             }
