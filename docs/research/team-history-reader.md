@@ -1,6 +1,6 @@
 # Team history reads
 
-This design survey uses `d04231f8`. The [command census at 911830a2](https://github.com/Miraius-LLC/azami/blob/911830a2/docs/experiments/cli/all-commands-census.md#L169) found history-dependent wall time in 20 of 27 server-facing command forms. That result establishes the cost of the current reads. This survey adds no timings. The batch 27 base already moves Message body and inbox reads off the writer fence and shares restores within the Message notice scan.
+This design survey uses `d04231f8`. The command census (`git show 911830a2:docs/experiments/cli/all-commands-census.md`, lines 169–215) found history-dependent wall time in 20 of 27 server-facing command forms. That result establishes the cost of the current reads. This survey adds no timings. The batch 27 base already moves Message body and inbox reads off the writer fence and shares restores within the Message notice scan.
 
 Use one Storage implementation for the **current Team state in the caller's transaction**. Give historical replay its own explicit boundary. Let each operation select the evidence it needs, with scope and order stated at the call site. Use the same replay rules on a cold read and on a continuation. Treat retaining a previous state across transactions as an optional change to the current-state reader.
 
