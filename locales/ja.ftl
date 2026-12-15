@@ -72,8 +72,17 @@ cli-error-hook-uninstall-partial = Claude Code の受領フックは削除され
 cli-error-hook-settings-conflict = フックの設定が変更されたか、別の処理が更新中です。更新が終わってからやり直してください。
 cli-error-hook-settings-conflict-partial = Claude Code の設定は更新済みです。Codex の設定が変更されたか、別の処理が更新中です。更新が終わってからやり直してください。
 cli-warning-unverified-legacy-receipt-hook = { $path } にある、出所を確認できない旧形式の受領フックを保持しました。Azami のフックであれば、元の Azami の実行ファイルでこのコマンドを実行するか、設定を確認してから手動で削除してください。
-cli-error-report-input = 空でない UTF-8 の報告本文を標準入力に渡してください。
+cli-error-report-input = 標準入力の報告本文が空か、空白だけです。空でない UTF-8 の本文を渡してください。
+cli-error-report-input-unreadable = 標準入力から報告本文を読み取れませんでした。入力元のファイルやパイプを読み取れるか確認し、報告を送り直してください。
+cli-error-report-input-encoding = 標準入力の報告本文が正しい UTF-8 ではありません。UTF-8 に変換して報告を送り直してください。
 cli-assigned = Task { $id } を記録しました（command { $command }）。
+cli-task-create-queued = Worker のキューに配送を登録しました。Receipt は Team の状態で確認してください。
+cli-task-create-deferred = 配送の延期を記録しました。{ cli-delivery-reason }。
+cli-task-create-worker-ended = 配送は未確認です。予約した Worker の接続が終了しました。
+cli-task-create-deferral-unconfirmed = 配送は未確認です。{ cli-delivery-reason }。Server は延期の記録を確認できませんでした。
+cli-task-create-reoffer-unconfirmed = 配送は未確認です。Server は記録済み Task の再提示予約を確認できませんでした。
+cli-task-create-not-confirmed = この応答では配送を確認できません。Team の状態で最新の記録を確認してください。
+cli-task-create-retry-guidance = 再試行の前に、既存の Task を確認してください。同じ Command ID と入力はこの Task を指し、条件を満たす配送は再提示されることがあります。
 cli-reported = Report { $id } を記録しました（command { $command }）。
 cli-inbox-more = 続きは { $command } で読めます。
 cli-inbox-allowed-paths = 作業可能なパス:
@@ -112,11 +121,17 @@ cli-delivery-reason = { $reason ->
     [recovery_unavailable] 必要な Worker または Ledger reader の対応がありません
     [handoff_outcome_unknown] 引き渡し結果が不明です
     [worker_unavailable] Worker を利用できません
+    [worker_offline] 届け先の Worker が接続していません
+    [worker_maintenance] Worker はメンテナンスのため配送受付を一時停止しています
+    [worker_incompatible] 接続中の Worker が配送に対応していません
+    [native_executable_missing] Worker の PATH で Codex 実行ファイルを見つけられません
+    [native_agent_unsupported] 届け先のエージェントに対応するネイティブ経路がありません
+    [native_socket_missing] 届け先のセッションにネイティブソケットがありません
     [binding_changed] 配席の紐付けが変わりました
     [no_eligible_native_route] 利用できるネイティブ経路がありません
     [observation_unavailable] ペインの観測を取得できません
     [payload_too_large] 組み立てたメッセージが Codex キューの上限を超えています
-    [worker_at_capacity] Worker が処理上限に達しています
+    [worker_at_capacity] Worker の配送キューが満杯です
     [operator_reported_unknown_outcome] Operator が入力結果を不明として記録しました
    *[other] 理由は不明です
     }
@@ -230,7 +245,13 @@ cli-error-timeout = 作業がタイムアウトしました。
 cli-error-resource-exhausted = リソース不足のため、作業が中断されました。
 cli-error-invalid-configuration = クライアント設定が無効です。
 cli-error-missing-formation-server-origin = server_url に Formation サーバーの接続先を設定してください。
-cli-error-member-preparation-timeout = Member 資格情報の準備がタイムアウトしました。ローカルの Herdr セッションと Worker の接続を確認してください。
+cli-error-member-preparation-timeout = 結び付きが確認できる前に、Member の席の確認が期限を超えました。ローカルの Herdr セッションと Worker の接続を確認し、azami member show を実行してください。
+cli-member-no-pane = Herdr の窓の情報が得られず、観察に進む前に Member の席の確認が止まりました。着席しているエージェントの窓で azami member show を実行してください。
+cli-member-observation-unavailable = 窓とエージェントの会話を確認できる観察がなく、Member の席の確認が止まりました。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その窓でエージェントと一度やり取りしてから、azami member show を実行してください。
+cli-member-binding-changed = 確認中に観察された結び付きが変わったため、Member の席の確認が止まりました。その窓でエージェントと一度やり取りしてから、azami member show で席を確認してください。
+cli-member-preparation-expired = 確認済みの準備が期限切れになり、Member 資格情報の交換が止まりました。もう一度コマンドを実行する前に、azami member show で席を確認してください。
+cli-member-prepare-rpc-timeout = Member 資格情報の準備の応答を期限内に確認できませんでした。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
+cli-member-exchange-rpc-timeout = Member 資格情報の交換の応答を期限内に確認できませんでした。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
 cli-error-client-deadline-exceeded = サーバー呼び出しが期限を超えました。
 cli-error-client-unavailable = サーバーは一時的に利用できません。
 cli-error-client-outcome-unknown = サーバーが操作を適用した可能性があります。記録された結果を確認してください。
@@ -649,7 +670,42 @@ cli-join-revoke-unknown-node = { $origin } の以前の Node を確認し、azam
 cli-error-worker-enrollment-busy = 別の登録または復旧が進行中です。完了してからやり直してください。
 cli-option-replace = 既存の Worker 登録を明示的に置き換えます。
 cli-error-worker-input-empty = 入力が空です。コマンドのヘルプに従い、ペアリング入力または Operator トークンを標準入力に渡してください。
+cli-error-worker-stdin-unreadable = Worker の入力を標準入力から読み取れませんでした。入力元のファイルやパイプを読み取れるか確認し、やり直してください。
+cli-error-worker-input-encoding = 標準入力の Worker 入力が正しい UTF-8 ではありません。元のペアリング入力または Operator トークンをコピーし直し、最初の行だけを渡してください。
+cli-error-worker-input-too-long = Worker 入力の最初の行が上限の 4 KiB を超えています。ペアリング入力または Operator トークンだけを標準入力に渡してください。
+cli-error-worker-pairing-terminal = Worker のペアリングでは、一度だけ使う秘密の値を表示するため、標準出力に端末が必要です。端末で標準出力をリダイレクトせず、--json を外して実行してください。
+cli-error-worker-node-id = Node ID は空にできず、16 進数字だけを使えます。ペアリングの出力か Worker の状態表示にある Node ID を使ってください。
 cli-worker-enrolled = Worker Node { $node } を { $origin } に登録しました。
-cli-worker-revoked = { $origin } の Worker Node { $node } の登録を取り消しました。
+cli-worker-recovered = Worker の登録を確認し、サーバーの origin { $origin } を保存しました。
+cli-worker-revoked = { $origin } に Worker Node { $node } の有効な登録はありません。
 cli-hook-settings-updated = { $path } に受領フックを設定しました。
 cli-hook-settings-current = { $path } の受領フックは設定済みです。
+
+cli-service-admission-awaiting-child = 配送受付は閉じています。ホストが配送プロセスを待っています。
+cli-service-admission-connecting = 配送受付は閉じています。配送プロセスがサーバーに接続しています。
+cli-service-admission-server-unavailable = 配送受付は閉じています。配送プロセスがサーバー接続を確立または維持できませんでした。下の Worker ログを確認してください。
+cli-service-admission-server-incompatible = 配送受付は閉じています。配送プロセスとサーバーで配送または観測の対応が一致しません。双方のバージョンと下の Worker ログを確認してください。
+cli-service-admission-preparing-observations = 配送受付は閉じています。配送プロセスがペインの初回観測を準備しています。
+cli-service-admission-observation-failed = 配送受付は閉じています。ペインの初回観測の準備に失敗しました。Herdr の稼働状況と下の Worker ログを確認してください。
+cli-service-admission-child-ready = 配送受付は閉じています。配送プロセスが準備完了を通知し、ホストが確認しています。
+cli-service-admission-origin-mismatch = 配送受付は閉じています。サーバーのオリジンが異なるため、ホストが配送プロセスの準備完了を拒みました。保存済みの Worker 設定と下の Worker ログを確認してください。
+cli-service-admission-retirement-unsupported = 配送受付は閉じています。新しい配送プロセスは安全な引き継ぎにサーバーが対応していることを確認できませんでした。下の Worker ログと、Worker・サーバー双方のバージョンを確認してください。
+cli-service-admission-receipt-failed = 配送受付は閉じています。ホストが配送プロセスを Receipt ストアに接続できませんでした。下の Worker ログを確認してください。
+cli-service-admission-open-not-sent = 配送受付は閉じています。ホストが配送プロセスに Open を送信できませんでした。下の Worker ログを確認してください。
+cli-service-admission-awaiting-confirmation = 配送受付は閉じています。ホストは Open を送信し、配送プロセスの確認を待っています。
+cli-service-admission-confirmation-timeout = 配送受付は閉じています。ホストは Open を送信しましたが、期限内に配送プロセスから確認がありませんでした。下の Worker ログを確認してください。
+cli-service-admission-confirmation-failed = 配送受付は閉じています。ホストは Open を送信しましたが、有効な確認を受け取れませんでした。下の Worker ログを確認してください。
+cli-service-admission-open = 配送受付は開いています。
+cli-service-admission-child-disconnected = 配送受付は閉じています。配送プロセスとホストの接続が切れました。下の Worker ログを確認してください。
+cli-service-admission-activation-pending = 配送受付は閉じています。ホストが確定済みの引き継ぎを確認しています。
+cli-service-admission-stopping = 管理 Worker は停止中です。配送受付は閉じています。
+
+cli-delivery-check-worker = 次の操作の前に、届け先の機械で { $command } とログを確認してください。
+cli-delivery-check-compatibility = 届け先の機械で { $command } を確認し、Worker とサーバーのバージョンが配送に対応しているか確かめてください。
+cli-delivery-wait-maintenance = Worker のメンテナンスが終わったら Task を確認してください。自動復旧を利用できる場合は azami が再提示します。
+cli-delivery-wait-capacity = 元の配送を保留したままお待ちください。空きができ、自動復旧を利用できる場合は azami が再提示します。
+cli-delivery-check-executable = 届け先の機械で { $command } を使い、Worker が保存済みの PATH で Codex を見つけられるか確認してください。
+cli-delivery-check-agent = 届け先のペインで動いているエージェントを直接確認してください。その機械で { $command } を使って Worker ログを確認できます。
+cli-delivery-check-socket = 届け先の機械で { $command } から Worker ログを確認し、届け先のセッションがネイティブソケットを開いているか確かめてください。
+cli-hook-settings-removed = { $provider }: 管理対象の受領フックを削除しました。
+cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見つかりませんでした。

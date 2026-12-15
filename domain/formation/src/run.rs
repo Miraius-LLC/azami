@@ -93,6 +93,33 @@ pub enum DeliveryDeferralReason {
     ObservationUnavailable,
     PayloadTooLarge,
     WorkerCancellationUnsupported,
+    WorkerOffline,
+    WorkerMaintenance,
+    WorkerIncompatible,
+    WorkerQueueFull,
+    NativeExecutableMissing,
+    NativeAgentUnsupported,
+    NativeSocketMissing,
+}
+
+impl DeliveryDeferralReason {
+    /// Base reason understood by older readers and used for recovery decisions.
+    pub const fn without_detail(self) -> Self {
+        match self {
+            Self::WorkerOffline
+            | Self::WorkerMaintenance
+            | Self::WorkerIncompatible
+            | Self::WorkerQueueFull => Self::WorkerUnavailable,
+            Self::NativeExecutableMissing
+            | Self::NativeAgentUnsupported
+            | Self::NativeSocketMissing => Self::NoEligibleNativeRoute,
+            other => other,
+        }
+    }
+
+    pub fn has_detail(self) -> bool {
+        self.without_detail() != self
+    }
 }
 
 /// A verified native route selected before the sole input attempt.
@@ -868,6 +895,15 @@ impl Run {
         self.deliveries
             .get(delivery)
             .map(|state| (&state.task, &state.destination))
+    }
+
+    /// The deferral recorded for this Delivery in the projected history.
+    #[must_use]
+    pub fn delivery_deferral_reason(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Option<DeliveryDeferralReason> {
+        self.deliveries.get(delivery)?.deferred
     }
 
     /// Whether a reserved Delivery still has no outcome.

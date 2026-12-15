@@ -44,7 +44,7 @@ pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};
 pub use worker_pairing::{
     EnrollmentImpact, WorkerRegistrationStatus, replacement_completed, replacement_prompt,
-    worker_join_prompt, write_worker_pairing,
+    worker_join_prompt, write_worker_pairing, write_worker_recovery,
 };
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,

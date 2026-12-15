@@ -28,7 +28,7 @@ pub use member_credentials::{
     MemberCredentialExchangeError, discover_member_seats, exchange_member_credential,
     request_member_credential,
 };
-pub use observations::{WorkerObservations, verify_local_binding};
+pub use observations::{WorkerObservations, observed_member_session, verify_local_binding};
 
 /// Shared server failure classification for this surface.
 pub use azami_client::ClientError as ServerFailure;
