@@ -1,0 +1,160 @@
+use super::*;
+use crate::{MigrationMode, Storage};
+use std::{fs, path::Path};
+
+fn url(path: &Path) -> String {
+    format!("sqlite://{}?mode=rwc", path.display())
+}
+
+#[tokio::test]
+async fn admission_refuses_unknown_and_mismatched_ledgers_without_migration_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger");
+    let url = url(&path);
+    let pool = connect(&url).await.unwrap();
+    sqlx::raw_sql("CREATE TABLE unrelated (id INTEGER); INSERT INTO unrelated VALUES (42)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        Storage::open_ledger(&url, MigrationMode::Explicit).await,
+        Err(StorageError::Migrate(
+            _,
+            MigrationFailure::UnrecognizedLedger
+        ))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let mut connection = SqliteConnection::connect(&url).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TABLE _sqlx_migrations (version BIGINT PRIMARY KEY, checksum BLOB, success INTEGER);
+         INSERT INTO _sqlx_migrations VALUES (1, zeroblob(48), 1);",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let foreign_history = fs::read(&path).unwrap();
+    assert!(matches!(
+        Storage::open_ledger(&url, MigrationMode::Explicit).await,
+        Err(StorageError::Migrate(
+            _,
+            MigrationFailure::UnrecognizedLedger
+        ))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), foreign_history);
+    sqlx::query("DROP TABLE _sqlx_migrations")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE unrelated")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    drop(
+        Storage::open_ledger(&url, MigrationMode::Explicit)
+            .await
+            .unwrap(),
+    );
+    let mut connection = SqliteConnection::connect(&url).await.unwrap();
+    sqlx::query("UPDATE _sqlx_migrations SET checksum = zeroblob(48) WHERE version = 1")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        Storage::open_ledger(&url, MigrationMode::Explicit).await,
+        Err(StorageError::Migrate(_, MigrationFailure::InvalidHistory))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let foreign = dir.path().join("foreign");
+    fs::write(&foreign, b"not a database").unwrap();
+    assert!(matches!(
+        Storage::open_ledger(&self::url(&foreign), MigrationMode::Explicit).await,
+        Err(StorageError::Migrate(
+            _,
+            MigrationFailure::UnrecognizedLedger
+        ))
+    ));
+    assert_eq!(fs::read(foreign).unwrap(), b"not a database");
+}
+
+const CRASH_FILE: &str = "AZAMI_TEST_STARTUP_HOT_JOURNAL";
+
+#[tokio::test]
+async fn spill_then_exit() {
+    let Some(path) = std::env::var_os(CRASH_FILE) else {
+        return;
+    };
+    let mut connection = SqliteConnection::connect(&url(Path::new(&path)))
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL; PRAGMA cache_size = 2;
+         BEGIN IMMEDIATE; INSERT INTO recovery_fixture VALUES (zeroblob(1048576));",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    std::process::exit(0);
+}
+
+#[tokio::test]
+async fn admission_recovers_hot_journal_before_checking_history() {
+    for recognized in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ledger");
+        let url = url(&path);
+        let pool = connect(&url).await.unwrap();
+        if recognized {
+            migrate(&pool, None).await.unwrap();
+        }
+        sqlx::query("CREATE TABLE recovery_fixture (payload BLOB)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "sqlite::admission_tests::spill_then_exit"])
+            .env(CRASH_FILE, &path)
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        let journal = path.with_file_name("ledger-journal");
+        assert_eq!(
+            &fs::read(&journal).unwrap()[..8],
+            &[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]
+        );
+
+        let reopened = Storage::open_ledger(&url, MigrationMode::Explicit).await;
+        if recognized {
+            reopened.unwrap();
+        } else {
+            assert!(matches!(
+                reopened,
+                Err(StorageError::Migrate(
+                    _,
+                    MigrationFailure::UnrecognizedLedger
+                ))
+            ));
+        }
+        assert!(!journal.exists());
+        let pool = connect(&url).await.unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM recovery_fixture")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+        let history: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM sqlite_schema WHERE name = '_sqlx_migrations'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(history, i64::from(recognized));
+    }
+}

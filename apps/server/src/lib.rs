@@ -466,20 +466,14 @@ fn database_url(config: &mut Config, remote: bool) -> io::Result<SecretString> {
 }
 
 async fn migrate_at_startup(database_url: SecretString) -> io::Result<Storage> {
-    let deadline = Instant::now() + STARTUP_BUDGET;
-    let storage = Storage::connect_with_timeout(
+    Storage::open_ledger(
         database_url.expose_secret(),
-        deadline.saturating_duration_since(Instant::now()),
+        MigrationMode::Startup {
+            budget: STARTUP_BUDGET,
+        },
     )
     .await
-    .map_err(io::Error::other)?;
-    storage
-        .migrate(MigrationMode::Startup {
-            budget: deadline.saturating_duration_since(Instant::now()),
-        })
-        .await
-        .map_err(io::Error::other)?;
-    Ok(storage)
+    .map_err(io::Error::other)
 }
 
 /// Apply pending ledger migrations without starting either listener.
@@ -492,11 +486,9 @@ pub async fn migrate(mut config: Config) -> io::Result<()> {
             .iter()
             .any(|address| !address.ip().is_loopback());
     let database_url = database_url(&mut config, remote)?;
-    Storage::connect(database_url.expose_secret())
+    Storage::open_ledger(database_url.expose_secret(), MigrationMode::Explicit)
         .await
-        .map_err(io::Error::other)?
-        .migrate(MigrationMode::Explicit)
-        .await
+        .map(|_| ())
         .map_err(io::Error::other)
 }
 

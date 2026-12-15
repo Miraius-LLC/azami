@@ -74,8 +74,9 @@ Team details or writes based on directory visibility alone.
 
 Rename SHALL require an explicit immutable Team ID, `--name` and `--command-id`.
 Only the current coordinator of the Team or its owning Operator SHALL rename
-an active Team. The server SHALL record the old name, new name and authenticated
-actor with the Team ID and Command ID. The event, active name reservation and
+an active Team. The server SHALL record the previous name if present, the
+new name and the authenticated actor with the Team ID and Command ID.
+The event, active name reservation and
 command receipt SHALL commit together. The Team's Formation, seats, Tasks and
 Delivery records SHALL retain their identities and history.
 
@@ -85,6 +86,12 @@ Delivery records SHALL retain their identities and history.
 - **THEN** the result and subsequent status show the new name and the same Team ID
 - **AND** the history records the old name, new name and actor
 - **AND** the former name becomes available without a redirect
+
+#### Scenario: Assign the first name to a pre-naming Team
+
+- **WHEN** startup opens a compatible Ledger with an active Team created before naming
+- **THEN** the Team and its Tasks remain available by their existing IDs
+- **AND** an authorized rename by ID adds the first name without rewriting the Team's history
 
 #### Scenario: Require explicit and effective rename inputs
 

@@ -48,13 +48,6 @@ struct Policy {
     minimum: i64,
 }
 
-fn requires_fresh_ledger(backend: Backend, version: i64) -> bool {
-    matches!(
-        (backend, version),
-        (Backend::Sqlite, 8) | (Backend::Postgres, 4)
-    )
-}
-
 fn policy(backend: Backend, version: i64) -> Option<Policy> {
     match (backend, version) {
         // The baseline runs SELECT 1 in both adapters. Allow one second for
@@ -123,11 +116,10 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
-        // Team naming starts with the fresh v0.0.3 ledger. The projection
-        // has no backfill and is not an automatic upgrade on a populated ledger.
-        (backend, version) if requires_fresh_ledger(backend, version) => Some(Policy {
+        // Team names add an empty projection and triggers, with no backfill.
+        (Backend::Sqlite, 8) | (Backend::Postgres, 4) => Some(Policy {
             fresh_bound: Duration::from_secs(1),
-            additive_upgrade_bound: None,
+            additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         #[cfg(test)]
@@ -181,6 +173,14 @@ impl Relations {
             }
         }
         relations
+    }
+
+    pub(super) fn unreadable_history(&self) -> MigrationFailure {
+        if self.metadata_exists || self.event_table_exists {
+            MigrationFailure::InvalidHistory
+        } else {
+            MigrationFailure::UnrecognizedLedger
+        }
     }
 }
 
@@ -269,6 +269,10 @@ pub(super) async fn plan<'a>(
 ) -> Result<Plan<'a>, MigrationFailure> {
     use MigrationFailure::{IncompatibleGeneration, InvalidHistory, InvalidMetadata};
 
+    let fresh = !relations.history_exists && !relations.metadata_exists && !relations.occupied;
+    if !fresh && !relations.history_exists {
+        return Err(relations.unreadable_history());
+    }
     let minimum = match metadata.as_deref() {
         None => None,
         Some([(1, generation)]) if *generation > 0 => Some(*generation),
@@ -278,7 +282,6 @@ pub(super) async fn plan<'a>(
         return Err(IncompatibleGeneration);
     }
 
-    let fresh = !relations.history_exists && minimum.is_none() && !relations.occupied;
     let known = migrations
         .iter()
         .filter(|migration| !migration.migration_type.is_down_migration())
@@ -292,24 +295,26 @@ pub(super) async fn plan<'a>(
         connection
             .list_applied_migrations(&migrations.table_name)
             .await
-            .map_err(|error| migration_error(deadline, error, InvalidHistory))?
+            .map_err(|error| migration_error(deadline, error, relations.unreadable_history()))?
     } else {
         Vec::new()
     };
 
-    // An accepted history has an exact prefix of known migrations, followed
-    // only by newer versions. An unfamiliar version cannot fill a known gap.
-    for (entry, (expected, _)) in applied.iter().zip(&known) {
+    // Applied migrations must form an exact prefix of this build's history.
+    if relations.history_exists && applied.is_empty() {
+        return Err(relations.unreadable_history());
+    }
+    for (index, (entry, (expected, _))) in applied.iter().zip(&known).enumerate() {
         if entry.version != expected.version || entry.checksum != expected.checksum {
-            return Err(InvalidHistory);
+            return Err(if index == 0 {
+                relations.unreadable_history()
+            } else {
+                InvalidHistory
+            });
         }
     }
-    let mut last_version = known.last().map_or(0, |(migration, _)| migration.version);
-    for entry in applied.iter().skip(known.len()) {
-        if minimum.is_none() || entry.version <= last_version || entry.checksum.len() != 48 {
-            return Err(InvalidHistory);
-        }
-        last_version = entry.version;
+    if applied.len() > known.len() {
+        return Err(IncompatibleGeneration);
     }
     let event_table_version = match backend {
         Backend::Sqlite => SQLITE_LEDGER_EVENTS_VERSION,
@@ -322,14 +327,6 @@ pub(super) async fn plan<'a>(
     {
         return Err(MigrationFailure::IncompleteSchema);
     }
-    if !fresh
-        && known
-            .iter()
-            .skip(applied.len())
-            .any(|(migration, _)| requires_fresh_ledger(backend, migration.version))
-    {
-        return Err(MigrationFailure::FreshLedgerRequired);
-    }
     let initialize = if fresh {
         Some(SERVER_GENERATION)
     } else if minimum.is_none() {
@@ -341,9 +338,6 @@ pub(super) async fn plan<'a>(
         }
         Some(BASELINE_GENERATION)
     } else {
-        if applied.is_empty() {
-            return Err(InvalidHistory);
-        }
         None
     };
 

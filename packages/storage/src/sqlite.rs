@@ -1,4 +1,4 @@
-use crate::{ConnectionFailure, MigrationFailure, compatibility};
+use crate::{Backend, ConnectionFailure, MigrationFailure, StorageError, compatibility};
 use sqlx::migrate::Migrator;
 use sqlx::pool::PoolConnection;
 use sqlx::{Connection, Sqlite, SqliteConnection, SqlitePool, Transaction};
@@ -6,12 +6,29 @@ use tokio::time::Instant;
 
 pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
 
+#[cfg(test)]
+mod admission_tests;
+
 #[expect(
     clippy::disallowed_methods,
     reason = "The SQLite adapter owns its pool."
 )]
-pub(super) async fn connect(url: &str) -> Result<SqlitePool, ConnectionFailure> {
-    SqlitePool::connect(url).await.map_err(connection_failure)
+pub(super) async fn connect(url: &str) -> Result<SqlitePool, StorageError> {
+    SqlitePool::connect(url).await.map_err(|error| {
+        if not_a_database(&error) {
+            StorageError::Migrate(Backend::Sqlite, MigrationFailure::UnrecognizedLedger)
+        } else {
+            StorageError::Connect(Backend::Sqlite, connection_failure(error))
+        }
+    })
+}
+
+fn not_a_database(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .and_then(|code| code.parse::<u32>().ok())
+        .is_some_and(|code| code & 0xff == 26) // SQLITE_NOTADB
 }
 
 fn connection_failure(error: sqlx::Error) -> ConnectionFailure {
@@ -109,8 +126,13 @@ impl MigrationConnection {
         migrations: &Migrator,
         deadline: Option<Instant>,
     ) -> Result<(), MigrationFailure> {
-        let failed =
-            |error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply);
+        let failed = |error| {
+            if not_a_database(&error) {
+                MigrationFailure::UnrecognizedLedger
+            } else {
+                compatibility::database_failure(deadline, &error, MigrationFailure::Apply)
+            }
+        };
         compatibility::within_startup(deadline, async {
             if deadline.is_some() {
                 let timeout = sqlx::query_scalar("PRAGMA busy_timeout")
@@ -182,7 +204,7 @@ async fn validate_and_apply(
 ) -> Result<(), MigrationFailure> {
     let entries: Vec<(String, bool)> = sqlx::query_as(
         "SELECT name, type = 'table' FROM sqlite_schema
-         WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*'",
+         WHERE name NOT GLOB 'sqlite_*'",
     )
     .fetch_all(&mut **transaction)
     .await
@@ -197,10 +219,10 @@ async fn validate_and_apply(
         .fetch_one(&mut **transaction)
         .await
         .map_err(|error| {
-            compatibility::database_failure(deadline, &error, MigrationFailure::InvalidHistory)
+            compatibility::database_failure(deadline, &error, relations.unreadable_history())
         })?;
         if malformed {
-            return Err(MigrationFailure::InvalidHistory);
+            return Err(relations.unreadable_history());
         }
     }
     let metadata = if relations.metadata_exists {
@@ -358,7 +380,7 @@ async fn rejects_a_restore_missing_the_applied_ledger_table() {
 
 #[cfg(test)]
 #[tokio::test]
-async fn sqlite_additive_startup_preserves_the_previous_image() {
+async fn sqlite_additive_startup_refuses_the_previous_image() {
     let directory = tempfile::tempdir().unwrap();
     let url = format!(
         "sqlite://{}?mode=rwc",
@@ -492,7 +514,7 @@ async fn sqlite_startup_keeps_the_connection_and_restores_its_busy_timeout() {
 
 #[cfg(test)]
 #[tokio::test]
-async fn sqlite_refuses_team_naming_migration_on_an_existing_ledger() {
+async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
     let pool = connect("sqlite://:memory:").await.unwrap();
     let previous = Migrator {
         migrations: MIGRATIONS
@@ -508,20 +530,16 @@ async fn sqlite_refuses_team_naming_migration_on_an_existing_ledger() {
         Some(Instant::now() + std::time::Duration::from_secs(10)),
         None,
     ] {
-        assert_eq!(
-            migrate(&pool, mode).await,
-            Err(MigrationFailure::FreshLedgerRequired)
-        );
+        migrate(&pool, mode).await.unwrap();
     }
     let history: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(history, 7);
-    let projection_objects: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'azami%team_name%'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(projection_objects, 0);
+    assert_eq!(history, 8);
+    let allocated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM azami_active_team_names")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(allocated, 0);
 }

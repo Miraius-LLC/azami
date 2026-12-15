@@ -2417,7 +2417,6 @@ fn classify_storage_failure(
                 MigrationRemediation::RetryStartup => {
                     return Failure::ServerMigrationTimedOut { retry_command };
                 }
-                MigrationRemediation::UseFreshLedger => "use_fresh_ledger",
                 MigrationRemediation::UseCompatibleRelease => "use_compatible_release",
                 MigrationRemediation::RecoverLedger => "recover_ledger",
                 MigrationRemediation::UseReleaseWithMigrationPolicy => {
@@ -2425,6 +2424,8 @@ fn classify_storage_failure(
                 }
                 MigrationRemediation::RestoreCompleteBackup => "restore_complete_backup",
                 MigrationRemediation::CheckDatabaseAndRecover => "check_database_and_recover",
+                MigrationRemediation::SelectFreshLedger => "select_fresh_ledger",
+                MigrationRemediation::VerifyLedgerTarget => "verify_ledger_target",
             };
             return Failure::ServerMigrationFailed {
                 code: migration.code(),
@@ -2476,10 +2477,10 @@ mod config_environment_tests {
                 migrate,
             ),
             (
-                MigrationFailure::FreshLedgerRequired,
-                "use_fresh_ledger",
+                MigrationFailure::UnrecognizedLedger,
+                "select_fresh_ledger",
                 false,
-                "azami server start --help",
+                "azami server --help",
             ),
             (
                 MigrationFailure::StartupTimeout,
