@@ -6863,11 +6863,7 @@ mod worker_connection {
                     .unwrap();
                 assert!(request.contains("events.subscribe"), "{request}");
                 drop(not_ready);
-                let bootstrap = subscribe(listener).await;
-                // The running Worker scopes activity updates after bootstrapping.
-                let scoped = subscribe(listener).await;
-                drop(bootstrap);
-                scoped
+                subscribe(listener).await
             };
             let subscription = tokio::select! {
                 biased;

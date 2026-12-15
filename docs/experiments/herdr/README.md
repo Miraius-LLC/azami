@@ -11,6 +11,12 @@ Experiments for the host provider in `plugins/herdr`.
 
 <!-- Generated topic decisions -->
 
+## Adopted
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | Latency | Choose a Herdr observation snapshot cadence | Adopted | Both 30-pane cohorts fit the five-second cadence thresholds. | [Record](../herdr/observation-snapshot-cadence.md) |
+
 ## On hold
 
 | Date | Category | Title | Decision | Reason | Details |

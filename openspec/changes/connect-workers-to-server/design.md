@@ -276,18 +276,19 @@ Retaining provenance allows that trust decision to be audited.
 
 ### Herdr activity reconciliation
 
-Bootstrap from lifecycle subscriptions. When the Worker starts consuming
-updates, subscribe to `pane.agent_status_changed` for each discovered pane.
-Herdr requires a pane ID for this subscription. Snapshot-only seat checks
-keep the initial snapshot path. Replace the subscription when the pane set changes
-and reconcile it with a stable snapshot before publishing updates. Keep the
-existing bounded gap handling and treat events as invalidation signals.
+Keep one lifecycle subscription through pane creation, changes and removal.
+Treat events as invalidations and reconcile with a stable snapshot before
+publishing updates. A snapshot invalidated by concurrent events is discarded.
+The existing attempt cap and read budget bound the retry work. On lost
+continuity the Worker reconnects and bootstraps from a new subscription and
+snapshot. Snapshot-only seat checks stop after the initial stable snapshot.
 
-Reconcile after 30 seconds without a successful snapshot. This gives a quiet
-Node one local snapshot per 30 seconds in steady state, while bounding silent
-divergence to about half a minute when the provider is healthy. The existing
-two-second budget still bounds each reconciliation. Only changes become
-reports to the Server, so unchanged panes add no Server traffic. The reported
-receive time describes the last report for the pane. A quiet, unchanged pane
+Reconcile after five seconds without a successful snapshot using a separate
+local socket. A persistent status-only change on a healthy provider is
+observed within the five-second interval plus the two-second read budget.
+Server receipt additionally depends on Worker scheduling and report transport.
+The [30-pane experiment](../../../docs/experiments/herdr/observation-snapshot-cadence.md)
+records the interval decision. Only differences become reports to the Server.
+The reported receive time describes the last report for the pane. A quiet, unchanged pane
 can retain an old receive time. The service status probe verifies an independent
 initial subscription and snapshot and cannot detect an old running projection.
