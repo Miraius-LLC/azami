@@ -192,6 +192,7 @@ pub(crate) enum AdmissionState {
     Open,
     ChildDisconnected,
     ActivationPending,
+    Stopping,
 }
 
 impl AdmissionState {
@@ -214,6 +215,7 @@ impl AdmissionState {
             Self::Open => "admission-open",
             Self::ChildDisconnected => "admission-child-disconnected",
             Self::ActivationPending => "admission-activation-pending",
+            Self::Stopping => "admission-stopping",
         }
     }
 }
@@ -304,6 +306,7 @@ struct HostStatus {
     delivery: Option<(u32, String)>,
     admission: AdmissionStatus,
     recovery_pending: bool,
+    stopping: Option<Admission>,
 }
 
 impl HostStatus {
@@ -312,6 +315,7 @@ impl HostStatus {
             delivery: None,
             admission: AdmissionStatus::new(),
             recovery_pending: false,
+            stopping: None,
         }
     }
 
@@ -324,7 +328,8 @@ impl HostStatus {
     }
 
     fn snapshot(&self, intake_fault: &AtomicBool) -> Status {
-        let admission = self.admission.snapshot();
+        // Host shutdown takes precedence over further admission reports from the child.
+        let admission = self.stopping.unwrap_or_else(|| self.admission.snapshot());
         let delivery_ready = self.delivery.is_some() && admission.state == AdmissionState::Open;
         Status {
             delivery_pid: self.delivery.as_ref().map(|(pid, _)| *pid),
@@ -958,6 +963,16 @@ struct Activation<'a> {
     stop: watch::Receiver<bool>,
 }
 
+impl Activation<'_> {
+    fn mark_stopping(&self) {
+        self.status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stopping
+            .get_or_insert_with(|| Admission::new(AdmissionState::Stopping));
+    }
+}
+
 async fn finish_retirement(
     transition: &str,
     outcome: RetirementOutcome,
@@ -1239,6 +1254,7 @@ pub(crate) async fn run_host(
     let host = tokio::select! {
         biased;
         () = shutdown => {
+            activation.mark_stopping();
             stop_signal.send_replace(true);
             host.await
         }
@@ -1307,6 +1323,7 @@ async fn supervise_host(
     // when a stop request races startup.
     let mut child = Some(spawn_child(plan, activation.child_socket, &selected, image).await?);
     let outcome = serve_host(requests, &mut child, activation).await;
+    activation.mark_stopping();
     if let Some(mut child) = child {
         child.stop(EXIT_BUDGET).await;
     }

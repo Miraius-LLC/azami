@@ -212,6 +212,10 @@ closed and SHALL NOT authorize a replacement launch.
 - **AND** the diagnostic does not expose credentials or peer identities
 - **AND** a host or child that predates these diagnostics can continue using the existing control protocol
 
+#### Scenario: Managed delivery is stopping
+- **WHEN** the managed Worker begins shutdown and waits for its delivery child to exit
+- **THEN** `worker status` reports that it is stopping with delivery admission closed
+
 ### Requirement: Settle receipts only for the active claim
 
 The host SHALL bind a receipt claim to origin, Node, child instance, connection
