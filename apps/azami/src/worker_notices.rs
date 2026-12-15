@@ -67,6 +67,9 @@ impl<W: NoticeSink> WorkerNotices<W> {
             WorkerLifecycle::InitialWaiting => WorkerDisplayEvent::Waiting,
             WorkerLifecycle::Connected | WorkerLifecycle::Restored => WorkerDisplayEvent::Connected,
             WorkerLifecycle::Interrupted => WorkerDisplayEvent::Disconnected,
+            WorkerLifecycle::Subscribed
+            | WorkerLifecycle::SnapshotAccepted
+            | WorkerLifecycle::ReceiptRecorded => return,
             WorkerLifecycle::Stopping => WorkerDisplayEvent::Stopping,
             WorkerLifecycle::Failed => WorkerDisplayEvent::Failed,
         };

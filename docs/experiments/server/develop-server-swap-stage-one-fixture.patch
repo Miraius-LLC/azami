@@ -1,0 +1,106 @@
+--- a/develop-server-swap.rs
++++ b/develop-server-swap.rs
+@@ -128,7 +128,8 @@
+-                let code = diagnostic["code"]
+-                    .as_str()
+-                    .unwrap_or(if output.status.success() {
+-                        "ok"
+-                    } else {
+-                        "non_json_failure"
+-                    });
++                let hook_error = family == "hook" && !output.stderr.is_empty();
++                let code = diagnostic["code"].as_str().unwrap_or(if hook_error {
++                    "hook_diagnostic"
++                } else if output.status.success() {
++                    "ok"
++                } else {
++                    "non_json_failure"
++                });
+@@ -138 +139 @@
+-                    output.status.success(),
++                    output.status.success() && !hook_error,
+@@ -269 +270,4 @@
+-    let origin = format!("http://{}", listeners.api_address());
++
++    let tls_origin = std::env::var("AZAMI_SWAP_TLS_ORIGIN").ok();
++    let tls = tls_origin.is_some();
++    let origin = tls_origin.unwrap_or_else(|| format!("http://{}", listeners.api_address()));
+@@ -282,0 +287,12 @@
++    if tls {
++        use std::io::Write as _;
++        for path in [&baseline, &candidate, &rollback] {
++            writeln!(
++                std::fs::OpenOptions::new().append(true).open(path).unwrap(),
++                "\ntls_cert = '{}'\ntls_key = '{}'",
++                root.join("api.pem").display(),
++                root.join("api-key.pem").display(),
++            )
++            .unwrap();
++        }
++    }
+@@ -410,0 +427,20 @@
++    assert!(
++        f.command(
++            "setup",
++            "second-team",
++            &[
++                "team",
++                "create",
++                "--operator",
++                "--formation",
++                "formation.toml",
++                "--command-id",
++                "swap-side",
++                "--seat",
++                "lead=other-leader@lead"
++            ],
++            None,
++            true,
++        )
++        .await
++    );
+@@ -443 +479,9 @@
+-    for family in ["create", "write", "read", "wait"] {
++    for family in [
++        "create",
++        "write",
++        "read",
++        "wait",
++        "list",
++        "show",
++        "operator-show",
++    ] {
+@@ -473,0 +518,17 @@
++                    "list" => {
++                        f.command(family, &id, &["task", "list"], None, false).await;
++                    }
++                    "show" => {
++                        f.command(family, &id, &["member", "show"], None, false)
++                            .await;
++                    }
++                    "operator-show" => {
++                        f.command(
++                            family,
++                            &id,
++                            &["team", "show", "--team", RUN, "--operator"],
++                            None,
++                            true,
++                        )
++                        .await;
++                    }
+@@ -506,0 +568 @@
++        let mut subscription = false;
+@@ -511,0 +574,13 @@
++                subscription = true;
++            }
++            if subscription && matches!(state, WorkerLifecycle::SnapshotAccepted) {
++                assert!(
++                    f.command(
++                        "verify-seat",
++                        "original",
++                        &["team", "show", "--team", RUN],
++                        None,
++                        false,
++                    )
++                    .await
++                );

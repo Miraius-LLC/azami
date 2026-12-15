@@ -157,8 +157,10 @@ async fn initialized_lifecycle_excludes_repeated_attempts_and_terminal_retry_pro
         *events.lock().unwrap(),
         [
             InitialWaiting,
+            Subscribed,
             Connected,
             Interrupted,
+            Subscribed,
             Restored,
             Interrupted,
             Failed
@@ -203,9 +205,9 @@ async fn receipt_initialization_failure_after_first_or_replacement_subscription_
         assert_eq!(
             *events.lock().unwrap(),
             if replacement {
-                vec![Connected, Interrupted, Failed]
+                vec![Subscribed, Connected, Interrupted, Subscribed, Failed]
             } else {
-                vec![Failed]
+                vec![Subscribed, Failed]
             }
         );
         server.await.unwrap();
@@ -260,7 +262,7 @@ async fn stopping_precedes_successful_or_failed_delivery_drain() {
                 assert!(gate.is_open());
                 stop.notify_one();
                 draining.notified().await;
-                assert_eq!(*events.lock().unwrap(), [Connected, Stopping]);
+                assert_eq!(*events.lock().unwrap(), [Subscribed, Connected, Stopping]);
                 completion
             },
             async || pending().await,
@@ -274,9 +276,9 @@ async fn stopping_precedes_successful_or_failed_delivery_drain() {
         assert_eq!(
             *events.lock().unwrap(),
             if completion.is_ok() {
-                vec![Connected, Stopping]
+                vec![Subscribed, Connected, Stopping]
             } else {
-                vec![Connected, Stopping, Failed]
+                vec![Subscribed, Connected, Stopping, Failed]
             }
         );
         server.await.unwrap();
@@ -305,6 +307,9 @@ async fn shutdown_during_outage_backoff_prevents_a_replacement_notice() {
     )
     .await;
     assert_eq!(result, Ok(()));
-    assert_eq!(*events.lock().unwrap(), [Connected, Interrupted, Stopping]);
+    assert_eq!(
+        *events.lock().unwrap(),
+        [Subscribed, Connected, Interrupted, Stopping]
+    );
     server.await.unwrap();
 }
