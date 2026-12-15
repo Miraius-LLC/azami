@@ -6,6 +6,7 @@
 //! Persistence, transport, and terminal integration live in other crates.
 
 mod definition;
+pub mod message;
 mod run;
 
 use serde::{Deserialize, Serialize};
