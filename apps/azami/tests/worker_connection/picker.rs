@@ -22,12 +22,12 @@ pub(super) enum Scenario {
     ShortReview,
 }
 
-fn resize(terminal: &File, height: u16) {
+fn resize(terminal: &File, width: u16, height: u16) {
     tcsetwinsize(
         terminal,
         Winsize {
             ws_row: height,
-            ws_col: 92,
+            ws_col: width,
             ws_xpixel: 0,
             ws_ypixel: 0,
         },
@@ -52,7 +52,7 @@ impl Popup {
             .write(true)
             .open(Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())))
             .unwrap();
-        resize(&slave, 29);
+        resize(&slave, 92, 29);
         let child = fixture
             .directory
             .azami()
@@ -292,14 +292,14 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path, opera
         (
             "en",
             13,
-            "Make this window taller to review every seat.",
+            "Make this window larger to review every seat.",
             "This window",
             "C create Team",
         ),
         (
             "ja",
             15,
-            "すべての席を確認できるよう、窓を縦に広げてください。",
+            "すべての席を確認できるよう、窓を広げてください。",
             "この窓",
             "C チームを作成",
         ),
@@ -324,7 +324,27 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path, opera
         let review = tokio::task::block_in_place(|| popup.frame(confirm));
         assert!(review.contains("lead  →  lead desk") && review.contains("verify  →  verify desk"));
 
-        resize(&popup.terminal, height);
+        if language == "en" {
+            resize(&popup.terminal, 12, 29);
+            popup.press(b"?");
+            let narrow = tokio::task::block_in_place(|| popup.frame("Make"));
+            assert!(!narrow.contains("→") && !narrow.contains(confirm));
+            popup.press(b"c");
+            tokio::task::block_in_place(|| popup.frame("Make"));
+            resize(&popup.terminal, 92, 29);
+            popup.press(b"?");
+            tokio::task::block_in_place(|| popup.frame(confirm));
+            assert!(
+                operator
+                    .list_active_teams(ListActiveTeamsRequest::default())
+                    .await
+                    .unwrap()
+                    .teams
+                    .is_empty()
+            );
+        }
+
+        resize(&popup.terminal, 92, height);
         popup.press(b"?");
         let short = tokio::task::block_in_place(|| popup.frame(guidance));
         assert!(!short.contains(confirm) && !short.contains("→"), "{short}");
@@ -342,7 +362,7 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path, opera
         );
 
         if language == "ja" {
-            resize(&popup.terminal, 29);
+            resize(&popup.terminal, 92, 29);
             // Remove the second assignment. The review still names that Role as vacant.
             popup.press(b"\x1b[C\r");
             let review = tokio::task::block_in_place(|| popup.frame(confirm));

@@ -21,9 +21,9 @@ confirmation. N edits the required Team name.
 ## Confirm and submit
 
 Enter opens one review with the Team name, each assigned window, and each unseated Role.
-Escape returns to the draft. The review requires enough height to show all
-seats at once. A shorter window prompts the user to make it taller and
-blocks confirmation. C on the complete review creates a single command
+Escape returns to the draft. The review requires at least 40 columns and enough height to show all
+seats at once. A smaller window prompts the user to enlarge it and blocks
+confirmation. C on the complete review creates a single command
 with the exact confirmed pane IDs,
 session IDs and binding revisions. The Server owns enrollment, vacancy,
 and the final binding checks and commits the Team and seats together.
