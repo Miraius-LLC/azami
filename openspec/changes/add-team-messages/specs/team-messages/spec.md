@@ -180,8 +180,10 @@ diagnostics, and commands SHALL omit the body.
 The Server and Worker SHALL reuse verified native Delivery and Receipt
 handling with a distinct Message notice purpose. The notice SHALL include a
 scoped `message read` command on its own line, with the Message ID in the
-command. It SHALL tell agents to continue their current Task unless the Message
-changes it, reply by Message when needed, and use Task Results for outcomes.
+command. Notices SHALL identify the sending Team and Member from the recorded
+Message. The notice SHALL tell agents to continue their current Task unless
+the Message changes it, reply by Message when needed, and use Task Results
+for outcomes.
 Admission SHALL recheck the pinned recipient, current placement and
 authority, and the Node generation.
 

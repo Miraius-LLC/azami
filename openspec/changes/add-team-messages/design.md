@@ -280,8 +280,9 @@ cannot follow a successor or a role transfer back to an old occupant.
 A committed Message remains readable by eligible endpoints independently
 of the sender's later seat changes or notice outcome. The Worker verifies
 the local binding immediately before native input, using its existing
-Codex queue or Claude socket adapter. Render only an opaque reference
-and a command such as `azami message read MESSAGE-ID --team TEAM-ID`
+Codex queue or Claude socket adapter. Include the original sender’s Team and
+Member IDs from the Message record in the existing notice candidate query.
+Render the IDs and a command such as `azami message read MESSAGE-ID --team TEAM-ID`
 with the existing Delivery correlation frame. No body or user-entered label
 travels in any Worker-bound notice RPC. The notice gives one scoped command
 to read the Message, then tells the recipient when to continue, reply, and

@@ -6218,6 +6218,10 @@ mod worker_connection {
                 assert!(text.contains(PRIVATE_TEXT), "{text}");
                 assert!(text.contains(run), "{text}");
                 assert!(rendered.contains(notice_label));
+                assert!(
+                    rendered.contains(&format!("{run} / leader")),
+                    "notice must identify the original sender"
+                );
                 println!(
                     "notice ({language_flag}): {}",
                     rendered

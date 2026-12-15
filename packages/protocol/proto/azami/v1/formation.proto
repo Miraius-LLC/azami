@@ -564,6 +564,10 @@ message Message {
 
   // Text to hand off to the target pane.
   string body = 2;
+
+  // Recorded sender, present on a private Team Message notice.
+  string source_team_id = 3;
+  string source_member_id = 4;
 }
 
 // The evidenced stages of one Delivery. These are separate from Assignment
