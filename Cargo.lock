@@ -4136,7 +4136,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
- "syn 2.0.119",
+ "syn 3.0.10",
  "tempfile",
  "thiserror",
  "tokio",
