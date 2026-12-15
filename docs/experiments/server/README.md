@@ -40,6 +40,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-15 | Latency | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
+| 2026-12-15 | Latency | Qualify Server replacement after ordering command drain | In progress | Exercise the patched outgoing Server with one local HTTP and three isolated TLS replacements. | [Record](../server/develop-server-swap-stage-one.md#ordered-drain-qualification) |
 
 ## Stopped
 
