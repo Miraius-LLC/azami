@@ -2,7 +2,7 @@ use std::io::Write as _;
 
 use azami_client::formation_entry::Intent;
 use azami_client::formation_entry::{
-    PrepareFormationEntryRequest, PreparedFormationEntry,
+    FormationEntryActor, PrepareFormationEntryRequest, PreparedFormationEntry,
     execute_formation_entry_request::Command as WireCommand,
     execute_formation_entry_response::Result as WireResult,
 };
@@ -104,10 +104,7 @@ pub(super) fn actor(prepared: &PreparedFormationEntry) -> Result<MemberArgs, Fai
     })
 }
 
-fn same_seats(
-    current: &[azami_protocol::azami::v1::FormationEntryActor],
-    previous: &[azami_protocol::azami::v1::FormationEntryActor],
-) -> bool {
+fn same_seats(current: &[FormationEntryActor], previous: &[FormationEntryActor]) -> bool {
     current.len() == previous.len()
         && current.iter().zip(previous).all(|(current, previous)| {
             current.team_id == previous.team_id
