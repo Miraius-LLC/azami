@@ -30,7 +30,8 @@ fn terminal_join_hides_input_and_restores_after_rejection_eof_and_cancellation()
     for language in ["en", "ja"] {
         for (input, expected) in [
             (&b"fixture-pairing\n"[..], 8),
-            (&b"\x04"[..], 12),
+            (&b"\x04"[..], 2),
+            (&b"\n"[..], 2),
             (&b"fixture-pairing\x04"[..], 8),
             (&b"cancel"[..], 130),
             (&b"\xff\n"[..], 74),
@@ -94,12 +95,82 @@ fn terminal_json_suppresses_prompt_and_restores_after_input() {
     let output = finish(child);
     terminal.assert_restored();
     assert!(terminal.output().is_empty());
-    assert_eq!(output.status.code(), Some(12));
+    assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.starts_with('{') && stderr.ends_with("}\n"));
     assert_eq!(stderr.lines().count(), 1);
+    let diagnostic: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(diagnostic["code"], "worker_input_empty");
     assert!(!stderr.contains("入力"));
+}
+
+#[test]
+fn join_keeps_unverified_previous_origin_and_serializes_local_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let saved_origin = "http://127.0.0.1:1";
+    let origin_path = root.path().join("config/azami/worker-origin");
+    azami_config::save_worker_origin(&origin_path, saved_origin).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let target = format!("http://{}", listener.local_addr().unwrap());
+
+    let mut terminal = Terminal::new();
+    let mut diagnostics = Terminal::new();
+    let mut join = command(root.path(), "en");
+    let mut child = join
+        .args(["worker", "join", &target])
+        .stdin(terminal.slave.try_clone().unwrap())
+        .stderr(diagnostics.slave.try_clone().unwrap())
+        .spawn()
+        .unwrap();
+    let prompt = diagnostics.wait_output(&mut child, "Replace the existing enrollment?");
+    assert!(prompt.contains(saved_origin));
+    assert!(prompt.contains("could not be verified"));
+    let concurrent = command(root.path(), "en")
+        .args(["--json", "worker", "recover", saved_origin])
+        .output()
+        .unwrap();
+    let diagnostic: serde_json::Value = serde_json::from_slice(&concurrent.stderr).unwrap();
+    assert_eq!(diagnostic["code"], "worker_enrollment_busy");
+    assert_eq!(concurrent.status.code(), Some(75));
+    assert_eq!(diagnostic["retry_safe"], true);
+    let japanese = command(root.path(), "ja")
+        .args(["worker", "recover", saved_origin])
+        .output()
+        .unwrap();
+    assert_eq!(japanese.status.code(), Some(75));
+    assert!(
+        String::from_utf8(japanese.stderr)
+            .unwrap()
+            .contains("別の登録または復旧が進行中です。")
+    );
+    terminal.send(b"\x04");
+    assert_eq!(finish(child).status.code(), Some(78));
+    terminal.assert_restored();
+
+    // A terminal on stdin must not enable confirmation in JSON mode.
+    let child = command(root.path(), "ja")
+        .args(["--json", "worker", "join", &target])
+        .stdin(terminal.slave.try_clone().unwrap())
+        .spawn()
+        .unwrap();
+    let blocked = finish(child);
+    let diagnostic: serde_json::Value = serde_json::from_slice(&blocked.stderr).unwrap();
+    assert_eq!(diagnostic["code"], "worker_replacement_required");
+    assert_eq!(
+        diagnostic["previous_enrollments"],
+        serde_json::json!([{"origin":saved_origin,"node_id":null,"team_seat_counts":{}}]),
+    );
+    assert!(!diagnostic["message"].as_str().unwrap().contains("Type yes"));
+    assert_eq!(
+        azami_config::load_worker_origin(&origin_path).unwrap(),
+        saved_origin
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]
@@ -124,6 +195,32 @@ fn pipe_reads_first_line_while_writer_remains_open_without_prompt() {
 }
 
 #[test]
+fn terminal_pairing_reports_empty_operator_input_without_requesting_a_secret() {
+    let root = tempfile::tempdir().unwrap();
+    let mut terminal = Terminal::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let output = finish(
+        command(root.path(), "ja")
+            .args(["worker", "pairing", &origin])
+            .stdout(terminal.slave.try_clone().unwrap())
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(terminal.output().is_empty());
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    assert!(diagnostic.contains("入力が空です"));
+    assert!(diagnostic.contains("azami worker pairing --help"));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
 fn pairing_rejects_json_and_redirected_stdout_before_reading_operator_input() {
     for json in [true, false] {
         let root = tempfile::tempdir().unwrap();
@@ -145,7 +242,83 @@ fn pairing_rejects_json_and_redirected_stdout_before_reading_operator_input() {
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
         assert!(terminal.output().is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("needs terminal standard output"));
+        assert!(stderr.contains("azami worker pairing --help"));
+        if json {
+            let report: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+            assert_eq!(report["code"], "invalid_arguments");
+            assert_eq!(report["exit_code"], 2);
+            assert_eq!(report["retry_safe"], false);
+            assert_eq!(report["next_commands"][0], "azami worker pairing --help");
+        }
     }
+}
+
+#[test]
+fn revoke_distinguishes_local_input_problems_before_contacting_the_server() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let private = "private-fixture";
+    for (node, input, code, exit, retry_safe, message) in [
+        (
+            private,
+            b"fixture-token\n".to_vec(),
+            "invalid_configuration",
+            78,
+            false,
+            "only hexadecimal digits",
+        ),
+        (
+            private,
+            Vec::new(),
+            "worker_input_empty",
+            2,
+            true,
+            "The input is empty",
+        ),
+        (
+            "a01b",
+            private.repeat(350).into_bytes(),
+            "client_authentication_failed",
+            12,
+            false,
+            "exceeds the 4 KiB limit",
+        ),
+        (
+            "a01b",
+            [private.as_bytes(), &[0xff]].concat(),
+            "invalid_configuration",
+            78,
+            false,
+            "is not valid UTF-8",
+        ),
+    ] {
+        let mut child = command(root.path(), "ja")
+            .args(["--json", "worker", "revoke", &origin, node])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&input).unwrap();
+        let output = finish(child);
+        assert_eq!(output.status.code(), Some(exit));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(message), "{stderr}");
+        assert!(!stderr.contains(private));
+        assert!(!stderr.contains("fixture-token"));
+        let report: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+        assert_eq!(report["code"], code);
+        assert_eq!(report["exit_code"], exit);
+        assert_eq!(report["retry_safe"], retry_safe);
+        assert_eq!(report["next_commands"][0], "azami worker revoke --help");
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]
@@ -272,10 +445,10 @@ fn terminal_join_handles_disappearing_terminal_without_enrollment() {
     let output = finish(child);
     // A disconnected PTY may report EOF (empty input) or an I/O error.
     // Both are handled failures before enrollment on macOS and Linux.
-    assert!(matches!(output.status.code(), Some(12 | 74)));
+    assert!(matches!(output.status.code(), Some(2 | 74)));
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("worker_input_failed") || stderr.contains("authentication_failed"));
+    assert!(stderr.contains("worker_input_failed") || stderr.contains("worker_input_empty"));
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock

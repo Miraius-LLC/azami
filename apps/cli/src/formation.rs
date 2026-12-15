@@ -10,15 +10,15 @@ use std::{
 
 use azami_client::{
     AbandonDeliveryInputRequest, ApplySeatingPlanRequest, AssignmentCancellation,
-    CancelAssignmentRequest, CancelTaskError, Client, ClientError, CloseAssignmentRequest,
-    CreateAssignmentRequest, Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason,
+    CancelAssignmentRequest, Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest,
+    CreateAssignmentResponse, Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason,
     DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryNativeRoute,
-    DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt, EndRunRequest,
-    InboxEntryKind, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
+    DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt, DeliveryWaitingDetail,
+    EndRunRequest, InboxEntryKind, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
     ObservationFreshness, PickerSeat, ReadInboxRequest, ReadPickerViewRequest,
     ReadPickerViewResponse, ReadRunStatusRequest, ReceiptSource, ReceiptStage, ReportKind, SeatAdd,
     SeatReseat, SeatTarget, SeatVacate, SeatingChange, StartRunRequest, SubmitReportRequest,
-    SubmitReportResponse, start_run_id,
+    SubmitReportResponse, TaskCompletionError, TaskCreateDeliveryStatus, start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
@@ -334,6 +334,77 @@ struct DeliveryNoticeOutput<'a> {
     message_key: &'static str,
 }
 
+#[derive(Clone, Copy)]
+struct DeliveryGuidance {
+    key: &'static str,
+    command: Option<&'static str>,
+}
+
+impl DeliveryGuidance {
+    fn render(self, language: Language) -> Option<String> {
+        let command = self.command.unwrap_or_default();
+        render_run_message(
+            language,
+            self.key,
+            &[("command", MessageValue::Text(command))],
+        )
+    }
+
+    fn next_commands(self) -> Option<[&'static str; 1]> {
+        self.command.map(|command| [command])
+    }
+}
+
+fn delivery_guidance(reason: &str) -> Option<DeliveryGuidance> {
+    let (key, command) = match reason {
+        "worker_offline" | "worker_unavailable" => {
+            ("cli-delivery-check-worker", Some("azami worker status"))
+        }
+        "worker_incompatible" => (
+            "cli-delivery-check-compatibility",
+            Some("azami worker status"),
+        ),
+        "worker_maintenance" => ("cli-delivery-wait-maintenance", None),
+        "worker_at_capacity" => ("cli-delivery-wait-capacity", None),
+        "native_executable_missing" => {
+            ("cli-delivery-check-executable", Some("azami worker status"))
+        }
+        "native_agent_unsupported" | "unsupported_runtime" => {
+            ("cli-delivery-check-agent", Some("azami worker status"))
+        }
+        "native_socket_missing" => ("cli-delivery-check-socket", Some("azami worker status")),
+        "no_eligible_native_route" | "native_route_unavailable" => (
+            "cli-delivery-check-native-route",
+            Some("azami pane list --json"),
+        ),
+        "observation_unavailable" => (
+            "cli-delivery-check-observation",
+            Some("azami pane list --json"),
+        ),
+        _ => return None,
+    };
+    Some(DeliveryGuidance { key, command })
+}
+
+fn waiting_detail_code(base: &str, detail: Option<DeliveryWaitingDetail>) -> Option<&'static str> {
+    use DeliveryWaitingDetail as Detail;
+    match (base, detail?) {
+        ("worker_unavailable", Detail::WorkerOffline) => Some("worker_offline"),
+        ("worker_unavailable", Detail::WorkerMaintenance) => Some("worker_maintenance"),
+        ("worker_unavailable", Detail::WorkerIncompatible) => Some("worker_incompatible"),
+        ("checking_native_route" | "no_eligible_native_route", Detail::NativeExecutableMissing) => {
+            Some("native_executable_missing")
+        }
+        ("checking_native_route" | "no_eligible_native_route", Detail::NativeAgentUnsupported) => {
+            Some("native_agent_unsupported")
+        }
+        ("checking_native_route" | "no_eligible_native_route", Detail::NativeSocketMissing) => {
+            Some("native_socket_missing")
+        }
+        _ => None,
+    }
+}
+
 impl<'a> From<&'a DeliveryPendingNotice> for DeliveryNoticeOutput<'a> {
     fn from(notice: &'a DeliveryPendingNotice) -> Self {
         Self {
@@ -350,21 +421,27 @@ impl<'a> From<&'a DeliveryPendingNotice> for DeliveryNoticeOutput<'a> {
     }
 }
 
+fn delivery_deferral_reason_code(reason: Option<DeliveryDeferralReason>) -> &'static str {
+    match reason {
+        Some(DeliveryDeferralReason::WorkerUnavailable) => "worker_unavailable",
+        Some(DeliveryDeferralReason::BindingChanged) => "binding_changed",
+        Some(DeliveryDeferralReason::NoEligibleNativeRoute) => "no_eligible_native_route",
+        Some(DeliveryDeferralReason::ObservationUnavailable) => "observation_unavailable",
+        Some(DeliveryDeferralReason::WorkerAtCapacity) => "worker_at_capacity",
+        Some(DeliveryDeferralReason::PayloadTooLarge) => "payload_too_large",
+        Some(DeliveryDeferralReason::WorkerCancellationUnsupported) => {
+            "worker_cancellation_unsupported"
+        }
+        Some(DeliveryDeferralReason::Unspecified) => "unspecified",
+        None => "unknown",
+    }
+}
+
 impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
     fn from(notice: &'a DeliveryDeferralNotice) -> Self {
-        let reason_code = match notice.reason.as_known() {
-            Some(DeliveryDeferralReason::WorkerUnavailable) => "worker_unavailable",
-            Some(DeliveryDeferralReason::BindingChanged) => "binding_changed",
-            Some(DeliveryDeferralReason::NoEligibleNativeRoute) => "no_eligible_native_route",
-            Some(DeliveryDeferralReason::ObservationUnavailable) => "observation_unavailable",
-            Some(DeliveryDeferralReason::WorkerAtCapacity) => "worker_at_capacity",
-            Some(DeliveryDeferralReason::PayloadTooLarge) => "payload_too_large",
-            Some(DeliveryDeferralReason::WorkerCancellationUnsupported) => {
-                "worker_cancellation_unsupported"
-            }
-            Some(DeliveryDeferralReason::Unspecified) => "unspecified",
-            None => "unknown",
-        };
+        let base_code = delivery_deferral_reason_code(notice.reason.as_known());
+        let reason_code =
+            waiting_detail_code(base_code, notice.waiting_detail.as_known()).unwrap_or(base_code);
         let non_submission = notice
             .non_submission
             .as_option()
@@ -400,15 +477,18 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             } else if reason_code == "payload_too_large" {
                 render_run_message(Language::English, PAYLOAD_SIZE_GUIDANCE, &[])
             } else {
-                None
+                delivery_guidance(reason_code)
+                    .filter(|guidance| {
+                        !matches!(
+                            guidance.key,
+                            "cli-delivery-check-native-route" | "cli-delivery-check-observation"
+                        )
+                    })
+                    .and_then(|guidance| guidance.render(Language::English))
             },
             next_commands: match notice.reason.as_known() {
-                Some(
-                    DeliveryDeferralReason::NoEligibleNativeRoute
-                    | DeliveryDeferralReason::ObservationUnavailable,
-                ) => Some(["azami pane list --json"]),
                 Some(DeliveryDeferralReason::PayloadTooLarge) => Some(["azami task list --help"]),
-                _ => None,
+                _ => delivery_guidance(reason_code).and_then(DeliveryGuidance::next_commands),
             },
             detail: None,
             non_submission,
@@ -456,7 +536,11 @@ impl DeliveryNoticeOutput<'_> {
         let message = render_run_message(language, self.message_key, &values)
             .unwrap_or_else(|| format!("{}: {}", self.delivery_id, self.reason_code));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
-        if let Some(english) = &self.guidance {
+        if let Some(guidance) = delivery_guidance(self.reason_code) {
+            if let Some(message) = guidance.render(language) {
+                writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+            }
+        } else if let Some(english) = &self.guidance {
             let key = if self.reason_code == "worker_cancellation_unsupported" {
                 "cli-cancellation-worker-unsupported"
             } else if self.reason_code == "payload_too_large" {
@@ -477,15 +561,13 @@ impl DeliveryNoticeOutput<'_> {
                 .unwrap_or_else(|| format!("{}: {}", details.route_code, details.reason_code));
             writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         }
-        if let Some([command]) = self.next_commands {
+        if self.reason_code == "payload_too_large"
+            && let Some([command]) = self.next_commands
+        {
             let values = [("command", MessageValue::Text(command))];
-            let guidance = match self.reason_code {
-                "observation_unavailable" => "cli-delivery-check-observation",
-                "payload_too_large" => "cli-delivery-payload-size-inbox",
-                _ => "cli-delivery-check-native-route",
-            };
-            let message = render_run_message(language, guidance, &values)
-                .unwrap_or_else(|| command.to_owned());
+            let message =
+                render_run_message(language, "cli-delivery-payload-size-task-list", &values)
+                    .unwrap_or_else(|| command.to_owned());
             writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         }
         Ok(())
@@ -529,12 +611,22 @@ struct RecoveryOutput<'a> {
     attempt_count: u64,
     state: &'a str,
     reason_code: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_detail: Option<&'static str>,
     proof_kind: &'a str,
     next_retry_at_unix_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guidance: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_commands: Option<[&'static str; 1]>,
 }
 
 impl<'a> From<&'a azami_client::DeliveryRecoverySummary> for RecoveryOutput<'a> {
     fn from(value: &'a azami_client::DeliveryRecoverySummary) -> Self {
+        let waiting_detail = (value.state == "waiting")
+            .then(|| waiting_detail_code(&value.reason_code, value.waiting_detail.as_known()))
+            .flatten();
+        let guidance = delivery_guidance(waiting_detail.unwrap_or(&value.reason_code));
         Self {
             task_id: &value.task_id,
             root_delivery_id: &value.root_delivery_id,
@@ -542,8 +634,11 @@ impl<'a> From<&'a azami_client::DeliveryRecoverySummary> for RecoveryOutput<'a> 
             attempt_count: value.attempt_count,
             state: &value.state,
             reason_code: &value.reason_code,
+            waiting_detail,
             proof_kind: &value.proof_kind,
             next_retry_at_unix_ms: value.next_retry_at_unix_ms,
+            guidance: guidance.and_then(|guidance| guidance.render(Language::English)),
+            next_commands: guidance.and_then(DeliveryGuidance::next_commands),
         }
     }
 }
@@ -553,7 +648,8 @@ impl RecoveryOutput<'_> {
         let task = escape_terminal_text(self.task_id, false);
         let delivery = escape_terminal_text(self.current_delivery_id, false);
         let state = escape_terminal_text(self.state, false);
-        let reason = escape_terminal_text(self.reason_code, false);
+        let reason_code = self.waiting_detail.unwrap_or(self.reason_code);
+        let reason = escape_terminal_text(reason_code, false);
         let attempt = self.attempt_count.to_string();
         let next = self
             .next_retry_at_unix_ms
@@ -568,7 +664,13 @@ impl RecoveryOutput<'_> {
         ];
         let message = render_run_message(language, "cli-delivery-recovery", &values)
             .unwrap_or_else(|| format!("{task}: {}", self.state));
-        writeln!(output, "{message}").map_err(Failure::OutputFailed)
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+        if let Some(guidance) =
+            delivery_guidance(reason_code).and_then(|guidance| guidance.render(language))
+        {
+            writeln!(output, "{guidance}").map_err(Failure::OutputFailed)?;
+        }
+        Ok(())
     }
 }
 
@@ -649,7 +751,7 @@ fn render_status(
         waiting_recoveries: u64,
         blocked_recoveries: u64,
         uncertain_recoveries: u64,
-        recovery_details_in_inbox: bool,
+        recovery_details_in_task_list: bool,
         #[serde(rename = "team_id")]
         run_id: String,
         formation_id: String,
@@ -689,7 +791,7 @@ fn render_status(
         waiting_recoveries: result.waiting_recoveries,
         blocked_recoveries: result.blocked_recoveries,
         uncertain_recoveries: result.uncertain_recoveries,
-        recovery_details_in_inbox: result.recovery_details_in_inbox,
+        recovery_details_in_task_list: result.recovery_details_in_inbox,
         run_id: result.run_id,
         formation_id: result.formation_id,
         ended: result.ended,
@@ -791,9 +893,14 @@ fn render_status(
     for recovery in &status.delivery_recovery {
         recovery.write(&mut output, language)?;
     }
-    if status.recovery_details_in_inbox {
-        let message = render_run_message(language, "cli-recovery-more-in-inbox", &[])
-            .unwrap_or_else(|| "See inbox for all recovery details.".into());
+    if status.recovery_details_in_task_list {
+        let command = format!("azami task list --team={}", quote_shell_word(context.run));
+        let message = render_run_message(
+            language,
+            "cli-recovery-more-in-task-list",
+            &[("command", MessageValue::Text(&command))],
+        )
+        .unwrap_or(command);
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
     }
     for receipt in &status.delivery_receipts {
@@ -896,17 +1003,76 @@ impl CreateTaskArgs {
                 error,
                 subcommand: "assign",
                 command_id: Some(id.clone()),
-                inspect_command: Some(next),
+                inspect_command: Some(next.clone()),
             })?;
-        write_recorded_command_result(
-            output,
-            ("task_id", "cli-assigned"),
-            result.assignment_id,
-            id,
-            json,
-            language,
-        )
+        write_task_create_result(output, result, id, &next, json, language)
     }
+}
+
+fn write_task_create_result(
+    mut output: impl Write,
+    result: CreateAssignmentResponse,
+    command_id: String,
+    next: &str,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let deferral_reason = delivery_deferral_reason_code(result.delivery_deferral_reason.as_known());
+    let (status, reason, key) = match result.delivery_status.as_known() {
+        Some(TaskCreateDeliveryStatus::Queued) => ("queued", None, "cli-task-create-queued"),
+        Some(TaskCreateDeliveryStatus::Deferred) => (
+            "deferred",
+            Some(deferral_reason),
+            "cli-task-create-deferred",
+        ),
+        Some(TaskCreateDeliveryStatus::WorkerConnectionEnded) => (
+            "not_confirmed",
+            Some("worker_connection_ended"),
+            "cli-task-create-worker-ended",
+        ),
+        Some(TaskCreateDeliveryStatus::DeferralUnconfirmed) => (
+            "not_confirmed",
+            Some(deferral_reason),
+            "cli-task-create-deferral-unconfirmed",
+        ),
+        Some(TaskCreateDeliveryStatus::ReofferUnconfirmed) => (
+            "not_confirmed",
+            Some("reoffer_unconfirmed"),
+            "cli-task-create-reoffer-unconfirmed",
+        ),
+        Some(TaskCreateDeliveryStatus::Unspecified) | None => {
+            ("not_confirmed", None, "cli-task-create-not-confirmed")
+        }
+    };
+    let values = [("reason", MessageValue::Text(deferral_reason))];
+    let language = if json { Language::English } else { language };
+    let message = render_run_message(language, key, &values).unwrap_or_else(|| status.into());
+    let guidance =
+        render_run_message(language, "cli-task-create-retry-guidance", &[]).unwrap_or_default();
+    if json {
+        return write_json(
+            output,
+            &SuccessReport {
+                result: serde_json::json!({
+                    "task_id": result.assignment_id,
+                    "command_id": command_id,
+                    "delivery": { "status": status, "reason_code": reason, "message": message },
+                    "next_commands": [next],
+                    "guidance": guidance,
+                }),
+            },
+        )
+        .map_err(Failure::OutputFailed);
+    }
+    write_recorded_command_result(
+        &mut output,
+        ("task_id", "cli-assigned"),
+        result.assignment_id,
+        command_id,
+        false,
+        language,
+    )?;
+    writeln!(output, "{message}\n{guidance}\nnext: {next}").map_err(Failure::OutputFailed)
 }
 
 #[derive(Clone, ValueEnum)]
@@ -943,10 +1109,10 @@ impl ReportArgs {
             };
         }
         let error = match &failure {
-            Failure::MemberPreparationTimedOut => ClientError::DeadlineExceeded,
-            Failure::MemberConnection(
-                error @ (ClientError::Unavailable | ClientError::DeadlineExceeded),
-            ) => *error,
+            Failure::MemberPreparationTimedOut => {
+                ClientError::MemberBinding(azami_client::MemberBindingFailure::VerificationTimedOut)
+            }
+            Failure::MemberConnection(error) if error.retry_safe() => *error,
             _ => return failure,
         };
         let Some(id) = self
@@ -1005,18 +1171,12 @@ impl ReportArgs {
     pub async fn execute_with(
         self,
         submit: impl AsyncFnOnce(SubmitReportRequest) -> Result<SubmitReportResponse, Failure>,
-        mut input: impl Read,
+        input: impl Read,
         output: impl Write,
         json: bool,
         language: Language,
     ) -> Result<(), Failure> {
-        let mut body = String::new();
-        input
-            .read_to_string(&mut body)
-            .map_err(|_| Failure::ReportInput)?;
-        if body.trim().is_empty() {
-            return Err(Failure::ReportInput);
-        }
+        let body = read_report_input(input)?;
         let id = self.command_id.unwrap_or_else(|| new_command_id("report"));
         let (kind, kind_arg) = match self.kind {
             ReportType::Progress => (ReportKind::Progress, "progress"),
@@ -1031,19 +1191,20 @@ impl ReportArgs {
         })
         .await
         .map_err(|failure| match failure {
-            Failure::MemberConnection(
-                error @ (ClientError::Unavailable
-                | ClientError::DeadlineExceeded
-                | ClientError::OutcomeUnknown),
-            ) if !id.trim().is_empty() => Failure::ReportRetry {
-                error,
-                retry_command: format!(
-                    "azami task write --team={} --task={} --kind={kind_arg} --command-id={}",
-                    quote_shell_word(&self.actor.run),
-                    quote_shell_word(&self.task),
-                    quote_shell_word(&id)
-                ),
-            },
+            Failure::MemberConnection(error)
+                if !id.trim().is_empty()
+                    && (error.retry_safe() || error == ClientError::OutcomeUnknown) =>
+            {
+                Failure::ReportRetry {
+                    error,
+                    retry_command: format!(
+                        "azami task write --team={} --task={} --kind={kind_arg} --command-id={}",
+                        quote_shell_word(&self.actor.run),
+                        quote_shell_word(&self.task),
+                        quote_shell_word(&id)
+                    ),
+                }
+            }
             Failure::MemberConnection(error) => Failure::RunWrite {
                 error,
                 subcommand: "report",
@@ -1116,12 +1277,7 @@ impl CloseArgs {
                 ..Default::default()
             })
             .await
-            .map_err(|error| Failure::RunWrite {
-                error,
-                subcommand: "close",
-                command_id: Some(id.clone()),
-                inspect_command: Some(inspect),
-            })?;
+            .map_err(|error| task_completion_failure(error, "close", &id, inspect))?;
         write_recorded_command_result(
             output,
             ("task_id", "cli-task-closed"),
@@ -1130,6 +1286,26 @@ impl CloseArgs {
             json,
             language,
         )
+    }
+}
+
+fn task_completion_failure(
+    error: TaskCompletionError,
+    subcommand: &'static str,
+    command_id: &str,
+    inspect_command: String,
+) -> Failure {
+    match error {
+        TaskCompletionError::UnresolvedInput { delivery_id } => Failure::TaskInputUnresolved {
+            delivery_id,
+            inspect_command,
+        },
+        TaskCompletionError::Client(error) => Failure::RunWrite {
+            error,
+            subcommand,
+            command_id: Some(command_id.to_owned()),
+            inspect_command: Some(inspect_command),
+        },
     }
 }
 
@@ -1213,20 +1389,7 @@ impl CancelArgs {
                 ..Default::default()
             })
             .await
-            .map_err(|error| match error {
-                CancelTaskError::UnresolvedInput { delivery_id } => {
-                    Failure::CancellationInputUnresolved {
-                        delivery_id,
-                        inspect_command: inspect,
-                    }
-                }
-                CancelTaskError::Client(error) => Failure::RunWrite {
-                    error,
-                    subcommand: "cancel",
-                    command_id: Some(id.clone()),
-                    inspect_command: Some(inspect),
-                },
-            })?;
+            .map_err(|error| task_completion_failure(error, "cancel", &id, inspect))?;
         if json {
             return write_json(
                 output,
@@ -1445,12 +1608,51 @@ fn write_recorded_command_result(
 pub struct InboxArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    /// Continue after the sequence returned by the previous page.
-    #[arg(long, default_value_t = 0)]
-    after: u64,
+    /// Continue with a cursor returned by the previous page for the same seat.
+    #[arg(long)]
+    after: Option<String>,
+}
+
+fn valid_task_list_cursor_format(cursor: &str) -> bool {
+    cursor
+        .strip_prefix("v1:")
+        .and_then(|cursor| cursor.split_once(':'))
+        .is_some_and(|(scope, sequence)| {
+            scope.len() == 64
+                && scope
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                && sequence.len() <= 19
+                && sequence.bytes().all(|byte| byte.is_ascii_digit())
+                && sequence.parse::<i64>().is_ok_and(|sequence| sequence > 0)
+        })
 }
 
 impl InboxArgs {
+    fn start_command(&self) -> String {
+        if self.actor.run.is_empty() {
+            "azami task list".into()
+        } else {
+            format!(
+                "azami task list --team={}",
+                quote_shell_word(&self.actor.run)
+            )
+        }
+    }
+
+    /// Check the cursor format and Team selection before opening a connection.
+    /// The server checks whether the cursor belongs to the active seat.
+    pub fn validate_continuation(&self) -> Result<(), Failure> {
+        if let Some(cursor) = &self.after
+            && (self.actor.run.is_empty() || !valid_task_list_cursor_format(cursor))
+        {
+            return Err(Failure::InvalidTaskListCursor {
+                restart: self.start_command(),
+            });
+        }
+        Ok(())
+    }
+
     pub async fn execute(
         self,
         client: &Client,
@@ -1458,20 +1660,39 @@ impl InboxArgs {
         json: bool,
         language: Language,
     ) -> Result<(), Failure> {
-        let command = format!(
-            "azami task list --team={} --after={}",
-            quote_shell_word(&self.actor.run),
-            self.after
+        self.validate_continuation()?;
+        let restart = self.start_command();
+        let command = self.after.as_ref().map_or_else(
+            || restart.clone(),
+            |after| format!("{restart} --after={}", quote_shell_word(after)),
         );
+        let continuing = self.after.is_some();
         let page = client
             .read_inbox(ReadInboxRequest {
                 run_id: self.actor.run,
                 member_id: self.actor.as_member,
-                after_sequence: self.after,
+                cursor: self.after,
                 ..Default::default()
             })
             .await
-            .map_err(|error| Failure::InboxRead { error, command })?;
+            .map_err(|error| {
+                if error.code() == "invalid_task_list_cursor" {
+                    Failure::InvalidTaskListCursor {
+                        restart: restart.clone(),
+                    }
+                } else {
+                    Failure::InboxRead {
+                        error,
+                        command: command.clone(),
+                    }
+                }
+            })?;
+        if !page.scoped_cursors && (continuing || page.next_after.is_some()) {
+            return Err(Failure::InboxRead {
+                error: ClientError::ProtocolIncompatible,
+                command,
+            });
+        }
         if json {
             let entries = page.entries.iter().map(|entry| {
                 let receipts = entry
@@ -1481,6 +1702,7 @@ impl InboxArgs {
                     .collect::<Vec<_>>();
                 serde_json::json!({
                     "sequence": entry.sequence,
+                    "cursor": entry.cursor,
                     "task_id": entry.assignment_id,
                     "kind": entry.kind.to_i32(),
                     "command_id": entry.command_id,
@@ -1497,7 +1719,7 @@ impl InboxArgs {
                 })
             }).collect::<Vec<_>>();
             return write_json(output, &SuccessReport {
-                result: serde_json::json!({ "entries": entries, "next_after": page.next_after }),
+                result: serde_json::json!({ "entries": entries, "next_after": page.next_cursor }),
             }).map_err(Failure::OutputFailed);
         }
         for entry in page.entries {
@@ -1547,14 +1769,14 @@ impl InboxArgs {
                 ReceiptOutput::from(receipt).write(&mut output, language)?;
             }
         }
-        if let Some(after) = page.next_after {
-            let cursor = after.to_string();
+        if let Some(after) = page.next_cursor {
+            let command = format!("{restart} --after={}", quote_shell_word(&after));
             let message = render_run_message(
                 language,
                 "cli-inbox-more",
-                &[("after", MessageValue::Text(&cursor))],
+                &[("command", MessageValue::Text(&command))],
             )
-            .unwrap_or_else(|| format!("--after={after}"));
+            .unwrap_or(command);
             writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         }
         Ok(())
@@ -1882,7 +2104,7 @@ impl FromStr for SeatSelection {
         {
             return Err(invalid);
         }
-        if member.eq_ignore_ascii_case("self") || member.eq_ignore_ascii_case("coordinator") {
+        if azami_formation::is_reserved_member_id(member) {
             return Err(RESERVED_MEMBER_ID);
         }
         Ok(Self {
@@ -2567,14 +2789,19 @@ async fn start_run(
         .start_run(StartRunRequest {
             command_id: command_id.into(),
             formation_toml,
-            source_run_id,
+            source_run_id: source_run_id.clone(),
             initial_seats,
             ..Default::default()
         })
         .await
         .map(|reply| reply.run_id)
         .map_err(|error| {
-            run_write_failure(error, subcommand, command_id, &start_run_id(command_id))
+            let new_run = start_run_id(command_id);
+            let inspect_run = match (error.code(), source_run_id.as_deref()) {
+                ("source_formation_mismatch", Some(source)) => source,
+                _ => &new_run,
+            };
+            run_write_failure(error, subcommand, command_id, inspect_run)
         })
 }
 
@@ -2716,8 +2943,144 @@ fn run_write_failure(
     }
 }
 
+fn read_report_input(mut input: impl Read) -> Result<String, Failure> {
+    let mut bytes = Vec::new();
+    input
+        .read_to_end(&mut bytes)
+        .map_err(|_| Failure::ReportInputUnreadable)?;
+    let body = String::from_utf8(bytes).map_err(|_| Failure::ReportInputEncoding)?;
+    if body.trim().is_empty() {
+        return Err(Failure::ReportInput);
+    }
+    Ok(body)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn task_create_separates_recorded_work_from_delivery_evidence() {
+        use super::*;
+
+        let next = "azami team show --team='run:fixture'";
+        for (delivery_status, deferral_reason, expected, english, japanese) in [
+            (
+                TaskCreateDeliveryStatus::Queued,
+                DeliveryDeferralReason::Unspecified,
+                "queued",
+                "queued for the Worker",
+                "キュー",
+            ),
+            (
+                TaskCreateDeliveryStatus::Deferred,
+                DeliveryDeferralReason::BindingChanged,
+                "deferred",
+                "seat binding changed",
+                "配席の紐付け",
+            ),
+            (
+                TaskCreateDeliveryStatus::WorkerConnectionEnded,
+                DeliveryDeferralReason::Unspecified,
+                "not_confirmed",
+                "connection ended",
+                "接続が終了",
+            ),
+            (
+                TaskCreateDeliveryStatus::DeferralUnconfirmed,
+                DeliveryDeferralReason::BindingChanged,
+                "not_confirmed",
+                "could not confirm recording",
+                "延期の記録を確認できません",
+            ),
+            (
+                TaskCreateDeliveryStatus::Unspecified,
+                DeliveryDeferralReason::Unspecified,
+                "not_confirmed",
+                "does not confirm Delivery",
+                "この応答では配送を確認できません",
+            ),
+            (
+                TaskCreateDeliveryStatus::ReofferUnconfirmed,
+                DeliveryDeferralReason::Unspecified,
+                "not_confirmed",
+                "could not confirm a new reservation",
+                "再提示予約を確認できません",
+            ),
+        ] {
+            let response = CreateAssignmentResponse {
+                assignment_id: "task:fixture".into(),
+                delivery_status: delivery_status.into(),
+                delivery_deferral_reason: deferral_reason.into(),
+                ..Default::default()
+            };
+            let mut json = Vec::new();
+            write_task_create_result(
+                &mut json,
+                response.clone(),
+                "fixture".into(),
+                next,
+                true,
+                Language::Japanese,
+            )
+            .unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            assert_eq!(value["result"]["task_id"], "task:fixture");
+            assert_eq!(value["result"]["command_id"], "fixture");
+            assert_eq!(value["result"]["delivery"]["status"], expected);
+            assert_eq!(value["result"]["next_commands"][0], next);
+            assert!(
+                value["result"]["delivery"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(english),
+                "{value}"
+            );
+            let mut terminal = Vec::new();
+            write_task_create_result(
+                &mut terminal,
+                response,
+                "fixture".into(),
+                next,
+                false,
+                Language::Japanese,
+            )
+            .unwrap();
+            let terminal = String::from_utf8(terminal).unwrap();
+            assert!(terminal.contains("Task task:fixture を記録"), "{terminal}");
+            assert!(
+                terminal.contains(japanese) && terminal.contains(next),
+                "{terminal}"
+            );
+        }
+    }
+
+    #[test]
+    fn report_input_distinguishes_empty_unreadable_and_invalid_utf8() {
+        struct Unreadable;
+
+        impl Read for Unreadable {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("private reader detail"))
+            }
+        }
+
+        for (input, expected) in [
+            (Box::new(&b""[..]) as Box<dyn Read>, Failure::ReportInput),
+            (Box::new(&b" \n\t"[..]), Failure::ReportInput),
+            (
+                Box::new(&b"private report body\xff"[..]),
+                Failure::ReportInputEncoding,
+            ),
+            (Box::new(Unreadable), Failure::ReportInputUnreadable),
+        ] {
+            let failure = read_report_input(input).unwrap_err();
+            assert_eq!(failure.report().message, expected.report().message);
+            assert!(!failure.report().message.contains("private"));
+        }
+        assert_eq!(
+            read_report_input(&b" hello\r\n\n"[..]).unwrap(),
+            " hello\r\n\n"
+        );
+    }
 
     #[test]
     fn recovery_output_retains_identity_and_localizes_state_without_claiming_a_turn() {
@@ -2751,6 +3114,43 @@ mod tests {
         assert_eq!(json["state"], "retrying");
         assert_eq!(json["attempt_count"], 2);
     }
+
+    #[test]
+    fn recovery_output_keeps_the_base_reason_with_and_without_wire_detail() {
+        let mut summary = azami_client::DeliveryRecoverySummary {
+            state: "waiting".into(),
+            reason_code: "checking_native_route".into(),
+            ..Default::default()
+        };
+        let without_detail = serde_json::to_value(RecoveryOutput::from(&summary)).unwrap();
+        assert_eq!(without_detail["reason_code"], "checking_native_route");
+        assert!(without_detail.get("waiting_detail").is_none());
+
+        summary.waiting_detail = DeliveryWaitingDetail::NativeAgentUnsupported.into();
+        let detailed = RecoveryOutput::from(&summary);
+        let json = serde_json::to_value(&detailed).unwrap();
+        assert_eq!(json["reason_code"], "checking_native_route");
+        assert_eq!(json["waiting_detail"], "native_agent_unsupported");
+        assert_eq!(
+            json["next_commands"],
+            serde_json::json!(["azami worker status"])
+        );
+        for (language, reason) in [
+            (
+                Language::English,
+                "the destination agent has no supported native route",
+            ),
+            (
+                Language::Japanese,
+                "届け先のエージェントに対応するネイティブ経路がありません",
+            ),
+        ] {
+            let mut text = Vec::new();
+            detailed.write(&mut text, language).unwrap();
+            assert!(String::from_utf8(text).unwrap().contains(reason));
+        }
+    }
+
     #[test]
     fn public_team_json_preserves_opaque_ids() {
         let mut bytes = Vec::new();
@@ -2864,6 +3264,82 @@ mod tests {
             DeliveryNoticeOutput::from(&route).reason_code,
             "no_eligible_native_route"
         );
+    }
+
+    #[test]
+    fn waiting_details_explain_the_cause_and_next_step_in_both_languages() {
+        for (base, detail, reason, command, english, japanese) in [
+            (
+                DeliveryDeferralReason::WorkerUnavailable,
+                DeliveryWaitingDetail::WorkerOffline,
+                "worker_offline",
+                Some("azami worker status"),
+                "destination machine",
+                "届け先の機械",
+            ),
+            (
+                DeliveryDeferralReason::WorkerUnavailable,
+                DeliveryWaitingDetail::WorkerMaintenance,
+                "worker_maintenance",
+                None,
+                "maintenance to finish",
+                "メンテナンスが終わったら",
+            ),
+            (
+                DeliveryDeferralReason::WorkerUnavailable,
+                DeliveryWaitingDetail::WorkerIncompatible,
+                "worker_incompatible",
+                Some("azami worker status"),
+                "compare the Worker and server versions",
+                "サーバーのバージョン",
+            ),
+            (
+                DeliveryDeferralReason::WorkerAtCapacity,
+                DeliveryWaitingDetail::Unspecified,
+                "worker_at_capacity",
+                None,
+                "capacity returns",
+                "空きができ",
+            ),
+            (
+                DeliveryDeferralReason::NoEligibleNativeRoute,
+                DeliveryWaitingDetail::NativeExecutableMissing,
+                "native_executable_missing",
+                Some("azami worker status"),
+                "saved PATH",
+                "保存済みの PATH",
+            ),
+            (
+                DeliveryDeferralReason::NoEligibleNativeRoute,
+                DeliveryWaitingDetail::NativeAgentUnsupported,
+                "native_agent_unsupported",
+                Some("azami worker status"),
+                "Check the agent directly in the destination pane",
+                "届け先のペインで動いているエージェントを直接確認",
+            ),
+            (
+                DeliveryDeferralReason::NoEligibleNativeRoute,
+                DeliveryWaitingDetail::NativeSocketMissing,
+                "native_socket_missing",
+                Some("azami worker status"),
+                "opened its native socket",
+                "ネイティブソケットを開いている",
+            ),
+        ] {
+            let notice = DeliveryDeferralNotice {
+                reason: base.into(),
+                waiting_detail: detail.into(),
+                ..Default::default()
+            };
+            let output = DeliveryNoticeOutput::from(&notice);
+            let json = serde_json::to_value(&output).unwrap();
+            assert_eq!(json["reason_code"], reason);
+            assert!(json["guidance"].as_str().unwrap().contains(english));
+            assert_eq!(output.next_commands, command.map(|command| [command]));
+            let mut text = Vec::new();
+            output.write(&mut text, Language::Japanese).unwrap();
+            assert!(String::from_utf8(text).unwrap().contains(japanese));
+        }
     }
 
     #[test]
@@ -3393,6 +3869,7 @@ mod legacy_status_compatibility {
             "populated-delivery",
             "ended-receipt",
         ] {
+            let more_recovery_details = name == "populated-delivery";
             let mut response = azami_client::ReadRunStatusResponse {
                 run_id: "run:legacy".into(),
                 formation_id: "team".into(),
@@ -3400,6 +3877,7 @@ mod legacy_status_compatibility {
                 open_assignments: 5,
                 ledger_sequence: 42,
                 ended: matches!(name, "ended" | "ended-receipt"),
+                recovery_details_in_inbox: more_recovery_details,
                 ..Default::default()
             };
             if name == "cancellation" || name == "member" {
@@ -3482,6 +3960,18 @@ mod legacy_status_compatibility {
                 member: None,
                 origin: "http://127.0.0.1:9999",
             };
+            if more_recovery_details {
+                for language in [Language::English, Language::Japanese] {
+                    let mut terminal = Vec::new();
+                    render_status(response.clone(), &context, &mut terminal, false, language)
+                        .unwrap();
+                    let terminal = String::from_utf8(terminal).unwrap();
+                    assert!(
+                        terminal.contains("azami task list --team='run:legacy'"),
+                        "{terminal}"
+                    );
+                }
+            }
             render_status(response, &context, &mut output, true, Language::English).unwrap();
             let mut actual: serde_json::Value = serde_json::from_slice(&output).unwrap();
             assert!(
@@ -3499,7 +3989,10 @@ mod legacy_status_compatibility {
                 ("waiting_recoveries", serde_json::json!(0)),
                 ("blocked_recoveries", serde_json::json!(0)),
                 ("uncertain_recoveries", serde_json::json!(0)),
-                ("recovery_details_in_inbox", serde_json::json!(false)),
+                (
+                    "recovery_details_in_task_list",
+                    serde_json::json!(more_recovery_details),
+                ),
             ] {
                 assert_eq!(
                     actual["result"].as_object_mut().unwrap().remove(field),
@@ -3507,7 +4000,7 @@ mod legacy_status_compatibility {
                     "{name}: {field}"
                 );
             }
-            // Only the approved public schema key changes; preserve the frozen fixture.
+            // Keep the frozen fixture's original Team ID key for comparison.
             let result = actual["result"].as_object_mut().unwrap();
             assert!(!result.contains_key("run_id"));
             let team = result.remove("team_id").unwrap();

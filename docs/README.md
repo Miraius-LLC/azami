@@ -60,7 +60,13 @@
   - [Homebrew tap credential research](research/tap-credential.md)
   - [Same-Task questions and answers: research only](research/task-questions-and-replies.md)
   - [Rust CI and test speedups in other repositories](research/rust-ci-and-test-speed-in-other-repositories.md)
+  - [Whole-system review, 2026-12-15: decisions](research/whole-system-review-2026-12-15.md)
+    - [Boundary audit A](research/boundary-audit-a.md) and [B](research/boundary-audit-b.md)
+    - [Bug survey A](research/bug-survey-a.md) and [B](research/bug-survey-b.md)
+    - [Latency survey A](research/latency-survey-a.md) and [B](research/latency-survey-b.md)
+    - [CI and test speed A](research/ci-and-test-speed-a.md) and [B](research/ci-and-test-speed-b.md)
 - [reviews/](reviews/) records implementation and fixture verification.
+  - [Stage B acceptance for seated Team commands](reviews/stage-b-seated-team-acceptance.md)
   - [Seats after restarting the host — research only](reviews/seat-restoration-fixture.md)
   - [Clearing an agent conversation while keeping its Azami seat](reviews/seat-continuity-after-clear.md)
 - [experiments/](experiments/README.md) holds experiment plans, measurement conditions, and results.

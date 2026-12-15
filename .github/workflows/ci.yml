@@ -36,7 +36,7 @@ jobs:
         id: checkout
         with:
           ref: ${{ github.event_name == 'schedule' && 'refs/heads/develop' || '' }}
-      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Let sccache supply compiled objects. Keep caching Cargo downloads.
@@ -45,7 +45,7 @@ jobs:
         run: mise exec -- actionlint -shellcheck= -pyflakes=
       - name: Install dist for release workflow verification
         shell: bash
-        run: "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-installer.sh | sh"
+        run: "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh | sh"
       - name: Verify complete release workflow
         run: cargo run --quiet --locked --package xtask -- release-workflow
       - name: Install sccache
@@ -56,12 +56,12 @@ jobs:
           printf 'version=%s\n' "${version#sccache }" >> "$GITHUB_OUTPUT"
       - name: Restore compiler cache
         id: compiler-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ runner.temp }}/azami-sccache
           key: sccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.sccache.outputs.version }}-${{ hashFiles('rust-toolchain.toml') }}-${{ steps.checkout.outputs.commit }}
           restore-keys: sccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.sccache.outputs.version }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Prepare isolated PostgreSQL databases for report tests
+      - name: Prepare isolated PostgreSQL databases for CLI and report tests
         shell: bash
         env:
           POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
@@ -72,7 +72,7 @@ jobs:
               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_tables WHERE schemaname = 'public')
             FROM pg_catalog.pg_database
             WHERE datname = current_database()"
-          for database in azami_test_report_ledger azami_test_report_e2e; do
+          for database in azami_test_report_ledger azami_test_report_e2e azami_test_stage_b; do
             docker exec "$POSTGRES_SERVICE_ID" sh -ec '
               export PGPASSWORD="$POSTGRES_PASSWORD"
               createdb --host=127.0.0.1 --username="$POSTGRES_USER" --template=template0 -- "$1"
@@ -90,10 +90,12 @@ jobs:
           SCCACHE_DIR: ${{ runner.temp }}/azami-sccache
           RUSTC_WRAPPER: sccache
           CARGO_INCREMENTAL: '0'
+          AZAMI_TEST_WORKER_SQLITE_DIR: /dev/shm
           AZAMI_TEST_POSTGRES_DISPOSABLE: "1"
           AZAMI_TEST_POSTGRES_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test
           AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_report_ledger
           AZAMI_TEST_POSTGRES_REPORT_E2E_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_report_e2e
+          AZAMI_TEST_POSTGRES_STAGE_B_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_stage_b
           COMPILER_CACHE_KEY: ${{ steps.compiler-cache.outputs.cache-primary-key }}
           COMPILER_CACHE_MATCH: ${{ steps.compiler-cache.outputs.cache-matched-key }}
         run: |
@@ -115,7 +117,7 @@ jobs:
           exit "$status"
       - name: Save compiler cache
         if: steps.compiler-cache.outputs.cache-primary-key != '' && steps.compiler-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ runner.temp }}/azami-sccache
           key: ${{ steps.compiler-cache.outputs.cache-primary-key }}

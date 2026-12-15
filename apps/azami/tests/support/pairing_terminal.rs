@@ -85,6 +85,23 @@ impl Terminal {
         String::from_utf8(bytes).unwrap().replace("\r\n", "\n")
     }
 
+    pub fn wait_output(&mut self, child: &mut Child, expected: &str) -> String {
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut output = String::new();
+        loop {
+            output.push_str(&self.output());
+            if output.contains(expected) {
+                return output;
+            }
+            if child.try_wait().unwrap().is_some() || Instant::now() >= until {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("join did not print {expected:?}: {output}");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     pub fn assert_restored(&self) {
         let restored = tcgetattr(&self.slave).unwrap();
         assert_eq!(restored.local_modes, self.original.local_modes);

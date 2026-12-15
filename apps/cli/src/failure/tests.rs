@@ -135,15 +135,6 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             "台帳の reader 登録が commit の段階で 10 秒の上限に達しました。SQLite が使用中の場合は、実行中のトランザクションが終了してから同じ設定で再試行してください。",
         ),
         (
-            Failure::MemberPreparationTimedOut,
-            "client_deadline_exceeded",
-            false,
-            "azami worker --help",
-            7,
-            "Preparing the Member credential timed out. Check the local Herdr session and the Worker connection.",
-            "Member 資格情報の準備がタイムアウトしました。ローカルの Herdr セッションと Worker の接続を確認してください。",
-        ),
-        (
             Failure::ReportRetry {
                 error: ClientError::DeadlineExceeded,
                 retry_command: "azami task write --team='fixture-run' --as-member='fixture-member' --task='fixture-assignment' --kind=result --command-id='fixture-report'".into(),
@@ -161,8 +152,77 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             false,
             "azami task write --help",
             2,
-            "Provide non-empty UTF-8 report text on standard input.",
-            "空でない UTF-8 の報告本文を標準入力に渡してください。",
+            "The Report body on standard input is empty or contains only whitespace. Supply nonempty UTF-8 text.",
+            "標準入力の報告本文が空か、空白だけです。空でない UTF-8 の本文を渡してください。",
+        ),
+        (
+            Failure::ReportInputUnreadable,
+            "invalid_arguments",
+            false,
+            "azami task write --help",
+            2,
+            "Could not read the Report body from standard input. Check that the input file or pipe is readable, then submit the Report again.",
+            "標準入力から報告本文を読み取れませんでした。入力元のファイルやパイプを読み取れるか確認し、報告を送り直してください。",
+        ),
+        (
+            Failure::ReportInputEncoding,
+            "invalid_arguments",
+            false,
+            "azami task write --help",
+            2,
+            "The Report body on standard input is not valid UTF-8. Convert it to UTF-8, then submit the Report again.",
+            "標準入力の報告本文が正しい UTF-8 ではありません。UTF-8 に変換して報告を送り直してください。",
+        ),
+        (
+            Failure::WorkerStdinUnreadable {
+                next_command: "azami worker revoke --help",
+            },
+            "invalid_configuration",
+            false,
+            "azami worker revoke --help",
+            78,
+            "Could not read the Worker input from standard input. Check that the input file or pipe is readable and try again.",
+            "Worker の入力を標準入力から読み取れませんでした。入力元のファイルやパイプを読み取れるか確認し、やり直してください。",
+        ),
+        (
+            Failure::WorkerInputEncoding {
+                next_command: "azami worker revoke --help",
+            },
+            "invalid_configuration",
+            false,
+            "azami worker revoke --help",
+            78,
+            "The Worker input on standard input is not valid UTF-8. Copy the original pairing input or Operator token again and supply only its first line.",
+            "標準入力の Worker 入力が正しい UTF-8 ではありません。元のペアリング入力または Operator トークンをコピーし直し、最初の行だけを渡してください。",
+        ),
+        (
+            Failure::WorkerInputTooLong {
+                next_command: "azami worker join --help",
+            },
+            "client_authentication_failed",
+            false,
+            "azami worker join --help",
+            12,
+            "The first line of Worker input exceeds the 4 KiB limit. Supply only the pairing input or Operator token on standard input.",
+            "Worker 入力の最初の行が上限の 4 KiB を超えています。ペアリング入力または Operator トークンだけを標準入力に渡してください。",
+        ),
+        (
+            Failure::WorkerPairingTerminalRequired,
+            "invalid_arguments",
+            false,
+            "azami worker pairing --help",
+            2,
+            "Worker pairing needs terminal standard output to display the one-time secret. In a terminal, repeat the command without redirecting standard output and without --json.",
+            "Worker のペアリングでは、一度だけ使う秘密の値を表示するため、標準出力に端末が必要です。端末で標準出力をリダイレクトせず、--json を外して実行してください。",
+        ),
+        (
+            Failure::InvalidWorkerNodeId,
+            "invalid_configuration",
+            false,
+            "azami worker revoke --help",
+            78,
+            "The Node ID must be nonempty and contain only hexadecimal digits. Use the Node ID from the pairing output or Worker status.",
+            "Node ID は空にできず、16 進数字だけを使えます。ペアリングの出力か Worker の状態表示にある Node ID を使ってください。",
         ),
         (
             Failure::WorkerCredentialStore,
@@ -194,6 +254,141 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
                 "next_commands": [next],
                 "exit_code": exit_code,
             }),
+        );
+    }
+}
+
+#[test]
+fn member_verification_has_localized_value_free_guidance_and_parseable_commands() {
+    use MemberBindingFailure as Stage;
+    use clap::Parser as _;
+    use serde_json::json;
+
+    for (failure, reason, code, exit, next, english, japanese) in [
+        (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::NoPaneContext)),
+            "member_pane_context_missing",
+            "client_member_credential_rejected",
+            15,
+            "azami member show",
+            "before observation",
+            "観察に進む前",
+        ),
+        (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationMissing)),
+            "member_observation_unavailable",
+            "client_member_credential_rejected",
+            15,
+            "azami worker status",
+            "no usable pane",
+            "確認できる観察がなく",
+        ),
+        (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable)),
+            "member_observation_unavailable",
+            "client_unavailable",
+            8,
+            "azami worker status",
+            "no usable pane",
+            "確認できる観察がなく",
+        ),
+        (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::BindingChanged)),
+            "member_binding_changed",
+            "client_member_credential_rejected",
+            15,
+            "azami member show",
+            "binding changed",
+            "結び付きが変わった",
+        ),
+        (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::PreparationExpired)),
+            "member_preparation_expired",
+            "client_member_credential_rejected",
+            15,
+            "azami member show",
+            "preparation expired",
+            "準備が期限切れ",
+        ),
+        (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::PreparationTimedOut)),
+            "member_preparation_timed_out",
+            "client_deadline_exceeded",
+            7,
+            "azami worker status",
+            "could not confirm the Member credential preparation response",
+            "準備の応答を期限内に確認できませんでした",
+        ),
+        (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::ExchangeTimedOut)),
+            "member_exchange_timed_out",
+            "client_deadline_exceeded",
+            7,
+            "azami worker status",
+            "could not confirm the Member credential exchange response",
+            "交換の応答を期限内に確認できませんでした",
+        ),
+        (
+            Failure::MemberPreparationTimedOut,
+            "member_verification_timed_out",
+            "client_deadline_exceeded",
+            7,
+            "azami member show",
+            "Verifying the Member seat timed out",
+            "Member の席の確認が期限を超えました",
+        ),
+    ] {
+        let diagnostic = failure.report();
+        let localized = failure.terminal_report(Language::Japanese);
+        assert!(diagnostic.message.contains(english), "{diagnostic}");
+        assert!(localized.message.contains(japanese), "{localized}");
+        if next == "azami worker status" {
+            for phrase in ["For a managed Worker", "For a manually started Worker"] {
+                assert!(diagnostic.message.contains(phrase), "{diagnostic}");
+            }
+            for phrase in ["管理下の Worker は", "手動で起動した Worker はその出力で"]
+            {
+                assert!(localized.message.contains(phrase), "{localized}");
+            }
+        }
+        assert_eq!(localized.next_commands, diagnostic.next_commands);
+        assert_eq!(localized.code, code);
+        assert_eq!(localized.exit_code, exit);
+        assert!(!localized.retry_safe);
+        crate::Cli::try_parse_from(next.split_whitespace()).unwrap();
+
+        let mut output = Vec::new();
+        crate::write_json(&mut output, &diagnostic).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output).unwrap(),
+            json!({
+                "code": code,
+                "exit_code": exit,
+                "retry_safe": false,
+                "message": diagnostic.message,
+                "next_commands": [next, "azami worker --help"],
+                "diagnostic": { "reason": reason },
+            })
+        );
+    }
+
+    for (language, message) in [
+        (
+            Language::English,
+            "Verifying the Member seat timed out before the binding could be confirmed. Check the local Herdr session and Worker connection, then run azami member show.",
+        ),
+        (
+            Language::Japanese,
+            "結び付きが確認できる前に、Member の席の確認が期限を超えました。ローカルの Herdr セッションと Worker の接続を確認し、azami member show を実行してください。",
+        ),
+    ] {
+        assert_eq!(
+            Failure::MemberPreparationTimedOut
+                .terminal_report(language)
+                .to_string(),
+            format!(
+                "client_deadline_exceeded: {message}\nretry_safe: false\nnext: azami member show\nnext: azami worker --help"
+            ),
         );
     }
 }
@@ -317,6 +512,8 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         },
         Failure::WorkerInputCancelled,
         Failure::WorkerEnrollmentInterrupted,
+        Failure::WorkerReplacementRequired { previous: vec![] },
+        Failure::WorkerEnrollmentBusy,
         Failure::WorkerInputFailed,
         Failure::WorkerCredentialStore,
         Failure::HookInstallFailed,

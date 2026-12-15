@@ -21,6 +21,11 @@ struct PreparedExchange {
     expires_at: Instant,
 }
 
+pub(crate) enum PreparationRejection {
+    Unrecognized,
+    Expired,
+}
+
 impl MemberCredentials {
     /// Reclaim expired entries before crossing the ledger's issuance boundary.
     pub(crate) fn prune_expired(&mut self, now: Instant) {
@@ -58,13 +63,18 @@ impl MemberCredentials {
         seat: &MemberBinding,
         token: &str,
         now: Instant,
-    ) -> Option<PendingMemberCredential> {
+    ) -> Result<PendingMemberCredential, PreparationRejection> {
         let Entry::Occupied(entry) = self.prepared.entry(token_digest(token)) else {
-            return None;
+            return Err(PreparationRejection::Unrecognized);
         };
         let prepared = entry.get();
-        (now < prepared.expires_at && &prepared.pending.binding == seat)
-            .then(|| entry.remove().pending)
+        if &prepared.pending.binding != seat {
+            return Err(PreparationRejection::Unrecognized);
+        }
+        if now >= prepared.expires_at {
+            return Err(PreparationRejection::Expired);
+        }
+        Ok(entry.remove().pending)
     }
 
     /// Locate the Run and Member to load before checking a bearer.

@@ -419,6 +419,8 @@ mod tests {
                 }
                 run.apply_seating_plan(&[change]).unwrap();
                 assert_eq!(run.cancellation_offer_target(&id, "new"), None);
+                assert_eq!(run.delivery_is_pending(&id), reserved);
+                assert_eq!(run.delivery_retirement_ready("node", "g"), !reserved);
                 assert!(admit(&mut run, &id).is_err());
                 assert_eq!(
                     run.cancellation_notice_summaries()[0].state,

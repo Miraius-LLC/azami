@@ -103,6 +103,11 @@ pub enum SkillsError {
     Home,
     #[error("Unsupported skill discovery layout at {0:?}.")]
     Layout(PathBuf),
+    #[error("Codex configuration disables {skill}. Review {config:?} before installing.")]
+    DisabledByCodex {
+        skill: &'static str,
+        config: PathBuf,
+    },
     #[error(
         "Linked skill parent at {0:?}; the link target was not changed. Read azami skills show instead."
     )]
@@ -144,6 +149,9 @@ impl SkillsError {
             Self::Home | Self::Layout(_) | Self::Linked(_) | Self::CrossDevice(_) => {
                 ("skills_layout_unsupported", false, "azami skills show", 2)
             }
+            Self::DisabledByCodex { .. } => {
+                ("skills_codex_disabled", false, "azami skills show", 2)
+            }
             Self::Duplicate(_) => ("skills_duplicate", false, "azami skills show", 2),
             Self::Recovery(_) => ("skills_recovery_required", false, "azami skills install", 1),
             Self::Conflict(_) => ("skills_conflict", false, "azami skills status", 1),
@@ -156,6 +164,17 @@ impl SkillsError {
             Self::NoAgent => ("cli-skills-agent-required", None),
             Self::Home => ("cli-skills-home", None),
             Self::Layout(p) => ("cli-skills-layout", Some(p)),
+            Self::DisabledByCodex { skill, config } => {
+                let path = format!("{config:?}");
+                return localized(
+                    language,
+                    "cli-skills-codex-disabled",
+                    &[
+                        ("skill", azami_i18n::MessageValue::Text(skill)),
+                        ("path", azami_i18n::MessageValue::Text(&path)),
+                    ],
+                );
+            }
             Self::Linked(p) => ("cli-skills-linked", Some(p)),
             Self::CrossDevice(p) => ("cli-skills-cross-device", Some(p)),
             Self::Recovery(p) => ("cli-skills-recovery", Some(p)),
@@ -211,12 +230,39 @@ pub fn execute(command: SkillsCommand, json: bool, language: Language) -> Result
         return Ok(());
     }
     let context = storage::Context::environment()?;
-    let result = context.run(command, |agent, path, retained| {
+    let result = context.run(command, |agent, path, notice| {
+        if let storage::Notice::SkippedCodexSkill { skill, line } = notice {
+            let location = format!("{path:?}:{line}");
+            eprintln!(
+                "{}",
+                localized(
+                    language,
+                    "cli-skills-codex-disabled-skipped",
+                    &[
+                        ("skill", azami_i18n::MessageValue::Text(skill)),
+                        ("path", azami_i18n::MessageValue::Text(&location)),
+                    ],
+                )
+            );
+            return;
+        }
+        if notice == storage::Notice::IgnoredCodexConfig {
+            let path = format!("{path:?}");
+            eprintln!(
+                "{}",
+                localized(
+                    language,
+                    "cli-skills-codex-config-ignored",
+                    &[("path", azami_i18n::MessageValue::Text(&path))],
+                )
+            );
+            return;
+        }
         eprintln!(
             "{}: {} {path:?}",
             localized(
                 language,
-                if retained {
+                if notice == storage::Notice::Retained {
                     "cli-skills-retained"
                 } else {
                     "cli-skills-target"
@@ -255,6 +301,19 @@ pub fn execute(command: SkillsCommand, json: bool, language: Language) -> Result
                 item.bundled_revision
             )
             .map_err(Failure::OutputFailed)?;
+            if item.disabled_by_codex {
+                let path = format!("{:?}", context.codex_home.join("config.toml"));
+                writeln!(
+                    out,
+                    "  {}",
+                    localized(
+                        language,
+                        "cli-skills-codex-disabled-status",
+                        &[("path", azami_i18n::MessageValue::Text(&path))],
+                    )
+                )
+                .map_err(Failure::OutputFailed)?;
+            }
         }
         writeln!(out, "{}", localized(language, "cli-skills-next", &[]))
             .map_err(Failure::OutputFailed)?;

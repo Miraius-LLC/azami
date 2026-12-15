@@ -108,7 +108,7 @@ impl Run {
                 .recovery_outcome
                 .is_some_and(DeliveryRecoveryOutcome::is_blocked)
             || !matches!(
-                state.deferred,
+                state.deferred.map(DeliveryDeferralReason::without_detail),
                 Some(
                     DeliveryDeferralReason::WorkerUnavailable
                         | DeliveryDeferralReason::WorkerAtCapacity
@@ -206,6 +206,8 @@ pub struct DeliveryRecoverySummary {
     pub attempt_count: u64,
     pub state: String,
     pub reason_code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_detail: Option<DeliveryDeferralReason>,
     pub proof_kind: String,
 }
 
@@ -226,6 +228,7 @@ impl Run {
                 attempt_count += 1;
             }
             let current = &self.deliveries[head];
+            let mut waiting_detail = None;
             let (state, reason) = if !current.receipts.is_empty() {
                 ("recovered", "receipt_recorded")
             } else if current.input_abandoned || current.input_unresolved() {
@@ -263,7 +266,16 @@ impl Run {
             } else if current.deferred.is_none() {
                 ("retrying", "awaiting_handoff")
             } else {
-                match current.deferred {
+                waiting_detail = current.deferred.filter(|reason| {
+                    reason.has_detail() && *reason != DeliveryDeferralReason::WorkerQueueFull
+                });
+                let base = current.deferred.map(|reason| match reason {
+                    DeliveryDeferralReason::WorkerQueueFull => {
+                        DeliveryDeferralReason::WorkerAtCapacity
+                    }
+                    other => other.without_detail(),
+                });
+                match base {
                     Some(DeliveryDeferralReason::WorkerUnavailable) => {
                         ("waiting", "worker_unavailable")
                     }
@@ -282,7 +294,10 @@ impl Run {
                         ("blocked", "payload_too_large")
                     }
                     Some(DeliveryDeferralReason::BindingChanged) => ("blocked", "binding_changed"),
-                    _ => ("blocked", "non_submission_unproven"),
+                    _ => {
+                        waiting_detail = None;
+                        ("blocked", "non_submission_unproven")
+                    }
                 }
             };
             summaries.push(DeliveryRecoverySummary {
@@ -293,6 +308,7 @@ impl Run {
                 attempt_count,
                 state: state.into(),
                 reason_code: reason.into(),
+                waiting_detail,
                 proof_kind: match self.delivery_recovery_proof(head) {
                     Some(DeliveryRecoveryProof::BeforeAdmission) => "before_admission",
                     Some(DeliveryRecoveryProof::ConfirmedNonSubmission) => {
@@ -411,6 +427,51 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn retirement_ignores_closed_task_reservations_only_without_unresolved_input() {
+        let (mut unused, delivery) = fixture();
+        let task = TaskId("task".into());
+        let mut unresolved = unused.clone();
+        admit(&mut unresolved, &delivery);
+
+        unused.tasks.get_mut(&task).unwrap().closed = true;
+        assert!(unused.delivery_is_pending(&delivery));
+        assert!(unused.delivery_reoffer_target(&delivery).is_none());
+        assert!(unused.delivery_retirement_ready("node", "generation"));
+
+        // CloseTask rejects this state. Exercise the audit's defensive check directly.
+        unresolved.tasks.get_mut(&task).unwrap().closed = true;
+        assert!(!unresolved.delivery_retirement_ready("node", "generation"));
+    }
+
+    #[test]
+    fn recovery_keeps_legacy_reason_codes_with_additive_waiting_detail() {
+        use DeliveryDeferralReason as Reason;
+        for (reason, base) in [
+            (Reason::WorkerOffline, "worker_unavailable"),
+            (Reason::WorkerMaintenance, "worker_unavailable"),
+            (Reason::WorkerIncompatible, "worker_unavailable"),
+            (Reason::NativeExecutableMissing, "checking_native_route"),
+            (Reason::NativeAgentUnsupported, "checking_native_route"),
+            (Reason::NativeSocketMissing, "checking_native_route"),
+        ] {
+            let (mut run, delivery) = fixture();
+            apply(
+                &mut run,
+                RunTransition::DeferDelivery {
+                    delivery,
+                    generation: Some("generation".into()),
+                    reason,
+                },
+            )
+            .unwrap();
+            let summary = run.delivery_recovery_summaries().pop().unwrap();
+            assert_eq!(summary.state, "waiting");
+            assert_eq!(summary.reason_code, base);
+            assert_eq!(summary.waiting_detail, Some(reason));
+        }
     }
 
     #[test]

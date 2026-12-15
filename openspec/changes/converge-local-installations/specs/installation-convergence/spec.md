@@ -205,6 +205,17 @@ closed and SHALL NOT authorize a replacement launch.
 - **THEN** the same host continues only on matching sealed-barrier and controlled-exit evidence
 - **AND** an ambiguous transition stays visible with admission closed
 
+#### Scenario: Managed delivery cannot open
+- **WHEN** the managed host or its child cannot open delivery admission
+- **THEN** `worker status` reports the last known admission state and guidance for the failed stage
+- **AND** status requests can report the waiting stage while Open confirmation is still pending
+- **AND** the diagnostic does not expose credentials or peer identities
+- **AND** a host or child that predates these diagnostics can continue using the existing control protocol
+
+#### Scenario: Managed delivery is stopping
+- **WHEN** the managed Worker begins shutdown and waits for its delivery child to exit
+- **THEN** `worker status` reports that it is stopping with delivery admission closed
+
 ### Requirement: Settle receipts only for the active claim
 
 The host SHALL bind a receipt claim to origin, Node, child instance, connection
@@ -221,3 +232,15 @@ the original evidence for retry.
 #### Scenario: Definitive terminal rejection
 - **WHEN** a matching submission returns a typed terminal rejection under the existing Worker classification
 - **THEN** the host preserves the rejected evidence and reports rejection without claiming server acceptance
+
+### Requirement: Confirm hook installation
+
+Successful `azami hooks install` SHALL identify the Claude Code and Codex
+settings files and distinguish updated files from already configured files.
+JSON SHALL include each `settings_file` and whether it `changed` in
+`result.settings`. Existing warning details remain available.
+
+#### Scenario: Repeat installation
+
+- **WHEN** hook installation is repeated with both settings already configured
+- **THEN** the result identifies both settings files as unchanged
