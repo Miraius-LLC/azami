@@ -95,3 +95,58 @@ If tab naming also needs exclusive ownership or the split is unwanted,
 disable Auto Title and confirm it has stopped before removing it. That
 gives up its tab, pane and workspace context. No new Azami command is
 needed for this choice.
+
+## Central popup, internal tabs and shortcuts
+
+### Observed in Herdr and clauth
+
+- The installed clauth manifest (0.18.2) declares a `tui` entrypoint
+  with `placement = "popup"` and the `clauth` executable. Its
+  `clauth.open` action calls `open-pane.sh tui`. The helper calls
+  `herdr plugin pane open --plugin clauth --entrypoint tui` through
+  the host-provided binary path. Its popup branches inherit placement
+  from the manifest and can pass sizing options. Herdr owns the
+  centered frame, terminal input and close lifecycle. Only one popup
+  can be active in a session. It has no pane ID of its own, and the
+  underlying tiled pane remains available in
+  `HERDR_PLUGIN_CONTEXT_JSON`. [Clauth manifest](https://github.com/uwuclxdy/clauth/blob/ef6bbfd24174c64126fe380ad5a5b51e0253b9a1/herdr-plugin/herdr-plugin.toml#L8-L22),
+  [launch helper](https://github.com/uwuclxdy/clauth/blob/ef6bbfd24174c64126fe380ad5a5b51e0253b9a1/herdr-plugin/open-pane.sh#L25-L55),
+  [Herdr popup contract](https://herdr.dev/tui/docs/plugins/#panes).
+- Clauth draws its own TUI inside that terminal with Ratatui. The
+  event loop reads Crossterm key events, the application holds the
+  selected view, and its own renderer draws the tab bar and content.
+  The app handles Tab and Shift+Tab in its view-switching keymap.
+  [Event loop](https://github.com/uwuclxdy/clauth/blob/ef6bbfd24174c64126fe380ad5a5b51e0253b9a1/src/tui/mod.rs#L34-L82),
+  [view state](https://github.com/uwuclxdy/clauth/blob/ef6bbfd24174c64126fe380ad5a5b51e0253b9a1/src/tui/app.rs#L2541-L2575),
+  [key handling](https://github.com/uwuclxdy/clauth/blob/ef6bbfd24174c64126fe380ad5a5b51e0253b9a1/src/tui/app.rs#L8787-L8805),
+  [tab renderer](https://github.com/uwuclxdy/clauth/blob/ef6bbfd24174c64126fe380ad5a5b51e0253b9a1/src/tui/render/tabs.rs#L44).
+- In the inspected Herdr configuration, `prefix+a` invokes
+  `clauth.open` and `prefix+f` invokes
+  `agent-room.open-formation-picker`. Herdr binds an action via
+  `[[keys.command]]` with a key, `type = "plugin_action"` and the
+  qualified action ID in `command`. The installed help also lists
+  `herdr plugin action invoke <ACTION_ID>`, which works as a launch
+  path without assigning a key once the action is installed.
+  [Herdr keybindings](https://herdr.dev/tui/docs/plugins/#keybindings).
+
+### Implications for Azami
+
+- One popup process could render three internal tabs. **Picker** starts
+  a Formation and seats Members using the existing draft and confirmation
+  flow. **Teams** shows active Teams, their Members and current state
+  from Azami's authorized view. **Settings** shows plugin preferences.
+  A visible tab bar and Tab/Shift+Tab navigation would follow the clauth
+  example. While editing a field or confirming a change, the TUI needs
+  to make clear where those keys go and keep the seating draft when
+  switching views. This follows the popup boundary in the
+  [picker design](../../openspec/changes/add-herdr-formation-picker/design.md).
+- Keep the existing `prefix+f` and `prefix+a` assignments. Expose
+  one qualified Azami open action so users can invoke it without a
+  binding or bind an unused chord in their Herdr configuration.
+  Reuse `prefix+f` only if the operator deliberately transfers it
+  from agent-room. If another popup or Herdr modal is active, explain
+  that it needs to be closed first so the open can be retried.
+
+This follow-up inspected manifests, source, key assignments and CLI
+help. Live popup focus, sizing, tab navigation and key collisions were
+untested.
