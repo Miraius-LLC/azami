@@ -17,12 +17,16 @@ capture facts from the first release so later analysis can use them.
 
 Use one database per deployment. All database access goes through the
 adapter interface in `packages/storage`. Use [SQLx] for PostgreSQL and
-SQLite. A deployment hosted on Supabase uses the PostgreSQL adapter with
-a direct PostgreSQL connection string. This supersedes the separate
-Supabase adapter described in [ADR 0001](0001-architecture.md).
+SQLite. The original decision chose the PostgreSQL adapter with a direct
+connection for Supabase, superseding the separate Supabase adapter in
+[ADR 0001](0001-architecture.md).
 Backend-specific SQL, connection pools, and migrations belong in the
 storage package. Use Clippy's `disallowed-methods` lint to prevent
 creation of SQLx pools outside that package.
+
+**2026-12-16 update.** PostgreSQL 19 is the minimum supported major version.
+Defer Supabase support and acceptance testing until Supabase offers
+PostgreSQL 19. The direct connection remains the intended approach.
 
 [SQLx]: https://github.com/transact-rs/sqlx
 
@@ -61,8 +65,10 @@ ledger before reading state for a write. PostgreSQL ledger read transactions
 use `REPEATABLE READ READ ONLY` and do not take the writer lock. Both
 backends use renewable reader leases to gate event kind and version activation.
 
-PostgreSQL also supports connections and migrations over a direct
-Supabase connection. See the [release record](../release/v0-0-2.md#second-machine-acceptance-status)
+The original design included connections and migrations over a direct
+Supabase connection. Acceptance for that deployment follows the
+2026-12-16 update above. See the
+[release record](../release/v0-0-2.md#second-machine-acceptance-status)
 for direct TLS acceptance on both backends.
 
 All Ledger backends follow the [Event envelope, Projection, and retention
