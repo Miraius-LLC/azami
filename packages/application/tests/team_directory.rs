@@ -27,6 +27,7 @@ async fn seed(lifecycle: &RunLifecycle, id: &str, owner: &str, node: &str) -> Ru
             start: RunStart {
                 definition: FormationDefinition::from_toml("version = 1\nid = 'directory'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'helper'\n").unwrap(),
                 definition_digest: "fixture".into(), azami_version: "test".into(), policy_version: "1".into(),
+                enrolled_create: None,
             },
             operator_id: owner.into(), communication_tag: None, source_run: None,
             seats: vec![
