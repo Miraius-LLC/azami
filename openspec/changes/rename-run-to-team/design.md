@@ -96,8 +96,8 @@ but must not advertise obsolete forms as accepted commands.
 
 | Deferred feature | Preserved decision, not Stage 1 help |
 | --- | --- |
-| Team names | create --name, positional new name, Formation-id seed and suffix allocation; name-or-ID T |
-| team rename | Explicit target mandatory, --name and --command-id; current coordinator/owning Operator only |
+| [Team names](../name-teams/design.md) | Required positional name in team create NAME; exact name or ID for T; active name unique per Operator |
+| [team rename](../name-teams/design.md#command-surface) | Explicit name or ID target, --name and --command-id; current coordinator or owning Operator only |
 | Machine names | worker join --name/short-hostname default, worker rename, name-or-ID N |
 | Task titles | task create --title, authorized list/status display; Herdr window labels remain future integration |
 | Messages | Independent message write and message read; questions, replies and cross-Team coordinator contact belong here |
@@ -264,8 +264,8 @@ Task is mandatory; never use --member or --task to choose an acting identity.
 Each verb has at most one primary positional target, as listed above. Normalize
 positional and flag inputs under the same verified context; accept identical
 identities and reject conflicts before any write. Wait compares ordered Task lists,
-not their concatenation. In Stage 2, create's positional NAME and --name must agree;
-neither can stand for source --team.
+not their concatenation. In Stage 2, create requires a positional new name.
+The source Team keeps its separate --team selector.
 
 --delivery on team abandon-input is an explicit administrative evidence reference,
 not a sixth shared actor/Team/Member/Task/machine selector. Keep it local to that
@@ -354,17 +354,12 @@ in one Stage 1 candidate; leave immutable historical messages unchanged.
 
 ## Stage 2 retained design constraints
 
-Team names: lowercase ASCII alphanumeric segments separated by single hyphens,
-1–63 bytes. Explicit invalid/conflicting names fail; omitted name uses valid
-Formation id and lowest free -2/-3 suffix with length-safe truncation. Invalid seed
-requires --name. Names are server-wide unique among active Teams; end/rename frees
-names. Immutable IDs and ongoing work never change. Names resolve once to IDs;
-ongoing operations, replies and command retries pin IDs. Old unbound names never
-redirect automatically; authorized unambiguous suggestions are permitted. Reused
-names identify the new Team only on fresh resolution. Rename requires explicit
-Team, current coordinator or owning Operator, --name and --command-id.
+The [Team naming change](../name-teams/proposal.md) owns required names,
+scoped allocation, exact resolution and recorded renames. Contact uses its
+immutable resolver.
 
-Machine names share grammar in a separate non-revoked-registration namespace.
+Machine names share the [Team name grammar](../name-teams/design.md#name-allocation-and-selection)
+in a separate non-revoked-registration namespace.
 worker join --name defaults to valid short hostname with suffix allocation;
 disconnection does not release names. worker rename uses its own saved Worker
 credential, or explicit owning Operator authority, and preserves Node identity.
@@ -373,11 +368,9 @@ remain ID-addressable; no read-time backfill. Optional Task title is nonblank si
 line, recommended 1–80 Unicode scalar values; old Tasks have null title. Titles are
 content, not identity, and never inferred from report bodies.
 
-Naming/title events and indexes need explicit storage compatibility policies,
-versioned intent and reader gates. Stage 1 does not activate these migrations.
-Old readers cannot be promised rollback after new Stage 2 events. Contact shares
-immutable resolvers; it does not own another naming allocator. Message transport,
-permissions and message write/read details belong to the Stage 2 proposal.
+Machine naming and title events and indexes need explicit storage policies.
+Stage 1 does not activate these migrations. Message transport, permissions
+and message write/read details belong to their Stage 2 proposal.
 
 ## Verification and rollout
 
