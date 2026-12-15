@@ -37,6 +37,12 @@ The CLI SHALL use a report page token only to resume the selected Task.
 - **THEN** the Server rejects the token within the authorized report read and returns no page
 - **AND** the CLI offers a first-page command for the selected Task and Team with the same page size
 
+#### Scenario: Start over after an invalid report token
+
+- **WHEN** the supplied report page token is malformed
+- **THEN** the CLI identifies the rejected token option and offers the same read from the first page
+- **AND** the diagnostic retains the same classification in terminal and JSON output
+
 ### Requirement: Authenticate Formation commands as their actual actor
 
 An Operator SHALL use their own Client credential. A Member SHALL use

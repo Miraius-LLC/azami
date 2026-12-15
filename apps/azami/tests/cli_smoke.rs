@@ -2231,6 +2231,58 @@ fn client_entries_preserve_local_config_failure_diagnostics() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn malformed_report_page_tokens_explain_first_page_recovery() {
+    let fixture = ServerConfigFixture::new("invalid-report-page-token");
+    fixture.write(
+        "xdg/azami/config.toml",
+        "version = 1\nserver_url = 'http://127.0.0.1:1'\n",
+    );
+    let restart = "azami task read 'task:fixture' --team='run:fixture' --page-size=3";
+    for (token, language) in [("not-a-token", "en"), ("-1", "ja")] {
+        let flag = format!("--page-token={token}");
+        let args = [
+            "--lang",
+            language,
+            "task",
+            "read",
+            "task:fixture",
+            "--team",
+            "run:fixture",
+            "--page-size",
+            "3",
+            &flag,
+        ];
+        let command = || {
+            let mut command = fixture.azami();
+            command
+                .env("HERDR_PANE_ID", "fixture-pane")
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, "absent.sock")
+                .args(args);
+            command
+        };
+        let output = command().arg("--json").output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["code"], "invalid_task_report_page_token");
+        assert_eq!(error["retry_safe"], false);
+        assert_eq!(error["next_commands"], serde_json::json!([restart]));
+        assert!(!error["message"].as_str().unwrap().contains(token));
+        let terminal = command().output().unwrap();
+        let stderr = String::from_utf8(terminal.stderr).unwrap();
+        assert!(
+            stderr.contains(if language == "ja" {
+                "最初のページ"
+            } else {
+                "first page"
+            }),
+            "{stderr}"
+        );
+        assert!(stderr.contains(restart), "{stderr}");
+    }
+}
+
 #[test]
 fn worker_resolves_provider_socket_before_contacting_the_server() {
     let fixture = ServerConfigFixture::new("worker-provider-socket");

@@ -480,16 +480,9 @@ pub(super) async fn dispatch_single_task(
             (selected, Some(recorded))
         }
         Command::Task(TaskCommand::Reports(args)) => {
-            let deadline = deadline()?;
             let mut request = args.prepare_request();
-            let after = if request.page_token.is_empty() {
-                0
-            } else {
-                request
-                    .page_token
-                    .parse()
-                    .map_err(|_| Failure::InvalidArguments)?
-            };
+            let after = azami_cli::TaskReportsArgs::page_position(&request)?;
+            let deadline = deadline()?;
             let Some(prepared) = prepare(
                 &args.actor,
                 Intent::TaskRead {
