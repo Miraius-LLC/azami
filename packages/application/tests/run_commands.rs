@@ -794,9 +794,7 @@ async fn assignment_dispatch_and_deferral_replay_as_one_command() {
                 |_| panic!("must not reserve an absent seat"),
             )
             .await,
-        Err(RunCommandError::Authorization(
-            RunAuthorizationError::Denied
-        ))
+        Err(RunCommandError::TargetNotSeated)
     ));
     assert!(matches!(
         fixture

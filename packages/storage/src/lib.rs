@@ -21,11 +21,12 @@ pub use ledger::member_entry::{
     MemberEntryAuthorization, MemberEntryQuery, MemberPlacement, MemberReadScope,
     MemberTaskSelection, MemberWriteAdmission, MemberWriteOutcome, RecordedMemberCommand,
 };
+pub use ledger::messages;
 pub use ledger::team_names::TeamRename;
 pub use ledger::write_secrets::contains_ledger_secret;
 pub use ledger::{
     ActiveMemberSeat, CancellationOffer, DeliveryRecoveryCandidate, DeliveryReoffer, LedgerActor,
-    LedgerCommandResult, LedgerError, LedgerEvent, NewLedgerEvent,
+    LedgerCommandResult, LedgerError, LedgerEvent, MessageNoticeOffer, NewLedgerEvent,
 };
 #[doc(hidden)]
 pub use postgres::{PostgresTestTargetError, test_postgres_url};
@@ -108,14 +109,16 @@ impl Storage {
         let url = url.trim();
         let connect = async {
             match backend {
-                Backend::Postgres => postgres::connect(url).await.map(Pool::Postgres),
+                Backend::Postgres => postgres::connect(url)
+                    .await
+                    .map(Pool::Postgres)
+                    .map_err(|cause| StorageError::Connect(backend, cause)),
                 Backend::Sqlite => sqlite::connect(url).await.map(Pool::Sqlite),
             }
         };
         let pool = tokio::time::timeout(budget, connect)
             .await
-            .map_err(|_| StorageError::Connect(backend, ConnectionFailure::Timeout))?
-            .map_err(|cause| StorageError::Connect(backend, cause))?;
+            .map_err(|_| StorageError::Connect(backend, ConnectionFailure::Timeout))??;
         Ok(Self::from_pool(pool))
     }
 
@@ -125,6 +128,21 @@ impl Storage {
             #[cfg(feature = "test-fixtures")]
             lose_prepared_commit_ack: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Verify the Server's Ledger history or initialize an empty destination.
+    ///
+    /// # Errors
+    /// Refuses unknown destinations and reports connection or migration failures.
+    pub async fn open_ledger(url: &str, mode: MigrationMode) -> Result<Self, StorageError> {
+        let backend = Backend::from_url(url).map_err(|_| StorageError::InvalidUrl)?;
+        let deadline = mode.deadline(backend)?;
+        let budget = deadline
+            .map(|end| end.saturating_duration_since(Instant::now()))
+            .unwrap_or(Duration::from_secs(30));
+        let storage = Self::connect_with_timeout(url, budget).await?;
+        storage.migrate_before(deadline).await?;
+        Ok(storage)
     }
 
     /// Commit the next successful prepared mutation and discard its acknowledgement.
@@ -149,24 +167,22 @@ impl Storage {
     ///
     /// Returns an error if the database cannot apply or validate its migrations.
     pub async fn migrate(&self, mode: MigrationMode) -> Result<(), StorageError> {
-        let backend = match &self.pool {
+        self.migrate_before(mode.deadline(self.backend())?).await
+    }
+
+    fn backend(&self) -> Backend {
+        match &self.pool {
             Pool::Postgres(_) => Backend::Postgres,
             Pool::Sqlite(_) => Backend::Sqlite,
-        };
-        let map_error = |failure| StorageError::Migrate(backend, failure);
-        let deadline = match mode {
-            MigrationMode::Explicit => None,
-            MigrationMode::Startup { budget } => Some(
-                Instant::now()
-                    .checked_add(budget)
-                    .ok_or_else(|| map_error(MigrationFailure::StartupTimeout))?,
-            ),
-        };
+        }
+    }
+
+    async fn migrate_before(&self, deadline: Option<Instant>) -> Result<(), StorageError> {
         match &self.pool {
             Pool::Postgres(pool) => postgres::migrate(pool, deadline).await,
             Pool::Sqlite(pool) => sqlite::migrate(pool, deadline).await,
         }
-        .map_err(map_error)
+        .map_err(|failure| StorageError::Migrate(self.backend(), failure))
     }
 }
 
@@ -179,11 +195,28 @@ pub enum MigrationMode {
     Explicit,
 }
 
+impl MigrationMode {
+    fn deadline(self, backend: Backend) -> Result<Option<Instant>, StorageError> {
+        match self {
+            Self::Explicit => Ok(None),
+            Self::Startup { budget } => {
+                Instant::now()
+                    .checked_add(budget)
+                    .map(Some)
+                    .ok_or(StorageError::Migrate(
+                        backend,
+                        MigrationFailure::StartupTimeout,
+                    ))
+            }
+        }
+    }
+}
+
 /// A redacted migration failure with a stable operator-facing code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MigrationFailure {
+    UnrecognizedLedger,
     RequiresMigration,
-    FreshLedgerRequired,
     StartupTimeout,
     IncompatibleGeneration,
     InvalidMetadata,
@@ -197,8 +230,8 @@ impl MigrationFailure {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
+            Self::UnrecognizedLedger => "ledger_unrecognized",
             Self::RequiresMigration => "ledger_migration_required",
-            Self::FreshLedgerRequired => "ledger_fresh_required",
             Self::StartupTimeout => "ledger_migration_timeout",
             Self::IncompatibleGeneration => "ledger_generation_incompatible",
             Self::InvalidMetadata => "ledger_metadata_invalid",
@@ -212,8 +245,8 @@ impl MigrationFailure {
     #[must_use]
     pub const fn remediation(self) -> MigrationRemediation {
         match self {
+            Self::UnrecognizedLedger => MigrationRemediation::SelectFreshLedger,
             Self::RequiresMigration => MigrationRemediation::RunMigration,
-            Self::FreshLedgerRequired => MigrationRemediation::UseFreshLedger,
             Self::StartupTimeout => MigrationRemediation::RetryStartup,
             Self::IncompatibleGeneration => MigrationRemediation::UseCompatibleRelease,
             Self::InvalidMetadata | Self::InvalidHistory => MigrationRemediation::RecoverLedger,
@@ -227,8 +260,8 @@ impl MigrationFailure {
 /// The recovery action for a migration failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MigrationRemediation {
+    SelectFreshLedger,
     RunMigration,
-    UseFreshLedger,
     RetryStartup,
     UseCompatibleRelease,
     RecoverLedger,
@@ -240,8 +273,10 @@ pub enum MigrationRemediation {
 impl std::fmt::Display for MigrationRemediation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::SelectFreshLedger => {
+                "Verify the configured database. Use a fresh destination for a new Ledger."
+            }
             Self::RunMigration => "Run the separate migration command before startup.",
-            Self::UseFreshLedger => "Start v0.0.3 with a fresh Ledger and keep the existing Ledger with its original release.",
             Self::RetryStartup => "Check database contention before retrying server startup.",
             Self::UseCompatibleRelease => "Use a server release compatible with this ledger.",
             Self::RecoverLedger => {

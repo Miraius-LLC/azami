@@ -42,6 +42,7 @@ impl OperatorRead {
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    Message(crate::team_messages::MessageFailure),
     TeamNameInvalid {
         subcommand: &'static str,
     },
@@ -157,6 +158,9 @@ pub enum Failure {
         command: String,
     },
     InvalidSeatingSelection {
+        subcommand: &'static str,
+    },
+    SeatingObservationStale {
         subcommand: &'static str,
     },
     SeatingIdentityPending {
@@ -276,6 +280,12 @@ pub enum Failure {
         partial: bool,
     },
     OutputFailed(#[source] std::io::Error),
+    #[error("The recorded Message could not be displayed.")]
+    MessageRecordedOutput {
+        next: String,
+        #[source]
+        error: std::io::Error,
+    },
     RecordedOutput {
         summary_key: &'static str,
         recorded_id: String,
@@ -558,6 +568,7 @@ impl Failure {
             return report;
         }
         let (code, retry_safe, next_command, exit_code) = match self {
+            Self::Message(error) => error.classification(),
             Self::TeamNameInvalid { subcommand } => (
                 "invalid_arguments",
                 false,
@@ -698,6 +709,12 @@ impl Failure {
                 formation_write_help(subcommand),
                 2,
             ),
+            Self::SeatingObservationStale { subcommand } => (
+                "target_observation_stale",
+                false,
+                formation_write_help(subcommand),
+                5,
+            ),
             Self::SeatingIdentityPending { subcommand } => (
                 "seat_identity_pending",
                 false,
@@ -738,15 +755,6 @@ impl Failure {
                 "ledger_migration_timeout",
                 retry_command.is_some(),
                 retry_command.as_deref().unwrap_or("azami server --help"),
-                1,
-            ),
-            Self::ServerMigrationFailed {
-                code: "ledger_fresh_required",
-                ..
-            } => (
-                "ledger_fresh_required",
-                false,
-                "azami server start --help",
                 1,
             ),
             Self::ServerMigrationFailed { code, .. } => (*code, false, "azami server --help", 1),
@@ -927,6 +935,7 @@ impl Failure {
                 ("worker_input_failed", true, "azami worker join --help", 74)
             }
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
+            Self::MessageRecordedOutput { next, .. } => ("output_failed", false, next.as_str(), 74),
             Self::RecordedOutput { inspect, .. } => ("output_failed", false, inspect.as_str(), 74),
             Self::Client {
                 error,
@@ -1016,6 +1025,10 @@ impl Failure {
                     | "delivery_input_lease_active"
                     | "delivery_input_unresolved"
                     | "assignment_already_closed"
+                    | "target_member_not_seated"
+                    | "target_seat_unavailable"
+                    | "target_observation_stale"
+                    | "target_selection_changed"
             ) =>
             {
                 client_classification(*error, None, |_| command)
@@ -1110,6 +1123,7 @@ impl Failure {
             },
             retry_safe,
             next_commands: match self {
+                Self::Message(_) if next_command.is_empty() => Vec::new(),
                 Self::WorkerEnrollmentInterrupted | Self::WorkerEnrollmentOutcomeUnknown => {
                     vec![next_command, "azami worker recover --help"]
                 }
@@ -1408,6 +1422,22 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if matches!(self, Self::MessageRecordedOutput { .. }) {
+            return crate::team_messages::render(language, "cli-message-recorded-output", &[]);
+        }
+        if let Self::Message(error) = self {
+            return error.message(language);
+        }
+        if let Self::Service(ServiceFailure::ActivationRetirementRefused { released, .. }) = self {
+            let stage_key = if *released {
+                "cli-worker-retirement-released"
+            } else {
+                "cli-worker-retirement-not-paused"
+            };
+            let stage = product_message(language, stage_key).unwrap_or_default();
+            let cause = product_message(language, &message_key_for_code(code)).unwrap_or_default();
+            return format!("{stage} {cause}");
+        }
         if let Self::ReportTooLarge { bytes, .. } = self {
             let bytes = bytes.to_string();
             return crate::formation::render_run_message(
@@ -1589,6 +1619,28 @@ fn client_classification<'a>(
     retry_command: Option<&'a str>,
     guidance: impl FnOnce(RecoveryAction) -> &'a str,
 ) -> (&'static str, bool, &'a str, u8) {
+    let command = match error.code() {
+        "ledger_read" | "ledger_history_unreadable" => Some("azami server check-ready"),
+        "worker_retirement_pending"
+        | "worker_retirement_stale"
+        | "worker_retirement_unsupported" => Some("azami worker status"),
+        _ => None,
+    };
+    if let Some(command) = command {
+        return (error.code(), error.retry_safe(), command, error.exit_code());
+    }
+    if matches!(
+        error,
+        ClientError::LedgerReaderUnavailable | ClientError::LedgerReaderDeadlineExceeded
+    ) && retry_command.is_none()
+    {
+        return (
+            error.code(),
+            error.retry_safe(),
+            "azami server check-ready",
+            error.exit_code(),
+        );
+    }
     let action = error.next_action();
     if action == RecoveryAction::RetrySameOperation
         && let Some(command) = retry_command.filter(|command| !command.trim().is_empty())
@@ -1792,6 +1844,15 @@ pub enum ServiceFailure {
     ActivationTargetChanged,
     #[error("Worker activation could not be confirmed")]
     ActivationUncertain,
+    #[error("the replacement Worker is waiting for readiness confirmation")]
+    ActivationReplacementWaiting,
+    #[error("safe retirement is unsupported by the replacement Worker's server")]
+    ActivationReplacementUnsupported,
+    #[error("Worker retirement was refused")]
+    ActivationRetirementRefused {
+        reason: WorkerRetirementReason,
+        released: bool,
+    },
     #[error("service operation failed")]
     OperationFailed,
     #[error("a foreground Worker is already running")]
@@ -1815,10 +1876,37 @@ impl ServiceFailure {
             Self::ActivationBusy => "service_activation_busy",
             Self::ActivationTargetChanged => "service_activation_target_changed",
             Self::ActivationUncertain => "service_activation_uncertain",
+            Self::ActivationReplacementWaiting => "service_activation_replacement_waiting",
+            Self::ActivationReplacementUnsupported => "service_activation_replacement_unsupported",
+            Self::ActivationRetirementRefused { reason, .. } => match reason {
+                WorkerRetirementReason::Unsupported => "worker_retirement_unsupported",
+                WorkerRetirementReason::Stale => "worker_retirement_stale",
+                WorkerRetirementReason::PendingEvidence => "worker_retirement_pending",
+            },
             Self::OperationFailed => "service_operation_failed",
             Self::ForegroundWorker => "service_foreground_worker",
             Self::ProviderUnavailable => "service_provider_unavailable",
             Self::ProviderPaneUnverified => "service_provider_pane_unverified",
+        }
+    }
+}
+
+/// Allowlisted retirement refusals that can cross the managed Worker boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerRetirementReason {
+    Unsupported,
+    Stale,
+    PendingEvidence,
+}
+
+impl From<azami_client::WorkerRetirementRefusal> for WorkerRetirementReason {
+    fn from(reason: azami_client::WorkerRetirementRefusal) -> Self {
+        use azami_client::WorkerRetirementRefusal;
+        match reason {
+            WorkerRetirementRefusal::Unsupported => Self::Unsupported,
+            WorkerRetirementRefusal::Stale => Self::Stale,
+            WorkerRetirementRefusal::PendingEvidence => Self::PendingEvidence,
         }
     }
 }

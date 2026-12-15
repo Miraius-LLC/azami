@@ -173,6 +173,15 @@ fn deferral_request(
     }
     Ok(ReportDeliveryDeferralRequest {
         command_id: format!("worker-deferred:{}", offer.delivery_id),
+        notice_retry_attempt: if matches!(
+            reason,
+            DeliveryDeferralReason::ObservationUnavailable
+                | DeliveryDeferralReason::WorkerAtCapacity
+        ) {
+            offer.notice_attempt
+        } else {
+            0
+        },
         delivery_id: offer.delivery_id,
         reason: reason.into(),
         ..Default::default()
@@ -786,7 +795,14 @@ pub mod native_input {
             NativeRouteRejection::SocketMissing => DeliveryWaitingDetail::NativeSocketMissing,
             _ => return defer_unroutable_offer(worker, offer).await,
         };
+        let attempt = offer.notice_attempt;
         let mut request = deferral_request(offer, OfferDeferralReason::NoEligibleRoute)?;
+        if matches!(
+            rejection,
+            NativeRouteRejection::SocketMissing | NativeRouteRejection::ExecutableMissing
+        ) {
+            request.notice_retry_attempt = attempt;
+        }
         request.waiting_detail = waiting_detail.into();
         report_offer_deferral(worker, request).await.map(|_| ())
     }
@@ -1014,6 +1030,11 @@ pub mod native_input {
             if recovery_check {
                 return report_recovery(worker, offer, outcome).await;
             }
+            if rejection == NativeRouteRejection::DeadlineExpired && offer.notice_attempt != 0 {
+                return OfferDeferralReason::ObservationUnavailable
+                    .report(worker, offer)
+                    .await;
+            }
             if rejection == NativeRouteRejection::DeadlineExpired
                 && let Some(route) = last_route
             {
@@ -1074,7 +1095,16 @@ pub mod native_input {
         };
         let admission = async {
             let bind = BindDeliverySessionRequest {
-                command_id: format!("worker-bind:{}:{}", offer.delivery_id, worker.generation()),
+                command_id: if offer.notice_attempt == 0 {
+                    format!("worker-bind:{}:{}", offer.delivery_id, worker.generation())
+                } else {
+                    format!(
+                        "worker-bind:{}:{}:{}",
+                        offer.delivery_id,
+                        worker.generation(),
+                        offer.notice_attempt
+                    )
+                },
                 delivery_id: offer.delivery_id.clone(),
                 session_id: binding.0.clone(),
                 native_session_id: Some(selected.identity.id.clone()),
@@ -1341,6 +1371,36 @@ pub mod native_input {
             .ok_or(ClientError::ProtocolIncompatible)?;
         let frame = DeliveryFrame::new(&offer.delivery_id, token)
             .ok_or(ClientError::ProtocolIncompatible)?;
+        if offer.purpose.as_known() == Some(azami_client::DeliveryPurpose::TeamMessage) {
+            if offer.run_id.is_empty()
+                || offer.member_id.is_empty()
+                || !offer.assignment_id.is_empty()
+                || !message.body.is_empty()
+                || !message.message_id.starts_with("message:")
+            {
+                return Err(ClientError::ProtocolIncompatible);
+            }
+            let run = display_id(&offer.run_id);
+            let member = display_id(&offer.member_id);
+            let message_id = display_id(&message.message_id);
+            let command = format!(
+                "azami message read {} --team={}",
+                shell_argument(&message.message_id),
+                shell_argument(&offer.run_id),
+            );
+            let header = catalog
+                .render(
+                    "worker-team-message",
+                    &[
+                        ("run", MessageValue::Text(&run)),
+                        ("member", MessageValue::Text(&member)),
+                        ("message", MessageValue::Text(&message_id)),
+                        ("command", MessageValue::Text(&command)),
+                    ],
+                )
+                .map_err(|_| ClientError::InvalidConfiguration)?;
+            return Ok(frame.append_to(&header));
+        }
         if [&offer.run_id, &offer.member_id, &offer.assignment_id]
             .into_iter()
             .any(|id| id.is_empty())
@@ -1359,7 +1419,9 @@ pub mod native_input {
         let header_key = match offer.purpose.as_known() {
             Some(azami_client::DeliveryPurpose::Work) => "worker-task-delivery",
             Some(azami_client::DeliveryPurpose::TaskCancellation) => "worker-task-cancellation",
-            None => return Err(ClientError::ProtocolIncompatible),
+            Some(azami_client::DeliveryPurpose::TeamMessage) | None => {
+                return Err(ClientError::ProtocolIncompatible);
+            }
         };
         let header = catalog
             .render(
@@ -2903,6 +2965,53 @@ exit 1
             );
             assert_eq!(written.matches("--thread").count(), 1);
             assert_eq!(written.matches("assignment body").count(), 1);
+            server.await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn codex_gets_one_private_message_pointer_without_the_body() {
+            let directory = tempfile::tempdir().unwrap();
+            let program = queue_fixture(directory.path());
+            let (worker, server) = connect_fixture_worker(vec![bind_ack(), admit()]).await;
+            let mut offer = offer();
+            offer.assignment_id.clear();
+            offer.purpose = azami_client::DeliveryPurpose::TeamMessage.into();
+            let message = offer.message.get_or_insert_default();
+            message.message_id = "message:fixture-message".into();
+            message.body.clear();
+            let gate = DeliveryInputGate::for_offer(&offer, "generation");
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let catalog = runtime_catalog(Language::Japanese).unwrap();
+            for _ in 0..2 {
+                handle_offer_with(
+                    &host,
+                    &catalog,
+                    &worker,
+                    &gate,
+                    offer.clone(),
+                    Duration::from_secs(3),
+                    async |_, _| Ok(program.clone()),
+                )
+                .await
+                .unwrap();
+            }
+            let transcript = std::fs::read_to_string(directory.path().join("transcript")).unwrap();
+            assert_eq!(transcript.matches("--thread").count(), 1);
+            assert_eq!(
+                transcript
+                    .matches("azami message read 'message:fixture-message' --team='run:fixture'")
+                    .count(),
+                1
+            );
+            assert!(!transcript.contains("assignment body"));
+            assert!(!transcript.contains("azami task write"));
             server.await.unwrap();
         }
 

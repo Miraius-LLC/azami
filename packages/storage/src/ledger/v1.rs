@@ -226,10 +226,13 @@ enum Payload {
     #[serde(rename = "team_renamed")]
     TeamRenamed {
         operator_id: String,
-        previous: azami_formation::TeamName,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<azami_formation::TeamName>,
         name: azami_formation::TeamName,
         placement_event_id: Option<String>,
     },
+    #[serde(rename = "message_recorded")]
+    MessageRecorded { by: String },
     #[serde(rename = "run_roles_added")]
     RunRolesAdded {
         roles: Vec<String>,
@@ -488,7 +491,10 @@ impl TryFrom<&RunTransition> for Payload {
 
     fn try_from(transition: &RunTransition) -> Result<Self, Self::Error> {
         Ok(match transition {
+            RunTransition::RecordMessage { by } => Self::MessageRecorded { by: by.0.clone() },
             RunTransition::RegisterCancellationNotice { .. }
+            | RunTransition::RegisterMessageNotice { .. }
+            | RunTransition::RetryMessageNotice { .. }
             | RunTransition::RegisterDeliverySuccessor { .. }
             | RunTransition::RecordDeliveryRecovery { .. } => {
                 return Err(serde::ser::Error::custom(
@@ -750,6 +756,7 @@ impl Payload {
         use RunTransition::*;
 
         match self {
+            Payload::MessageRecorded { by } => RecordMessage { by: MemberId(by) },
             Payload::RunStarted(start) => Start(start.into()),
             Payload::RunStartedWithCommunication {
                 start,

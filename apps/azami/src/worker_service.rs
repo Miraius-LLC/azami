@@ -1430,6 +1430,16 @@ async fn apply_action(
                                 crate::managed_worker::Error::TargetChanged => {
                                     Error::ActivationTargetChanged
                                 }
+                                crate::managed_worker::Error::RetirementRefused {
+                                    reason,
+                                    released,
+                                } => Error::ActivationRetirementRefused { reason, released },
+                                crate::managed_worker::Error::ReplacementWaiting => {
+                                    Error::ActivationReplacementWaiting
+                                }
+                                crate::managed_worker::Error::ReplacementUnsupported => {
+                                    Error::ActivationReplacementUnsupported
+                                }
                                 _ => Error::ActivationUncertain,
                             })
                         })?

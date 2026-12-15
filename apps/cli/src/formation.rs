@@ -19,7 +19,7 @@ use azami_client::{
     ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource,
     ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate, SeatingChange,
     StartRunRequest, SubmitReportRequest, SubmitReportResponse, TaskCompletionError,
-    TaskCreateDeliveryStatus, start_run_id,
+    TaskCreateDeliveryStatus, WorkerCreateSource, start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
@@ -2250,6 +2250,14 @@ impl MemberAddArgs {
             return Err(Failure::InvalidArguments);
         }
         let naming = team_name.is_some();
+        let failure = |error, run: &str| {
+            let failure = run_write_failure(error, "member-add", &id, run);
+            if self.operator {
+                failure.for_operator()
+            } else {
+                failure
+            }
+        };
         let view = client
             .read_picker_view(ReadPickerViewRequest {
                 run_id: (!naming).then(|| self.actor.run.clone()),
@@ -2263,7 +2271,7 @@ impl MemberAddArgs {
                 if error.code() == "team_name_not_found" {
                     Failure::TeamNameNotFound { operator: true }
                 } else {
-                    run_write_failure(error, "member-add", &id, &self.actor.run)
+                    failure(error, &self.actor.run)
                 }
             })?;
         let seating = view
@@ -2274,7 +2282,6 @@ impl MemberAddArgs {
             self.actor.run.clone_from(&seating.run_id);
             intent = self.intent()?;
         }
-        let failure = |error| run_write_failure(error, "member-add", &id, &self.actor.run);
         let mut added = Vec::with_capacity(self.additions.len());
         if let Some(committed) = &view.committed_seating_run_id {
             if committed != &self.actor.run {
@@ -2355,7 +2362,7 @@ impl MemberAddArgs {
                     ..Default::default()
                 })
                 .await
-                .map_err(failure)?;
+                .map_err(|error| failure(error, &self.actor.run))?;
             if result.run_id != self.actor.run {
                 return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
             }
@@ -2453,6 +2460,7 @@ impl SeatSelection {
         let target = target_by_label(view, &self.label).map_err(|error| match error {
             TargetSelectionError::Invalid => Failure::InvalidSeatingSelection { subcommand },
             TargetSelectionError::IdentityPending => Failure::SeatingIdentityPending { subcommand },
+            TargetSelectionError::Stale => Failure::SeatingObservationStale { subcommand },
         })?;
         let session_id = target
             .session_id
@@ -2940,7 +2948,6 @@ impl RunSubcommand {
         if reconcile_only && command_id.is_none() {
             return Ok(None);
         }
-        use sha2::{Digest, Sha256};
         self.validate_proposed_name()?;
         let formation_toml = std::fs::read_to_string(formation).map_err(Failure::FormationFile)?;
         azami_formation::FormationDefinition::from_toml(&formation_toml)
@@ -2949,50 +2956,28 @@ impl RunSubcommand {
             .iter()
             .map(|seat| (&seat.role, &seat.member, &seat.label))
             .collect::<Vec<_>>();
-        let intent = serde_json::to_vec(&(name, &formation_toml, canonical_seats))
-            .map_err(|_| Failure::InvalidArguments)?;
-        let source = azami_client::WorkerCreateSource {
-            pane_id: binding.0.to_owned(),
-            session_id: binding.1.to_owned(),
-            intent_digest: Sha256::digest(intent).to_vec(),
-            ..Default::default()
-        };
-        let id = command_id
-            .clone()
-            .unwrap_or_else(|| new_command_id("start"));
+        let id = command_id.clone().unwrap_or_else(enrolled_create_id);
         let run = start_run_id(&id);
         let failure = |error| run_write_failure(error, "start", &id, &run);
-        let view = client
-            .read_picker_view(ReadPickerViewRequest {
-                worker_create: Some(source.clone()).into(),
-                worker_create_command_id: reconcile_only.then(|| id.clone()),
-                ..Default::default()
-            })
-            .await
-            .map_err(failure)?;
+        let source = enrolled_create_source(binding, &(name, &formation_toml, canonical_seats))?;
         let result = if reconcile_only {
-            let Some(result) = view.committed_worker_create.into_option() else {
+            let Some(result) = lookup_enrolled_create(client, &source, &id)
+                .await
+                .map_err(failure)?
+            else {
                 return Ok(None);
             };
-            if result.run_id != run {
-                return Err(failure(ClientError::ProtocolIncompatible));
-            }
             result
         } else {
+            let view = read_enrolled_panes(client, &source)
+                .await
+                .map_err(failure)?;
             let initial_seats = seats
                 .iter()
                 .cloned()
                 .map(|seat| seat.resolve(&view, "start"))
                 .collect::<Result<_, _>>()?;
-            client
-                .start_run(StartRunRequest {
-                    command_id: id.clone(),
-                    team_name: name.clone(),
-                    formation_toml,
-                    initial_seats,
-                    worker_create: Some(source).into(),
-                    ..Default::default()
-                })
+            submit_enrolled_create(client, source, &id, name, formation_toml, initial_seats)
                 .await
                 .map_err(failure)?
         };
@@ -3220,10 +3205,9 @@ impl RunSubcommand {
                         client,
                         &id,
                         run.ok_or(Failure::InvalidArguments)?,
-                        seats,
-                        vacate,
-                        reseat,
+                        (seats, vacate, reseat),
                         replay_lookup,
+                        as_member.is_none(),
                     )
                     .await?,
                     id,
@@ -3382,6 +3366,100 @@ fn new_command_id(operation: &str) -> String {
     )
 }
 
+/// Generate a Command ID for enrolled Team creation.
+pub fn enrolled_create_id() -> String {
+    new_command_id("start")
+}
+
+/// Bind an enrolled create intent to the invoking pane and session.
+///
+/// # Errors
+/// Returns invalid arguments if the intent cannot be encoded.
+pub fn enrolled_create_source(
+    binding: (&str, &str),
+    intent: &impl Serialize,
+) -> Result<WorkerCreateSource, Failure> {
+    use sha2::{Digest, Sha256};
+
+    let bytes = serde_json::to_vec(intent).map_err(|_| Failure::InvalidArguments)?;
+    Ok(WorkerCreateSource {
+        pane_id: binding.0.to_owned(),
+        session_id: binding.1.to_owned(),
+        intent_digest: Sha256::digest(bytes).to_vec(),
+        ..Default::default()
+    })
+}
+
+/// Fetch the server's creation-scoped vacant panes for the invoking session.
+///
+/// # Errors
+/// Returns a classified connection or authority failure.
+pub async fn read_enrolled_panes(
+    client: &Client,
+    source: &WorkerCreateSource,
+) -> Result<ReadPickerViewResponse, ClientError> {
+    client
+        .read_picker_view(ReadPickerViewRequest {
+            worker_create: Some(source.clone()).into(),
+            ..Default::default()
+        })
+        .await
+}
+
+/// Look up a recorded create under the original enrolled authority and intent.
+///
+/// # Errors
+/// Returns a classified connection, authorization or identity failure.
+pub async fn lookup_enrolled_create(
+    client: &Client,
+    source: &WorkerCreateSource,
+    command_id: &str,
+) -> Result<Option<azami_client::StartRunResponse>, ClientError> {
+    let view = client
+        .read_picker_view(ReadPickerViewRequest {
+            worker_create: Some(source.clone()).into(),
+            worker_create_command_id: Some(command_id.to_owned()),
+            ..Default::default()
+        })
+        .await?;
+    let result = view.committed_worker_create.into_option();
+    if result
+        .as_ref()
+        .is_some_and(|result| result.run_id != start_run_id(command_id))
+    {
+        return Err(ClientError::ProtocolIncompatible);
+    }
+    Ok(result)
+}
+
+/// Send the confirmed Team and exact initial seat bindings to the shared create path.
+///
+/// # Errors
+/// Returns a classified create or outcome failure.
+pub async fn submit_enrolled_create(
+    client: &Client,
+    source: WorkerCreateSource,
+    command_id: &str,
+    name: &str,
+    formation_toml: String,
+    initial_seats: Vec<SeatAdd>,
+) -> Result<azami_client::StartRunResponse, ClientError> {
+    let result = client
+        .start_run(StartRunRequest {
+            command_id: command_id.to_owned(),
+            team_name: name.to_owned(),
+            formation_toml,
+            initial_seats,
+            worker_create: Some(source).into(),
+            ..Default::default()
+        })
+        .await?;
+    if result.run_id != start_run_id(command_id) || result.team_name != name {
+        return Err(ClientError::OutcomeUnknown);
+    }
+    Ok(result)
+}
+
 async fn start_run(
     client: &Client,
     command_id: &str,
@@ -3410,6 +3488,20 @@ async fn start_run(
         })
         .await
         .map_err(|error| {
+            if matches!(
+                error.code(),
+                "target_seat_unavailable" | "target_observation_stale" | "target_selection_changed"
+            ) {
+                let inspect = source_run_id
+                    .as_deref()
+                    .map_or_else(|| "azami pane list --operator".to_owned(), status_command);
+                return Failure::RunWrite {
+                    error,
+                    subcommand,
+                    command_id: Some(command_id.to_owned()),
+                    inspect_command: Some(inspect),
+                };
+            }
             let new_run = start_run_id(command_id);
             let inspect_run = match (error.code(), source_run_id.as_deref()) {
                 ("source_formation_mismatch", Some(source)) => source,
@@ -3423,14 +3515,21 @@ async fn seat_run(
     client: &Client,
     command_id: &str,
     run: String,
-    seats: Vec<SeatSelection>,
-    vacate: Vec<String>,
-    reseat: Vec<ReseatSelection>,
+    (seats, vacate, reseat): (Vec<SeatSelection>, Vec<String>, Vec<ReseatSelection>),
     replay_lookup: bool,
+    operator: bool,
 ) -> Result<String, Failure> {
     let subcommand = "seat";
     let team_name = azami_formation::TeamName::parse(&run).ok().map(Into::into);
     let naming = team_name.is_some();
+    let failure = |error, run: &str| {
+        let failure = run_write_failure(error, subcommand, command_id, run);
+        if operator {
+            failure.for_operator()
+        } else {
+            failure
+        }
+    };
     let intent = seating_intent(&seats, &vacate, &reseat);
     let view = if replay_lookup {
         client
@@ -3446,7 +3545,7 @@ async fn seat_run(
                 if error.code() == "team_name_not_found" {
                     Failure::TeamNameNotFound { operator: true }
                 } else {
-                    run_write_failure(error, subcommand, command_id, &run)
+                    failure(error, &run)
                 }
             })?
     } else {
@@ -3508,7 +3607,7 @@ async fn seat_run(
         })
         .await
         .map(|reply| reply.run_id)
-        .map_err(|error| run_write_failure(error, subcommand, command_id, &run))
+        .map_err(|error| failure(error, &run))
 }
 
 fn seating_intent(
@@ -4180,7 +4279,7 @@ mod tests {
         let selection: SeatSelection = "reviewer=member@Codex".parse().unwrap();
         assert!(matches!(
             selection.clone().resolve(&view, "seat"),
-            Err(Failure::InvalidSeatingSelection { .. })
+            Err(Failure::SeatingObservationStale { .. })
         ));
         view.panes.push(observation);
         assert!(matches!(

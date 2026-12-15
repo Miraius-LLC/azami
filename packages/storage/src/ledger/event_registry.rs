@@ -36,6 +36,8 @@ pub(super) enum GatedEventKind {
     // new writes, and admission rejects them once the new kinds are active.
     DeliveryRegistered,
     CancellationNoticeRegistered,
+    MessageNoticeRegistered,
+    MessageNoticeRetryScheduled,
     CancellationNoticeUnsupported,
     DeliverySuccessorRegistered,
     DeliveryRecoveryObserved,
@@ -51,7 +53,7 @@ pub(super) enum GatedEventKind {
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 26] = [
+    const ALL: [Self; 28] = [
         Self::RunStartedWithCommunication,
         Self::RunStartedWithName,
         Self::TeamRenamed,
@@ -66,6 +68,8 @@ impl GatedEventKind {
         Self::AssignmentCanceled,
         Self::DeliveryRegistered,
         Self::CancellationNoticeRegistered,
+        Self::MessageNoticeRegistered,
+        Self::MessageNoticeRetryScheduled,
         Self::CancellationNoticeUnsupported,
         Self::DeliverySuccessorRegistered,
         Self::DeliveryRecoveryObserved,
@@ -98,6 +102,8 @@ impl GatedEventKind {
             Self::DeliveryRecoveryObserved => "delivery_recovery_observed",
             Self::CancellationNoticeUnsupported => "cancellation_notice_unsupported",
             Self::CancellationNoticeRegistered => "cancellation_notice_registered",
+            Self::MessageNoticeRegistered => "message_notice_registered",
+            Self::MessageNoticeRetryScheduled => "message_notice_retry_scheduled",
             Self::DeliveryRegistered => "delivery_registered",
             Self::DeliverySessionBound => "delivery_session_bound",
             Self::DeliveryReceiptRecorded => "delivery_receipt_recorded",
@@ -144,6 +150,7 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
                 GatedEventKind::DeliveryDeferred.name(),
                 super::DETAILED_DEFERRAL_VERSION,
             ),
+            (super::messages::EVENT_KIND, SCHEMA_VERSION),
         ])
 }
 

@@ -17,6 +17,49 @@ fn projection(rows: &[LedgerEvent]) -> Result<Run, LedgerError> {
     Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)
 }
 
+#[derive(sqlx::FromRow)]
+struct NamedEventRow {
+    #[sqlx(flatten)]
+    event: EventRow,
+    allocation_event_id: String,
+}
+
+pub(super) async fn active_team_by_name(
+    connection: LedgerConnection<'_>,
+    operator: &str,
+    name: &TeamName,
+) -> Result<Option<(String, Vec<LedgerEvent>)>, LedgerError> {
+    const SQL: &str = "SELECT e.sequence, e.event_id, e.run_id, e.assignment_id, e.event_type,
+        e.schema_version, e.occurred_at, e.source_at, e.actor_member_id, e.actor_role_id,
+        e.actor_session_id, e.node_id, e.command_id, e.causation_id, e.transition, e.actor_kind,
+        e.actor_operator_id, n.allocation_event_id
+        FROM azami_active_team_names n JOIN azami_ledger_events e ON e.run_id = n.run_id
+        WHERE n.operator_id = $1 AND n.name = $2 ORDER BY e.sequence";
+    let rows: Vec<NamedEventRow> = match connection {
+        LedgerConnection::Sqlite(connection) => {
+            sqlx::query_as(SQL)
+                .bind(operator)
+                .bind(name.as_str())
+                .fetch_all(connection)
+                .await
+        }
+        LedgerConnection::Postgres(connection) => {
+            sqlx::query_as(SQL)
+                .bind(operator)
+                .bind(name.as_str())
+                .fetch_all(connection)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)?;
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
+    let allocation = first.allocation_event_id.clone();
+    let history = decode_history(rows.into_iter().map(|row| row.event).collect())?;
+    Ok(Some((allocation, history)))
+}
+
 fn placement<'a>(
     current: &Run,
     rows: &'a [LedgerEvent],
@@ -43,32 +86,10 @@ impl Storage {
         operator: &str,
         name: &TeamName,
     ) -> Result<Vec<LedgerEvent>, LedgerError> {
-        const SQL: &str = "SELECT sequence, event_id, run_id, assignment_id, event_type,
-            schema_version, occurred_at, source_at, actor_member_id, actor_role_id,
-            actor_session_id, node_id, command_id, causation_id, transition, actor_kind,
-            actor_operator_id FROM azami_ledger_events
-            WHERE run_id = (SELECT run_id FROM azami_active_team_names
-                            WHERE operator_id = $1 AND name = $2)
-            ORDER BY sequence";
         let mut tx = self.begin_ledger_read().await?;
-        let rows = match tx.connection() {
-            LedgerConnection::Sqlite(connection) => {
-                sqlx::query_as(SQL)
-                    .bind(operator)
-                    .bind(name.as_str())
-                    .fetch_all(connection)
-                    .await
-            }
-            LedgerConnection::Postgres(connection) => {
-                sqlx::query_as(SQL)
-                    .bind(operator)
-                    .bind(name.as_str())
-                    .fetch_all(connection)
-                    .await
-            }
-        }
-        .map_err(|_| LedgerError::Read)
-        .and_then(decode_history);
+        let rows = active_team_by_name(tx.connection(), operator, name)
+            .await
+            .map(|team| team.map(|(_, rows)| rows).unwrap_or_default());
         tx.finish(rows).await
     }
 
@@ -153,8 +174,8 @@ impl Storage {
             if current.is_ended() {
                 return Err(LedgerError::RunEnded);
             }
-            let previous = current.name().ok_or(LedgerError::InvalidEvent)?;
-            if previous == request.name {
+            let previous = current.name();
+            if previous == Some(request.name) {
                 return Err(LedgerError::TeamNameUnchanged);
             }
             let entry = NewLedgerEvent {
@@ -169,7 +190,7 @@ impl Storage {
                     run: request.run.clone(),
                     transition: RunTransition::TeamRenamed {
                         operator_id: owner.to_owned(),
-                        previous: previous.clone(),
+                        previous: previous.cloned(),
                         name: request.name.clone(),
                         placement_event_id: placement_event_id.map(str::to_owned),
                     },

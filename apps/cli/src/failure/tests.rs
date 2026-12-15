@@ -927,6 +927,20 @@ fn team_create_unknown_keeps_its_new_id_in_member_mode() {
 }
 
 #[test]
+fn retirement_refusal_reports_the_confirmed_release_and_checks_worker_status() {
+    let failure = Failure::Service(ServiceFailure::ActivationRetirementRefused {
+        reason: WorkerRetirementReason::PendingEvidence,
+        released: true,
+    });
+    let report = failure.report();
+    assert_eq!(report.code, "worker_retirement_pending");
+    assert!(!report.retry_safe);
+    assert_eq!(report.next_commands, ["azami worker status"]);
+    assert!(report.message.contains("The pause was released"));
+    assert!(report.message.contains("pending Receipt"));
+}
+
+#[test]
 fn unverified_install_pane_explains_how_to_select_the_socket() {
     let failure = Failure::Service(ServiceFailure::ProviderPaneUnverified);
     let en = failure.report();
@@ -1056,5 +1070,91 @@ fn task_close_with_a_result_explains_the_active_input_lease_in_both_languages() 
         .unwrap();
         assert!(success.contains(closed), "{success}");
         println!("{message} {note}\n{success}");
+    }
+}
+
+#[test]
+fn exhausted_reader_wait_keeps_readiness_guidance_when_seat_preparation_has_no_retry_command() {
+    let failure = Failure::MemberConnection(ClientError::LedgerReaderDeadlineExceeded);
+    let report = failure.report();
+    assert_eq!(report.code, "client_ledger_reader_deadline_exceeded");
+    assert!(report.retry_safe);
+    assert_eq!(report.next_commands, ["azami server check-ready"]);
+}
+
+#[test]
+fn unsupported_worker_replacement_guides_the_install_and_status_screens() {
+    let failure = Failure::Service(ServiceFailure::ActivationReplacementUnsupported);
+    assert!(
+        failure
+            .report()
+            .message
+            .ends_with("Check Worker status with azami worker status.")
+    );
+    for (language, phrases) in [
+        (
+            Language::English,
+            [
+                "Delivery is paused.",
+                "safe Worker replacement",
+                "Use the commands below to inspect the Worker logs.",
+            ],
+        ),
+        (
+            Language::Japanese,
+            [
+                "配送受付を一時停止",
+                "安全な入れ替えに必要な機能",
+                "下に表示されたコマンドで Worker ログを確認",
+            ],
+        ),
+    ] {
+        let message = crate::service_message(language, "admission-retirement-unsupported");
+        for phrase in phrases {
+            assert!(message.contains(phrase), "{message}");
+        }
+        assert!(!message.contains("azami worker status"), "{message}");
+    }
+}
+
+#[test]
+fn readiness_guidance_points_to_the_target_server_environment() {
+    for (language, phrases) in [
+        (
+            Language::English,
+            [
+                "where the target server is running",
+                "inside its container",
+                "effective configuration and health port",
+            ],
+        ),
+        (
+            Language::Japanese,
+            [
+                "対象サーバーが動いている場所",
+                "コンテナならその中",
+                "実効設定・ヘルスポート",
+            ],
+        ),
+    ] {
+        for code in [
+            "ledger_read",
+            "ledger_history_unreadable",
+            "ledger_event_kind_unavailable",
+            "ledger_reader_lease_expired",
+            "ledger_reader_renewal_failed",
+            ClientError::LedgerReaderUnavailable.code(),
+            ClientError::LedgerReaderDeadlineExceeded.code(),
+        ] {
+            let message = product_message(language, &message_key_for_code(code)).unwrap();
+            assert!(
+                message.contains("azami server check-ready"),
+                "{code}: {message}"
+            );
+            assert!(message.contains("Operator"), "{code}: {message}");
+            for phrase in phrases {
+                assert!(message.contains(phrase), "{code}: {message}");
+            }
+        }
     }
 }

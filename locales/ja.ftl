@@ -212,6 +212,7 @@ cli-error-invalid-task-list-cursor = この席の Task 一覧のカーソルを 
 cli-error-invalid-task-command-id = Task のコマンド ID には空白以外の文字が必要です。改行などの制御文字は使えません。
 cli-error-server-failed = サーバーコマンドが失敗しました。ログを確認し、次のコマンドにも同じサーバー設定を使ってください。
 -cli-server-repeat-environment = 元の作業ディレクトリとサーバー環境で実行してください。AZAMI_DATABASE_URL を設定していた場合は元の値が必要です。
+-cli-server-check-ready-location = Operator に、対象サーバーが動いている場所（コンテナならその中）で、サーバーと同じ実効設定・ヘルスポートを使って azami server check-ready を実行してもらってください。
 -cli-ledger-deployment-source = --config または AZAMI_CONFIG で選んだサーバーの配置設定ファイルの database_url と、サーバー環境で上書きする AZAMI_DATABASE_URL を確認してください。
 cli-error-ledger-connect-invalid-configuration = 台帳 URL が無効です。 { -cli-ledger-deployment-source }
 cli-error-ledger-connect-network-unreachable = 台帳に接続できません。ネットワークと database_url のホスト・ポートを確認し、同じサーバー設定で再試行してください。 { -cli-ledger-deployment-source } { -cli-server-repeat-environment }
@@ -226,17 +227,17 @@ cli-error-ledger-connect-permission-denied = 台帳へのアクセスが拒否�
 cli-error-ledger-connect-unknown = 台帳への接続に失敗しました。再試行の前に database_url とデータベースサービスを確認してください。 { -cli-ledger-deployment-source }
 cli-error-ledger-migration-required = 台帳に明示的なマイグレーションが必要です。台帳のバックアップを取り、同じサーバー設定でマイグレーションを実行してください。 { -cli-server-repeat-environment }
 cli-error-ledger-migration-timeout = 台帳のマイグレーションが時間切れになりました。データベースの稼働を確認し、競合する操作が終わったら、同じサーバー設定で元のコマンドを再実行してください。 { -cli-server-repeat-environment }
-cli-error-ledger-fresh-required = v0.0.3 は新しい台帳から始めます。新しい SQLite ファイルまたは空の PostgreSQL データベースを指定し、既存の台帳は元のリリースで保管してください。
-cli-error-ledger-generation-incompatible = このサーバーのリリースでは台帳の世代を扱えません。互換性のあるリリースへ切り替えてから、同じ設定でサーバーを起動するかマイグレーションを実行してください。
+cli-error-ledger-generation-incompatible = この Azami の台帳は、このサーバーで開ける版より新しいものです。台帳のマイグレーション履歴に対応するサーバーを使ってください。
 cli-error-ledger-metadata-invalid = 台帳の互換性メタデータが無効です。台帳の復旧手順に従い、メタデータを確認してからサーバーを再起動してください。
-cli-error-ledger-history-invalid = 台帳のマイグレーション履歴が無効です。台帳の復旧手順に従い、履歴を確認してからサーバーを再起動してください。
+cli-error-ledger-history-invalid = この Azami の台帳のマイグレーション履歴は、このサーバーのビルドと一致しません。データベースの設定を確認し、履歴に合うビルドを使ってください。履歴が壊れている場合は、検証済みのバックアップから復元してください。
+cli-error-ledger-unrecognized = 選択したデータベースを Azami の台帳として確認できませんでした。接続設定を確認し、新しい台帳を作る場合は空の保存先を指定してください。
 cli-error-ledger-migration-policy-missing = このリリースには互換性ポリシーが未定義のマイグレーションがあります。すべてのマイグレーションにポリシーを定義したリリースを使ってください。
 cli-error-ledger-schema-incomplete = 台帳のスキーマが不完全です。検証済みの完全な台帳バックアップを復元してから起動またはマイグレーションをやり直してください。
 cli-error-ledger-migration-failed = 台帳のマイグレーションに失敗しました。データベースの稼働を確認し、台帳の復旧手順に従ってから起動またはマイグレーションをやり直してください。
 cli-error-ledger-reader-registration-timeout = 台帳の reader 登録が { $stage } の段階で { $budget_seconds } 秒の上限に達しました。SQLite が使用中の場合は、実行中のトランザクションが終了してから同じ設定で再試行してください。
 cli-error-readiness-check-failed = 準備状態の確認に失敗しました。サーバーのログを確認してから再試行してください。
-cli-error-ledger-reader-lease-expired = 台帳 reader の lease が切れました。対象サーバーと同じ環境・設定・ヘルスポートで準備状態を確認してください。
-cli-error-ledger-reader-renewal-failed = 台帳 reader の lease を更新できませんでした。対象サーバーと同じ環境・設定・ヘルスポートで準備状態を確認してください。
+cli-error-ledger-reader-lease-expired = 台帳 reader の lease が切れました。 { -cli-server-check-ready-location }
+cli-error-ledger-reader-renewal-failed = 台帳 reader の lease を更新できませんでした。 { -cli-server-check-ready-location }
 cli-error-readiness-ledger-reader-lease-expired = サーバーの台帳 reader の lease が切れています。
 cli-error-readiness-ledger-probe-timeout = 台帳の準備状態を確認するクエリが時間切れになりました。
 cli-error-readiness-ledger-probe-failed = 台帳の準備状態を確認するクエリが失敗しました。
@@ -277,8 +278,8 @@ cli-member-prepare-rpc-timeout = Member 資格情報の準備の応答を期限�
 cli-member-exchange-rpc-timeout = Member 資格情報の交換の応答を期限内に確認できませんでした。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
 cli-error-client-deadline-exceeded = サーバー呼び出しが期限を超えました。
 cli-error-client-unavailable = サーバーは一時的に利用できません。
-cli-error-client-ledger-reader-unavailable = サーバーが台帳を読めることを確かめられず、処理を始める前に要求を断りました。同じ要求をやり直してください。
-cli-error-client-ledger-reader-deadline-exceeded = サーバーは期限までに台帳を読めることを確かめられず、処理を始める前に要求を断りました。同じ要求をやり直してください。
+cli-error-client-ledger-reader-unavailable = サーバーが台帳を読めることを確かめられず、処理を始める前に要求を断りました。サーバーの準備ができてから同じ要求をやり直してください。 { -cli-server-check-ready-location }
+cli-error-client-ledger-reader-deadline-exceeded = サーバーは期限までに台帳を読めることを確かめられず、処理を始める前に要求を断りました。サーバーの準備ができてから同じ要求をやり直してください。 { -cli-server-check-ready-location }
 cli-error-client-outcome-unknown = サーバーが操作を適用した可能性があります。記録された結果を確認してください。
 cli-error-report-retry-stdin = 再試行するときは、元と同じ Report 本文を標準入力で渡してください。
 cli-error-client-endpoint-rejected = サーバーの接続先が拒否されました。
@@ -315,7 +316,7 @@ cli-error-delivery-input-already-admitted = この Delivery には入力許可�
 cli-error-delivery-invalid-transition = Delivery の現在の状態では、この操作を実行できません。
 cli-error-ledger-command-conflict = このコマンド ID は別の操作で使用されています。新しい ID を選ぶ前に、元の操作を確認してください。
 cli-error-source-formation-mismatch = --formation に元の Team の Formation ファイルを指定してください。後続の Team には同じ Formation ID が必要です。
-cli-error-ledger-event-kind-unavailable = サーバーはこの種類の Event をまだ記録できません。
+cli-error-ledger-event-kind-unavailable = サーバーはこの種類の Event をまだ記録できません。 { -cli-server-check-ready-location }
 cli-error-seating-plan-stale = 配席案を更新し、確認してから再送してください。
 cli-error-seat-binding-changed = ペインの紐付けが変わりました。配席案を更新して確認してください。
 cli-error-seat-identity-pending = エージェントのセッションがまだ報告されていません。対象のエージェントが起動していなければ、そのペインで起動してください。そこで一度やり取りを終えてから、配席を更新してください。
@@ -340,6 +341,8 @@ cli-error-service-operation-failed = サービスの操作に失敗しました�
 cli-error-service-activation-busy = Worker が安全に切り替えられる状態になりませんでした。準備ができてから azami worker install を再実行してください。
 cli-error-service-activation-target-changed = 切り替え中に Worker の実行ファイルが変わりました。再実行する前に worker status を確認してください。
 cli-error-service-activation-uncertain = Worker の切り替えを確認できませんでした。次の操作を行う前に worker status を確認してください。
+cli-error-service-activation-replacement-waiting = 以前の配送プロセスは終了しました。新しいプロセスがサーバーの準備を確認するまで配送受付を一時停止しています。
+cli-error-service-activation-replacement-unsupported = サーバーが Worker の安全な入れ替えに対応していません。azami worker status で状態を確認してください。
 
 cli-error-service-foreground-worker = 手動で起動した Worker が動いています。その端末で Ctrl+C を押して停止してから、登録または再起動してください。
 
@@ -520,6 +523,17 @@ cli-error-team-not-found = Team が見つかりません。Team ID とサーバ�
 cli-error-team-actor-required = この Team の操作を許可された資格情報を使用してください。
 
 cli-error-team-ended = この Team はすでに終了しています。
+cli-error-ledger-read = サーバーが Team の台帳を読み取れませんでした。Operator にストレージへの接続を確認してもらってください。 { -cli-server-check-ready-location }
+cli-error-ledger-history-unreadable = サーバーが記録済みの履歴から Team を復元できませんでした。再実行の前に Operator にサーバーログを確認してもらってください。 { -cli-server-check-ready-location }
+cli-error-target-member-not-seated = 対象に利用できる席がありません。Team の状態を確かめてから対象を選び直してください。
+cli-error-target-seat-unavailable = 選んだ窓に利用できる席がありません。利用できる窓を確認してから対象を選び直してください。
+cli-error-target-observation-stale = 窓の状態がまだ更新されていません。Worker が観測を更新してから、選び直して確定してください。
+cli-error-target-selection-changed = 観測した後に対象の窓かセッションが変わりました。Team の状態を確かめて対象を選び直してください。
+cli-error-worker-retirement-unsupported = サーバーまたは現在の Worker は、安全に配送を終了できるか確認する機能に対応していません。入れ替えの前に Worker の状態を確認してください。
+cli-error-worker-retirement-stale = 終了の要求が、現在の Worker の接続または受付の一時停止と一致しません。入れ替えの前に Worker の状態を確認してください。
+cli-error-worker-retirement-pending = Receipt 待ちなど、結果が確定していない配送がサーバーに残っています。入れ替えの前に Worker の状態を確認してください。
+cli-worker-retirement-not-paused = 入れ替えは受付の一時停止を確認する前に止まりました。
+cli-worker-retirement-released = 受付の一時停止を解除し、現在の配送プロセスが受付を続けています。
 
 cli-error-team-has-open-tasks = Team を終了する前に、未完了の Task に対処してください。
 
@@ -693,6 +707,7 @@ cli-root-shape = azami <物> <動詞>
 cli-details-team = 対象と権限: --team は稼働中の Team の名前か不変 ID を受け付けます。Member 操作の既定は自分の席です。rename、close、abandon-input には対象の不変 Team ID が必要です。--operator は対応する操作だけで使います。list は閲覧できる Team を機械 ID で絞れます。
 cli-details-member = 対象と権限: --member は相手を選び、実行する席は選びません。show の既定は自分の席です。--team で Team を絞り、add、delete、move の対象は明示してください。
 cli-details-task = 対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。write と read の --task 省略は自分の未完了 Task が1つの場合だけです。create の宛先、wait、close、cancel の Task は明示してください。
+cli-details-message = 対象と権限: --team は送受信に使う自分の席を選びます。別の Team への宛先は、その Team の司令塔です。read では自分が送信または受信したメッセージを読めます。
 cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓を一覧表示します。--machine で機械 ID を選べます。管理者として見るには --operator を使います。
 cli-details-skills = 対象と権限: show は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
 cli-error-hook-ownership-conflict = { $path } にある既存の受領フックを Azami が確認できませんでした。設定を確認し、不要と確かめた項目だけを取り除いてから azami hooks install を再実行してください。
@@ -733,13 +748,14 @@ cli-hook-settings-current = { $path } の受領フックは設定済みです。
 
 cli-service-admission-awaiting-child = 配送受付は閉じています。ホストが配送プロセスを待っています。
 cli-service-admission-connecting = 配送受付は閉じています。配送プロセスがサーバーに接続しています。
-cli-service-admission-server-unavailable = 配送受付は閉じています。配送プロセスがサーバー接続を確立または維持できませんでした。下の Worker ログを確認してください。
+cli-service-admission-server-unavailable = サーバーとの接続を待っています。Worker が再接続するまで配送受付を一時停止しています。
 cli-service-admission-server-incompatible = 配送受付は閉じています。配送プロセスとサーバーで配送または観測の対応が一致しません。双方のバージョンと下の Worker ログを確認してください。
 cli-service-admission-preparing-observations = 配送受付は閉じています。配送プロセスがペインの初回観測を準備しています。
 cli-service-admission-observation-failed = 配送受付は閉じています。ペインの初回観測の準備に失敗しました。Herdr の稼働状況と下の Worker ログを確認してください。
 cli-service-admission-child-ready = 配送受付は閉じています。配送プロセスが準備完了を通知し、ホストが確認しています。
 cli-service-admission-origin-mismatch = 配送受付は閉じています。サーバーのオリジンが異なるため、ホストが配送プロセスの準備完了を拒みました。保存済みの Worker 設定と下の Worker ログを確認してください。
-cli-service-admission-retirement-unsupported = 配送受付は閉じています。新しい配送プロセスは安全な引き継ぎにサーバーが対応していることを確認できませんでした。下の Worker ログと、Worker・サーバー双方のバージョンを確認してください。
+cli-service-admission-retirement-unsupported = 配送受付を一時停止しています。サーバーは Worker の安全な入れ替えに必要な機能に対応していません。下に表示されたコマンドで Worker ログを確認してください。
+cli-service-admission-retirement-check-waiting = 以前の配送プロセスは終了しました。新しいプロセスがサーバーの準備を確認しています。
 cli-service-admission-receipt-failed = 配送受付は閉じています。ホストが配送プロセスを Receipt ストアに接続できませんでした。下の Worker ログを確認してください。
 cli-service-admission-open-not-sent = 配送受付は閉じています。ホストが配送プロセスに Open を送信できませんでした。下の Worker ログを確認してください。
 cli-service-admission-awaiting-confirmation = 配送受付は閉じています。ホストは Open を送信し、配送プロセスの確認を待っています。
@@ -760,6 +776,64 @@ cli-delivery-check-socket = 届け先の機械で { $command } から Worker ロ
 cli-hook-settings-removed = { $provider }: 管理対象の受領フックを削除しました。
 cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見つかりませんでした。
 
+cli-command-message = 確認済みの Member の席の間で、非公開のメッセージをやり取りします。
+cli-command-message-write = 最大 16 KiB の UTF-8 本文を標準入力から送るか、以前の書き込みを照合します。
+cli-command-message-read = 受信一覧か送受信した 1 件を読みます。サーバーが本文を削除した後も、出力は会話履歴や保存ファイルに残ることがあります。
+cli-example-message-write =
+    宛先は azami team list の team_name または team_id 列から選びます。
+    位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。
+    送信: cat message.txt | azami message write target --team source
+    保存した宛先や、名前が coordinator または member の Team には Team ID を使います。cat message.txt | azami message write run:target --team run:source
+    同じ Team の Member に送信: cat reply.txt | azami message write member --team run:source --member MEMBER_ID
+    送信結果の照合: azami message write --team run:source --command-id COMMAND </dev/null
+cli-example-message-read =
+    別 Team への返信は、左側に表示された送信元 Team ID を宛先に指定します。
+    cat reply.txt | azami message write run:original-source --team run:your-team
+    返信先はその Team の司令塔です。同じ Team の Member への返信は、表示された送信元 Member ID を message write member --member MEMBER_ID に指定します。
+cli-example-team-list-message =
+    team_name と team_id 列の値を azami message write の宛先に指定できます。
+    coordinator_node_id が空欄の Team には、メッセージを受け取る司令塔の席がありません。
+cli-option-message-page-size = 1 ページに 1〜50 件を返します。既定は 20 件です。
+cli-message-invalid-input = 宛先と必要な指定を確認してください。照合には元の Team と Command ID を使い、標準入力は端末か null デバイスにします。
+cli-message-body-blank = 本文が空白だけです。標準入力に空でない UTF-8 本文を渡してください。
+cli-message-body-too-large = 本文が 16 KiB を超えています。UTF-8 本文を短くしてから送信してください。
+cli-message-body-encoding = 本文が正しい UTF-8 ではありません。変換してから送信してください。
+cli-message-body-unreadable = 本文を読み取れませんでした。標準入力のファイルやパイプを確認してください。
+cli-message-secret = 資格情報の形式に一致する文字列があります。その部分を取り除いてから送信してください。
+cli-message-source-required = 確認済みの Member の席が 1 つ必要です。着席した窓で実行し、複数の席がある場合は Team を指定してください。
+cli-message-destination-unavailable = この送信者は宛先を利用できません。権限のある範囲で宛先を確認してください。
+cli-message-destination-changed = 書き込み前に確定済みの宛先が変わりました。送信するか判断する前に、現在の宛先を確認してください。
+cli-message-conflict = Command ID が記録済みの送信内容と一致しません。元の結果を照合してください。
+cli-message-unknown = サーバーが記録したか確認できませんでした。再送するか判断する前に照合してください。
+cli-message-unavailable-outcome = 元の結果を確認できませんでした。すでに記録された可能性があります。再送するか決める前に、権限のある連絡手段で宛先に確認してください。
+cli-message-not-found = この Member は指定のメッセージを利用できません。確認済みの席で受信箱を読んでください。
+cli-message-page-invalid = このページトークンは現在の受信箱で使えません。最初のページから読み直してください。
+cli-message-rate-after = 送信回数の上限に達し、記録されませんでした。新たに送るか判断する前に、少なくとも { $seconds } 秒待ってください。
+cli-message-rate = 送信回数の上限に達し、記録されませんでした。新たに送るか判断する前に待ってください。
+cli-message-capacity = 容量の上限に達し、記録されませんでした。メンテナンスで容量が空いてから、新たな送信を検討してください。
+cli-message-pending = 結果は未確定です。準備の期限まで最大 { $seconds } 秒です。再度照合してください。
+cli-message-incompatible = サーバーはこの操作に対応していません。クライアントとサーバーの版を確認してください。
+cli-message-lookup-connection = 照合でサーバーの応答を確認できませんでした。書き込みの成否は不明です。
+cli-message-connection = 有効なサーバー応答を確認できませんでした。接続とコマンドのヘルプを確認してください。
+cli-message-recorded = メッセージを記録しました
+cli-message-notice = 窓への通知
+cli-message-recipient-can-read = 宛先は確認済みの席で azami message read を実行して読めます。
+cli-message-none = 受信したメッセージはありません。
+cli-message-expired = サーバーに保存された本文は期限切れです。
+cli-message-continue = 続きを読むには
+worker-team-message = { $run } の { $member } 宛てに非公開メッセージが届いています。
+    メッセージ { $message } は { $command } で読めます。
+cli-message-notice-pending = 宛先の窓への通知を待っています。
+cli-message-notice-capacity = 通知の待ち行列が満杯のため省略しました。
+cli-message-notice-expired = 通知を送る前に期限が切れました。
+cli-message-notice-suppressed = 指定した席が現在の席と合わないため省略しました。
+cli-message-notice-deferred = Worker が通知を送れませんでした。
+cli-message-notice-received = Worker が窓への受け渡しを確認しました。
+cli-message-notice-turn-started = 窓で会話が始まった記録があります。
+cli-message-notice-unknown = 窓への入力は許可されましたが、受け渡しは未確認です。
+cli-message-notice-unavailable = 通知の記録を確認できません。
+cli-message-body-missing = 台帳にメッセージの記録はありますが、保存期限前の本文が見つかりません。Server の管理者に台帳とバックアップの確認を依頼してください。
+cli-message-recorded-output = Server はメッセージを記録しましたが、標準出力に受領結果を書けませんでした。案内の照合コマンドで、再送せずに受領結果を確認してください。
 cli-error-invalid-team-selector = 稼働中の Team の正確な名前か、run: で始まる不変の Team ID を指定してください。
 cli-error-team-create-inspect-owner = 新しい Team に確認済みの席がない場合は、所有する Operator に、本人の端末から同じ Team ID を --operator 付きで確認するよう依頼してください。
 cli-error-team-name-invalid = 名前は小文字の ASCII 英数字で1〜63バイトとし、区切りにはハイフンを1個ずつ使ってください。
@@ -799,9 +873,10 @@ herdr-picker-tab-picker = 席の選択
 herdr-picker-tab-teams = チーム
 herdr-picker-tab-settings = 設定
 herdr-picker-tabs-help = Tab / Shift+Tab タブ切替  ·  Esc 閉じる
-herdr-picker-draft-help = F 定義  N 名前  ↑↓ 窓  ←→ 役割  Enter 確認  R 更新  Tab タブ  Esc 閉じる
+herdr-picker-draft-help = F 定義  N 名前  ↑↓ 窓  ←→ 役割を割り当て  Enter 確認  R 更新  Tab タブ  Esc 閉じる
 herdr-picker-edit-help = Enter 適用  ·  Esc 戻る
-herdr-picker-review-help = ↑↓ 席  ·  Esc 戻る  ·  Tab タブ切替
+herdr-picker-review-help = Esc 戻る
+herdr-picker-review-resize = すべての席を確認できるよう、窓を広げてください。
 herdr-picker-teams-help = ↑↓ 選択  Enter 詳細  R 更新  M 続き  Tab タブ  Esc 閉じる
 herdr-picker-file = Formation TOML
 herdr-picker-name = チーム名
@@ -830,12 +905,8 @@ herdr-picker-required = Formation TOML とチーム名が必要です。F と N 
 herdr-picker-conflict = 同じ役割か窓が複数選ばれています。重複する選択を直してください。
 herdr-picker-coordinator-required = 司令塔が空席です。準備済みの窓を割り当ててください。
 herdr-picker-review = 最初の着席を確認
-herdr-picker-create-later = この版ではチームを作成できません。
+herdr-picker-review-unseated = 空席
 herdr-picker-secret = チーム名か Formation に含まれる資格情報を取り除き、下書きを確認し直してください。
-herdr-picker-recovery = 作成結果の確認待ち
-herdr-picker-recovery-later = 記録を残してください。名前付き作成に対応した版で元のサーバーと Operator を使って再開します。
-herdr-picker-state-error = 保護された復旧記録を読み取れません。Azami の状態ディレクトリの権限を確かめ、開き直してください。
-herdr-picker-save-error = 復旧記録を保存できません。状態ディレクトリの権限を確かめるか、開き直して既存の記録を確認してください。
 herdr-picker-empty-teams = この一覧に稼働中のチームはありません。
 herdr-picker-teams-unavailable = チーム一覧を取得できません。
 herdr-picker-settings-readonly = 実効設定 · 読み取り専用
@@ -861,3 +932,28 @@ cli-service-install-unconfirmed = Worker の切り替えを確認できません
 cli-service-install-left-stopped = Worker は停止したままです。
 
 formation-recovery-waiting = Azami サーバーの応答を待っています。
+
+herdr-picker-review-create-help = C チームを作成  ·  Esc 戻る
+herdr-picker-source-hint = 司令塔は「この窓」と表示された窓に割り当てます。
+herdr-picker-source-pane = この窓
+herdr-picker-source-occupied = 開いた窓にはすでに席があります。空いている準備済みの窓で開いてください。
+herdr-picker-name-invalid = チーム名が無効です。N を押し、1〜63 字の小文字英数字を使い、区切りはハイフン 1 個にしてください。
+herdr-picker-create-connect = 窓または Worker を確認できません。azami worker status を確認し、準備済みの窓で開いてください。
+herdr-picker-create-window = 開いた窓を使えません。空いている準備済みの窓で開いてください。
+herdr-picker-coordinator-local = 「この窓」に司令塔を割り当て、もう一度確認してください。
+herdr-picker-create-name-conflict = チームを作成できません。名前が使われています。N を押して別の名前にしてください。
+herdr-picker-create-changed = 窓が変わったか使用中のため作成できません。R を押し、席を確認し直してください。
+herdr-picker-create-denied = Worker または窓の権限が無効です。azami worker status を確認し、開き直してください。
+herdr-picker-create-connection = サーバーに接続できず作成できません。azami worker status を確認し、R を押してください。
+herdr-picker-create-refused = 作成が拒否されました。Formation と選んだ窓を見直し、もう一度確認してください。
+herdr-picker-created = チームを作成しました
+herdr-picker-prompt-accepted = この窓に手順を送りました（Herdr 受付）。
+herdr-picker-prompt-unconfirmed = 案内の送信を確認できません。この窓で azami skills show coordinator を読むよう頼んでください。
+herdr-picker-coordinator-prompt =
+    { $team }（{ $run }）の司令塔に着席しました。
+    まず `azami skills show coordinator` を実行し、手順を読んでください。
+    この Team の仕事をまだ人から頼まれていなければ、「この Team で何をしますか？」と聞き、返事を待ってください。
+    依頼を受けたら `azami team show --team='{ $run }'` で担当者の Member ID を確認し、この Team に最初の Task を出してください。
+herdr-picker-unknown = チームの作成結果を確認できません
+herdr-picker-unknown-next = 別のチームを作る前に、このチーム ID を確認してください。
+herdr-picker-unknown-help = Enter 元の結果を確認  ·  Esc 閉じる
