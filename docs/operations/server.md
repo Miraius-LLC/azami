@@ -498,21 +498,58 @@ directory read-write at `/var/lib/azami`, and pass
 directory when replacing a container with the same image. If the state
 is lost, keep the Ledger intact and follow the recovery procedure below.
 
+### Back up an admitted Ledger
+
+For builds implementing the Ledger startup guard, collect recovery evidence
+with every backup. Stop all Ledger writers and confirm exit. Follow the
+[SQLite backup or PostgreSQL dump procedure](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement)
+using the admitted source. Keep writes paused until the backup and its
+record are saved.
+
+Run the original executable with its original deployment state directory
+and configuration. Set `source_config` to that configuration file,
+`backup` to the completed SQLite backup or PostgreSQL dump, and
+`backup_record` to a new JSON file path in the same private backup
+directory. For a container, pass paths readable by the service account
+inside the container.
+
+```sh
+(
+  umask 077
+  azami --json server migrate --check --config "$source_config" \
+    --record-backup "$backup" > "$backup_record.tmp" &&
+    mv "$backup_record.tmp" "$backup_record"
+)
+```
+
+Keep the artifact and record in the protected backup archive separately
+from the serving state directory. Retain the exact executable or pinned
+image needed to run the check again. The record binds the artifact checksum
+to the logical snapshot digest, Ledger admission ID, and executable digest
+at the backup cutoff. If capture fails, resolve the error before treating
+the backup as recoverable. After capture, resume ordinary service as needed.
+Verify the backup by restoring it to the disposable target in the linked
+procedure and running the read-only recovery check below against that
+target. Backup verification ends at a successful check.
+
 ### Recover a Ledger with the original build
 
-For builds implementing the guard, retain the exact executable or pinned
-image with a protected backup record captured from the admitted deployment.
-Keep the record separate from the serving state directory. It records the
-backup checksum, the logical snapshot digest, the Ledger admission ID, and
-the original executable digest.
-
 Stop writers and restore a verified backup to a separate destination. For
-same-target recovery, retire the old admission record before restoring.
-Use the original build and the intended server configuration to run
-`azami --json server migrate --check --config SERVER_TOML`. The read-only
-check verifies the evidence and replay and prepares a recovery approval for
-the restored target. The deployment owner approves the target and backup
-cutoff. Save the approved file with mode `0600` and set
+same-target recovery, retire the old admission record before restoring. Set
+`restore_config` to the intended server configuration for the restored
+target. Use the original executable and set `backup` and `backup_record`
+to the archived pair from the backup procedure. The source state directory
+is unnecessary for this check.
+
+```sh
+azami --json server migrate --check --config "$restore_config" \
+  --backup-artifact "$backup" --backup-record "$backup_record"
+```
+
+The read-only check verifies the backup, restored snapshot, original build,
+and replay. It prepares a recovery approval for that target. For actual
+recovery, the deployment owner approves the target and backup cutoff.
+Save the approved file with mode `0600` and set
 `ledger_reuse_approval` in the server configuration to its path. For a
 container, put the file in the protected state mount and use its path
 inside the container. Start the original build, verify readiness and the

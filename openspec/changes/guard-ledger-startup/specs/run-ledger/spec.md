@@ -52,13 +52,25 @@ or invalidate the deployment record before restoring in place.
 - **THEN** the copied marker alone cannot authorize admission
 - **AND** a supported restore requires a new decision even if the executable and Ledger contents match the previous installation
 
+### Requirement: Capture recovery evidence from an admitted Ledger
+
+Read-only backup capture SHALL require an admitted source and record the
+artifact checksum and source snapshot before writes resume. The backup
+procedure SHALL store the record independently of serving state.
+
+#### Scenario: Capture evidence during a routine backup
+
+- **WHEN** the Operator completes a backup while writes are paused and checks the admitted source with the artifact
+- **THEN** the check produces a record binding the artifact to the source snapshot, admission ID, executable and cutoff for independent storage
+- **AND** the recovery check can validate a disposable restore without approving it
+
 ### Requirement: Recover a verified Ledger with its original executable
 
-Recovery SHALL require an already-restored snapshot, a verified backup
-record independent of the serving state directory, the original admitted
-executable, and approval for the new target and storage incarnation.
-Recovery SHALL preserve Ledger contents and migration history when it
-records new admission. It SHALL NOT authorize a different executable.
+Read-only recovery inspection SHALL verify the explicitly supplied backup
+and record without source serving state. Recovery SHALL require a verified
+restored snapshot, the original admitted executable, and approval for the
+restored target and storage incarnation. Recovery SHALL preserve Ledger
+contents and migration history.
 
 #### Scenario: Recover an RC or stable Ledger
 
