@@ -116,6 +116,7 @@ fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation) {
         }
         HookReceiptInvocation::InstalledCodex { socket, home } => (socket, Some(home)),
     };
+    let installed_codex = codex_home.is_some();
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -134,14 +135,25 @@ fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation) {
             )
             .await
         {
+            // The hook frame comes from stdin. Keep its identifier bounded.
+            let delivery_id: String = delivery_id.chars().take(128).collect();
             eprintln!("Hook receipt not acknowledged for Delivery {delivery_id}: {failure}");
-            if let Some(home) = codex_home {
-                // Bound the persisted ID as a frame can come from untrusted stdin.
-                let delivery_id: String = delivery_id.chars().take(128).collect();
-                let diagnostic =
-                    format!("Hook receipt not acknowledged for Delivery {delivery_id}: {failure}");
+            let home = codex_home.or_else(|| {
+                std::env::var_os("CLAUDE_CONFIG_DIR")
+                    .filter(|path| !path.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::home_dir().map(|home| home.join(".claude")))
+                    .filter(|path| path.is_absolute())
+            });
+            if let Some(home) = home {
+                let diagnostic = if installed_codex {
+                    format!("Hook receipt not acknowledged for Delivery {delivery_id}: {failure}. Run azami worker status.")
+                } else {
+                    let reason = failure.code();
+                    format!("Claude Code hook receipt not acknowledged ({reason}): {failure}. Run azami worker status.")
+                };
                 let write = tokio::task::spawn_blocking(move || {
-                    azami_cli::record_codex_hook_failure(&home, &diagnostic)
+                    azami_cli::record_hook_failure(&home, &diagnostic)
                 });
                 // The installed hook has one second to exit. Reserve room for
                 // process shutdown even when the Worker never acknowledges.

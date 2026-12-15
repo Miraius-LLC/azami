@@ -710,3 +710,22 @@ cli-delivery-check-agent = Check the agent directly in the destination pane. On 
 cli-delivery-check-socket = On the destination machine, use { $command } to inspect the Worker logs and check that the destination session has opened its native socket.
 cli-hook-settings-removed = { $provider }: Removed the managed receipt hook.
 cli-hook-settings-absent = { $provider }: No managed receipt hook found.
+
+worker-delivery-input-refused = The Worker stopped before submitting input at { $stage } ({ $reason }). Check Delivery evidence with { $command } before taking further action.
+worker-delivery-admission-unconfirmed = The Worker could not confirm permission to submit input at { $stage } ({ $reason }). Leave this Delivery for reconciliation. Do not resend it. Check { $command }.
+worker-delivery-input-stage = { $stage ->
+    [bind_session] session binding
+    [begin_input] input admission
+   *[before_input] the final native check
+}
+worker-delivery-input-reason = { $reason ->
+    [delivery_deadline_expired] the Delivery deadline elapsed
+    [deadline_expired] the native input deadline elapsed
+    [client_outcome_unknown] no conclusive Server reply
+    [ledger_command_conflict] an earlier binding may have been recorded
+    [delivery_input_already_admitted] a previous attempt already obtained permission
+    [session_mismatch] the observed session no longer matches the pinned recipient
+    [rejected_before_input] the native route rejected the attempt before sending
+    [unavailable] the native route became unavailable
+   *[other] { $reason }
+}

@@ -347,3 +347,23 @@ Presentation language SHALL resolve independently through personal settings.
 
 - **WHEN** a reader changes its presentation language before reading a recorded Message
 - **THEN** the submitted Message body remains unchanged
+
+### Requirement: Explain native input and hook receipt failures
+
+The Worker SHALL expose the failed stage and a safe reason when native
+input is definitively refused or a reply does not confirm admission.
+Diagnostics SHALL direct the operator to Delivery evidence and SHALL NOT
+suggest repeating input based on a missing reply. Definitive non-submission
+continues to use the existing Delivery deferral evidence.
+
+#### Scenario: Lose the input admission reply
+
+- **WHEN** the Worker does not confirm input admission
+- **THEN** its diagnostic identifies the failed step and directs the operator to inspect Team status without resending
+- **AND** it does not record definitive non-submission from the missing reply
+
+#### Scenario: Fail to forward a Claude Code hook Receipt
+
+- **WHEN** a valid framed hook receipt cannot obtain local acknowledgement
+- **THEN** the hook leaves one bounded local diagnostic with the failure and Worker status guidance when the provider directory is writable
+- **AND** it omits the prompt, session ID and correlation token and lets the agent continue
