@@ -283,6 +283,7 @@ continuing. This verifies the preserved credential against the old server
 and restores the saved origin. If recovery fails, stop and inspect that
 version's diagnostics before doing any enrollment. Start the Workers with
 the v0.0.2 foreground command. Check a fresh connection for each expected
-old Node in the old server log. Use the v0.0.2 CLI to run
-`azami --json run panes` in the configured Operator terminal and verify
-the expected Nodes and panes before resuming agent commands.
+old Node in the old server log. Use the v0.0.2 CLI in the configured
+Operator terminal to verify the expected Nodes and panes before resuming
+agent commands. Follow the
+[v0.0.2 pane verification procedure](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/operations/server.md#L90).
