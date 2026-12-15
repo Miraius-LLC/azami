@@ -20,17 +20,14 @@
 - [ ] 1.4 Implement scoped receipt lookup and pinned command submission.
   Test response loss after commit, submission that never arrives, and a
   rollback whose failure response is lost. Use a controlled clock and fence
-  contention to test pending, sealed non-commit, commit before sealing, a
-  late submission after sealing or cleanup, Server restart, and missing or
-  foreign outcomes. Test changed intent, source seat changes, preparation
-  caps, and receipt survival after body expiry. Fill the sender and Server
-  open caps separately. Seal an attempt and verify immediate admission of
-  a new preparation and authorized lookup of the old Command ID without
-  advancing the clock 24 hours. Saturate both terminal caps to verify that
-  sealing still frees open slots, the latest outcome remains available, and
-  evicted outcomes return unavailable and cannot accept delayed submissions.
-  Assert that lookup is read-only
-  and never offers a resend for an unknown or terminal outcome.
+  contention to cover both commit-first and closure-first orders, deadline
+  rejection before cleanup, and delayed submission after removal and restart.
+  Fill the sender and Server open caps separately. Verify that commit or
+  closure frees a slot immediately and that a removed preparation cannot
+  be reopened. Test changed intent, source seat changes, missing or foreign
+  outcomes, and receipt survival after body expiry. Assert that open
+  preparations give pending, removed preparations give unavailable with
+  manual confirmation guidance, and lookup never writes or offers a resend.
 
 ## 2. Read and command surface
 
@@ -52,18 +49,37 @@
 
 - [ ] 3.1 Add the Message notice purpose and persist its registration or skip
   reason with the original write. Verify protocol regeneration and the
-  storage compatibility declaration. Test recovery before reservation,
-  quota races, capacity skips, expiry, and the ordinary Task queue budget.
+  storage compatibility declaration. Test quota races, capacity skips,
+  expiry, and the ordinary Task queue budget.
 - [ ] 3.2 Reuse the admission, generation and native route fences with the
   pinned Message recipient. Exercise Codex and Claude adapters with
   disposable fixtures. Check a moved recipient, stale coordinator, and
   lost confirmation after native input. Assert one possible submission,
   a body-free notice and logs, and no effect on read or Task state.
+- [ ] 3.3 Implement durable startup and reconnect discovery with the shared
+  conditional first reservation. Stop the Server immediately after commit
+  and before first reservation, reopen the same ledger, and reconnect the
+  Worker. Count one Message and one native input separately. Check the
+  original Delivery ID and one reservation even when scans race normal
+  dispatch. Cover expiry and endpoint invalidation before reservation with
+  the Worker offline, and temporarily unavailable capacity. Lose native
+  input confirmation in a separate run and verify no second input on restart
+  or reconnect.
+- [ ] 3.4 Use the authorized receipt lookup to project the current durable
+  notice state. Reconcile a previously pending notice after expiry and
+  suppression using the same Command ID. Assert recorded plus the new
+  notice state, private inbox guidance without a read or reply claim, and
+  no new Message, reservation, or native input.
 
 ## 4. Integrated verification
 
 - [ ] 4.1 Exercise seated Member to coordinator, coordinator to Member, and
   cross-Node coordinator to coordinator through matching CLI, Server and
-  Worker builds. Check that native deferral still leaves the original
-  body in the inbox and that a retry by Command ID does not send again.
-  Run the workspace check and strict OpenSpec validation.
+  Worker builds. For cross-Node delivery, assert a distinctive test body
+  is absent from every Worker-bound RPC for the notice. Execute the exact
+  read command from the notice in the original recipient's verified seat
+  and verify the body. Run the same command as a different Member and as a
+  successor in that seat to verify they receive neither body nor existence
+  information. Check that native deferral still leaves the original body in
+  the inbox and that lookup by Command ID does not send again. Run the
+  workspace check and strict OpenSpec validation.

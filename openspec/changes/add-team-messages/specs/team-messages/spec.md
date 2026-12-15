@@ -44,13 +44,19 @@ recipient visibility, and the notice disposition. The Command ID SHALL bind
 both immutable endpoints and the original intent. A confirmed outcome SHALL
 identify the Message and endpoints without returning its body. The Server
 SHALL bound the acceptance window for each prepared attempt and serialize
-expiry with submission so a terminal non-commit cannot later become a write.
+closure with submission so a delayed submission cannot reopen a preparation.
 
 #### Scenario: Recover after a lost response
 
 - **WHEN** the original authorized actor reconciles the command under the same Command ID
-- **THEN** the CLI returns the recorded metadata independently of the recipient's current address or notice outcome
+- **THEN** the CLI returns the committed Message and endpoint IDs and the current durable notice state from the same authorized snapshot
 - **AND** reconciliation cannot append a Message or enqueue another notice
+
+#### Scenario: The notice changes after the write returns
+
+- **WHEN** the original authorized actor looks up a recorded Message whose notice has since expired or been suppressed
+- **THEN** the result reports the Message as recorded and the present notice state separately
+- **AND** the CLI directs the sender to the recipient's private inbox as the retrieval path, subject to authorization and retention, without claiming that the recipient read or replied
 
 #### Scenario: Reuse a command with a different intent
 
@@ -60,15 +66,20 @@ expiry with submission so a terminal non-commit cannot later become a write.
 
 #### Scenario: Lose a submission or lose the response after rollback
 
-- **WHEN** a prepared submission never arrives or rolls back and the Server closes its acceptance window without a committed receipt
-- **THEN** an authorized lookup reports terminal non-commit and a late submission under the same Command ID cannot write
-- **AND** no retry or new send command is offered
+- **WHEN** a prepared submission never arrives or rolls back and the Server closes and removes the preparation without a committed receipt
+- **THEN** a late submission under the same Command ID cannot write
+- **AND** lookup reports an unavailable outcome without claiming that the Message was unsent
 
 #### Scenario: Find no conclusive receipt
 
 - **WHEN** lookup sees an open preparation
 - **THEN** it reports a pending outcome and offers only the same lookup
-- **AND** if the lookup cannot verify the original outcome, it ends recovery without claiming non-commit or offering to resend
+
+#### Scenario: Look up an unavailable outcome
+
+- **WHEN** lookup finds no visible preparation or committed receipt
+- **THEN** it reports the outcome as unavailable, makes clear that a commit remains possible, and ends automatic recovery
+- **AND** it tells the caller to confirm with the intended recipient through an existing authorized channel before deciding whether to send again and offers no resend command
 
 #### Scenario: Supply write input with the lookup form
 
@@ -77,22 +88,14 @@ expiry with submission so a terminal non-commit cannot later become a write.
 
 ### Requirement: Keep preparation capacity available after an attempt ends
 
-The Server SHALL release open preparation capacity atomically with either
-a committed receipt or sealed non-commit. It SHALL bound terminal
-non-commit records independently and evict old terminal records when that
-budget fills. Terminal records SHALL never block a new preparation.
+The Server SHALL release open preparation capacity atomically when a write
+commits or the preparation is closed. Closed preparations SHALL leave no
+non-commit history and SHALL NOT block a new preparation.
 
-#### Scenario: Seal an attempt while the preparation quota is full
+#### Scenario: Close an attempt while the preparation quota is full
 
-- **WHEN** a full sender or Server preparation quota gains a slot by sealing an attempt
+- **WHEN** a full sender or Server preparation quota gains a slot by committing or closing an attempt
 - **THEN** a fresh write can prepare immediately if its other prerequisites are met
-- **AND** the original Command ID remains available for authorized lookup while its terminal record is retained
-
-#### Scenario: Look up an evicted terminal outcome
-
-- **WHEN** a terminal non-commit record has been evicted and the original actor looks it up
-- **THEN** the outcome is unavailable without claiming the Message was unsent or offering to resend
-- **AND** late submission under that Command ID cannot write
 
 ### Requirement: Read private correspondence and retain bodies for a bounded time
 
@@ -140,7 +143,7 @@ Read help SHALL explain that authorized output can survive in transcripts.
 The CLI SHALL read body text from bounded standard input. The Server SHALL
 reject recognized credentials at the ledger boundary and use private content
 storage. Body text SHALL appear only in authorized read output, with terminal
-control sequences rendered safely. Write output, notice frames, logs,
+control sequences rendered safely. Write output, Worker-bound RPCs for notices, notice frames, logs,
 diagnostics, and commands SHALL omit the body.
 
 #### Scenario: Reject a secret or oversized body
@@ -159,12 +162,28 @@ pinned recipient, current placement and authority, and the Node generation.
 
 - **WHEN** the recorded recipient loses the verified native route or their captured placement changes before admission
 - **THEN** no notice is submitted to another endpoint and the Message remains recorded
+- **AND** transient route unavailability leaves the notice pending until expiry, while an invalidated pinned endpoint suppresses it
 
 #### Scenario: Lose confirmation after possible input
 
 - **WHEN** native input could have been submitted and confirmation is missing
 - **THEN** the outcome stays uncertain until evidence resolves it
 - **AND** the system neither repeats the native input nor types through the terminal as a fallback
+
+### Requirement: Recover committed notices before their first reservation
+
+The Server SHALL discover committed unreserved Message notices from durable
+state on startup and Worker reconnection, independently of Task recovery
+and previous scan cursors. All dispatch paths SHALL use the same atomic
+first reservation for the original Delivery ID before offering it.
+The Server SHALL terminalize unadmitted notices when their deadline expires
+or their pinned endpoint is invalidated, including while a Worker is offline.
+
+#### Scenario: Restart after commit and before the first reservation
+
+- **WHEN** the Server restarts after the Message commits but before its notice has a reservation, and the eligible Worker's connection is ready
+- **THEN** the Server reserves and offers that same Delivery ID without creating a second Message or requiring another send
+- **AND** repeated scans or concurrent dispatch cannot create another first reservation
 
 ### Requirement: Bound correspondence and notice load
 
