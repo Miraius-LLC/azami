@@ -19,11 +19,19 @@ unresolved 1Password reference using its prefix. Report that the token
 was not sent. Never retain the supplied value in a diagnostic and point
 both failures to pairing help.
 
+Reuse the cancellable, echo-disabled Worker join reader for pairing's
+Operator token on terminal stdin. Keep piped and redirected input
+unchanged. Restore terminal state before sending the request. During a
+request, cancellation reports an uncertain pairing outcome.
+
 Distinguish a missing local pane context or a verified empty current-seat
 set from a Worker or session verification failure. Reads with an Operator
 form can direct an authorized Operator to use that form explicitly.
 Member-only reads direct the caller to a seated pane. Preserve opaque
 errors for unverified or unmatched bindings and never change the actor.
+Treat omitted Member and explicit self on member show as own-seat reads.
+Name the required Team and, for other-Member show, a non-self Member in
+the Operator guidance.
 
 ### Typed safe details, not raw clap output
 
