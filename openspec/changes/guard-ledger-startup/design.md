@@ -7,8 +7,9 @@ currently enter the same storage migration planner.
 
 ## Goals / Non-Goals
 
-Admit empty destinations and explicitly retained development Ledgers.
-Record successful admission so the same server build can restart normally.
+Admit empty destinations, verified same-build restores, and explicitly
+retained development Ledgers. Record successful admission so the same
+server build can restart normally.
 Keep backups and existing records intact. Importing v0.0.2 history and
 supporting mixed builds are outside this change.
 
@@ -20,7 +21,8 @@ supporting mixed builds are outside this change.
 | --- | --- |
 | Missing SQLite file or independently empty PostgreSQL application schema | Initialize a fresh Ledger. An initialized schema with zero Events counts as existing. |
 | Ledger instance with a valid admission marker and matching deployment record for this exact server executable | Open it using the existing migration and reader checks. |
-| Existing development Ledger with matching reuse approval for a development executable | Validate its migration history and readable Events, then apply any allowed migrations and record admission in the same transaction. A release candidate or stable executable requires a separate empty destination for its first admission. |
+| Restored Ledger with verified recovery approval for its original executable | Re-admit the verified snapshot at this target with a new admission ID. |
+| Existing development Ledger with matching reuse approval for a development executable | Validate its migration history and readable Events, then apply any allowed migrations and record admission in the same transaction. |
 | Any other existing destination | Refuse without persistent writes, including when provenance, approval, or inspection is uncertain. |
 
 For PostgreSQL, resolve the effective schema search path before any write.
@@ -56,11 +58,29 @@ Database-only copies lack the corresponding record for their destination.
 A new file or recreated PostgreSQL relation changes the observed storage
 incarnation. A supported restore uses a separate destination or invalidates
 the outside admission record before restoring at the original destination.
-Require a new development reuse decision. A restore can preserve the
+Require a new admission decision. A restore can preserve the
 SQLite file identity or replay the same PostgreSQL catalog identities.
 The restore procedure invalidates admission even when physical identity
 provides no signal. Ledger backups and restores exclude the admission
 record.
+
+### Persist deployment state across container replacement
+
+For direct installs, use an owner-only deployment state directory that
+survives process replacement and host restart. For reference containers,
+`deploy/compose.ledger-state.yaml` mounts a dedicated host directory
+read-write at `/var/lib/azami` and sets `AZAMI_STATE_DIR` to that path.
+The directory is provisioned for the service UID/GID, mode `0700`, with
+records mode `0600`. Keep configuration and TLS mounts read-only.
+Use the same state mount and image for a one-off `server migrate` and
+for `server start`, including when the original container is removed.
+Container identity is irrelevant to admission. Recreating a container
+with the same executable, database instance, and state continues without
+Operator approval. Missing or inaccessible state cannot authorize an
+existing Ledger. The [operations guide](../../../docs/operations/server.md#persist-ledger-admission-state)
+shows the deployment setup.
+
+### Check admission before persistent changes
 
 Share admission between `server start` and `server migrate`. Inspect the
 effective destination read-only before file creation, persistent SQLite
@@ -97,8 +117,9 @@ existing schema, codec, and migration checks at both boundaries.
    disposable restore. Use deployment records to establish the source
    development build and the candidate's own build metadata to establish
    that it is a development build. An approval file cannot declare the
-   candidate's channel. Release candidates and stable builds require
-   a fresh Ledger for first admission.
+   candidate's channel. Release candidates and stable builds start with
+   an empty database or use the dedicated same-build recovery path for
+   their own previously admitted Ledger.
 2. Run `azami --json server migrate --check --config SERVER_TOML` with the
    candidate and the same configuration as the intended startup. The
    procedure also checks replay on the disposable restore. Compare the
@@ -116,6 +137,32 @@ existing schema, codec, and migration checks at both boundaries.
    Machine checks cover evidence collection and comparison. The human
    decision is whether to adopt that target with that candidate.
 
+### Re-admit a verified backup with its original executable
+
+At backup time, retain the original admitted executable or image and a
+protected backup record separate from the serving state directory. The
+record ties the backup checksum, logical snapshot digest, and Ledger
+admission ID to the original executable digest captured from the admitted
+deployment. A marker inside the restored data is insufficient evidence.
+
+Stop the writers and restore to a separate target. For same-target recovery,
+invalidate the old outside admission record first. The read-only check
+verifies the backup evidence against the restored marker and snapshot,
+checks replay using the original executable, and produces a draft for the
+new target and storage incarnation. The deployment owner approves it,
+including the backup cutoff. Use a distinct `same_build_restore` approval
+kind under the protected approval setting. Require the exact original
+executable digest at inspection and admission, including for RC and stable
+builds. A newly made backup of an unrecognized Ledger is insufficient.
+This path cannot import v0.0.2 history or adopt a development Ledger into
+a public release.
+
+Use the same locked pre-write recheck and reader fence as regular
+admission. Issue a fresh admission ID and outside record. Preserve Ledger
+Events, command results, and migration history. Recovery consumes a
+verified, already-restored snapshot. It performs no restore or format
+upgrade itself.
+
 ### Refusal and recovery
 
 Use `ledger_startup_refused`, exit 1, and `retry_safe: false`. State that
@@ -123,7 +170,8 @@ Ledger admission stopped and give the next action for its reason.
 
 | Reason | Next action |
 | --- | --- |
-| Unrecognized existing Ledger or release candidate targeting a development Ledger | Select a separate empty database. |
+| Unrecognized existing Ledger or a release executable targeting another build's Ledger | Select a separate empty database. |
+| Missing admission state after a restore | Check the same configuration and match the verified backup with its original executable before requesting recovery approval. |
 | Approval, snapshot, or destination mismatch | Run the read-only check against the same deployment configuration and reconcile the approval. |
 | Ambiguous PostgreSQL schema path | Select one isolated application schema and verify the intended database with the read-only check. |
 | Live reader blocks replacement or admission changed before registration | Verify and stop the other server where appropriate, then check the same configuration before retrying. |
