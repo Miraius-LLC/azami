@@ -1222,7 +1222,8 @@ async fn prepared_wait_reader_denies_body_after_team_ends() {
         })
         .await
         .unwrap_err();
-    assert_eq!(error, ClientError::MemberCredentialRejected);
+    assert_eq!(error.code(), "run_actor_required");
+    assert_eq!(error.exit_code(), 6);
     stop(&mut worker).await;
     herdr.abort();
 }
