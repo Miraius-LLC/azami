@@ -42,7 +42,7 @@
 - **Notify Members of cancelled Tasks**: Cancelling a Task delivers a durable notice to the assigned Member through the native route.
 - **Diagnose missing Receipts**: Distinguish hook Receipt socket read failures from timeouts, oversized or invalid input, and reply failures in Worker diagnostics. The recovery guide explains how to close a Task with a Result after the Operator records unknown input.
 - **Recover deferred Deliveries**: When evidence proves a deferred Delivery was never submitted, azami schedules a successor for the same Task and shows the recovery state in status.
-- **Clarify Delivery recovery**: `task close` names the Delivery that still needs a Receipt and gives the next step. Team status separates past deferrals from current recovery. Use `azami task list` for details and `recovery_details_in_task_list` in Team status JSON.
+- **Clarify Delivery recovery**: When the current assignee has reported a Result and the input lease and grace period have expired, `task close` records the abandoned input and closes the Task together. Before the deadline, it tells the coordinator when to retry. Team status separates past deferrals from current recovery. Use `azami task list` for details and `recovery_details_in_task_list` in Team status JSON.
 - **Explain native route deferrals**: Record route selection deadlines, including macOS foreground rechecks and socket deadlines before any input. Continue safe recovery after temporary foreground changes and reconcile possible partial input without sending again. Existing `binding_changed` records remain blocked because they do not identify the failed observation.
 - **Keep serving during brief ledger contention**: Retry temporary reader-lock and connection-pool failures within the confirmed lease. If renewal must stop, the server log gives the reason and what to do next.
 - **Converge local installations**: Repeating `worker install` reports whether the Worker was unchanged, switched, unconfirmed, or left stopped. `hooks install` updates verified hooks while preserving local settings.
@@ -60,7 +60,7 @@
 - **Protect Worker enrollment**: Show the previous Node and affected seats when available, and require confirmation or `--replace` before replacing an existing registration.
 - **Identify development builds**: Use `0.0.3-dev` and show the build commit and source state in `azami --version` and at server and Worker startup.
 - **Update major dependencies**: Build with ConnectRPC 0.10, Axum Server 0.9, Base64 0.23, and Nix 0.32, and regenerate the protocol bindings. Development checks use Syn 3.
-- **Release safeguards**: Reject development tags and mismatched versions before publishing, allow opt-in numbered release candidates outside latest and Homebrew channels, resume only missing assets, and update the Homebrew tap with a GitHub App token.
+- **Release safeguards**: Reject development tags and mismatched versions before publishing, allow opt-in numbered release candidates outside latest and Homebrew channels, resume only missing assets, and update the Homebrew tap with a GitHub App token. Candidate publication retries also work with macOS system Bash.
 
 ## 2026-12
 
