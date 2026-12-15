@@ -51,3 +51,13 @@
 
 Controlled measurements from task 3.3 moved to
 [Worker connection measurements](../measure-formation-workflow/tasks.md#3-measure-worker-connections-and-projections).
+
+## Herdr activity reconciliation
+
+- [x] Keep one lifecycle subscription across pane addition and removal.
+  Exercise the snapshot attempt cap during continuous invalidation.
+- [x] Reconcile quiet observations every five seconds. Exercise unchanged
+  snapshots and activity-only changes without events or timing sleeps.
+- [x] Recover from a removed and recreated Herdr socket and discard a
+  snapshot invalidated during reconnection. Record the cadence decision in
+  the [30-pane experiment](../../../docs/experiments/herdr/observation-snapshot-cadence.md).
