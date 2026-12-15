@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use azami_formation::{
     DeliveryDeferralReason, DeliveryId, DeliveryInputAdmission, DeliveryInputBinding,
@@ -4265,6 +4265,26 @@ async fn scan_delivery_history(
     }
 }
 
+// Keep each result, including unreadable Teams, only for this scan page.
+async fn restore_delivery_scan_team<'a>(
+    teams: &'a mut HashMap<RunId, Option<Run>>,
+    transaction: &mut LedgerReadTx,
+    run: &RunId,
+    skipped: &mut HashSet<RunId>,
+) -> Result<Option<&'a Run>, LedgerError> {
+    let projection = match teams.entry(run.clone()) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => {
+            let projection =
+                scan_delivery_history(transaction.connection(), run, i64::MAX, skipped)
+                    .await?
+                    .map(|(projection, _, _)| projection);
+            entry.insert(projection)
+        }
+    };
+    Ok(projection.as_ref())
+}
+
 async fn read_run_events_range(
     connection: LedgerConnection<'_>,
     run: &RunId,
@@ -6048,5 +6068,7 @@ async fn replays_a_version_one_end_with_tagged_actor() {
 #[cfg(test)]
 mod release_contract;
 
+#[cfg(test)]
+mod delivery_scan_tests;
 #[cfg(test)]
 mod member_discovery_tests;

@@ -1,0 +1,5 @@
+postgres (PostgreSQL) 19.0 (Homebrew)
+Darwin arm64
+current 4d9b03b6baa7a0350f8a36654bda2bee8d2ee451b2102cfcde8af79a2ff164ca
+before 4d9b03b6baa7a0350f8a36654bda2bee8d2ee451b2102cfcde8af79a2ff164ca
+load dense  12.62 21.04 23.25
