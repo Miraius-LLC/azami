@@ -1,0 +1,5 @@
+postgres (PostgreSQL) 19.0 (Homebrew)
+postgres SHA-256: 0822b6334e4d54d1fe6c86c245c218d3da8948d3af4bea6ce758d08ea46dbea2
+Darwin 27.3.0 arm64
+18
+one-minute load: 33.61
