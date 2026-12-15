@@ -1470,15 +1470,16 @@ pub mod native_input {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn defer_claude_input(reason: NativeRouteRejection) -> SubmissionOutcome {
         log_native_deferral("before_input", reason);
-        if matches!(
-            reason,
+        match reason {
+            NativeRouteRejection::DeadlineExpired => {
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
+            }
             NativeRouteRejection::AgentSessionMismatch
-                | NativeRouteRejection::BindingMismatch
-                | NativeRouteRejection::DestinationPaneChanged
-        ) {
-            SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
-        } else {
-            SubmissionOutcome::Unavailable
+            | NativeRouteRejection::BindingMismatch
+            | NativeRouteRejection::DestinationPaneChanged => {
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
+            }
+            _ => SubmissionOutcome::Unavailable,
         }
     }
 
@@ -1533,10 +1534,7 @@ pub mod native_input {
             return defer_claude_input(NativeRouteRejection::PeerPidMismatch);
         }
         if Instant::now() >= deadline {
-            log_native_deferral("before_input", NativeRouteRejection::DeadlineExpired);
-            return SubmissionOutcome::DefinitiveNonSubmission(
-                NonSubmissionReason::DeadlineExpired,
-            );
+            return defer_claude_input(NativeRouteRejection::DeadlineExpired);
         }
         // Reconcile once any input may have reached the verified stream.
         match stream.try_write(payload) {
@@ -1561,7 +1559,7 @@ pub mod native_input {
 
         use super::*;
 
-        #[tokio::test]
+        #[tokio::test(start_paused = true)]
         async fn macos_socket_fixture_requires_the_same_peer_and_live_binding() {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = directory.path().join("peer.sock");
@@ -1598,18 +1596,28 @@ pub mod native_input {
                 change(&mut observed);
                 cases.push((name, uid, expected.clone(), Some(observed)));
             }
+            cases.push(("partial", uid, expected.clone(), Some(expected.clone())));
 
             for (name, uid, expected, observed) in cases {
                 let stream = UnixStream::connect(&path).await.unwrap();
                 let (mut peer, _) = listener.accept().await.unwrap();
+                let large_payload;
+                let payload = if name == "partial" {
+                    use nix::sys::socket::{setsockopt, sockopt::SndBuf};
+                    setsockopt(&stream, SndBuf, &4096).unwrap();
+                    large_payload = vec![b'x'; 1024 * 1024];
+                    large_payload.as_slice()
+                } else {
+                    b"fixture input"
+                };
                 stream.writable().await.unwrap();
                 let outcome = write_verified_macos_claude(
                     stream,
                     uid,
                     &expected,
                     observed.as_ref(),
-                    b"fixture input",
-                    Instant::now() + Duration::from_secs(1),
+                    payload,
+                    (tokio::time::Instant::now() + Duration::from_secs(1)).into_std(),
                 )
                 .await;
                 let mut received = Vec::new();
@@ -1620,6 +1628,15 @@ pub mod native_input {
                 if name == "matched" {
                     assert_eq!(outcome, SubmissionOutcome::Uncertain);
                     assert_eq!(received, b"fixture input");
+                } else if name == "partial" {
+                    assert!(!received.is_empty());
+                    assert!(received.len() < payload.len());
+                    assert_eq!(received, payload[..received.len()]);
+                    let route = NativeRoute::SessionSocket;
+                    assert_eq!(
+                        classify(route, outcome, "delivery", "admission"),
+                        DeliveryDisposition::Reconcile(route)
+                    );
                 } else {
                     let expected_outcome = match name {
                         "pane" | "session" | "binding" => {
@@ -1757,6 +1774,75 @@ pub mod native_input {
             };
             assert_eq!(failure.reason, NativeRouteRejection::DeadlineExpired);
             assert!(failure.reobservation.is_none());
+        }
+
+        #[cfg(target_os = "macos")]
+        #[tokio::test(start_paused = true)]
+        async fn macos_final_observation_timeout_reports_admitted_deadline_without_input() {
+            use std::num::NonZeroU64;
+            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let socket = NativeSocket {
+                path: directory.path().join("peer.sock"),
+                identity: NativeSessionIdentity {
+                    target: TargetId("pane".into()),
+                    binding: SessionId(BINDING.into()),
+                    agent_label: "claude".into(),
+                    id: SESSION.into(),
+                },
+                process_id: std::process::id(),
+                process_generation: NonZeroU64::MIN,
+            };
+            let listener = UnixListener::bind(&socket.path).unwrap();
+            let host = Host {
+                agent: "claude",
+                socket: Some(socket.clone()),
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let host = TransientHost {
+                host: &host,
+                socket_checks: AtomicUsize::new(0),
+                failed_socket_checks: 1,
+                failure: None,
+            };
+            let deadline = (tokio::time::Instant::now() + Duration::from_secs(1)).into_std();
+            let (outcome, received) = tokio::join!(
+                submit_macos_claude(
+                    &host,
+                    &socket,
+                    Submission {
+                        target: &socket.identity.target,
+                        expected_session: &socket.identity.binding,
+                        text: "fixture input",
+                        deadline,
+                    },
+                ),
+                async {
+                    let (mut peer, _) =
+                        tokio::time::timeout(Duration::from_secs(2), listener.accept())
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    let mut received = Vec::new();
+                    peer.read_to_end(&mut received).await.unwrap();
+                    received
+                },
+            );
+            assert_eq!(host.socket_checks.load(Ordering::Relaxed), 1);
+            assert!(received.is_empty());
+            assert_eq!(
+                classify(NativeRoute::SessionSocket, outcome, "delivery", "admission"),
+                DeliveryDisposition::Deferred {
+                    route: NativeRoute::SessionSocket,
+                    reason: DeferralReason::DeadlineExpired,
+                    delivery_id: "delivery".into(),
+                    admission_event_id: Some("admission".into()),
+                }
+            );
         }
 
         const SESSION: &str = "e7393f7a-5df7-4984-a32e-5e805aa92377";
