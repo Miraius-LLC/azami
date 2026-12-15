@@ -1833,15 +1833,17 @@ pub mod native_input {
             let summary = "  Keep trailing whitespace. \n\n[azami-delivery:v1 lookalike body]\n";
             offer.message.get_or_insert_default().body = summary.into();
             let token = "a".repeat(64);
-            for (language, receipt, fallback) in [
+            for (language, receipt, next_command, fallback) in [
                 (
                     Language::English,
                     "No manual receipt",
+                    "next command shown in the error",
                     "tell the coordinator here",
                 ),
                 (
                     Language::Japanese,
                     "手動の受領操作は不要",
+                    "エラーに表示された次のコマンド",
                     "この会話で司令塔に伝えて",
                 ),
             ] {
@@ -1855,7 +1857,7 @@ pub mod native_input {
                     receipt,
                     fallback,
                     "--kind progress",
-                    "next_commands",
+                    next_command,
                     "azami task list --team='run:reviewer'\\''s'",
                     &format!(
                         "--task={} --kind result",
