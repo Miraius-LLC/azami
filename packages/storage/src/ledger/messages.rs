@@ -64,6 +64,8 @@ pub enum MessageError {
     OutcomeUnavailable,
     #[error("the Message could not be found")]
     NotFound,
+    #[error("the Message body is missing before its retention deadline")]
+    BodyMissing,
     #[error("the Message page cursor is invalid for this mailbox")]
     Page,
     #[error("the Message rate limit was reached")]
@@ -169,11 +171,15 @@ struct ReadRow {
     recipient_team: String,
     recipient_member: String,
     accepted_ms: i64,
+    expires_ms: i64,
     body: Option<Vec<u8>>,
 }
 
 impl ReadRow {
-    fn into_message(self) -> Result<MessageRead, MessageError> {
+    fn into_message(self, now: i64) -> Result<MessageRead, MessageError> {
+        if self.expires_ms > now && self.body.is_none() {
+            return Err(MessageError::BodyMissing);
+        }
         Ok(MessageRead {
             receipt: MessageReceipt {
                 id: message_id(&self.command_id),
@@ -700,8 +706,17 @@ async fn insert_message(
 }
 
 const MESSAGE_VIEW: &str = "SELECT m.sequence, m.command_id, m.source_team, m.source_member,
-    m.recipient_team, m.recipient_member, m.accepted_ms, b.body
-    FROM azami_messages m LEFT JOIN azami_message_bodies b ON b.sequence = m.sequence AND b.expires_ms > $1";
+    m.recipient_team, m.recipient_member, m.accepted_ms, m.expires_ms, b.body
+    FROM azami_messages m LEFT JOIN azami_message_bodies b
+      ON b.sequence = m.sequence AND b.expires_ms = m.expires_ms AND m.expires_ms > $1";
+
+// The Message owns the retention cutoff and sweep order. Both statements
+// use the same ordered batch under the ledger writer fence.
+const EXPIRING_BODIES: &str =
+    "SELECT b.sequence, m.recipient_team, m.recipient_member, CAST(length(b.body) AS BIGINT) AS bytes
+     FROM azami_message_bodies b JOIN azami_messages m ON m.sequence = b.sequence
+     WHERE m.expires_ms <= $1
+     ORDER BY m.expires_ms, m.sequence LIMIT $2";
 
 fn parse_position(token: &str, endpoint: &MessageEndpoint) -> Result<PagePosition, MessageError> {
     if token.len() > 16_384 {
@@ -742,7 +757,7 @@ impl Storage {
                 sqlx::query_as::<_, ReadRow>(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(now).bind(command).bind(&actor.endpoint.team.0).bind(&actor.endpoint.member.0)
                     .fetch_optional(conn)
-            })?.ok_or(MessageError::NotFound)?.into_message()
+            })?.ok_or(MessageError::NotFound)?.into_message(now)
         }.await;
         finish(tx, result, false).await
     }
@@ -799,7 +814,7 @@ impl Storage {
             };
             let messages = rows
                 .into_iter()
-                .map(ReadRow::into_message)
+                .map(|row| row.into_message(now))
                 .collect::<Result<_, _>>()?;
             Ok(MessagePage { messages, next })
         }
@@ -817,37 +832,55 @@ impl Storage {
             let now = database_time_ms(&mut tx).await?;
             message_notices::sweep(&mut tx, now).await?;
             let sealed = execute!(&mut tx, |conn| {
-                sqlx::query("DELETE FROM azami_message_preparations WHERE command_id IN
+                sqlx::query(
+                    "DELETE FROM azami_message_preparations WHERE command_id IN
                     (SELECT command_id FROM azami_message_preparations WHERE deadline_ms <= $1
-                     ORDER BY deadline_ms, command_id LIMIT $2)")
-                    .bind(now).bind(CLEANUP_BATCH).execute(conn)
+                     ORDER BY deadline_ms, command_id LIMIT $2)",
+                )
+                .bind(now)
+                .bind(CLEANUP_BATCH)
+                .execute(conn)
             })?;
-            let expired = query!(&mut tx, |conn| {
-                sqlx::query_as::<_, (i64, String, String, i64)>(
-                    "SELECT b.sequence, m.recipient_team, m.recipient_member, CAST(length(b.body) AS BIGINT)
-                     FROM azami_message_bodies b JOIN azami_messages m ON m.sequence = b.sequence
-                     WHERE b.expires_ms <= $1 ORDER BY b.expires_ms, b.sequence LIMIT $2"
-                ).bind(now).bind(CLEANUP_BATCH).fetch_all(conn)
+            let refund = format!(
+                "WITH expired AS ({EXPIRING_BODIES}), refunds(team, member, bytes) AS (
+                     SELECT recipient_team, recipient_member, SUM(bytes)
+                     FROM expired GROUP BY recipient_team, recipient_member
+                     UNION ALL
+                     SELECT '', '', SUM(bytes) FROM expired HAVING COUNT(*) > 0
+                 )
+                 UPDATE azami_message_body_usage AS usage
+                 SET bytes = usage.bytes - refunds.bytes FROM refunds
+                 WHERE usage.team = refunds.team AND usage.member = refunds.member
+                   AND NOT EXISTS (
+                       SELECT 1 FROM refunds r LEFT JOIN azami_message_body_usage u
+                       ON u.team = r.team AND u.member = r.member
+                       WHERE u.bytes IS NULL OR u.bytes < r.bytes
+                   )"
+            );
+            let refunded = execute!(&mut tx, |conn| {
+                sqlx::query(sqlx::AssertSqlSafe(refund.as_str()))
+                    .bind(now)
+                    .bind(CLEANUP_BATCH)
+                    .execute(conn)
             })?;
-            let mut refunds = std::collections::BTreeMap::<(String, String), i64>::new();
-            let mut total = 0;
-            for (sequence, team, member, bytes) in &expired {
-                execute!(&mut tx, |conn| {
-                    sqlx::query("DELETE FROM azami_message_bodies WHERE sequence = $1").bind(sequence).execute(conn)
-                })?;
-                *refunds.entry((team.clone(), member.clone())).or_default() += bytes;
-                total += bytes;
+            let delete = format!(
+                "DELETE FROM azami_message_bodies WHERE sequence IN
+                 (SELECT sequence FROM ({EXPIRING_BODIES}) AS expired)"
+            );
+            let expired = execute!(&mut tx, |conn| {
+                sqlx::query(sqlx::AssertSqlSafe(delete.as_str()))
+                    .bind(now)
+                    .bind(CLEANUP_BATCH)
+                    .execute(conn)
+            })?;
+            // The UPDATE either refunds all matching counters or none.
+            // A nonempty batch without refunds must leave the bodies intact.
+            if (refunded == 0) != (expired == 0) {
+                return Err(MessageError::Storage);
             }
-            if total != 0 { refunds.insert((String::new(), String::new()), total); }
-            for ((team, member), bytes) in refunds {
-                let changed = execute!(&mut tx, |conn| {
-                    sqlx::query("UPDATE azami_message_body_usage SET bytes = bytes - $1 WHERE team = $2 AND member = $3")
-                        .bind(bytes).bind(team).bind(member).execute(conn)
-                })?;
-                if changed != 1 { return Err(MessageError::Storage); }
-            }
-            Ok((sealed, expired.len() as u64))
-        }.await;
+            Ok((sealed, expired))
+        }
+        .await;
         finish(tx, result, false).await
     }
 }

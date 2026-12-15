@@ -127,11 +127,17 @@ Read help SHALL explain that authorized output can survive in transcripts.
 - **THEN** the read can complete from that snapshot
 - **AND** a subsequent read, including the next page, checks authority anew
 
+#### Scenario: Read an unexpired Message whose body is missing
+
+- **WHEN** the verified endpoint reads an unexpired Message whose body row is missing or has a mismatched expiry
+- **THEN** the read returns a redacted storage-integrity error without presenting the Message as expired
+
 #### Scenario: Read expired content
 
 - **WHEN** a verified endpoint reads a Message at or after the retention boundary
 - **THEN** the read returns its authorized metadata with the body marked unavailable
 - **AND** the body is eligible for bounded cleanup without losing the write receipt
+- **AND** cleanup uses the Message metadata's expiry when the body row's copy differs
 
 #### Scenario: Reuse a cursor outside its inbox
 
