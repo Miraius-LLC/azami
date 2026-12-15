@@ -217,6 +217,7 @@ picker-controls = ↑ ↓ ペインを選ぶ   ← → Role を選ぶ   Enter �
 cli-option-json = コマンドの結果と診断を JSON で出力します。
 cli-error-invalid-arguments = コマンドライン引数が無効です。
 cli-error-invalid-task-list-cursor = この席の Task 一覧のカーソルを --team と一緒に指定するか、最初から読み直してください。
+cli-error-invalid-task-report-page-token = この Task の続きは読めません。ページトークンが無効です。下のコマンドで最初のページを読んでください。
 cli-error-invalid-task-command-id = Task のコマンド ID には空白以外の文字が必要です。改行などの制御文字は使えません。
 cli-error-server-failed = サーバーコマンドが失敗しました。ログを確認し、次のコマンドにも同じサーバー設定を使ってください。
 -cli-server-repeat-environment = 元の作業ディレクトリとサーバー環境で実行してください。AZAMI_DATABASE_URL を設定していた場合は元の値が必要です。
@@ -630,7 +631,7 @@ cli-command-task-close = 結果を受理し、明示した Task を閉じます�
 
 cli-command-task-cancel = 明示した Task を取り消し、理由を記録します。
 
-cli-command-task-wait = 明示した Task を待ちます。--after には --progress が必要で、Result は隠れません。
+cli-command-task-wait = 明示した Task を待ちます。--after は通常の待機と --progress のどちらでも使えます。Result は隠れません。
 
 cli-example-member-add = 窓の label は azami pane list で確認します（席からは --operator を付けません）。identity_pending ならその窓の人に1ターン終えてもらってから見直します。
 cli-examples-member-add =

@@ -480,16 +480,9 @@ pub(super) async fn dispatch_single_task(
             (selected, Some(recorded))
         }
         Command::Task(TaskCommand::Reports(args)) => {
-            let deadline = deadline()?;
             let mut request = args.prepare_request();
-            let after = if request.page_token.is_empty() {
-                0
-            } else {
-                request
-                    .page_token
-                    .parse()
-                    .map_err(|_| Failure::InvalidArguments)?
-            };
+            let after = azami_cli::TaskReportsArgs::page_position(&request)?;
+            let deadline = deadline()?;
             let Some(prepared) = prepare(
                 &args.actor,
                 Intent::TaskRead {
@@ -512,13 +505,6 @@ pub(super) async fn dispatch_single_task(
                 return Err(incompatible());
             };
             request.assignment_id.clone_from(task);
-            let command = format!(
-                "azami task read {} --team={} --page-size={} --page-token={}",
-                azami_cli::quote_shell_word(&request.assignment_id),
-                azami_cli::quote_shell_word(&request.run_id),
-                request.page_size,
-                azami_cli::quote_shell_word(&request.page_token),
-            );
             let outcome = execute_read(
                 prepared,
                 &selected,
@@ -534,7 +520,9 @@ pub(super) async fn dispatch_single_task(
             .await
             .map_err(|failure| {
                 match failure {
-                    Failure::MemberConnection(error) => Failure::TaskReportsRead { error, command },
+                    Failure::MemberConnection(error) => {
+                        azami_cli::TaskReportsArgs::read_failure(&request, error)
+                    }
                     failure => failure,
                 }
                 .for_member(&selected)
@@ -858,21 +846,7 @@ pub(super) fn write_prepared_scoped_read(
                 language,
             )?;
         }
-        if json {
-            let mut value: serde_json::Value = serde_json::from_slice(&body)
-                .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
-            value["actor"] = serde_json::json!({"mode":"member","team_id":actor.run,"member_id":actor.as_member});
-            values.push(value);
-        } else {
-            writeln!(
-                terminal,
-                "Member: {} | Team: {}",
-                actor.as_member.escape_debug(),
-                actor.run.escape_debug()
-            )
-            .map_err(Failure::OutputFailed)?;
-            terminal.extend(body);
-        }
+        append_scoped_context(&actor, body, json, &mut values, &mut terminal)?;
     }
     let mut stdout = io::stdout().lock();
     if json {

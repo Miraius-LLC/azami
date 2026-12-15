@@ -636,7 +636,6 @@ async fn run_with_context(
         Command::Task(TaskCommand::Reports(args)) => Some(&mut args.actor),
         Command::Task(TaskCommand::Wait(args)) => Some(&mut args.actor),
         Command::Task(TaskCommand::Write(args)) => Some(&mut args.actor),
-        Command::Task(TaskCommand::List(args)) => Some(&mut args.actor),
         _ => None,
     };
     let mut selected = if let Some(actor) = actor {
@@ -897,7 +896,7 @@ async fn run_command(
         wait,
     } = formation;
     match command {
-        Command::Message(_) => Err(Failure::InvalidArguments),
+        Command::Message(_) | Command::Task(TaskCommand::List(_)) => Err(Failure::InvalidArguments),
         Command::Member(azami_cli::member_current::MemberCommand::Current(args)) => {
             write_member_contexts(
                 args.team.as_deref(),
@@ -1200,10 +1199,6 @@ async fn run_command(
             let client = configured_member_client(&args.actor, &mut binding).await?;
             args.execute(&client, &mut *output, json, language).await
         }
-        Command::Task(TaskCommand::List(args)) => {
-            let client = configured_member_client(&args.actor, &mut binding).await?;
-            args.execute(&client, &mut *output, json, language).await
-        }
         Command::Worker { config, action } => {
             run_worker(config.as_deref(), action, json, language, worker_output).await
         }
@@ -1336,21 +1331,7 @@ async fn run_scoped_read(
                 .await
                 .map_err(|error| error.for_member(&actor))?;
         }
-        if json {
-            let mut value: serde_json::Value = serde_json::from_slice(&bytes)
-                .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
-            value["actor"] = serde_json::json!({"mode":"member","team_id":actor.run,"member_id":actor.as_member});
-            values.push(value);
-        } else {
-            writeln!(
-                terminal,
-                "Member: {} | Team: {}",
-                actor.as_member.escape_debug(),
-                actor.run.escape_debug()
-            )
-            .map_err(Failure::OutputFailed)?;
-            terminal.extend(bytes);
-        }
+        append_scoped_context(&actor, bytes, json, &mut values, &mut terminal)?;
     }
     if json {
         serde_json::to_writer(
@@ -1364,6 +1345,32 @@ async fn run_scoped_read(
             .write_all(&terminal)
             .map_err(Failure::OutputFailed)
     }
+}
+
+fn append_scoped_context(
+    actor: &MemberArgs,
+    body: Vec<u8>,
+    json: bool,
+    values: &mut Vec<serde_json::Value>,
+    terminal: &mut Vec<u8>,
+) -> Result<(), Failure> {
+    if json {
+        let mut value: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
+        value["actor"] =
+            serde_json::json!({"mode":"member","team_id":actor.run,"member_id":actor.as_member});
+        values.push(value);
+    } else {
+        writeln!(
+            terminal,
+            "Member: {} | Team: {}",
+            actor.as_member.escape_debug(),
+            actor.run.escape_debug()
+        )
+        .map_err(Failure::OutputFailed)?;
+        terminal.extend(body);
+    }
+    Ok(())
 }
 
 async fn write_member_contexts(

@@ -241,7 +241,9 @@ impl TaskWaitState {
             if kind == "progress" && fresh {
                 self.observed.insert(task.clone(), metadata.clone());
                 if !json {
-                    write_metadata(&mut notices, &metadata, language)?;
+                    if !self.args.progress {
+                        write_metadata(&mut notices, &metadata, language)?;
+                    }
                     writeln!(
                         notices,
                         "azami task read {} --team={}",
@@ -388,6 +390,33 @@ mod tests {
             ..Default::default()
         }
     }
+    #[test]
+    fn matching_progress_is_printed_once() {
+        let mut state = state(true, None);
+        let mut notices = Vec::new();
+        let matched = state
+            .consume(
+                page(vec![report("task:a", 10, ReportKind::Progress)], ""),
+                &mut notices,
+                false,
+                Language::English,
+            )
+            .unwrap()
+            .unwrap();
+        let mut output = Vec::new();
+        state
+            .write_match(&matched, &mut output, false, Language::English)
+            .unwrap();
+        assert!(!String::from_utf8(notices).unwrap().contains("report:10"));
+        assert_eq!(
+            String::from_utf8(output)
+                .unwrap()
+                .matches("report:10")
+                .count(),
+            1
+        );
+    }
+
     #[test]
     fn unread_pages_include_unvisited_targets_and_other_targets_backlog() {
         let mut state = state(false, None);

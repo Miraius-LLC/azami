@@ -20,6 +20,26 @@ fn public_paths(command: &clap::Command, paths: &mut Vec<Vec<String>>, path: Vec
 }
 
 #[test]
+fn task_wait_help_explains_resume_in_either_mode() {
+    for (language, expected) in [
+        ("en", "--after resumes either wait mode"),
+        (
+            "ja",
+            "--after は通常の待機と --progress のどちらでも使えます",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+            .env_clear()
+            .args(["--lang", language, "task", "wait", "--help"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(help.contains(expected), "{help}");
+    }
+}
+
+#[test]
 fn rendered_help_has_no_removed_command_forms() {
     let isolated = tempfile::tempdir().unwrap();
     let mut root = command_definition();
