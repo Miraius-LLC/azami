@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- **Keep long Task waits open**: Renew the report reader for the same seat and continue from its current position when the reader lifetime ends.
 - **Read the matching Report directly from Task wait**: Waits for up to 16 Tasks wake on committed reports and return the selected body when available.
 
 - **Keep report pages on the selected Task**: Reject a page token from a different Task and show how to start again.

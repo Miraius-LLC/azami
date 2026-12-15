@@ -3482,7 +3482,8 @@ async fn task_wait_read<C, T>(
             Ok(Some(value)) => return Ok(value),
             Ok(None) => continue,
             Err(Failure::TaskWaitReportsRead {
-                error: ClientError::FormationIssuerChanged,
+                error:
+                    ClientError::FormationIssuerChanged | ClientError::FormationReportReaderExpired,
                 ..
             }) => {
                 *cached = None;

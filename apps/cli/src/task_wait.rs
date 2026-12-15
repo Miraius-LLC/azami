@@ -181,10 +181,10 @@ impl TaskWaitState {
     }
 
     pub fn repeat_command(&self) -> String {
-        self.wait_command(None)
+        self.wait_command(None, false)
     }
 
-    fn wait_command(&self, excluded: Option<&str>) -> String {
+    fn wait_command(&self, excluded: Option<&str>, resume: bool) -> String {
         format!(
             "azami task wait {} --team={} --timeout={}{}{}",
             self.args
@@ -201,7 +201,7 @@ impl TaskWaitState {
             } else {
                 ""
             },
-            if self.args.progress || excluded.is_some() || self.args.after.is_some() {
+            if resume || self.args.progress || excluded.is_some() || self.args.after.is_some() {
                 format!(" --after={}", quote_shell_word(&self.cursor()))
             } else {
                 String::new()
@@ -370,6 +370,7 @@ impl TaskWaitState {
             observed_progress: self.observed(),
             next_cursor: self.cursor(),
             rejected_task: None,
+            resume: Some(self.wait_command(None, true)),
         }
     }
 
@@ -381,8 +382,9 @@ impl TaskWaitState {
             next_cursor: self.cursor(),
             rejected_task: Some((
                 task.to_owned(),
-                (self.args.tasks.len() > 1).then(|| self.wait_command(Some(task))),
+                (self.args.tasks.len() > 1).then(|| self.wait_command(Some(task), true)),
             )),
+            resume: None,
         }
     }
 }
