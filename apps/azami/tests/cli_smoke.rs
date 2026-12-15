@@ -3849,13 +3849,25 @@ mod worker_connection {
                 ("member show", 9, 3),
                 ("team show", 9, 3),
                 ("team show --operator", 1, 1),
-                ("task wait", 12, 4),
+                ("task wait", 9, 3),
             ];
             if keep_active {
                 budgets[4] = ("member show", 13, 5);
-                // Two singleton pages use the same prepared reader. The
-                // continued page adds its own authority and body snapshots.
-                budgets.push(("task wait with continuation", 17, 6));
+                budgets.push(("task wait with continuation", 11, 4));
+                budgets.extend([
+                    ("wait one empty", 9, 3),
+                    ("wait one Result", 9, 3),
+                    ("wait eight empty", 9, 3),
+                    ("wait eight, last Result", 9, 3),
+                ]);
+                if std::env::var_os("AZAMI_WAIT_BATCH_BASELINE_BIN").is_some() {
+                    budgets.extend([
+                        ("old wait one empty", 9, 3),
+                        ("old wait one Result", 12, 4),
+                        ("old wait eight empty", 23, 10),
+                        ("old wait eight, last Result", 26, 11),
+                    ]);
+                }
             }
             assert_eq!(counts.len(), budgets.len());
             let mut actual = Vec::with_capacity(budgets.len());
@@ -4244,6 +4256,7 @@ mod worker_connection {
             Replaced,
             Unavailable,
             WaitForDisconnect,
+            WaitForInterrupt(tokio::sync::oneshot::Sender<()>),
         }
         let snapshot_replies = Arc::new(Mutex::new(VecDeque::<SnapshotReply>::new()));
         let fixture_replies = Arc::clone(&snapshot_replies);
@@ -4270,6 +4283,12 @@ mod worker_connection {
                         } else {
                             reply
                         };
+                        if let Some(SnapshotReply::WaitForInterrupt(reached)) = reply {
+                            reached.send(()).unwrap();
+                            request.clear();
+                            let _ = stream.read_line(&mut request).await;
+                            return;
+                        }
                         if matches!(reply, Some(SnapshotReply::WaitForDisconnect)) {
                             request.clear();
                             let _ = stream.read_line(&mut request).await;
@@ -4661,6 +4680,57 @@ mod worker_connection {
                     )
                 );
             }
+            if keep_active {
+                for index in 0..9 {
+                    let command = format!("batch-fixture-{index}");
+                    let created = invoke(
+                        "lead-pane",
+                        &[
+                            "task",
+                            "create",
+                            "--team",
+                            run,
+                            "--member",
+                            "reviewer",
+                            "--summary",
+                            "Check report batching",
+                            "--acceptance",
+                            "Observe the report",
+                            "--command-id",
+                            &command,
+                        ],
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                    assert!(created.status.success(), "{created:?}");
+                    let offer = timeout(Duration::from_secs(2), offers.receive())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(offer.delivery_id, format!("delivery:{command}"));
+                }
+                let result = invoke(
+                    "review-pane",
+                    &[
+                        "task",
+                        "write",
+                        "--team",
+                        run,
+                        "--task",
+                        "task:batch-fixture-8",
+                        "--kind",
+                        "result",
+                        "--command-id",
+                        "batch-result",
+                    ],
+                    Some("Batch marker"),
+                )
+                .await
+                .unwrap();
+                assert!(result.status.success(), "{result:?}");
+            }
             let commands: [(&str, &str, &[&str], Option<&str>); 8] = [
                 (
                     "task create",
@@ -4807,6 +4877,84 @@ mod worker_connection {
                         .contains("report:continuation-50"),
                     "{result}"
                 );
+            }
+            if keep_active {
+                let baseline = std::env::var_os("AZAMI_WAIT_BATCH_BASELINE_BIN");
+                for executable in std::iter::once(None).chain(baseline.as_deref().map(Some)) {
+                    for (name, targets, result) in [
+                        ("wait one empty", 1, false),
+                        ("wait one Result", 1, true),
+                        ("wait eight empty", 8, false),
+                        ("wait eight, last Result", 8, true),
+                    ] {
+                        let mut task_ids: Vec<_> = (0..targets)
+                            .map(|index| format!("task:batch-fixture-{index}"))
+                            .collect();
+                        if result {
+                            *task_ids.last_mut().unwrap() = "task:batch-fixture-8".into();
+                        }
+                        let mut args = vec!["task", "wait"];
+                        args.extend(task_ids.iter().map(String::as_str));
+                        args.extend(["--team", run, "--timeout", "3"]);
+                        let stopped = if result {
+                            None
+                        } else {
+                            // Interrupt on the first read after a complete empty sweep.
+                            // The pending observation cannot reach the Server.
+                            let mut replies = snapshot_replies.lock().unwrap();
+                            assert!(replies.is_empty());
+                            let reads = if executable.is_some() { targets } else { 1 };
+                            replies.extend((0..2 + reads).map(|_| SnapshotReply::Reply));
+                            let (reached, stopped) = tokio::sync::oneshot::channel();
+                            replies.push_back(SnapshotReply::WaitForInterrupt(reached));
+                            Some(stopped)
+                        };
+                        let mut command = match executable {
+                            Some(path) => fixture.directory.azami_at(std::path::Path::new(path)),
+                            None => fixture.directory.azami(),
+                        };
+                        command
+                            .env("HERDR_PANE_ID", "lead-pane")
+                            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                            .arg("--json")
+                            .args(&args);
+                        let label = if executable.is_some() {
+                            format!("old {name}")
+                        } else {
+                            name.into()
+                        };
+                        sql.start(&label);
+                        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+                        let child = command.spawn().unwrap();
+                        let pid =
+                            rustix::process::Pid::from_raw(i32::try_from(child.id()).unwrap())
+                                .unwrap();
+                        if let Some(stopped) = stopped {
+                            timeout(Duration::from_secs(3), stopped)
+                                .await
+                                .unwrap()
+                                .unwrap();
+                            rustix::process::kill_process(pid, rustix::process::Signal::INT)
+                                .unwrap();
+                        }
+                        let output =
+                            tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
+                                .await
+                                .unwrap();
+                        if result {
+                            assert!(output.status.success(), "{name}: {output:?}");
+                            let decoded: serde_json::Value =
+                                serde_json::from_slice(&output.stdout).unwrap();
+                            assert_eq!(decoded["result"]["report_id"], "report:batch-result");
+                        } else {
+                            assert_eq!(output.status.code(), Some(130), "{name}: {output:?}");
+                            let decoded: serde_json::Value =
+                                serde_json::from_slice(&output.stderr).unwrap();
+                            assert_eq!(decoded["code"], "task_wait_interrupted");
+                            assert!(snapshot_replies.lock().unwrap().is_empty());
+                        }
+                    }
+                }
             }
             heartbeat.finish().await;
             server.abort();
@@ -5714,6 +5862,48 @@ mod worker_connection {
             .unwrap();
         assert!(progress.status.success(), "{progress:?}");
 
+        let resume_result_wait = if addition == Addition::Vacant {
+            let args = [
+                "task",
+                "wait",
+                "task:assign-fixture",
+                "task:missing-wait-fixture",
+                "task:unvisited-wait-fixture",
+                "--team",
+                run,
+                "--timeout",
+                "3",
+            ];
+            let rejected = invoke("lead-pane", &args, None).await.unwrap();
+            assert_eq!(rejected.status.code(), Some(6), "{rejected:?}");
+            assert!(rejected.stdout.is_empty());
+            let diagnostic: serde_json::Value = serde_json::from_slice(&rejected.stderr).unwrap();
+            assert_eq!(diagnostic["failed_task_id"], "task:missing-wait-fixture");
+            assert!(
+                diagnostic["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Remove the failed Task")
+            );
+            let cursor: serde_json::Value =
+                serde_json::from_str(diagnostic["next_cursor"].as_str().unwrap()).unwrap();
+            assert!(cursor["consumed"]["task:assign-fixture"].as_u64().unwrap() > 0);
+            assert!(cursor["consumed"]["task:unvisited-wait-fixture"].is_null());
+            let next = diagnostic["next_commands"][0].as_str().unwrap();
+            assert!(!next.contains("task:missing-wait-fixture"));
+            assert!(next.contains("task:unvisited-wait-fixture"));
+
+            let mut args = args.to_vec();
+            args.push("--progress");
+            let matched = invoke("lead-pane", &args, None).await.unwrap();
+            assert!(matched.status.success(), "{matched:?}");
+            let output: serde_json::Value = serde_json::from_slice(&matched.stdout).unwrap();
+            assert_eq!(output["result"]["report_id"], "report:progress-fixture");
+            Some(next.to_owned())
+        } else {
+            None
+        };
+
         let wait = [
             "task",
             "wait",
@@ -6022,6 +6212,31 @@ mod worker_connection {
             "1",
         ];
         let before_read = source_history().await;
+        if let Some(resume) = resume_result_wait {
+            // Execute the exact diagnostic, including its quoted cursor, in the
+            // same pane as the rejected wait. The Result is now recorded.
+            let script = format!("azami() {{ \"$AZAMI_TEST_BINARY\" \"$@\"; }}\n{resume}");
+            let mut shell = std::process::Command::new("/bin/sh");
+            shell
+                .env_clear()
+                .current_dir(&fixture.directory.0)
+                .env("AZAMI_TEST_BINARY", env!("CARGO_BIN_EXE_azami"))
+                .env("XDG_CONFIG_HOME", fixture.directory.0.join("xdg"))
+                .env("XDG_DATA_HOME", fixture.directory.0.join("data"))
+                .env("HERDR_PANE_ID", "lead-pane")
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .args(["-c", &script]);
+            let output = tokio::task::spawn_blocking(move || shell.output().unwrap())
+                .await
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stdout.contains("report:report-fixture"), "{stdout}");
+            assert!(!stdout.contains("report:progress-fixture"), "{stdout}");
+            assert!(!stderr.contains("report:progress-fixture"), "{stderr}");
+        }
+
         // The new Task noun composes the existing authorized Report read.
         // A second target remains unconfirmed when the first already matches.
         let wait_args = [

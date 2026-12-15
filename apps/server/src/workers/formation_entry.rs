@@ -391,7 +391,14 @@ impl WorkerTransport {
             version: 1,
             actors,
             target_ids: scope.targets.clone(),
-            capabilities: vec![FORMATION_ENTRY_CAPABILITY.to_owned()],
+            capabilities: if scope.route == Route::TaskWait {
+                vec![
+                    FORMATION_ENTRY_CAPABILITY.to_owned(),
+                    azami_protocol::formation_entry::WAIT_BATCH_CAPABILITY.to_owned(),
+                ]
+            } else {
+                vec![FORMATION_ENTRY_CAPABILITY.to_owned()]
+            },
             ..Default::default()
         })
         .with_header(FORMATION_PREPARATION_HEADER, header)
@@ -442,12 +449,17 @@ impl WorkerTransport {
                 .reader(reader, Instant::now())
                 .filter(|pending| pending.origin == origin && pending.worker_digest == digest)
                 .ok_or_else(|| EntryError::Rejected.rpc_error())?;
-            let WireCommand::ReadTask(request) = command else {
-                return Err(EntryError::InvalidScope.rpc_error());
+            let result = match command {
+                WireCommand::ReadTask(request) => WireResult::TaskReports(Box::new(
+                    self.prepared_report_page(&pending, *request).await?,
+                )),
+                WireCommand::ReadWaitBatch(request) => WireResult::WaitBatch(Box::new(
+                    self.prepared_wait_batch(&pending, *request).await?,
+                )),
+                _ => return Err(EntryError::InvalidScope.rpc_error()),
             };
-            let result = self.prepared_report_page(&pending, *request).await?;
             return Response::ok(ExecuteFormationEntryResponse {
-                result: Some(WireResult::TaskReports(Box::new(result))),
+                result: Some(result),
                 ..Default::default()
             });
         }
@@ -848,6 +860,96 @@ impl WorkerTransport {
             result: Some(result),
             ..Default::default()
         }))
+    }
+
+    async fn prepared_wait_batch(
+        &self,
+        pending: &PreparedEntry,
+        request: azami_protocol::azami::v1::ReadWaitReportBatch,
+    ) -> Result<azami_protocol::azami::v1::WaitReportBatch, ConnectError> {
+        use azami_application::WaitReportItemError;
+        use azami_formation::TaskId;
+        use azami_protocol::{
+            azami::v1::{
+                WaitReportBatch, WaitReportRejection, WaitReportVisitResult,
+                wait_report_visit_result::Outcome,
+            },
+            formation_entry::{WAIT_BATCH_RESPONSE_BYTES, WAIT_BATCH_SIZE, wait_visit_size},
+        };
+
+        let [placement] = pending.placements.as_slice() else {
+            return Err(EntryError::Rejected.rpc_error());
+        };
+        if pending.request.route != Route::TaskWait
+            || request.team_id != placement.seat.run.0
+            || request.visits.is_empty()
+            || request.visits.len() > WAIT_BATCH_SIZE
+        {
+            return Err(EntryError::Rejected.rpc_error());
+        }
+        let mut ids = std::collections::HashSet::new();
+        let mut visits = Vec::with_capacity(request.visits.len());
+        for visit in &request.visits {
+            if !pending.request.targets.contains(&visit.task_id) || !ids.insert(&visit.task_id) {
+                return Err(EntryError::Rejected.rpc_error());
+            }
+            let after = if visit.page_token.is_empty() {
+                Some(0)
+            } else {
+                visit.page_token.parse().ok()
+            };
+            visits.push((TaskId(visit.task_id.clone()), after));
+        }
+        let pages = self
+            .lifecycle
+            .read_wait_report_batch(
+                &prepared_principal(pending, placement),
+                &placement.seat.run,
+                &visits,
+                read_scope(pending, placement, &|| self.confirm_entry_live(pending)),
+            )
+            .await
+            .map_err(crate::formation_reads::read_error)?;
+        self.confirm_entry_live(pending)
+            .map_err(|_| EntryError::Rejected.rpc_error())?;
+        let mut result = WaitReportBatch::default();
+        let mut remaining = WAIT_BATCH_RESPONSE_BYTES - 6;
+        for ((task, _), page) in visits.into_iter().zip(pages) {
+            let task_id = task.0.clone();
+            let outcome = match page {
+                Ok(page) => Outcome::Page(Box::new(crate::formation_reads::report_page(
+                    task, page, 0,
+                )?)),
+                Err(WaitReportItemError::Denied) => {
+                    Outcome::Rejection(WaitReportRejection::Denied.into())
+                }
+                Err(WaitReportItemError::InvalidPosition) => {
+                    Outcome::Rejection(WaitReportRejection::InvalidPosition.into())
+                }
+            };
+            let mut visit = WaitReportVisitResult {
+                task_id,
+                outcome: Some(outcome),
+                ..Default::default()
+            };
+            let size = wait_visit_size(&visit);
+            if size > remaining {
+                if result.visits.is_empty() {
+                    visit.outcome =
+                        Some(Outcome::Rejection(WaitReportRejection::PageTooLarge.into()));
+                    if wait_visit_size(&visit) > remaining {
+                        return Err(ConnectError::resource_exhausted(
+                            "Wait response limit exceeded",
+                        ));
+                    }
+                    result.visits.push(visit);
+                }
+                break;
+            }
+            remaining -= size;
+            result.visits.push(visit);
+        }
+        Ok(result)
     }
 
     async fn prepared_report_page(
