@@ -238,9 +238,11 @@ fn wire_abandonment(
     }
 }
 
-fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryDeferralNotice {
+pub(crate) fn wire_deferral_reason(
+    reason: azami_formation::DeliveryDeferralReason,
+) -> DeliveryDeferralReason {
     use azami_formation::DeliveryDeferralReason as Reason;
-    let reason = match notice.reason {
+    match reason {
         Reason::WorkerUnavailable => DeliveryDeferralReason::WorkerUnavailable,
         Reason::ObservationUnavailable => DeliveryDeferralReason::ObservationUnavailable,
         Reason::BindingChanged => DeliveryDeferralReason::BindingChanged,
@@ -250,7 +252,10 @@ fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryD
         Reason::WorkerCancellationUnsupported => {
             DeliveryDeferralReason::WorkerCancellationUnsupported
         }
-    };
+    }
+}
+
+fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryDeferralNotice {
     let non_submission = notice.non_submission.map(|details| {
         use azami_formation::{
             DeliveryNativeRoute as Route, DeliveryNonSubmissionReason as Reason,
@@ -277,7 +282,7 @@ fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryD
     DeliveryDeferralNotice {
         delivery_id: notice.delivery.0,
         assignment_id: notice.task.0,
-        reason: reason.into(),
+        reason: wire_deferral_reason(notice.reason).into(),
         non_submission: non_submission.into(),
         ..Default::default()
     }
