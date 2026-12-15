@@ -280,8 +280,8 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "client_member_credential_rejected",
             15,
             "azami worker status",
-            "no usable pane",
-            "確認できる観察がなく",
+            "Compare the socket",
+            "socket を比べてください",
         ),
         (
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable)),
@@ -342,7 +342,15 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
         let localized = failure.terminal_report(Language::Japanese);
         assert!(diagnostic.message.contains(english), "{diagnostic}");
         assert!(localized.message.contains(japanese), "{localized}");
-        if next == "azami worker status" {
+        if matches!(
+            failure,
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationMissing))
+        ) {
+            assert!(diagnostic.message.contains("If the sockets differ"));
+            assert!(localized.message.contains("異なる場合は"));
+            assert!(diagnostic.message.contains("AZAMI_WORKER_PROVIDER_SOCKET"));
+            assert!(localized.message.contains("AZAMI_WORKER_PROVIDER_SOCKET"));
+        } else if next == "azami worker status" {
             for phrase in ["For a managed Worker", "For a manually started Worker"] {
                 assert!(diagnostic.message.contains(phrase), "{diagnostic}");
             }
@@ -778,4 +786,20 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
             assert!(command.contains("--command-id=close:fixture"));
         }
     }
+}
+
+#[test]
+fn unverified_install_pane_explains_how_to_select_the_socket() {
+    let failure = Failure::Service(ServiceFailure::ProviderPaneUnverified);
+    let en = failure.report();
+    let ja = failure.terminal_report(Language::Japanese);
+    for report in [&en, &ja] {
+        assert_eq!(report.code, "service_provider_pane_unverified");
+        assert_eq!(report.exit_code, 5);
+        assert!(!report.retry_safe);
+        assert_eq!(report.next_commands, ["azami worker install --help"]);
+        assert!(report.message.contains("AZAMI_WORKER_PROVIDER_SOCKET"));
+    }
+    assert!(en.message.contains("before registration"));
+    assert!(ja.message.contains("登録前に停止"));
 }

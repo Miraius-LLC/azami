@@ -249,6 +249,7 @@ cli-error-member-preparation-timeout = 結び付きが確認できる前に、Me
 cli-member-no-pane = この端末には Herdr の窓情報がなく、観察に進む前に Member の席の確認が止まりました。着席しているエージェントの窓で実行してください。
 cli-read-unseated-operator = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator を指定してください。
 cli-member-observation-unavailable = 窓とエージェントの会話を確認できる観察がなく、Member の席の確認が止まりました。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その窓でエージェントと一度やり取りしてから、azami member show を実行してください。
+cli-member-observation-missing = 選択した Herdr の観察で、この窓とエージェントの会話を確認できませんでした。azami worker status に表示される socket と、この窓がある Herdr セッションの socket を比べてください。手動で起動した Worker は起動時の設定を確認してください。異なる場合は、進行中の作業を終えてから、管理下の Worker は azami worker uninstall を実行し、AZAMI_WORKER_PROVIDER_SOCKET に目的の socket を指定して azami worker install を実行してください。手動の Worker は停止し、同じ指定で起動し直してください。同じ場合は、その窓でエージェントと一度やり取りしてください。その後、azami member show を実行してください。
 cli-member-binding-changed = 確認中に観察された結び付きが変わったため、Member の席の確認が止まりました。その窓でエージェントと一度やり取りしてから、azami member show で席を確認してください。
 cli-member-preparation-expired = 確認済みの準備が期限切れになり、Member 資格情報の交換が止まりました。もう一度コマンドを実行する前に、azami member show で席を確認してください。
 cli-member-prepare-rpc-timeout = Member 資格情報の準備の応答を期限内に確認できませんでした。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
@@ -318,6 +319,7 @@ cli-error-service-activation-uncertain = Worker の切り替えを確認でき�
 cli-error-service-foreground-worker = 手動で起動した Worker が動いています。その端末で Ctrl+C を押して停止してから、登録または再起動してください。
 
 cli-error-service-provider-unavailable = 選んだ Herdr socket が利用できないか、Herdr として応答しませんでした。その場所で Herdr を起動してから登録してください。
+cli-error-service-provider-pane-unverified = 既定の Herdr socket で現在の窓を確認できなかったため、Worker の登録前に停止しました。この窓がある Herdr セッションの socket を確認し、そのパスを AZAMI_WORKER_PROVIDER_SOCKET に指定して azami worker install を実行してください。
 
 cli-command-worker-install = ユーザーセッションへのログイン時に登録済みの Worker を起動します。
 

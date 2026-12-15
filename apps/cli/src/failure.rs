@@ -436,6 +436,9 @@ impl Failure {
             Self::Service(ServiceFailure::ActivationBusy) => {
                 ("service_activation_busy", true, "azami worker install", 5)
             }
+            Self::Service(error @ ServiceFailure::ProviderPaneUnverified) => {
+                (error.code(), false, "azami worker install --help", 5)
+            }
             Self::Service(error) => (error.code(), false, "azami worker status", 5),
             Self::MemberAddRoleExists => (
                 "member_add_role_exists",
@@ -1115,7 +1118,12 @@ fn member_binding_guidance(
             "cli-member-no-pane",
             "azami member show",
         ),
-        Stage::ObservationMissing | Stage::ObservationUnavailable => (
+        Stage::ObservationMissing => (
+            Reason::MemberObservationUnavailable,
+            "cli-member-observation-missing",
+            "azami worker status",
+        ),
+        Stage::ObservationUnavailable => (
             Reason::MemberObservationUnavailable,
             "cli-member-observation-unavailable",
             "azami worker status",
@@ -1359,6 +1367,8 @@ pub enum ServiceFailure {
     ForegroundWorker,
     #[error("the selected Herdr socket is unavailable")]
     ProviderUnavailable,
+    #[error("could not verify the current pane at the default Herdr socket")]
+    ProviderPaneUnverified,
 }
 
 impl ServiceFailure {
@@ -1377,6 +1387,7 @@ impl ServiceFailure {
             Self::OperationFailed => "service_operation_failed",
             Self::ForegroundWorker => "service_foreground_worker",
             Self::ProviderUnavailable => "service_provider_unavailable",
+            Self::ProviderPaneUnverified => "service_provider_pane_unverified",
         }
     }
 }
