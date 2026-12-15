@@ -1,0 +1,10 @@
+operation exchanges committed_transactions
+lookup_without_receipt 8 4
+prepare_cross_team 10 38
+prepare_same_team 9 2
+read_exact_or_inbox 7 12
+lookup_recorded_or_submit_replay 6 4
+seal_open_preparation 7 4
+submit_same_team 20 2
+submit_cross_team 21 26
+sweep_one_preparation_and_three_bodies 11 1
