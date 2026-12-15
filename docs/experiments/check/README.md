@@ -50,6 +50,12 @@ Cross-workspace checks, CI, and build and test costs.
 | 2026-12-07 | Latency | Record admission and active check time separately before tuning scheduling | On hold | Start with low-effort timing instrumentation. Revisit scheduling with queue occupancy, active time, and fixed capacity. | [Record](../decisions/record-admission-and-active-check-time-separately-before-tuning-scheduling.md) |
 | Unknown | Wall | Cold and warm workspace checks across macOS and Linux | On hold | The host, load and test selection differed, limiting the comparison to baseline observations. | [Record](../check/apple-silicon-macos-workspace-check.md#timing-results) |
 
+## In progress
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | Wall | Reuse the nextest CLI for rendered help | In progress | Verify the existing help guard with no separate CLI build and compare a matched focused workload. | [Record](../check/rendered-help-nextest.md) |
+
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |

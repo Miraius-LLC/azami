@@ -100,7 +100,9 @@ for the source format.
 
 ## In progress
 
-No recorded trials.
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | check | Reuse the nextest CLI for rendered help | In progress | Verify the existing help guard with no separate CLI build and compare a matched focused workload. | [Record](../check/rendered-help-nextest.md) |
 
 ## Stopped
 
