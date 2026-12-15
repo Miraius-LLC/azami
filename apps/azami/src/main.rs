@@ -1793,6 +1793,10 @@ impl MemberConfiguration {
             .ok_or(Failure::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::NoPaneContext,
             )))?;
+        Self::for_pane(pane)
+    }
+
+    fn for_pane(pane: TargetId) -> Result<Self, Failure> {
         let ((local, origin_path), environment) = capture_config_environment(|xdg, home| {
             let local = LocalConfig::load(xdg.as_deref(), home.as_deref())
                 .map_err(worker_config_failure)?;
