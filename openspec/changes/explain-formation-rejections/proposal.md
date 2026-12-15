@@ -6,6 +6,7 @@ Formation callers need to distinguish bad page cursors from bad filters and know
 
 - Identify an invalid Team directory page token and show how to restart with the original filters.
 - Preserve known ledger write rejections and explain how to repair a Report that exceeds the size limit.
+- Explain when adding a Role requires a newer server.
 
 ## Capabilities
 

@@ -142,6 +142,8 @@ pub enum ClientError {
     MemberCredentialRejected,
     MemberBinding(MemberBindingFailure),
     ProtocolIncompatible,
+    /// The server negotiated a wire version but lacks support for adding Roles.
+    RoleAdditionUnsupported,
     ServerErrorUnknown,
     RunRejected(RunRejection),
     DeadlineExceeded,
@@ -458,7 +460,9 @@ impl ClientError {
             Self::WorkerPairingScopeMismatch => "client_worker_pairing_scope_mismatch",
             Self::MemberCredentialRejected => "client_member_credential_rejected",
             Self::MemberBinding(stage) => stage.classification().code(),
-            Self::ProtocolIncompatible => "client_protocol_incompatible",
+            Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => {
+                "client_protocol_incompatible"
+            }
             Self::ServerErrorUnknown => "client_server_error_unknown",
             Self::RunRejected(rejection) => rejection.code,
             Self::DeadlineExceeded => "client_deadline_exceeded",
@@ -490,7 +494,7 @@ impl ClientError {
             | Self::WorkerPairingExpired
             | Self::WorkerPairingRevoked
             | Self::WorkerPairingScopeMismatch => 12,
-            Self::ProtocolIncompatible => 13,
+            Self::ProtocolIncompatible | Self::RoleAdditionUnsupported => 13,
             Self::ServerErrorUnknown => 14,
             Self::RunRejected(rejection) => rejection.exit_code,
             Self::MemberCredentialRejected => 15,
@@ -512,7 +516,9 @@ impl ClientError {
             Self::MemberCredentialRejected => RecoveryAction::RestoreMember,
             Self::MemberBinding(stage) => stage.classification().next_action(),
             Self::ProtocolIncompatible => RecoveryAction::UpdateClient,
-            Self::ServerErrorUnknown => RecoveryAction::CheckVersion,
+            Self::RoleAdditionUnsupported | Self::ServerErrorUnknown => {
+                RecoveryAction::CheckVersion
+            }
             Self::DeadlineExceeded | Self::Unavailable => RecoveryAction::RetrySameOperation,
             Self::RunRejected(rejection) => rejection.recovery,
             Self::OutcomeUnknown => RecoveryAction::InspectOutcome,
@@ -2256,14 +2262,18 @@ impl Client {
             return Err(ClientError::InvalidConfiguration);
         }
         let version = negotiated_version(&response)?;
-        if required_capability.is_some_and(|required| {
-            !response
+        if let Some(required) = required_capability
+            && !response
                 .peer
                 .capabilities
                 .iter()
                 .any(|capability| capability == required)
-        }) {
-            return Err(ClientError::ProtocolIncompatible);
+        {
+            return Err(if required == azami_protocol::ROLE_ADDITION_CAPABILITY {
+                ClientError::RoleAdditionUnsupported
+            } else {
+                ClientError::ProtocolIncompatible
+            });
         }
         Ok((version, response))
     }

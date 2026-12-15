@@ -7415,6 +7415,84 @@ mod worker_connection {
             "{ended_write:?}"
         );
 
+        if addition == Addition::Vacant {
+            use std::{os::fd::OwnedFd, os::unix::net::UnixStream};
+
+            let teams = async || source_ledger.read_team_directory_snapshot().await.unwrap();
+            let before = teams().await;
+            let mut create_team = fixture.directory.azami();
+            create_team
+                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
+                .args([
+                    "--json",
+                    "team",
+                    "create",
+                    "--operator",
+                    "--formation",
+                    "formation.toml",
+                    "--seat",
+                    "lead=leader@lead",
+                ]);
+            let (writer, reader) = UnixStream::pair().unwrap();
+            drop(reader);
+            create_team.stdout(Stdio::from(OwnedFd::from(writer)));
+            let output = tokio::task::spawn_blocking(move || create_team.output().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(output.status.code(), Some(74), "{output:?}");
+            let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(failure["code"], "output_failed");
+            assert_eq!(failure["retry_safe"], false);
+            assert_eq!(failure["actor"]["mode"], "operator");
+            let after = teams().await;
+            let [team] = after
+                .iter()
+                .filter(|team| before.iter().all(|old| old.id() != team.id()))
+                .collect::<Vec<_>>()[..]
+            else {
+                panic!("expected one new Team");
+            };
+            let history = source_ledger.read_run_events(team.id()).await.unwrap();
+            let commands: Vec<_> = history
+                .iter()
+                .filter_map(|row| match row.entry.event.transition {
+                    azami_formation::RunTransition::StartWithSeating { .. } => {
+                        row.entry.command_id.as_deref()
+                    }
+                    _ => None,
+                })
+                .collect();
+            let &[command_id] = commands.as_slice() else {
+                panic!("expected one recorded Team creation, got {commands:?}");
+            };
+            let team_id = team.id().0.as_str();
+            let message = failure["message"].as_str().unwrap();
+            assert!(
+                message.contains(team_id) && message.contains(command_id),
+                "{message}"
+            );
+            assert!(!message.contains("retry"), "{message}");
+            let next = failure["next_commands"][0].as_str().unwrap();
+            assert_eq!(
+                next,
+                format!("azami team show --operator --team='{team_id}'")
+            );
+            let mut inspect_team = fixture.directory.azami();
+            inspect_team
+                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
+                .args(["--json", "team", "show", "--operator", "--team", team_id]);
+            let output = tokio::task::spawn_blocking(move || inspect_team.output().unwrap())
+                .await
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(status["result"]["team_id"], team_id);
+            assert_eq!(
+                source_ledger.read_run_events(team.id()).await.unwrap(),
+                history
+            );
+        }
+
         // Reconcile the already-bound native hook after a server outage.
         // The existing Received evidence and the terminal Run stay intact.
         let command_id = format!("hook-turn-started:{delivery}");
