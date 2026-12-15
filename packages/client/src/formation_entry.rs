@@ -52,13 +52,20 @@ impl Client {
         let deadline = deadline_after(self.unary_budget)?;
         let (transport, config, bearer) = self.prepare()?;
         let client = WorkerServiceClient::new(transport.clone(), config.clone());
-        let options = call_options(&bearer, deadline)?;
-        let reply = timeout_at(
-            deadline,
-            client.prepare_formation_entry_with_options(request, options),
-        )
-        .await
-        .map_err(|_| ClientError::DeadlineExceeded)?;
+        let reply = retry_unavailable(deadline, async |deadline| {
+            let options = call_options(&bearer, deadline)?;
+            let reply = timeout_at(
+                deadline,
+                client.prepare_formation_entry_with_options(request.clone(), options),
+            )
+            .await
+            .map_err(|_| ClientError::DeadlineExceeded)?;
+            match reply {
+                Err(error) if transient_connect_failure(&error) => Err(ClientError::Unavailable),
+                reply => Ok(reply),
+            }
+        })
+        .await?;
         let reply = match reply {
             Ok(reply) => reply,
             Err(error) if error.code == ErrorCode::Unimplemented => {
@@ -320,6 +327,53 @@ mod tests {
     use super::*;
     use axum::{Router, body::Bytes, http::StatusCode, routing::post};
     use azami_protocol::azami::v1::SubmitReportRequest;
+
+    #[tokio::test]
+    async fn preparation_waits_for_a_refused_connection_but_not_a_server_refusal() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let origin = format!("http://{}", socket.local_addr().unwrap());
+        let worker = |deadline| {
+            Client::new(
+                &origin,
+                deadline,
+                Credential::Worker(SecretString::from("fixture-worker")),
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            worker(150)
+                .prepare_formation_entry(PrepareFormationEntryRequest::default())
+                .await,
+            Err(ClientError::DeadlineExceeded)
+        ));
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let router = Router::new().route(
+            "/azami.v1.WorkerService/PrepareFormationEntry",
+            post({
+                let calls = Arc::clone(&calls);
+                move || async move {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(http::header::CONTENT_TYPE, "application/json")],
+                        r#"{"code":"unavailable","message":"fixture refusal"}"#,
+                    )
+                }
+            }),
+        );
+        let listener = socket.listen(16).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        assert!(matches!(
+            worker(2_000)
+                .prepare_formation_entry(PrepareFormationEntryRequest::default())
+                .await,
+            Err(ClientError::Unavailable)
+        ));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        server.abort();
+    }
 
     #[tokio::test]
     async fn reader_renewal_checks_placement_and_commit_unknown_remains_typed() {
