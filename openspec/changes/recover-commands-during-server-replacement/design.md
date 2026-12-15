@@ -1,143 +1,143 @@
 # Design
 
-## One deadline and one authority
+## Stage 1 — Recover commands across a short interruption
 
-Use the existing single serving Server, stable origin, and Worker reconnect.
-Start one monotonic deadline at command entry and pass the remaining time
-through connection, handshake, Member preparation, execution, and outcome
-lookup. Keep the resolved unary budget, currently 10 seconds by default
-or 30 seconds for replay-eligible commands. For `task wait` use its
-existing overall timeout, with each unary step capped by the smaller
-remaining budget. Keep the existing bounded backoff. A reconnect or
-credential refresh never resets a deadline. A permanent outage returns the
-existing deadline or uncertainty diagnostic within that budget.
+Stage 1 is independently implementable and testable with the existing Event
+activation policy. Keep a single serving Server, stable origin, and the
+existing enrollment. Resolve the existing monotonic command deadline once
+at CLI entry and pass its remaining time through preparation, dispatch,
+reads and reconciliation. Keep the configured unary defaults (10 seconds
+or 30 seconds for replay-eligible calls). For `task wait`, preserve its
+overall timeout and cap each unary step by the smaller remaining budget.
+A reconnect, new page or fresh credential never resets the overall deadline.
 
-| Evidence | Action |
+| Operation or evidence | Recovery |
 | --- | --- |
-| The connection attempt failed before this request could be sent | Wait for transient connect refusal or interruption. Fail configuration, TLS verification, and protocol incompatibility immediately. |
-| The authenticated Server explicitly refused before execution | Wait only for a typed short-lived readiness, drain, or verified observation-recovery refusal. An arbitrary HTTP 503, disconnect, timeout, or generic error after possible write dispatch gives no such proof. |
-| A write may have executed | Use the same origin and the original Command ID to look up a matching recorded result under the original authority. An empty lookup is inconclusive while the original attempt could still commit. Resume submission only after definitive pre-execution or no-commit evidence. Keep the original ID and intent for any resubmission. |
-| The binding changed, authority was refused, or an opaque credential was rejected | Return the refusal immediately. Preserve the existing redaction and command-specific guidance. |
+| Proven unsent request or typed transient refusal before execution | Retry within the original deadline with the same authority, input and Command ID. A generic 503 or lost reply does not establish that a write was unsent. |
+| Transient failure or lost reply from a read | Resume at the same authority, target and first unconfirmed cursor. Keep accepted pages and completed targets. A replacement reader must not cause a duplicate page, skip an unseen item, or reset a wait. |
+| Write with a possibly lost result | For create/write, use existing Formation Entry reconcile-only preparation and execution to read and validate the recorded command. Return the matching result. Conflict remains a conflict, and an empty or inaccessible record remains uncertain. Never turn a lookup miss into a fresh write. Other writes keep their existing authoritative lookup if available, otherwise report uncertainty. |
+| Authority, binding, configuration, TLS verification or protocol refusal | Fail immediately and preserve the existing diagnostic. |
 
-Keep the Team, Member, and committed placement identity selected by the
-command, along with its verified Node, pane, and session. Revalidate the
-same binding on every re-preparation and before execution. Match the
-placement Event ID where available to catch a move away and back. A
-command that has yet to resolve an implicit selector may retry preparation.
-Once it selected a placement, it cannot infer a different one. Keep the
-original Report stdin, target, cursor, and progress/result selection.
+Apply this boundary to every Formation dispatch entry. Cover shared
+create/write/read preparation, wait continuation, list/show with multiple
+eligible seats, and direct Operator reads, including Operator `team show`.
+Pin the resolved Team, Member, placement Event, Node, pane, session, target,
+and cursor for each selected scope. Pin the whole authorized seat set for a
+multi-seat read. Explicit Operator calls keep Operator authority.
+Before any implicit selection succeeds, its normal selection rules apply.
+Recovery of an established selection never searches for a different actor.
+Replace the Report execution loop that repeats on generic `Unavailable`
+with proven pre-execution recovery or reconcile-only mode. Preserve the
+original target, intent and stdin. Reconciliation has no new generic RPC.
 
-Use the existing recorded-command lookup and intent comparison under the
-ledger fence. Return a matching result without another append. Return
-conflict for a differing intent. A read-only lookup can use a private
-Formation entry operation if the existing path cannot return the result.
-A missing row alone never proves non-execution. Only accept no-commit
-evidence when the original execution can no longer commit and no effect
-could have escaped the transaction.
+### Distinguish missing observation from rejected authority
 
-An opaque `client_member_credential_rejected` from the A/A trial is
-insufficient evidence of recovery. The trial did not isolate its cause.
-Allow the existing typed observation-unavailable condition only after
-the Server has authenticated the Worker and checked the requested current
-ledger seat, before dispatch. A missing or stale projection at that stage
-can wait. A different session, revoked Worker, missing seat, wrong role
-or denied permission exits immediately.
+On the authenticated Worker path, move the transient classification
+after the existing Ledger eligibility and authorization checks. In one
+Ledger view, verify the original seat and placement Event and the applicable
+operation authority (including Coordinator-only create and Task ownership
+for write). Give any known session or binding mismatch precedence.
+Only an otherwise authorized operation whose observation alone is missing
+or stale receives the typed transient pre-execution result. A changed seat,
+revoked Worker, denied operation or opaque proof remains an immediate refusal.
 
-For a prepared command invalidated across a restart, bind the protected
-preparation to an opaque Server process incarnation. Return an explicit
-pre-execution expiration when the authenticated Worker presents a
-preparation associated with a different incarnation. The client accepts
-this signal only for its own preparation from the same origin in this
-invocation, then obtains a new preparation for the original placement.
-An incarnation identifies a process and confers no authority. Keep it
-inside protocol metadata. An unrecognized proof without independently
-verifiable expiration remains opaque. Use the Worker-authenticated
-Formation entry path for this recovery. Preserve existing callers'
-failure handling for peers or paths that cannot furnish this evidence.
-Exercise this boundary separately by switching processes between
-preparation and execution.
+Keep the original issuer identity from this invocation's authenticated
+preparation response. Reprepare across an issuer change only with positive
+evidence from the same authenticated Worker/origin and proof that the
+request stopped before execution. One option is an opaque Server incarnation
+returned on authenticated preparation and on the pre-execution rejection
+path. The client compares the two authenticated responses for its own
+pinned preparation. A caller-provided incarnation, an unknown proof, or
+generic `client_member_credential_rejected` alone is insufficient.
+The issuer marker grants no authority and stays out of diagnostics. If
+dispatch is uncertain, use reconcile-only. Test a genuine issuer change
+and rejection with forged, missing and unknown proof evidence.
 
-Keep routine recovery silent for the first second. If the command
-continues waiting, emit at most one localized status line on interactive
-stderr, for example “Waiting for the Azami server to reconnect.” For a
-verified observation delay say that the command is waiting for the seat
-to be verified again. Keep machine output on its existing JSON contract
-and avoid progress lines in pipes and noninteractive output. Never
-include a token, argument value, Report body, or another actor's identity.
-Use the existing terminal diagnostic at expiry and preserve any original
-Command ID needed for safe recovery.
+### Keep ordinary recovery quiet
 
-## Activate on the first committed Event
+After one continuous second spent in reconnect, seat recovery or outcome
+lookup, show exactly one localized line per invocation on interactive
+text stderr. Normal polling or time spent waiting for a Result does not
+count toward the notice. Short recoveries stay silent. JSON, pipes and
+other noninteractive calls stay silent until the final result or
+diagnostic. Preserve the machine output contract, existing deadline or
+uncertainty diagnostic, retry safety and original command identity.
 
-Reader registration, renewal, and retirement currently call the same
-eager activation routine. The measured candidate activated
-`delivery_deferred` v3 and `run_roles_added` v1 when it opened the
-Ledger, even though neither format was used. The old reader then
-refused admission. See [trial results](../../../docs/experiments/server/develop-server-swap.md#results).
+### Measure the Worker boundaries separately
 
-First-write activation is safe with the existing shared writer fence,
-provided every gated append flows through it. Keep reader advertisement,
-expiry, and admission checks. Remove eager activation from all three
-lease paths. Within the existing atomic command transaction:
+Record disconnect detection, new subscription, new-generation snapshot
+acceptance, seat re-verification, and durable Receipt recording separately.
+Verify a held hook receives a local durable acknowledgement within the
+existing 900 ms budget during the interruption. Independently verify
+one forwarded Ledger Receipt after recovery using the original IDs.
+The earlier trial measured reconnect, and did not time acceptance of
+the first observation.
 
-1. Resolve replay, actor, intent, and the actual Event encodings. Check
-   writer eligibility and obtain database time under the writer fence.
-2. For each inactive gated pair selected for append, require that the
-   current writer and all live registered readers support the exact pair.
-   An incompatible reader blocks the new encoding. Use an existing
-   semantically equivalent encoding only where the current contract already
-   permits it. A read-only readiness or optional-encoding probe cannot
-   activate a pair.
-3. Insert the activation and the first row using it together with the
-   recorded Command ID and the rest of the append. Roll back all of them
-   when the transaction rolls back. An unconfirmed COMMIT is reconciled
-   through the recorded command. Previously committed activations remain
-   monotonic, even if their rows are later removed.
+Measure an immediate first retry after loss of a healthy connection and
+fresh provider snapshot acquisition in parallel with reconnect as small
+latency candidates. Keep normal backoff after that first attempt and
+during long outages. Discard expired or invalidated prefetched observations.
+Input remains gated on acceptance of a current snapshot for the new
+generation. Select either improvement using the measured stages.
 
-Use the same SQLite immediate transaction and PostgreSQL advisory writer
-lock as reader registration and renewal. An incompatible reader admitted
-first blocks the new encoding. A successful first write admitted first
-makes the older reader's registration fail. Expired readers may be
-excluded using database time under the fence. Keep the existing
-fail-closed lease enforcement, and verify an excluded reader cannot renew
-or continue serving across activation. A transaction which merely selects
-a version and then chooses a fallback must leave that unused version
-inactive. Audit callers of `require_active` and the separate offer,
-deferral, Report, and seating append paths for this distinction.
+### Stage 1 acceptance
 
-Wait for the previous process to exit before the candidate registers.
-An unmodified eager-activation process can still activate every supported
-pair during retirement if it overlaps a candidate registration. This
-proposal supports sequential replacement and does not depend on mixed
-lease implementations obeying the new activation policy.
+Repeat the [active-work trial](../../../docs/experiments/server/develop-server-swap.md#revisit-conditions)
+on disposable PostgreSQL 19/SCRAM with at least five same-build and five
+approved old-to-new swaps per transport, on local HTTP and remote verified
+HTTPS. Keep Workers and Teams active. Exercise create/write/read/wait,
+list/show (including multi-seat and Operator cases), and hook intake.
+Require zero failed commands, duplicate or missing effects, or manual
+recovery in the routine cohorts. Inject lost read replies and continued
+pages, lost write replies after COMMIT, pending Results, and interruption
+between preparation and execution. Record stages and retain failed runs.
+Test long outage, genuine authority refusal and unknown write outcomes
+separately. Use the currently approved fallback policy for this stage.
 
-An approved previous reader can reopen a Ledger before the first new
-format is committed, subject to the existing schema checks and all
-previously activated pairs. Keep existing activated rows and persisted
-payloads. Ledgers already promoted by the eager activation code can
-still require a compatible fallback. This change preserves the public
-release cutover and the requirement to verify reuse against the actual
-deployment history.
+## Stage 2 — Activate the first committed Event
 
-## Acceptance
+This stage covers sequential replacement after the previous Server has
+drained, successfully retired its reader, and exited. The deployment
+checks the drain and `server_reader_retired` records for that process
+and confirms its exit before starting the candidate. Stage 1 does not
+depend on this change.
 
-Extend the [active-work trial](../../../docs/experiments/server/develop-server-swap.md#revisit-conditions)
-using the same Task and hook ledger counters. On disposable PostgreSQL 19
-with SCRAM run at least five same-build replacements and five approved
-old-to-new development replacements per transport. Use local loopback HTTP
-and separate client/Worker and Server hosts with verified HTTPS. Keep
-stable origin, enrolled Worker, and active Teams. Continue `task create`,
-`task write`, `task read`, `task wait`, and hook receipt intake throughout.
-Require zero failed commands, missing requested effects, duplicate effects,
-or manual recovery in the routine cohorts. Preserve failed runs, record
-monotonic interruption intervals and reconnect times, and show that
-sub-second waits stay silent.
+Separate read support from activation. Remove eager activation from
+reader registration, renewal and retirement. Under the existing SQLite
+immediate transaction or PostgreSQL advisory writer lock, check the
+selected gated encoding against the current writer and every reader
+that might still serve. Insert activation, the first Event, and its
+command result together. Rollback leaves none of them. Keep existing
+activation records, payloads, and incompatible-reader admission checks.
+A read-only check, a replay, or a discarded encoding must not activate
+a pair. Concurrent reader admission and first append use the same fence.
 
-Inject pre-dispatch refusal, a lost reply after COMMIT, a pending-result
-wait, and the prepared-entry restart boundary. Prove that reconciliation
-returns the committed result once. Test true permission denial, binding
-changes, opaque credential rejection, unproved outcomes, prolonged outage,
-and cancellation separately from routine replacements. Verify rollback
-before first use and refusal after the first incompatible Event, retaining
-all successful writes. Exercise the registry races on both storage
-backends.
+An expired lease alone cannot prove that a process drained. An RPC can
+pass the entry check before expiry and read afterward. Keep unresolved
+incompatible reader registrations blocking first use even after expiry.
+Avoid pruning those registrations as proof of retirement. After forced
+exit or failed retirement, continue operations using already supported
+or existing semantically equivalent encodings. A mandatory new format,
+such as Role addition, returns a typed pre-execution blocked result while
+the incompatible registration is unresolved. It neither waits under the
+writer fence nor reports a successful write. Resolve residual state
+through the verified deployment recovery procedure. Automatic expiry-only
+takeover and its stronger DB-boundary fencing are outside this stage.
+
+Worker retirement Check/Seal and reoffer readiness need to distinguish
+“already active” from “can append with the current reader set.” A
+compatibility probe evaluates the latter without activating the Event.
+The actual fenced append verifies it again and does the activation.
+Keep the existing pause, admission, generation and receipt fences.
+
+Verify both SQLite and PostgreSQL. Pause an old RPC after its entry lease
+check, let its lease expire, attempt the first incompatible append, then
+resume the old RPC. The append must remain blocked while the old reader
+could serve. Cover failed retirement followed by an actual mandatory
+new-format write, continued shared-format work, and Worker Check/Seal
+and reoffer on a Ledger where the corresponding Event has never been used.
+Check both orders of reader admission versus first append and preserve
+the existing rollback and uncertain-COMMIT coverage. Reopen with an
+approved prior binary after candidate startup and shared writes, then
+verify refusal after the first incompatible Event commits. An already
+activated pair from an earlier deployment remains a compatibility fence.

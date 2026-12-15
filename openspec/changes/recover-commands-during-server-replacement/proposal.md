@@ -12,14 +12,14 @@ manual recovery.
 
 ## What Changes
 
-- Let existing CLI operations wait within their existing deadlines when a
-  transient failure is proven to precede execution. Reconcile uncertain writes
-  by original Command ID. Preserve the selected authority and placement.
-- Register reader codec support separately from activation. Activate a gated
-  Event version atomically with its first persisted Event under the writer
-  fence.
-- Repeat the active-work trial locally and over remote TLS before marking the
-  replacement path ready for unattended use.
+- Stage 1 restores existing command paths within their deadlines. Resume
+  reads at their original position, reconcile uncertain create/write
+  results by Command ID, and preserve authority and placement. Verify
+  recovery and Worker Receipt convergence locally and over remote TLS.
+- Stage 2 activates a gated Event version atomically with its first
+  persisted Event under the writer fence. Require confirmed drain,
+  retirement and exit of the previous Server for the normal replacement
+  path. Stage 1 can be implemented and verified independently.
 
 ## Capabilities
 
