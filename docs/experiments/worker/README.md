@@ -25,7 +25,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-16 | Latency | Measure Codex native queue pickup in an idle standalone session | On hold | The standalone baseline isolates a Codex-side wait. A queue call to the app server that owns the session needs a comparable measurement. | [Record](../worker/codex-native-queue-pickup.md#preregistration) |
+| 2026-12-16 | Latency | Measure Codex native queue pickup in an idle standalone session | On hold | Direct-owner and per-pane rehearsals reproduced faster pickup. Matched polling phases and end-to-end Worker acceptance remain open. | [Record](../worker/codex-native-queue-pickup.md#preregistration) |
 | 2026-12-16 | Latency | Compare Codex external queue pickup with direct App Server submission | On hold | Direct submission avoids the queue poll. Shared App Server execution inherits the daemon's pane environment and can break seated commands. | [Record](../worker/codex-native-queue-pickup.md#shared-app-server-preregistration) |
 | 2026-12-16 | Latency | Measure one Codex App Server per Herdr pane | On hold | Dedicated owners preserve the pane environment and direct queue pickup, with an extra process, higher RSS, and launch and cleanup responsibilities per pane. | [Record](../worker/codex-native-queue-pickup.md#per-pane-app-server-preregistration) |
 | 2026-12-14 | Latency | Verify cancellation notice attention during native provider waits | On hold | Both private provider authentication checks report unauthenticated; no attention samples have run. | [Record](../worker/cancellation-notice-attention.md) |
@@ -35,7 +35,7 @@ Experiments for the Worker in `apps/worker`.
 
 ## Revisit conditions
 
-- **Measure Codex native queue pickup in an idle standalone session** — Compare external queue and same-owner queue in disposable Codex sessions using matched idle samples and one turn per enqueue. ([Record](../worker/codex-native-queue-pickup.md#preregistration))
+- **Measure Codex native queue pickup in an idle standalone session** — Repeat external and same-owner sends at matched polling phases, then validate one turn and one genuine Worker Receipt per enqueue. ([Record](../worker/codex-native-queue-pickup.md#preregistration))
 - **Compare Codex external queue pickup with direct App Server submission** — Verify window-specific seat context and Receipt handling on the actual Herdr setup before an opt-in trial. ([Record](../worker/codex-native-queue-pickup.md#shared-app-server-preregistration))
 - **Measure one Codex App Server per Herdr pane** — Compare a supervised launcher with native Codex queue polling improvements, including real Worker Receipt validation and terminal recovery. ([Record](../worker/codex-native-queue-pickup.md#per-pane-app-server-preregistration))
 - **Verify cancellation notice attention during native provider waits** — Use private authenticated Codex and Claude Code sessions on the pinned baseline to run the registered idle, active, question-wait and permission-wait matrix without touching existing sessions. ([Record](../worker/cancellation-notice-attention.md))

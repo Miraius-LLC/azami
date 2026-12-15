@@ -5,9 +5,9 @@ topic = "storage"
 trial_kind = "cpu"
 title = "Attribute idle PostgreSQL reads and CPU by Server loop"
 status = "On hold"
-reason = "Completed Delivery registrations drove steady full-Team replays. A per-snapshot reuse candidate has not been prototyped."
+reason = "Completed Delivery registrations drove steady full-Team replays. Page-local restoration was adopted in the separate follow-up. Terminal-history filtering remains open."
 anchor = "results"
-revisit_when = "Resolve a Team once per candidate page and compare the identical terminal-registration and active-recovery fixtures."
+revisit_when = "Measure residual restoration after the adopted page reuse before considering terminal-registration filtering."
 
 [[trials]]
 date = "2026-12-16"
@@ -273,10 +273,17 @@ An empty cursor still has to permit retry of genuinely outstanding
 Deliveries. Keeping the highest sequence forever would lose that revisit
 behavior. The proposed changes preserve the current cursor policy.
 
+### 2026-12-16 follow-up
+
+Proposal 1 was implemented and adopted in the
+[page restoration trial](restore-team-once.md#decision). Proposal 2
+remains open. This record preserves the diagnosis and original baseline.
+
 ## Revisit conditions
 
-Use the same fixtures to compare a bounded replay reduction and verify
-eligibility of late or previously unresolved Deliveries.
+Measure the residual history restorations after page reuse. If they
+still justify terminal-registration filtering, use the same fixtures
+to verify eligibility for late or previously unresolved Deliveries.
 
 Both instrumented release builds, seven final PostgreSQL cohorts,
 Markdown links, shell syntax, generated indexes, and evidence SHA-256
