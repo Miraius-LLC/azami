@@ -591,9 +591,10 @@ cli-command-team = Team を管理します。
 
 cli-command-team-create = 名前付きの Team を初期配席とともに作ります。
 cli-example-team-create =
-    利用者から Operator 権限での Team 作成を任されたら、自分で実行してください。Azami が設定済みの Operator 資格情報を使います。
-    例: azami team create example --operator --formation formation.toml --seat lead=lead@lead
-    Team 名・Formation ファイル・必要な初期配席を指定します。この端末で資格情報を使えない場合は、完成したコマンドを Operator に一度だけ渡してください。資格情報を探す、聞く、表示する、移すことはしないでください。
+    Team を作るには、登録済み Worker が確認できる、まだ席のないエージェントの窓で実行します。登録済みの資格情報が使われます。
+    例: azami team create example --formation formation.toml --seat lead=lead@lead
+    Formation の司令塔を、コマンドを打つ窓の一意なラベルで割り当てます。他の席には --seat を繰り返します。
+    Team 名には 1〜63 文字の小文字 ASCII 英数字を使い、区切りにはハイフン 1 個を使えます。同じ Operator の稼働中の Team と名前が重複しないようにしてください。
 
 cli-command-team-show = Team の状態と、閲覧できる Member ごとの未完了 Task ID を確認します。
 
