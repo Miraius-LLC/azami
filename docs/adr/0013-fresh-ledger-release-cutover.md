@@ -10,9 +10,9 @@ holds active work.
 
 ## Decision
 
-- Start public v0.0.3 on a new Ledger with matching server, Worker, and CLI
-  builds. Archive the v0.0.2 Ledger and matching deployment artifacts. Use
-  that deployment to access its records or roll back.
+- v0.0.3 can continue using the current development Ledger. Migration
+  from a v0.0.2 Ledger carries no support commitment. Archive the v0.0.2
+  Ledger and matching deployment artifacts for access or rollback.
 - For each development-build replacement, declare whether the candidate can
   open the existing Ledger. Take and verify a backup before replacement.
   If reuse has been approved, preserve the stored commands, Events, and
