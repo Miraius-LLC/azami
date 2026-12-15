@@ -805,6 +805,15 @@ cli-example-team-list-message =
     team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取る司令塔の席がありません。
 cli-option-message-page-size = 1 ページに 1〜50 件を返します。既定は 20 件です。
+cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member と --member を指定します。
+cli-option-message-id = 変更されない Message ID を指定して 1 件を読みます。省略すると受信一覧を表示します。
+cli-option-message-command-id = 元の送信元 Team と Command ID を指定して、以前の書き込みを照合します。宛先を省き、標準入力は </dev/null にします。新規送信では --command-id を外してください。
+cli-message-lookup-with-write-input =
+    メッセージは送信されていません。--command-id は以前の書き込みの照合専用で、宛先や本文の入力と一緒には使えません。
+    本文を送るには --command-id を外してください。
+        azami message write DESTINATION --team=TEAM < message.txt
+    照合には元の Team と Command ID を使ってください。
+        azami message write --team=TEAM --command-id=COMMAND </dev/null
 cli-message-invalid-input = 宛先と必要な指定を確認してください。照合には元の Team と Command ID を使い、標準入力は端末か null デバイスにします。
 cli-message-body-blank = 本文が空白だけです。標準入力に空でない UTF-8 本文を渡してください。
 cli-message-body-too-large = 本文が 16 KiB を超えています。UTF-8 本文を短くしてから送信してください。
