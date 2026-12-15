@@ -558,8 +558,8 @@ A Worker SHALL obtain a durable one-time admission for the offered Delivery,
 bound session, and current connection generation before attempting native
 input. The server SHALL serialize admission with Assignment closure, Assignment
 handover, and Run termination. An unresolved admission SHALL block these
-transitions until validated evidence arrives or the Run Operator records an
-unknown outcome with a reason after the lease and grace period.
+transitions until validated evidence arrives or the input outcome is recorded
+as unknown after the lease and grace period.
 
 #### Scenario: Closure wins before admission
 
@@ -577,7 +577,13 @@ unknown outcome with a reason after the lease and grace period.
 #### Scenario: Closure identifies the unresolved input
 
 - **WHEN** an unresolved admission blocks a Run or Assignment closure
-- **THEN** the typed rejection detail identifies one unresolved Delivery
+- **THEN** the typed rejection detail identifies one unresolved Delivery,
+  or supplies the earliest retry time for Task close with a current Result
+
+#### Scenario: Close a Task with a current Result and expired input
+
+- **WHEN** the input lease and grace period have elapsed
+- **THEN** a coordinator can record the unknown input outcome through ordinary Task close
 
 #### Scenario: The wall clock advances before the monotonic wait finishes
 

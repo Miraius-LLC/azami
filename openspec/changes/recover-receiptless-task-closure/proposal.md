@@ -7,7 +7,7 @@ about the stage that failed, especially for the managed Worker.
 
 ## What Changes
 
-- Document and verify the existing abandonment and Task closure sequence.
+- Resolve expired input as unknown during ordinary Task closure when the current assignee has reported a Result.
 - Distinguish hook intake, session verification, persistence and acknowledgement failures in Worker diagnostics.
 
 ## Capabilities

@@ -2,18 +2,23 @@
 
 ### Requirement: Recover Task closure when a Result has no Receipt
 
-The Operator SHALL be able to abandon unresolved Delivery input with the
-existing reasoned abandonment after the input lease and grace period expire.
-The coordinator SHALL then be able to close the same Task if it meets all
-remaining closure conditions. The Result SHALL remain available. Abandonment
-SHALL NOT create a Receipt or authorize another input attempt.
+When the current assignment has a Result from its assignee, the coordinator's
+ordinary Task close SHALL record reasoned abandonment of unresolved Delivery
+input and close the Task in the same transaction after the input lease and
+grace period expire. The Result SHALL remain available. Abandonment SHALL NOT
+create a Receipt or authorize another input attempt.
 
 #### Scenario: A Result arrives without a hook Receipt
 
 - **WHEN** a Task has a Result and its Delivery has unresolved admitted input
-- **THEN** closing the Task before abandonment is refused, even after lease expiry
-- **AND** the Operator can record abandonment after the lease and grace period
-- **AND** the coordinator can close the same Task and read its original Result
+- **THEN** closing before expiry is refused and the CLI explains that the Result
+  was recorded and when to retry if a deadline is available
+- **AND** closing after expiry records abandonment and closure together
+
+#### Scenario: The current assignment has no Result
+
+- **WHEN** no Result exists for the current assignment, including when only a previous assignee reported
+- **THEN** close is refused without abandoning input or closing the Task
 
 ### Requirement: Distinguish hook Receipt intake failures
 

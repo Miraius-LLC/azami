@@ -1022,3 +1022,39 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
         );
     }
 }
+
+#[test]
+fn task_close_with_a_result_explains_the_active_input_lease_in_both_languages() {
+    for (language, waiting, minutes, closed) in [
+        (
+            Language::English,
+            "The Result is recorded",
+            "Retry in about",
+            "Closed Task",
+        ),
+        (
+            Language::Japanese,
+            "結果は届いています",
+            "あと約",
+            "を閉じました",
+        ),
+    ] {
+        let message = product_message(language, "cli-error-task-close-input-active").unwrap();
+        assert!(message.contains(waiting), "{message}");
+        assert!(message.contains("task close"), "{message}");
+        assert!(!message.contains("abandon-input"), "{message}");
+        let note = task_close_wait_note(language, "2").unwrap();
+        assert!(note.contains(minutes) && note.contains('2'), "{note}");
+        let success = crate::formation::render_run_message(
+            language,
+            "cli-task-closed",
+            &[
+                ("id", MessageValue::Text("task:fixture")),
+                ("command", MessageValue::Text("close-fixture")),
+            ],
+        )
+        .unwrap();
+        assert!(success.contains(closed), "{success}");
+        println!("{message} {note}\n{success}");
+    }
+}

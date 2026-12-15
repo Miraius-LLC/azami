@@ -402,3 +402,28 @@ fn rejects_an_invalid_formation_on_start_and_replay() {
         }),
     );
 }
+
+#[test]
+fn replay_keeps_legacy_closure_after_handover_readable() {
+    let task = work(&[]).id;
+    let mut events = history();
+    events.extend([
+        issue("coordinator", &["Read the guide"]),
+        report(ReportKind::Result, "old-result"),
+        seat("successor", "writer"),
+        event(RunTransition::HandoverTask {
+            by: member("coordinator"),
+            task: task.clone(),
+            successor: member("successor"),
+        }),
+    ]);
+    let mut open = Run::replay(&events).unwrap();
+    assert_eq!(
+        open.apply(&close("coordinator")),
+        Err(TransitionError::ResultRequired)
+    );
+
+    events.push(close("coordinator"));
+    let closed = Run::replay(&events).unwrap();
+    assert!(closed.task(&task).unwrap().is_closed());
+}
