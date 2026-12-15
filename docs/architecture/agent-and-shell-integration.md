@@ -230,13 +230,23 @@ tracks completion work.
 
 ## Herdr Formation picker
 
-The bundled Herdr plugin's planned picker starts a Formation Team from a
-definition and manages seating in a running Team. It presents pane activity
-from the server's Worker observation view and shows Role choices in Herdr.
-It applies the confirmed choices through the server's Team interface using
-the observation revisions of affected bindings. v0.0.2 uses the CLI for
-observing panes and applying Seating plans. See the
-[Herdr Formation picker design](../../openspec/changes/add-herdr-formation-picker/design.md).
+The [Herdr Formation picker design](../../openspec/changes/add-herdr-formation-picker/design.md)
+uses one centered popup. Picker prepares initial seating from the server's
+Worker observations. Teams and Settings show authorized Team data and
+effective public configuration. The checkout manifest is under
+`plugins/herdr/popup`. Named Team creation and the published installation
+procedure are pending.
+
+With the manifest linked in a development Herdr session, use
+`herdr plugin action invoke azami.open`. Tab and Shift+Tab switch views.
+Escape backs out of editing and review or closes the popup. An optional
+shortcut can bind the `azami.open` plugin action to any unused Herdr key.
+
+### Auto Title coexistence
+
+The picker leaves existing pane labels intact. To keep Auto Title's tab
+and workspace updates while suppressing its pane renames, configure
+`HERDR_AUTO_TITLE_PANES=false` in Auto Title's environment.
 
 ## Open questions
 
