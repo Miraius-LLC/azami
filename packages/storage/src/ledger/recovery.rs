@@ -70,6 +70,7 @@ impl Storage {
         &self,
         node: &str,
         after: i64,
+        skipped: &mut HashSet<RunId>,
     ) -> Result<(i64, Vec<DeliveryRecoveryCandidate>), LedgerError> {
         let mut tx = self.begin_ledger_read().await?;
         let result = async {
@@ -82,9 +83,9 @@ impl Storage {
             let mut candidates = Vec::new();
             for (_, run, delivery) in rows {
                 let run = RunId(run);
-                let history = read_run_events_through(tx.connection(), &run, i64::MAX).await?;
-                let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
-                let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+                let Some((projection, _, _)) =
+                    scan_delivery_history(tx.connection(), &run, i64::MAX, skipped).await?
+                else { continue };
                 let delivery = DeliveryId(delivery);
                 if let Some(destination) = projection.delivery_recovery_target(&delivery) {
                     let (task, _) = projection.delivery_binding(&delivery).ok_or(LedgerError::InvalidEvent)?;

@@ -330,11 +330,22 @@ pub struct MessageNoticeOffer {
 }
 
 impl Storage {
-    /// Find pending notices for the authenticated Node.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn message_notice_candidates(
         &self,
         node: &str,
         generation: &str,
+    ) -> Result<Vec<MessageNoticeOffer>, LedgerError> {
+        self.scan_message_notice_candidates(node, generation, &mut HashSet::new())
+            .await
+    }
+
+    /// Find pending notices for the authenticated Node.
+    pub async fn scan_message_notice_candidates(
+        &self,
+        node: &str,
+        generation: &str,
+        skipped: &mut HashSet<RunId>,
     ) -> Result<Vec<MessageNoticeOffer>, LedgerError> {
         let mut tx = self.begin_ledger_read().await?;
         let result = async {
@@ -352,14 +363,11 @@ impl Storage {
             for (command, delivery, team, member) in rows {
                 let team = RunId(team);
                 let delivery = DeliveryId(delivery);
-                let events = read_run_events_through(tx.connection(), &team, i64::MAX).await?;
-                let run = Run::replay(
-                    &events
-                        .into_iter()
-                        .map(|row| row.entry.event)
-                        .collect::<Vec<_>>(),
-                )
-                .map_err(|_| LedgerError::InvalidEvent)?;
+                let Some((run, _, _)) =
+                    scan_delivery_history(tx.connection(), &team, i64::MAX, skipped).await?
+                else {
+                    continue;
+                };
                 if let Some((destination, _)) =
                     run.message_notice_offer_target(&delivery, generation)
                     && let Some((attempt, _)) = run.message_notice_attempt(&delivery)
