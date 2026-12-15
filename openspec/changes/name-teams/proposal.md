@@ -14,6 +14,7 @@ purpose and can be used without copying a long opaque ID.
   names or IDs through current authorization, and report ambiguous matches
   with the authorized candidate IDs.
 - Add explicit, auditable `team rename TEAM --name NAME --command-id ID`.
+  Resolve names for inspection and require an immutable ID before the write.
   Keep the Team ID and all work on that Team. Release the old name on rename
   and the current name on close. Recover uncertain renames using the original
   immutable Team ID, even when the name has been reused.

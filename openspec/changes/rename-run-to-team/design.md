@@ -97,7 +97,7 @@ but must not advertise obsolete forms as accepted commands.
 | Deferred feature | Preserved decision, not Stage 1 help |
 | --- | --- |
 | [Team names](../name-teams/design.md) | Required positional name in team create NAME; exact name or ID for T; active name unique per Operator |
-| [team rename](../name-teams/design.md#command-surface) | Explicit name or ID target, --name and --command-id; current coordinator or owning Operator only |
+| [team rename](../name-teams/design.md#command-surface) | Name for inspection. Writes require an explicit immutable Team ID, --name and --command-id, with current coordinator or owning Operator authority. |
 | Machine names | worker join --name/short-hostname default, worker rename, name-or-ID N |
 | Task titles | task create --title, authorized list/status display; Herdr window labels remain future integration |
 | Messages | Independent message write and message read; questions, replies and cross-Team coordinator contact belong here |
