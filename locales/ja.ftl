@@ -824,3 +824,11 @@ herdr-picker-operator = Operator
 herdr-picker-operator-missing = Operator の準備が必要
 herdr-picker-keyless = キーなしで開く: herdr plugin action invoke azami.open
 herdr-picker-binding = キーを割り当てる場合は Herdr で未使用のキーに azami.open を指定してください。
+cli-error-task-close-input-unresolved =
+    メンバーの窓に Task が届いたか確認しています。たいてい数分で確認できます。その後、同じコマンドをもう一度実行してください。
+    解けないときは Team の状態で Receipt を確認してください。待ち時間を過ぎても不明なら、Operator に azami team abandon-input --operator を依頼してください。
+cli-delivery-deferral-history = 過去の延期記録。Task { $assignment }、Delivery { $delivery }。{ cli-delivery-reason }。
+cli-service-install-unchanged = Worker はすでに最新でした。
+cli-service-install-switched = Worker を選んだ版に切り替えました。
+cli-service-install-unconfirmed = Worker の切り替えを確認できませんでした。azami worker status を実行してください。
+cli-service-install-left-stopped = Worker は停止したままです。

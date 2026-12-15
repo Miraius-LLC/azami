@@ -6980,12 +6980,17 @@ mod worker_connection {
             report["next_commands"],
             serde_json::json!([format!("azami team show --team='{run}'")])
         );
-        for output in [close_en, close_ja] {
+        for (output, wait, retry) in [
+            (close_en, "a few minutes", "run the same command again"),
+            (close_ja, "数分", "同じコマンドをもう一度"),
+        ] {
             let output = output.unwrap();
             assert_eq!(output.status.code(), Some(5), "{output:?}");
             let diagnostic = String::from_utf8(output.stderr).unwrap();
             for expected in [
                 delivery,
+                wait,
+                retry,
                 "Receipt",
                 "azami team abandon-input",
                 "azami team show",

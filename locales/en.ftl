@@ -824,3 +824,11 @@ herdr-picker-operator = Operator
 herdr-picker-operator-missing = Operator setup needed
 herdr-picker-keyless = Open without a binding: herdr plugin action invoke azami.open
 herdr-picker-binding = To add a shortcut, bind azami.open to an unused key in Herdr.
+cli-error-task-close-input-unresolved =
+    Still waiting to confirm that the task reached the member’s window. This usually clears in a few minutes. Then run the same command again.
+    Still waiting? Check the Receipt in team status. If the delivery is still unknown after the wait expires, ask the Operator to use azami team abandon-input --operator.
+cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
+cli-service-install-unchanged = The Worker was already up to date.
+cli-service-install-switched = The Worker switched to the selected version.
+cli-service-install-unconfirmed = Could not confirm the Worker switch. Run azami worker status.
+cli-service-install-left-stopped = The Worker is still stopped.

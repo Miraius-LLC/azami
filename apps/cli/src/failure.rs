@@ -130,6 +130,7 @@ pub enum Failure {
     TaskInputUnresolved {
         delivery_id: String,
         inspect_command: String,
+        closing: bool,
     },
     TaskReportsRead {
         error: ClientError,
@@ -333,7 +334,7 @@ pub struct FailureReport<'a> {
     /// Earliest server-confirmed time at which the input may be abandoned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub abandon_after_unix_ms: Option<i64>,
-    /// Delivery blocking a Task cancellation.
+    /// Delivery blocking a Task closure or cancellation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unresolved_delivery_id: Option<&'a str>,
     /// Node confirmed enrolled by the server before a local save failed.
@@ -1097,6 +1098,9 @@ impl Failure {
         }
         match self {
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
+            Self::TaskInputUnresolved { closing: true, .. } => {
+                "cli-error-task-close-input-unresolved".to_owned()
+            }
             Self::PairingOperatorTokenRejected => "cli-worker-pairing-operator-rejected".to_owned(),
             Self::PairingOperatorTokenInvalid { reference: true } => {
                 "cli-worker-pairing-operator-reference".to_owned()
