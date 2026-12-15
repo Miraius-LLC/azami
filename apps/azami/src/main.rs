@@ -1494,7 +1494,12 @@ async fn run_worker(
                 .member_credential_exchange()
                 .await
                 .map_err(worker_failure)?;
-            save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)
+            save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)?;
+            if !json {
+                azami_cli::write_worker_recovery(io::stdout().lock(), language, &origin)
+                    .map_err(Failure::OutputFailed)?;
+            }
+            Ok(())
         }
         WorkerCommand::Pairing { .. } => {
             // This command intentionally writes the one-use secret to the terminal.

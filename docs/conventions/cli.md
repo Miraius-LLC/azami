@@ -135,6 +135,17 @@ manual recovery. During a call, recoverable unary operations back off
 on temporary unavailability within the
 [configured unary deadline](../configuration.md#set-the-client-unary-deadline).
 
+Ask these three questions in every review of a failure or refusal path:
+
+1. **What happened?** Does the output name the check and the stage that
+   stopped, or does it fold several causes into one code?
+2. **Why?** Does it say what differed, using only facts the caller is
+   allowed to see, and does a known typed reason survive every boundary
+   (storage, application, server, client, CLI)?
+3. **What next?** Does it give one concrete next command, distinguish
+   recorded, refused and unknown outcomes before suggesting a retry, and
+   avoid silent success or silent stop?
+
 | CLI code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
 | `server_failed` | 1 | No | Check the server log and see `azami server --help`. |

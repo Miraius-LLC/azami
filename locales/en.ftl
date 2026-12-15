@@ -676,7 +676,8 @@ cli-error-worker-input-too-long = The first line of Worker input exceeds the 4 K
 cli-error-worker-pairing-terminal = Worker pairing needs terminal standard output to display the one-time secret. In a terminal, repeat the command without redirecting standard output and without --json.
 cli-error-worker-node-id = The Node ID must be nonempty and contain only hexadecimal digits. Use the Node ID from the pairing output or Worker status.
 cli-worker-enrolled = Enrolled Worker Node { $node } for { $origin }.
-cli-worker-revoked = Revoked Worker Node { $node } on { $origin }.
+cli-worker-recovered = Verified the Worker enrollment and saved server origin { $origin }.
+cli-worker-revoked = No active Worker registration remains for Node { $node } on { $origin }.
 cli-hook-settings-updated = Installed the receipt hook in { $path }.
 cli-hook-settings-current = The receipt hook is already configured in { $path }.
 
@@ -706,3 +707,5 @@ cli-delivery-wait-capacity = Leave the original delivery pending. Azami retries 
 cli-delivery-check-executable = On the destination machine, use { $command } to check whether the Worker can find Codex on its saved PATH.
 cli-delivery-check-agent = Check the agent directly in the destination pane. On that machine, use { $command } to find the Worker logs.
 cli-delivery-check-socket = On the destination machine, use { $command } to inspect the Worker logs and check that the destination session has opened its native socket.
+cli-hook-settings-removed = { $provider }: Removed the managed receipt hook.
+cli-hook-settings-absent = { $provider }: No managed receipt hook found.
