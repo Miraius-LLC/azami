@@ -71,6 +71,9 @@ compatibility waits until azami matures. Do these in order
 
 - [ ] Batch `task wait` reads after the shared command entry. Close when the
   batch meets the round-trip budget and retains authorization and idle backoff.
+- [ ] Pre-register and measure time per round trip and TLS reconnects, then try
+  warm pools, keeping fences and commits. Close when results, decisions and
+  adopted changes are on develop.
 
 ### Updates without manual work
 
