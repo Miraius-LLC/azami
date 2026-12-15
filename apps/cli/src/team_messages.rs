@@ -88,6 +88,7 @@ pub struct MessageFailure {
     pub error: MessageCallError,
     pub next: String,
     pub lookup: bool,
+    pub team_address: bool,
 }
 
 pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Failure {
@@ -95,6 +96,7 @@ pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Fail
         error,
         next: next.into(),
         lookup: false,
+        team_address: false,
     })
 }
 
@@ -166,7 +168,17 @@ impl MessageFailure {
             Error::Connection(_) if self.lookup => "cli-message-lookup-connection",
             Error::Connection(_) => "cli-message-connection",
         };
-        render(language, key, &[("seconds", MessageValue::Text(&seconds))])
+        let message = render(language, key, &[("seconds", MessageValue::Text(&seconds))]);
+        if self.team_address
+            && matches!(
+                self.error,
+                Error::DestinationUnavailable | Error::DestinationChanged
+            )
+        {
+            let advice = render(language, "cli-message-team-address-advice", &[]);
+            return format!("{message} {advice}");
+        }
+        message
     }
 }
 

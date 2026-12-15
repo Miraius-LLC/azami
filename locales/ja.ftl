@@ -827,6 +827,7 @@ cli-message-secret = 資格情報の形式に一致する文字列がありま�
 cli-message-source-required = 稼働中の Team に確認済みの Member の席が必要です。着席した窓で実行し、複数の席がある場合は Team を指定してください。
 cli-message-destination-unavailable = 宛先が存在しない、未着席、または終了済みか権限外の Team にいる可能性があります。権限のある範囲で現在の宛先を確認してください。
 cli-message-destination-changed = 書き込み前に確定済みの宛先が変わりました。送信するか判断する前に、現在の宛先を確認してください。
+cli-message-team-address-advice = 別の Team への連絡は、自分の Team の司令塔に頼んでください。同じ Team の着席中の Member へは直接送れます。
 cli-message-conflict = Command ID が記録済みの送信内容と一致しません。元の結果を照合してください。
 cli-message-unknown = サーバーが記録したか確認できませんでした。再送するか判断する前に照合してください。
 cli-message-unavailable-outcome = 元の結果を確認できませんでした。すでに記録された可能性があります。再送するか決める前に、権限のある連絡手段で宛先に確認してください。
