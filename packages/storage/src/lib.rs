@@ -126,6 +126,28 @@ impl Storage {
         }
     }
 
+    /// Open the Server's Ledger only after verifying or initializing its format.
+    ///
+    /// # Errors
+    /// Refuses unknown destinations and reports connection or migration failures.
+    pub async fn open_ledger(url: &str, mode: MigrationMode) -> Result<Self, StorageError> {
+        let url = url.trim();
+        let backend = Backend::from_url(url).map_err(|_| StorageError::InvalidUrl)?;
+        let deadline = match mode {
+            MigrationMode::Explicit => None,
+            MigrationMode::Startup { budget } => Some(Instant::now().checked_add(budget).ok_or(
+                StorageError::Migrate(backend, MigrationFailure::StartupTimeout),
+            )?),
+        };
+        match backend {
+            Backend::Postgres => postgres::open_ledger(url, deadline)
+                .await
+                .map(Pool::Postgres),
+            Backend::Sqlite => sqlite::open_ledger(url, deadline).await.map(Pool::Sqlite),
+        }
+        .map(Self::from_pool)
+    }
+
     /// Commit the next successful prepared mutation and discard its acknowledgement.
     #[cfg(feature = "test-fixtures")]
     #[doc(hidden)]
@@ -181,6 +203,8 @@ pub enum MigrationMode {
 /// A redacted migration failure with a stable operator-facing code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MigrationFailure {
+    UnrecognizedLedger,
+    LedgerTargetChanged,
     RequiresMigration,
     StartupTimeout,
     IncompatibleGeneration,
@@ -195,6 +219,8 @@ impl MigrationFailure {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
+            Self::UnrecognizedLedger => "ledger_unrecognized",
+            Self::LedgerTargetChanged => "ledger_target_changed",
             Self::RequiresMigration => "ledger_migration_required",
             Self::StartupTimeout => "ledger_migration_timeout",
             Self::IncompatibleGeneration => "ledger_generation_incompatible",
@@ -209,6 +235,8 @@ impl MigrationFailure {
     #[must_use]
     pub const fn remediation(self) -> MigrationRemediation {
         match self {
+            Self::UnrecognizedLedger => MigrationRemediation::SelectFreshLedger,
+            Self::LedgerTargetChanged => MigrationRemediation::VerifyLedgerTarget,
             Self::RequiresMigration => MigrationRemediation::RunMigration,
             Self::StartupTimeout => MigrationRemediation::RetryStartup,
             Self::IncompatibleGeneration => MigrationRemediation::UseCompatibleRelease,
@@ -223,6 +251,8 @@ impl MigrationFailure {
 /// The recovery action for a migration failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MigrationRemediation {
+    SelectFreshLedger,
+    VerifyLedgerTarget,
     RunMigration,
     RetryStartup,
     UseCompatibleRelease,
@@ -235,6 +265,12 @@ pub enum MigrationRemediation {
 impl std::fmt::Display for MigrationRemediation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::SelectFreshLedger => {
+                "Verify the configured database. Use a fresh destination for a new Ledger."
+            }
+            Self::VerifyLedgerTarget => {
+                "Check the file or schema selected by the configuration before restarting."
+            }
             Self::RunMigration => "Run the separate migration command before startup.",
             Self::RetryStartup => "Check database contention before retrying server startup.",
             Self::UseCompatibleRelease => "Use a server release compatible with this ledger.",

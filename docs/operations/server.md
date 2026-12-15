@@ -26,8 +26,8 @@ For the public v0.0.3 [cutover](upgrade-v0-0-3.md), use a fresh Ledger and
 matching server, Worker, and CLI builds. Archive the old deployment first.
 Only reuse a development Ledger when the candidate explicitly supports it.
 Verify a backup before switching and use a separate empty database if
-reuse is uncertain. Current startup checks cannot distinguish v0.0.2 from
-an eligible development Ledger with the same migration metadata.
+reuse is uncertain. An existing database needs a recognized Ledger marker.
+Use a new destination for the v0.0.3 cutover.
 
 For a development replacement with approved Ledger reuse, pause commands,
 stop the Workers and previous server, and confirm exit. Back up the Ledger,
@@ -68,6 +68,11 @@ follow the [cutover recovery procedure](upgrade-v0-0-3.md#roll-back-deliberately
 When startup or explicit migration reports
 `ledger_unavailable`, use its `cause` and retry guidance to check the Ledger
 connection. See [failure codes and recovery](../conventions/cli.md#failure-codes-and-recovery).
+
+For `ledger_unrecognized`, check the configured file or schema and preserve
+the existing data. To start a fresh Ledger, select a new SQLite file path
+or an empty PostgreSQL schema. For `ledger_target_changed`, verify the
+destination in the deployment settings before restarting.
 
 If a release requires an explicit migration, review its upgrade instructions
 and back up the ledger first. Use the same deployment configuration for
@@ -479,108 +484,17 @@ After `Server listening` appears, check readiness.
 compose_server exec -T server azami server check-ready
 ```
 
-### Persist Ledger admission state
+### Restore a Ledger backup
 
-For builds that implement the [Ledger startup guard](../../openspec/changes/guard-ledger-startup/design.md),
-keep admission state in a dedicated directory that survives service
-restarts and container replacement. Use the same deployment state directory
-for `server migrate` and `server start`. On direct installs, set
-`AZAMI_STATE_DIR` to its absolute path in both environments. Keep the
-directory outside the Ledger backup, owned by the service account with
-mode `0700`. Admission records use mode `0600`.
-
-For the reference container, provision the directory on the Docker host
-for the account that maps to container UID and GID `10001:10001`. Set
-`AZAMI_LEDGER_STATE_DIR` in `deployment.env` to its absolute host path.
-Use the [Ledger state overlay](../../deploy/compose.ledger-state.yaml)
-with the base file. It mounts that directory at `/var/lib/azami`. Use
-the same pinned image and the same Compose files for the one-off
-migration and the service. If the release requires explicit migration,
-run it after stopping the previous server and before starting the service.
-
-```sh
-compose_server() {
-  docker compose --env-file deployment.env -f deploy/compose.yaml \
-    -f deploy/compose.ledger-state.yaml "$@"
-}
-compose_server config --quiet
-# Run this migration only when the release requires it.
-compose_server run --rm --no-deps --pull never server migrate
-compose_server up -d --no-build --pull never server
-```
-
-For a direct `docker run` deployment, also bind the protected host
-directory read-write at `/var/lib/azami`, and pass
-`--env AZAMI_STATE_DIR=/var/lib/azami` to both invocations. Preserve the
-directory when replacing a container with the same image. If the state
-is lost, keep the Ledger intact and follow the recovery procedure below.
-
-### Back up an admitted Ledger
-
-For builds implementing the Ledger startup guard, collect recovery evidence
-with every backup:
-
-1. Stop all Ledger writers and confirm exit. Use
-   [Create the backup artifact](upgrade-v0-0-3.md#create-the-backup-artifact)
-   to copy the admitted SQLite Ledger or dump PostgreSQL.
-2. Capture and save the recovery record as shown below while writes remain
-   paused. Keep the artifact and record in the protected backup archive.
-3. For a routine backup, resume the source once the artifact and record are
-   saved.
-4. [Restore to a disposable target](upgrade-v0-0-3.md#verify-the-backup-in-a-disposable-target)
-   and run the [read-only recovery check](#recover-a-ledger-with-the-original-build)
-   against that target. Verification ends at a successful check. For a
-   cutover, complete verification before installing the candidate.
-
-Run the original executable with its original deployment state directory
-and configuration. Set `source_config` to that configuration file,
-`backup` to the completed SQLite backup or PostgreSQL dump, and
-`backup_record` to a new JSON file path in the same private backup
-directory. For a container, pass paths readable by the service account
-inside the container.
-
-```sh
-(
-  umask 077
-  azami --json server migrate --check --config "$source_config" \
-    --record-backup "$backup" > "$backup_record.tmp" &&
-    mv "$backup_record.tmp" "$backup_record"
-)
-```
-
-Keep the artifact and record in the protected backup archive separately
-from the serving state directory. Retain the exact executable or pinned
-image needed to run the check again. The record binds the artifact checksum
-to the logical snapshot digest, Ledger admission ID, and executable digest
-at the backup cutoff. If capture or disposable verification fails, resolve
-the error before treating the backup as recoverable.
-
-### Recover a Ledger with the original build
-
-For an actual recovery, stop the affected deployment's writers and restore
-a verified backup to a separate destination. For same-target recovery,
-retire the old admission record before restoring. For routine verification,
-use the disposable restore from the backup procedure while the source runs.
-
-Set `restore_config` to the configuration for the restored target. Use the
-original executable and set `backup` and `backup_record` to the archived
-pair from the backup procedure. The check can run without the source state
-directory.
-
-```sh
-azami --json server migrate --check --config "$restore_config" \
-  --backup-artifact "$backup" --backup-record "$backup_record"
-```
-
-The read-only check verifies the backup, restored snapshot, original build,
-and replay. It prepares a recovery approval for that target. For actual
-recovery, the deployment owner approves the target and backup cutoff.
-Save the approved file with mode `0600` and set
-`ledger_reuse_approval` in the server configuration to its path. For a
-container, put the file in the protected state mount and use its path
-inside the container. Start the original build, verify readiness and the
-expected records, then retire the approval reference and resume Workers.
-Missing backup evidence prevents re-admission.
+Stop the original Server and Workers and preserve the original Ledger and
+Worker state. Restore a complete backup to a separate destination and use
+the compatible build. Preserve the SQLite file header or PostgreSQL table
+comments because they carry the Ledger format marker. Verify the restored
+records while Workers remain stopped. Compare Command IDs and receiver-side
+evidence for work after the backup cutoff before reconnecting Workers. If
+evidence is missing, keep the restored Ledger for inspection and start a
+fresh deployment for work known to be needed. Avoid replaying unresolved
+Commands or Deliveries.
 
 ### Build and run from source
 
