@@ -63,7 +63,11 @@ pub(super) async fn run(
             if popup.tab == Tab::Picker
                 && popup.review.is_some()
                 && matches!(key.code, event::KeyCode::Char('c' | 'C'))
-                && (!review_fits(popup, height) || !review_fits(popup, terminal::size()?.1))
+                && ({
+                    let (current_width, current_height) = terminal::size()?;
+                    !review_fits(popup, width, height)
+                        || !review_fits(popup, current_width, current_height)
+                })
             {
                 continue;
             }
@@ -104,12 +108,14 @@ fn body_height(height: u16) -> usize {
     usize::from(height.saturating_sub(10))
 }
 
-fn review_fits(popup: &Popup, height: u16) -> bool {
+fn review_fits(popup: &Popup, width: u16, height: u16) -> bool {
+    const MIN_REVIEW_WIDTH: u16 = 40;
     popup.tab != Tab::Picker
         || popup.review.as_ref().is_none_or(|intent| {
             // The title and Team name precede one row per Role and one identity row per assignment.
-            intent.formation.roles.len() + intent.seats.len()
-                <= body_height(height).saturating_sub(2)
+            width >= MIN_REVIEW_WIDTH
+                && intent.formation.roles.len() + intent.seats.len()
+                    <= body_height(height).saturating_sub(2)
         })
 }
 
@@ -124,7 +130,7 @@ pub(super) fn draw(
     let t = |key: &str| label(catalog, key);
     let margin = u16::from(width > 8) * 2;
     let available = width.saturating_sub(margin * 2);
-    if !review_fits(popup, height) {
+    if !review_fits(popup, width, height) {
         queue!(output, Clear(ClearType::All))?;
         for (row, text) in wrap(&t("herdr-picker-review-resize"), available)
             .into_iter()

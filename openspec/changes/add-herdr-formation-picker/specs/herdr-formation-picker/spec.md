@@ -67,10 +67,10 @@ keep their exact binding revisions for submission.
 - **THEN** Picker shows each assigned window and each unseated Role before any write
 - **AND** C on the complete review submits one atomic create through the shared path
 
-#### Scenario: The window cannot show all seats
+#### Scenario: The window is too small for review
 
-- **WHEN** the window is too short to show the complete seating review
-- **THEN** Picker asks the user to make the window taller and C sends no create
+- **WHEN** the window is narrower than 40 columns or too short to show the complete seating review
+- **THEN** Picker asks the user to enlarge the window and C sends no create
 
 #### Scenario: Cancel or return to the draft
 
