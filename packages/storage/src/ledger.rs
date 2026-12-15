@@ -14,12 +14,15 @@ use crate::{Backend, Pool, Storage};
 pub(super) mod event_registry;
 // Frozen persistence codecs own serialized vocabulary; domain names are not
 pub(super) mod member_entry;
+mod message_notices;
+pub mod messages;
 use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_in_transaction};
 // storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
 mod cancellation;
 pub use cancellation::CancellationOffer;
 mod enrolled_seats;
 use enrolled_seats::occupied_panes;
+pub use message_notices::MessageNoticeOffer;
 mod recovery;
 mod report_content;
 pub use recovery::DeliveryRecoveryCandidate;
@@ -1460,7 +1463,7 @@ impl Storage {
             binding,
             (lease_ms, grace_ms),
             None,
-            confirm_connection,
+            |_| confirm_connection(),
         )
         .await
     }
@@ -1476,7 +1479,7 @@ impl Storage {
         binding: DeliveryInputBinding<'_>,
         (lease_ms, grace_ms): (i64, i64),
         credential: Option<WorkerCredential<'_>>,
-        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+        confirm_connection: impl FnOnce(Option<&SeatBinding>) -> Result<(), LedgerError> + Send,
     ) -> Result<Option<String>, LedgerError> {
         let DeliveryInputBinding {
             generation,
@@ -1563,9 +1566,12 @@ impl Storage {
                 .apply(&entry.event)
                 .map_err(LedgerError::DeliveryTransition)?;
             append_worker_event_in_write(&mut transaction, &entry).await?;
+            if projection.is_message_notice(delivery) {
+                message_notices::admit(&mut transaction, delivery, occurred_at).await?;
+            }
             // The writer excludes closure until commit. Decide admission while
             // the connection is still current, after any awaited ledger work.
-            confirm_connection()?;
+            confirm_connection(projection.message_notice_destination(delivery))?;
             Ok(Some(event_id))
         }
         .await;
@@ -1715,7 +1721,7 @@ impl Storage {
                             if !seen.insert(delivery) {
                                 return None;
                             }
-                            if projection.is_cancellation_delivery(delivery) { return None; }
+                            if projection.is_cancellation_delivery(delivery) || projection.is_message_notice(delivery) { return None; }
                             let (destination, previous) =
                                 projection.delivery_reoffer_target_for(delivery, generation)?;
                             if destination.node_id != node {
@@ -1873,7 +1879,7 @@ async fn delivery_run_for_node(
     node_id: &str,
 ) -> Result<Option<RunId>, LedgerError> {
     const DESTINATION_RUN: &str = "SELECT run_id FROM azami_ledger_events
-        WHERE event_id = $1 AND (event_type = $2 OR event_type = 'delivery_successor_registered' OR event_type = 'cancellation_notice_registered') AND node_id = $3";
+        WHERE event_id = $1 AND (event_type = $2 OR event_type = 'delivery_successor_registered' OR event_type = 'cancellation_notice_registered' OR event_type = 'message_notice_registered') AND node_id = $3";
     let kind = GatedEventKind::DeliveryRegistered.name();
     match connection {
         LedgerConnection::Sqlite(connection) => {
@@ -1899,6 +1905,13 @@ async fn delivery_run_for_node(
 
 fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskId>) {
     match transition {
+        RunTransition::RecordMessage { .. } => (messages::EVENT_KIND, None),
+        RunTransition::RetryMessageNotice { .. } => {
+            (GatedEventKind::MessageNoticeRetryScheduled.name(), None)
+        }
+        RunTransition::RegisterMessageNotice { .. } => {
+            (GatedEventKind::MessageNoticeRegistered.name(), None)
+        }
         RunTransition::RegisterCancellationNotice { task, .. } => (
             GatedEventKind::CancellationNoticeRegistered.name(),
             Some(task),
@@ -2270,6 +2283,8 @@ async fn append(
             reason: DeliveryDeferralReason::WorkerCancellationUnsupported,
         } => cancellation::encode_unsupported(delivery, generation),
         RunTransition::RegisterCancellationNotice { .. } => cancellation::encode(transition),
+        RunTransition::RegisterMessageNotice { .. } => message_notices::encode(transition),
+        RunTransition::RetryMessageNotice { .. } => message_notices::encode_retry(transition),
         RunTransition::RegisterDeliverySuccessor { .. }
         | RunTransition::RecordDeliveryRecovery { .. } => recovery::encode(transition),
         RunTransition::DeferDelivery {
@@ -2731,6 +2746,12 @@ async fn append_in_transaction(
     command: &str,
     mut write: CommandWrite<'_>,
 ) -> Result<CommandAppend, LedgerError> {
+    if entries
+        .iter()
+        .any(|entry| matches!(entry.event.transition, RunTransition::RecordMessage { .. }))
+    {
+        return Err(LedgerError::InvalidCommand);
+    }
     let run = &first.event.run;
     let content = write.take_content();
     let actor = write.actor();
@@ -2774,6 +2795,17 @@ async fn append_in_transaction(
         )?;
         if let Some(current) = projection.fenced_delivery_generation(delivery)
             && !matches!(&write, CommandWrite::WorkerEvidence { generation: Some(generation), .. } if *generation == current)
+        {
+            return Err(LedgerError::DeliveryTransition(
+                TransitionError::DeliveryOfferGenerationMismatch,
+            ));
+        }
+        if let Some((attempt, _)) = projection.message_notice_attempt(delivery)
+            && !projection
+                .fenced_delivery_generation(delivery)
+                .is_some_and(|generation| {
+                    command == format!("worker-bind:{}:{generation}:{attempt}", delivery.0)
+                })
         {
             return Err(LedgerError::DeliveryTransition(
                 TransitionError::DeliveryOfferGenerationMismatch,
@@ -2912,12 +2944,9 @@ async fn append_in_transaction(
     };
     for entry in entries {
         if let RunTransition::RecordDeliveryReceipt { delivery, .. } = &entry.event.transition {
-            let (_, destination) =
-                projection
-                    .delivery_binding(delivery)
-                    .ok_or(LedgerError::DeliveryTransition(
-                        TransitionError::UnknownDelivery,
-                    ))?;
+            let destination = projection.delivery_destination(delivery).ok_or(
+                LedgerError::DeliveryTransition(TransitionError::UnknownDelivery),
+            )?;
             if entry.node_id.as_deref() != Some(destination.node_id.as_str()) {
                 return Err(LedgerError::DeliveryTransition(
                     TransitionError::InvalidReceiptEvidence,
@@ -3715,6 +3744,10 @@ impl EventRow {
     fn decode_event_facts(&self) -> Result<RunTransition, LedgerError> {
         let transition = if self.event_type == "cancellation_notice_unsupported" {
             cancellation::decode_unsupported(&self.transition)
+        } else if self.event_type == GatedEventKind::MessageNoticeRegistered.name() {
+            message_notices::decode(&self.transition)
+        } else if self.event_type == GatedEventKind::MessageNoticeRetryScheduled.name() {
+            message_notices::decode_retry(&self.transition)
         } else if self.event_type == "cancellation_notice_registered" {
             cancellation::decode(&self.transition)
         } else if matches!(
@@ -5318,7 +5351,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
             },
             (60_000, 0),
             credential,
-            || Ok(()),
+            |_| Ok(()),
         )
     };
     let (left, right) = tokio::join!(admit(), admit());

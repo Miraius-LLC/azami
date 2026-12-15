@@ -1,0 +1,9 @@
+revision,invocation,entry_exchanges,other_rpc_exchanges,total_exchanges
+85f465e1,team list,32,5,37
+85f465e1,message write,32,45,77
+85f465e1,message read exact,29,12,41
+85f465e1,message write lookup,29,13,42
+d46eeec3,team list,32,5,37
+d46eeec3,message write,26,37,63
+d46eeec3,message read exact,26,7,33
+d46eeec3,message write lookup,26,8,34

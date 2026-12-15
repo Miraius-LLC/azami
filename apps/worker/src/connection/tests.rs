@@ -516,7 +516,7 @@ async fn graceful_shutdown_drains_the_delivery_report_with_its_subscription_live
 #[tokio::test]
 async fn eof_wins_before_ready_input_and_keeps_the_next_offer_pending() {
     let gate = handoff_gate();
-    let mut queued = None;
+    let mut queued = QueuedOffers::default();
     let mut incoming = Some(Delivery {
         delivery_id: "next".into(),
         ..Delivery::default()
@@ -543,12 +543,12 @@ async fn eof_wins_before_ready_input_and_keeps_the_next_offer_pending() {
         }
     ));
     assert!(!gate.is_open());
-    assert_eq!(queued.unwrap().delivery_id, "next");
+    assert_eq!(queued.take().unwrap().delivery_id, "next");
 }
 #[tokio::test]
 async fn ready_eof_closes_input_and_preserves_a_ready_terminal_refusal() {
     let gate = handoff_gate();
-    let mut queued = None;
+    let mut queued = QueuedOffers::default();
     let attempt = async {
         assert!(!gate.is_open());
         Err(ClientError::ProtocolIncompatible)
@@ -582,7 +582,10 @@ async fn shutdown_during_capacity_report_ends_the_connection_after_delivery_comp
     let stopping = std::cell::Cell::new(false);
     let overflows = std::cell::Cell::new(0);
     let gate = handoff_gate();
-    let mut queued = Some(Delivery::default());
+    let mut queued = QueuedOffers {
+        work: Some(Delivery::default()),
+        notice: None,
+    };
     let delivery = std::future::ready(Ok(()));
     tokio::pin!(delivery);
     let stop = poll_fn(|_| {
@@ -649,7 +652,7 @@ async fn a_delivery_local_begin_refusal_does_not_override_eof() {
 #[tokio::test]
 async fn a_lost_begin_response_allows_reconnect_without_retrying_admission() {
     let gate = handoff_gate();
-    let mut queued = None;
+    let mut queued = QueuedOffers::default();
     let attempt = async {
         assert!(!gate.is_open());
         Err(ClientError::OutcomeUnknown)
@@ -725,10 +728,13 @@ async fn an_expired_capacity_report_reconnects_without_retrying_delivery() {
     )])
     .await;
     let gate = handoff_gate();
-    let mut queued = Some(Delivery {
-        delivery_id: "second".into(),
-        ..Delivery::default()
-    });
+    let mut queued = QueuedOffers {
+        work: Some(Delivery {
+            delivery_id: "second".into(),
+            ..Delivery::default()
+        }),
+        notice: None,
+    };
     let attempt = poll_fn(|_| {
         if gate.is_open() {
             Poll::Pending
@@ -770,7 +776,10 @@ async fn an_expired_capacity_report_reconnects_without_retrying_delivery() {
 #[tokio::test]
 async fn eof_after_the_last_overflow_closes_the_gate_before_input_can_start() {
     let gate = handoff_gate();
-    let mut queued = Some(Delivery::default());
+    let mut queued = QueuedOffers {
+        work: Some(Delivery::default()),
+        notice: None,
+    };
     let mut last = Some(Delivery {
         delivery_id: "last".into(),
         ..Delivery::default()
@@ -805,7 +814,10 @@ async fn eof_after_the_last_overflow_closes_the_gate_before_input_can_start() {
 #[tokio::test]
 async fn eof_during_capacity_reporting_closes_before_polling_the_handler_again() {
     let gate = handoff_gate();
-    let mut queued = Some(Delivery::default());
+    let mut queued = QueuedOffers {
+        work: Some(Delivery::default()),
+        notice: None,
+    };
     let eof = std::cell::Cell::new(false);
     let attempt = poll_fn(|_| {
         assert!(
@@ -841,7 +853,7 @@ async fn eof_during_capacity_reporting_closes_before_polling_the_handler_again()
 #[tokio::test]
 async fn sustained_offers_cannot_starve_the_current_delivery() {
     let gate = handoff_gate();
-    let mut queued = None;
+    let mut queued = QueuedOffers::default();
     let mut next_id = 2;
     let deferrals = std::cell::RefCell::new(Vec::new());
     let mut polls = 0;
@@ -910,7 +922,7 @@ async fn exercise_capacity_with_live_subscription(worker: &ConnectedWorker) {
     use std::collections::VecDeque;
 
     let gate = handoff_gate();
-    let mut queued = None;
+    let mut queued = QueuedOffers::default();
     let mut incoming = VecDeque::from(["second", "third"]);
     let attempt = async {
         assert!(gate.is_open());
@@ -957,7 +969,42 @@ async fn exercise_capacity_with_live_subscription(worker: &ConnectedWorker) {
     )
     .await;
     assert!(matches!(next_outcome, DeliveryStep::Completed(Ok(()))));
-    assert!(queued.is_none());
+    assert!(queued.take().is_none());
 }
 
 mod lifecycle;
+
+#[test]
+fn pending_message_notices_leave_the_work_queue_available() {
+    let delivery = |id: &str, purpose: DeliveryPurpose| Delivery {
+        delivery_id: id.into(),
+        purpose: purpose.into(),
+        ..Default::default()
+    };
+    let mut queued = QueuedOffers::default();
+    assert!(
+        queued
+            .push(delivery("notice", DeliveryPurpose::TeamMessage))
+            .is_none()
+    );
+    assert!(
+        queued
+            .push(delivery("later-notice", DeliveryPurpose::TeamMessage))
+            .is_some()
+    );
+    assert!(
+        queued
+            .push(delivery("work", DeliveryPurpose::Work))
+            .is_none()
+    );
+    assert_eq!(
+        queued
+            .push(delivery("overflow-work", DeliveryPurpose::Work))
+            .unwrap()
+            .delivery_id,
+        "overflow-work",
+    );
+    assert_eq!(queued.take().unwrap().delivery_id, "work");
+    assert_eq!(queued.take().unwrap().delivery_id, "notice");
+    assert!(queued.take().is_none());
+}

@@ -625,3 +625,22 @@ deferred or unconfirmed. Check the supplied `azami team show` command for
 current evidence. The same Command ID and inputs identify the same Task and
 can reoffer eligible Delivery. JSON retains `task_id` and `command_id`
 and adds `delivery` and `next_commands` to the result.
+
+### Team Messages
+
+An authorized read reports `message_body_missing` with exit 1 when the ledger
+contains a live Message but has lost its body. Ask the Server operator to
+check the ledger and backup before trying again. Expired bodies are displayed
+as expired. Unavailable Message IDs use the separate `message_not_found` code.
+
+Use `azami message write coordinator` for the current Team's coordinator,
+`azami message write member --member MEMBER_ID` for a Member on the same Team,
+or `azami message write TEAM_ID` as coordinator to contact another Team's
+coordinator. Write the private body on standard input. Use `--team` to select
+your own verified seat when needed. Use `azami message read` for the mailbox
+or `azami message read MESSAGE_ID` for one Message. Reading can place the body
+in your terminal or agent transcript.
+
+If a write's outcome is uncertain, run the supplied lookup command with the
+original Command ID and standard input redirected from `/dev/null`. A lookup
+reports the recorded or pending outcome without resubmitting the body.

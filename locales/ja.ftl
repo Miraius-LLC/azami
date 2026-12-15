@@ -759,6 +759,64 @@ cli-delivery-check-socket = 届け先の機械で { $command } から Worker ロ
 cli-hook-settings-removed = { $provider }: 管理対象の受領フックを削除しました。
 cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見つかりませんでした。
 
+cli-command-message = 確認済みの Member の席の間で、非公開のメッセージをやり取りします。
+cli-command-message-write = 最大 16 KiB の UTF-8 本文を標準入力から送るか、以前の書き込みを照合します。
+cli-command-message-read = 受信一覧か送受信した 1 件を読みます。サーバーが本文を削除した後も、出力は会話履歴や保存ファイルに残ることがあります。
+cli-example-message-write =
+    宛先は azami team list の team_name または team_id 列から選びます。
+    位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。
+    送信: cat message.txt | azami message write target --team source
+    保存した宛先や、名前が coordinator または member の Team には Team ID を使います。cat message.txt | azami message write run:target --team run:source
+    同じ Team の Member に送信: cat reply.txt | azami message write member --team run:source --member MEMBER_ID
+    送信結果の照合: azami message write --team run:source --command-id COMMAND </dev/null
+cli-example-message-read =
+    別 Team への返信は、左側に表示された送信元 Team ID を宛先に指定します。
+    cat reply.txt | azami message write run:original-source --team run:your-team
+    返信先はその Team の司令塔です。同じ Team の Member への返信は、表示された送信元 Member ID を message write member --member MEMBER_ID に指定します。
+cli-example-team-list-message =
+    team_name と team_id 列の値を azami message write の宛先に指定できます。
+    coordinator_node_id が空欄の Team には、メッセージを受け取る司令塔の席がありません。
+cli-option-message-page-size = 1 ページに 1〜50 件を返します。既定は 20 件です。
+cli-message-invalid-input = 宛先と必要な指定を確認してください。照合には元の Team と Command ID を使い、標準入力は端末か null デバイスにします。
+cli-message-body-blank = 本文が空白だけです。標準入力に空でない UTF-8 本文を渡してください。
+cli-message-body-too-large = 本文が 16 KiB を超えています。UTF-8 本文を短くしてから送信してください。
+cli-message-body-encoding = 本文が正しい UTF-8 ではありません。変換してから送信してください。
+cli-message-body-unreadable = 本文を読み取れませんでした。標準入力のファイルやパイプを確認してください。
+cli-message-secret = 資格情報の形式に一致する文字列があります。その部分を取り除いてから送信してください。
+cli-message-source-required = 確認済みの Member の席が 1 つ必要です。着席した窓で実行し、複数の席がある場合は Team を指定してください。
+cli-message-destination-unavailable = この送信者は宛先を利用できません。権限のある範囲で宛先を確認してください。
+cli-message-destination-changed = 書き込み前に確定済みの宛先が変わりました。送信するか判断する前に、現在の宛先を確認してください。
+cli-message-conflict = Command ID が記録済みの送信内容と一致しません。元の結果を照合してください。
+cli-message-unknown = サーバーが記録したか確認できませんでした。再送するか判断する前に照合してください。
+cli-message-unavailable-outcome = 元の結果を確認できませんでした。すでに記録された可能性があります。再送するか決める前に、権限のある連絡手段で宛先に確認してください。
+cli-message-not-found = この Member は指定のメッセージを利用できません。確認済みの席で受信箱を読んでください。
+cli-message-page-invalid = このページトークンは現在の受信箱で使えません。最初のページから読み直してください。
+cli-message-rate-after = 送信回数の上限に達し、記録されませんでした。新たに送るか判断する前に、少なくとも { $seconds } 秒待ってください。
+cli-message-rate = 送信回数の上限に達し、記録されませんでした。新たに送るか判断する前に待ってください。
+cli-message-capacity = 容量の上限に達し、記録されませんでした。メンテナンスで容量が空いてから、新たな送信を検討してください。
+cli-message-pending = 結果は未確定です。準備の期限まで最大 { $seconds } 秒です。再度照合してください。
+cli-message-incompatible = サーバーはこの操作に対応していません。クライアントとサーバーの版を確認してください。
+cli-message-lookup-connection = 照合でサーバーの応答を確認できませんでした。書き込みの成否は不明です。
+cli-message-connection = 有効なサーバー応答を確認できませんでした。接続とコマンドのヘルプを確認してください。
+cli-message-recorded = メッセージを記録しました
+cli-message-notice = 窓への通知
+cli-message-recipient-can-read = 宛先は確認済みの席で azami message read を実行して読めます。
+cli-message-none = 受信したメッセージはありません。
+cli-message-expired = サーバーに保存された本文は期限切れです。
+cli-message-continue = 続きを読むには
+worker-team-message = { $run } の { $member } 宛てに非公開メッセージが届いています。
+    メッセージ { $message } は { $command } で読めます。
+cli-message-notice-pending = 宛先の窓への通知を待っています。
+cli-message-notice-capacity = 通知の待ち行列が満杯のため省略しました。
+cli-message-notice-expired = 通知を送る前に期限が切れました。
+cli-message-notice-suppressed = 指定した席が現在の席と合わないため省略しました。
+cli-message-notice-deferred = Worker が通知を送れませんでした。
+cli-message-notice-received = Worker が窓への受け渡しを確認しました。
+cli-message-notice-turn-started = 窓で会話が始まった記録があります。
+cli-message-notice-unknown = 窓への入力は許可されましたが、受け渡しは未確認です。
+cli-message-notice-unavailable = 通知の記録を確認できません。
+cli-message-body-missing = 台帳にメッセージの記録はありますが、保存期限前の本文が見つかりません。Server の管理者に台帳とバックアップの確認を依頼してください。
+cli-message-recorded-output = Server はメッセージを記録しましたが、標準出力に受領結果を書けませんでした。案内の照合コマンドで、再送せずに受領結果を確認してください。
 cli-error-invalid-team-selector = 稼働中の Team の正確な名前か、run: で始まる不変の Team ID を指定してください。
 cli-error-team-create-inspect-owner = 新しい Team に確認済みの席がない場合は、所有する Operator に、本人の端末から同じ Team ID を --operator 付きで確認するよう依頼してください。
 cli-error-team-name-invalid = 名前は小文字の ASCII 英数字で1〜63バイトとし、区切りにはハイフンを1個ずつ使ってください。
