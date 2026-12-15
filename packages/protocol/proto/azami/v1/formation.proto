@@ -1267,6 +1267,7 @@ message PrepareFormationEntryRequest {
 message FormationEntryActor {
   string team_id = 1;
   string member_id = 2;
+  string placement_event_id = 3;
 }
 
 message PrepareFormationEntryResponse {

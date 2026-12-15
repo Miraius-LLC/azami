@@ -115,14 +115,15 @@ Event bytes.
 | New CLI process, reused ID and omitted target | Use reconciliation-only preparation. Before any inference, look up the authorized committed range, including the legacy lookup path. It can supply the original target if the stored actor, route and other supplied intent fields match. A confirmed matching range returns its existing outcome; it does not rerun target selection. |
 | Original intent unavailable | Missing, inaccessible or incomplete evidence cannot identify a previously inferred Task. Return the existing unknown-outcome classification and no write, even after issuer replacement and even when the current open Task is unique. Surface safe guidance to reconcile the original ID or resubmit the originally resolved explicit inputs with that ID. |
 
-A caller-supplied ID with an omitted write target and no retained
-preparation context is reconciliation-only. For a fresh write with a
-caller-supplied ID, supply the target explicitly. This distinguishes a
-possible retry from a genuinely new implicit write without durable
-preparations or a new local credential store. Do not treat a lost proof
-as a lost or successful commit. Compare committed intent before fresh
-input validation, including for historical reports. Require confirmed
-COMMIT or authorized verification of the original committed result.
+A caller-supplied ID with an omitted Task on Report write or an omitted
+Team on Task create is reconciliation-only when original inputs were
+not retained. Use the Command ID's committed range to identify the
+original Team and author before searching its history. For a fresh
+command with a caller-supplied ID, explicitly select the omitted
+scope. Reconciliation requires the original intent and current
+authority. Treat a lost COMMIT acknowledgement as an unknown outcome
+until the original commit is verified. Surface this outcome to the CLI
+with the same Command ID and original input as the recovery guidance.
 
 ### 3. Admit Member writes inside the write transaction
 
@@ -183,6 +184,11 @@ limit, its own bounds and original wait deadline. Keep singleton
 reads if the feature or valid limit is absent. Pin negotiated values
 to the issuer and renegotiate on renewal or Server change, preserving
 cursors and target/page order. Authentication or binding failure
+The CLI pins the placement Event returned for the first report reader.
+Before opening a replacement reader, compare fresh preparation with
+that placement. An occupant who returns to the same pane and session
+under a later placement cannot continue the old cursor.
+
 cannot trigger a singleton fallback that bypasses the check.
 The batch proposal in `worktree-wait-batch-eval` should consume this
 contract instead of adding independent batch negotiation.

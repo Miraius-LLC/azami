@@ -7,6 +7,10 @@ use thiserror::Error;
 use super::{ReplayError, Run, RunEvent, RunTransition, TransitionError};
 use crate::{MemberId, RoleId, TaskId};
 
+#[derive(Debug, Error)]
+#[error("Several open Tasks belong to the Member")]
+pub struct OpenTaskSelectionError;
+
 /// Authenticated principal captured before a seating command changes authority.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeatingActor {
@@ -407,7 +411,7 @@ impl Run {
     }
 
     /// Return the currently assigned open Task identifiers in stable order.
-    pub fn open_tasks_for(&self, member: &MemberId) -> Vec<&TaskId> {
+    fn open_tasks_for(&self, member: &MemberId) -> Vec<&TaskId> {
         let mut ids: Vec<_> = self
             .tasks
             .iter()
@@ -416,6 +420,23 @@ impl Run {
             .collect();
         ids.sort_unstable_by(|left, right| left.0.cmp(&right.0));
         ids
+    }
+
+    /// Identify the only open Task without collecting or ordering its peers.
+    pub fn unique_open_task_for(
+        &self,
+        member: &MemberId,
+    ) -> Result<Option<&TaskId>, OpenTaskSelectionError> {
+        let mut ids = self
+            .tasks
+            .iter()
+            .filter(|(_, state)| state.task.member == *member && !state.closed)
+            .map(|(id, _)| id);
+        let first = ids.next();
+        if ids.next().is_some() {
+            return Err(OpenTaskSelectionError);
+        }
+        Ok(first)
     }
 
     pub(super) fn replay_seating_batch(

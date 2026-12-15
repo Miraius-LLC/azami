@@ -1078,6 +1078,7 @@ fn ledger_error(error: LedgerError) -> ConnectError {
         }
         LedgerError::InvalidSeatingPlan(_) => ConnectError::failed_precondition(error.code()),
         LedgerError::RunActorRequired => ConnectError::permission_denied(error.code()),
+        LedgerError::CommitUnknown => ConnectError::failed_precondition(error.code()),
         LedgerError::SeatingPlanStale {
             ref current_revision,
         } => {

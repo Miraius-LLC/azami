@@ -879,6 +879,11 @@ pub struct CreateTaskArgs {
 }
 
 impl CreateTaskArgs {
+    /// Whether the caller may be retrying a known Command ID.
+    pub fn has_explicit_command_id(&self) -> bool {
+        self.command_id.is_some()
+    }
+
     /// Normalize a typed create request and pin its Command ID before admission.
     pub fn prepare_request(&mut self) -> CreateAssignmentRequest {
         let id = self

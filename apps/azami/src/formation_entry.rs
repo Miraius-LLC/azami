@@ -141,7 +141,7 @@ async fn execute_report(
         .await
         .map_err(|_| ClientError::DeadlineExceeded)?;
         match response {
-            Err(ClientError::Unavailable | ClientError::OutcomeUnknown) => {}
+            Err(ClientError::Unavailable) => {}
             result => return result,
         }
         tokio::time::sleep_until((tokio::time::Instant::now() + delay).min(deadline)).await;
@@ -169,6 +169,20 @@ async fn execute_report(
     }
 }
 
+fn create_outcome_unknown(command_id: &str, team: Option<&str>) -> Failure {
+    Failure::RunWrite {
+        error: ClientError::OutcomeUnknown,
+        subcommand: "assign",
+        command_id: Some(command_id.to_owned()),
+        inspect_command: team.map(|team| {
+            format!(
+                "azami team show --team={}",
+                azami_cli::quote_shell_word(team)
+            )
+        }),
+    }
+}
+
 pub(super) async fn dispatch_single_task(
     command: &mut Command,
     binding: &mut Option<MemberConnectionBinding>,
@@ -179,6 +193,7 @@ pub(super) async fn dispatch_single_task(
     let mut output = Vec::new();
     let selected = match command {
         Command::Task(TaskCommand::Create(args)) => {
+            let reconcile_only = args.has_explicit_command_id() && args.actor.run.is_empty();
             let mut request = args.prepare_request();
             let Some(prepared) = prepare(
                 &args.actor,
@@ -189,11 +204,20 @@ pub(super) async fn dispatch_single_task(
                     acceptance: &request.acceptance_criteria,
                 },
                 Some(&request.command_id),
-                false,
+                reconcile_only,
                 binding,
             )
-            .await?
+            .await
+            .map_err(|failure| match failure {
+                Failure::MemberConnection(ClientError::OutcomeUnknown) => {
+                    create_outcome_unknown(&request.command_id, None)
+                }
+                _ => failure,
+            })?
             else {
+                if reconcile_only {
+                    return Err(create_outcome_unknown(&request.command_id, None));
+                }
                 return Ok(false);
             };
             let selected = actor(&prepared)?;
@@ -203,6 +227,10 @@ pub(super) async fn dispatch_single_task(
                 .execute(WireCommand::from(request))
                 .await
                 .map_err(|error| {
+                    if error == ClientError::OutcomeUnknown {
+                        return create_outcome_unknown(&id, Some(&selected.run))
+                            .for_member(&selected);
+                    }
                     Failure::RunWrite {
                         error,
                         subcommand: "assign",
@@ -468,6 +496,7 @@ pub(super) async fn contexts(
 pub(super) async fn wait_reader(
     args: &azami_cli::task_wait::TaskWaitArgs,
     binding: &mut Option<MemberConnectionBinding>,
+    expected_placement: Option<&str>,
 ) -> Result<
     Option<(
         MemberArgs,
@@ -495,7 +524,7 @@ pub(super) async fn wait_reader(
         ));
     }
     let reader = prepared
-        .open_report_reader()
+        .open_report_reader(expected_placement)
         .await
         .map_err(Failure::MemberConnection)?;
     Ok(Some((selected, reader)))

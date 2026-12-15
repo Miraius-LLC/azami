@@ -608,6 +608,7 @@ async fn serve_inner(
             config.token_hashes,
         )
         .with_delivery_input_timing(config.delivery_input_timing)
+        .with_formation_entry_capacity(config.formation_entry_capacity)
         .with_server_phase(phase.subscribe()),
     );
     let lifecycle = Arc::clone(&workers.lifecycle);

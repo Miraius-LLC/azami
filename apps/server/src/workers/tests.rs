@@ -4112,8 +4112,11 @@ async fn prepared_write_and_revocation(storage: Storage) {
         .await
         .unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
-    let origin = "http://127.0.0.1:4210";
-    let credential = [42; 32];
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_address = format!("http://{}", listener.local_addr().unwrap());
+    let origin = origin_address.as_str();
+    let worker_token = "shared-entry-commit-fixture";
+    let credential = digest(worker_token);
     storage
         .create_worker_pairing("fixture-node", origin, &[11; 32], Duration::from_secs(30))
         .await
@@ -4220,12 +4223,26 @@ async fn prepared_write_and_revocation(storage: Storage) {
         .await
         .unwrap();
 
+    let router = Arc::clone(&transport).router(false);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    verify_shared_commit_recovery(
+        &transport.storage,
+        origin,
+        worker_token,
+        &binding,
+        &run,
+        &task,
+    )
+    .await;
+    server.abort();
+
     let (writer_entered, entered) = tokio::sync::oneshot::channel();
     let (release, release_rx) = std::sync::mpsc::channel();
     let writer = tokio::spawn({
         let transport = Arc::clone(&transport);
         let binding = binding.clone();
         let run = run.clone();
+        let origin = origin_address.clone();
         async move {
             let writer_entered = Mutex::new(Some(writer_entered));
             let release_rx = Mutex::new(release_rx);
@@ -4271,8 +4288,9 @@ async fn prepared_write_and_revocation(storage: Storage) {
                             binding: &binding,
                             team: Some(&run),
                             allow_ended_coordinator: false,
+                            infer_task: false,
                         },
-                        credential: (origin, &credential),
+                        credential: (origin.as_str(), &credential),
                         consume: &consume,
                         confirm_live: &live,
                         record_outcome: &|outcome| {
@@ -4331,4 +4349,133 @@ async fn prepared_write_and_revocation(storage: Storage) {
         matches!(&event.entry.event.transition, azami_formation::RunTransition::RecordReport { report, .. }
             if report.id.0 == "report:fixture")
     }));
+}
+
+async fn verify_shared_commit_recovery(
+    storage: &Storage,
+    origin: &str,
+    worker_token: &str,
+    binding: &SeatBinding,
+    run: &RunId,
+    task: &azami_formation::TaskId,
+) {
+    use azami_protocol::{
+        FORMATION_PREPARATION_HEADER,
+        azami::v1::{
+            ExecuteFormationEntryRequest, PrepareFormationEntryRequest, ReportKind,
+            SubmitReportRequest, execute_formation_entry_request::Command,
+        },
+        formation_entry::Intent,
+    };
+
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+    let post = |method: &str| {
+        http.post(format!("{origin}/azami.v1.WorkerService/{method}"))
+            .bearer_auth(worker_token)
+            .header("content-type", "application/proto")
+            .header("connect-protocol-version", "1")
+    };
+    let kind = ReportKind::Progress;
+    let command_id = "fixture-commit-was-not-acknowledged";
+    let report_body = "Retained even when the database acknowledgement is lost";
+    let prepare = async |body: &str, explicit_task: bool| {
+        let intent = Intent::TaskWrite {
+            task: explicit_task.then_some(task.0.as_str()),
+            kind,
+            body: body.as_bytes(),
+        };
+        post("PrepareFormationEntry")
+            .body(
+                connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: run.0.clone(),
+                    pane_id: binding.pane_id.clone(),
+                    session_id: binding.session_id.clone(),
+                    command_id: command_id.into(),
+                    target_ids: explicit_task.then(|| task.0.clone()).into_iter().collect(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    reconcile_only: !explicit_task,
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+    };
+    let execute = async |prepare: reqwest::Response| {
+        assert_eq!(prepare.status(), StatusCode::OK);
+        post("ExecuteFormationEntry")
+            .header(
+                FORMATION_PREPARATION_HEADER,
+                prepare.headers()[FORMATION_PREPARATION_HEADER].clone(),
+            )
+            .body(
+                connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(Command::from(SubmitReportRequest {
+                        command_id: command_id.into(),
+                        assignment_id: task.0.clone(),
+                        body: report_body.into(),
+                        kind: kind.into(),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+    };
+
+    let proof = prepare(report_body, true).await;
+    // Drop the result at the database completion boundary after the real
+    // SQLite or PostgreSQL commit. The HTTP handler still sends its reply.
+    storage.lose_next_prepared_commit_acknowledgement();
+    let lost = execute(proof).await;
+    let diagnostic: serde_json::Value =
+        serde_json::from_slice(&lost.bytes().await.unwrap()).unwrap();
+    assert_eq!(diagnostic["code"], "failed_precondition", "{diagnostic}");
+    assert_eq!(
+        diagnostic["message"],
+        LedgerError::CommitUnknown.code(),
+        "{diagnostic}"
+    );
+    let committed = storage.read_run_events(run).await.unwrap();
+    let report = committed
+        .iter()
+        .find(|row| row.entry.command_id.as_deref() == Some(command_id))
+        .unwrap();
+    assert_eq!(
+        storage
+            .read_report_bodies(run, &[report.sequence])
+            .await
+            .unwrap()
+            .get(&report.sequence)
+            .map(String::as_str),
+        Some(report_body)
+    );
+
+    let mismatch = prepare("A different Report", false).await;
+    let diagnostic: serde_json::Value =
+        serde_json::from_slice(&mismatch.bytes().await.unwrap()).unwrap();
+    assert_eq!(diagnostic["code"], "failed_precondition", "{diagnostic}");
+    assert_eq!(
+        diagnostic["message"],
+        LedgerError::CommandConflict.code(),
+        "{diagnostic}"
+    );
+
+    for explicit in [false, true] {
+        assert_eq!(
+            execute(prepare(report_body, explicit).await).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(storage.read_run_events(run).await.unwrap(), committed);
+    }
 }

@@ -5,12 +5,12 @@ use std::{
 
 use azami_formation::SeatBinding;
 use azami_protocol::{azami::v1::PrepareFormationEntryRequest, formation_entry::Route};
-use azami_storage::MemberPlacement;
+use azami_storage::{MemberPlacement, MemberTaskSelection, RecordedMemberCommand};
 use secrecy::SecretString;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-const MAX_PENDING: usize = 1024;
+const DEFAULT_PENDING_CAPACITY: usize = 1024;
 const MAX_PREPARATION_LIFETIME: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,7 +47,8 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             || (writes && !valid_id(&request.command_id))
             || (!writes && !request.command_id.is_empty())
             || (request.reconcile_only
-                && (route != Route::TaskWrite || !request.target_ids.is_empty()))
+                && !(matches!(route, Route::TaskWrite) && request.target_ids.is_empty()
+                    || matches!(route, Route::TaskCreate) && request.team_id.is_empty()))
         {
             return Err(EntryError::InvalidScope);
         }
@@ -108,8 +109,8 @@ pub(super) enum EntryError {
     Unavailable,
 }
 
-#[derive(Default)]
 pub(super) struct FormationPreparations {
+    capacity: usize,
     proofs: HashMap<[u8; 32], PendingEntry>,
     readers: HashMap<[u8; 32], PendingEntry>,
 }
@@ -119,7 +120,21 @@ struct PendingEntry {
     expires_at: Instant,
 }
 
+impl Default for FormationPreparations {
+    fn default() -> Self {
+        Self::new(DEFAULT_PENDING_CAPACITY)
+    }
+}
+
 impl FormationPreparations {
+    pub(super) fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            proofs: HashMap::new(),
+            readers: HashMap::new(),
+        }
+    }
+
     pub(super) fn issue(
         &mut self,
         scope: PreparedEntry,
@@ -127,7 +142,7 @@ impl FormationPreparations {
         credential_lifetime: Duration,
     ) -> Result<SecretString, EntryError> {
         self.proofs.retain(|_, pending| now < pending.expires_at);
-        if self.proofs.len() >= MAX_PENDING {
+        if self.proofs.len() >= self.capacity {
             return Err(EntryError::Unavailable);
         }
         let mut randomness = [0; 32];
@@ -150,7 +165,7 @@ impl FormationPreparations {
         lifetime: Duration,
     ) -> Result<SecretString, EntryError> {
         self.readers.retain(|_, reader| now < reader.expires_at);
-        if self.readers.len() >= MAX_PENDING {
+        if self.readers.len() >= self.capacity {
             return Err(EntryError::Unavailable);
         }
         let token = super::random_identifier().map_err(|_| EntryError::Unavailable)?;
@@ -225,7 +240,7 @@ impl WorkerTransport {
         ctx: &RequestContext,
         request: PrepareFormationEntryRequest,
     ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
-        let mut scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
+        let scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
         let (origin, digest) = request_credential(ctx)?;
         let binding = SeatBinding {
             node_id: self.authenticate_credential(origin, &digest).await?,
@@ -247,23 +262,17 @@ impl WorkerTransport {
             binding: &binding,
             team: selected_team.as_ref(),
             allow_ended_coordinator: scope.route == Route::TeamShow,
+            infer_task: scope.targets.is_empty()
+                && !scope.reconcile_only
+                && matches!(scope.route, Route::TaskRead | Route::TaskWrite),
         };
         let replay = scope
             .reconcile_only
             .then(|| scope.command_id.clone())
             .flatten();
-        let issue = |placements, report: Option<azami_storage::RecordedMemberReport>| {
+        let issue = |mut scope: RequestedEntry, placements| {
             if discovery_revision(&self.connections, &binding).as_ref() != Some(&observation) {
                 return Err(LedgerError::SeatBindingChanged);
-            }
-            if scope.reconcile_only {
-                let Some(report) = report else {
-                    return Ok(Err(unknown_report_outcome()));
-                };
-                if let Err(error) = validate_recorded_report(&scope, &report) {
-                    return Ok(Err(error));
-                }
-                scope.targets = vec![report.task.0];
             }
             Ok(self.prepare_observed_scope(
                 &mut scope,
@@ -274,28 +283,45 @@ impl WorkerTransport {
                 observation,
             ))
         };
-        let result = match replay {
+        match replay {
             Some(command) => {
                 self.storage
-                    .with_member_report_reconciliation(query, (origin, &digest), &command, issue)
+                    .with_member_command_reconciliation(
+                        query,
+                        (origin, &digest),
+                        &command,
+                        |record| {
+                            let Some((placement, record)) = record else {
+                                return Ok(Err(unknown_command_outcome()));
+                            };
+                            if let Err(error) = validate_recorded_intent(&scope, &record) {
+                                return Ok(Err(error));
+                            }
+                            let mut scope = scope;
+                            scope.team = Some(placement.seat.run.0.clone());
+                            if let RecordedMemberCommand::Report { task, .. } = record {
+                                scope.targets = vec![task.0];
+                            }
+                            issue(scope, vec![placement])
+                        },
+                    )
                     .await
             }
             None => {
                 self.storage
                     .with_member_entry(query, (origin, &digest), |placements| {
-                        issue(placements, None)
+                        issue(scope, placements)
                     })
                     .await
             }
         }
-        .map_err(entry_storage_error)??;
-        Ok(result)
+        .map_err(entry_storage_error)?
     }
 
     fn prepare_observed_scope(
         &self,
         scope: &mut RequestedEntry,
-        placements: Vec<MemberPlacement>,
+        mut placements: Vec<MemberPlacement>,
         origin: &str,
         digest: [u8; 32],
         binding: &SeatBinding,
@@ -318,20 +344,17 @@ impl WorkerTransport {
             ));
         }
         if scope.targets.is_empty() && matches!(scope.route, Route::TaskRead | Route::TaskWrite) {
-            if scope.reconcile_only {
-                return Err(ConnectError::unavailable(
-                    "Original Formation outcome is unknown",
-                ));
-            }
-            let tasks = &placements[0].open_tasks;
-            match tasks.as_slice() {
-                [task] => scope.targets.push(task.0.clone()),
-                [] => return Err(ConnectError::failed_precondition("task_selection_no_match")),
-                _ => {
+            match placements[0].inferred_task.take() {
+                Some(MemberTaskSelection::One(task)) => scope.targets.push(task.0),
+                Some(MemberTaskSelection::None) => {
+                    return Err(ConnectError::failed_precondition("task_selection_no_match"));
+                }
+                Some(MemberTaskSelection::Ambiguous) => {
                     return Err(ConnectError::failed_precondition(
                         "task_selection_ambiguous",
                     ));
                 }
+                None => return Err(EntryError::InvalidScope.rpc_error()),
             }
         }
 
@@ -340,6 +363,7 @@ impl WorkerTransport {
             .map(|placement| FormationEntryActor {
                 team_id: placement.seat.run.0.clone(),
                 member_id: placement.seat.member.0.clone(),
+                placement_event_id: placement.event_id.clone(),
                 ..Default::default()
             })
             .collect();
@@ -452,6 +476,33 @@ impl WorkerTransport {
 }
 
 impl WorkerTransport {
+    async fn reconcile_prepared_write(
+        &self,
+        pending: &PreparedEntry,
+        admission: MemberWriteAdmission<'_>,
+        command: &str,
+    ) -> Result<WireResult, ConnectError> {
+        let outcome = self
+            .storage
+            .with_member_command_reconciliation(
+                admission.query,
+                admission.credential,
+                command,
+                |record| {
+                    let Some((placement, record)) = record else {
+                        return Ok(Err(unknown_command_outcome()));
+                    };
+                    (admission.consume)(std::slice::from_ref(&placement))?;
+                    (admission.confirm_live)()?;
+                    Ok(validate_recorded_intent(&pending.request, &record))
+                },
+            )
+            .await
+            .map_err(entry_storage_error)??;
+        (admission.record_outcome)(azami_storage::MemberWriteOutcome::Replayed);
+        Ok(outcome)
+    }
+
     async fn execute_prepared_write(
         &self,
         command: WireCommand,
@@ -508,6 +559,7 @@ impl WorkerTransport {
                 binding: &pending.binding,
                 team: team.as_ref(),
                 allow_ended_coordinator: false,
+                infer_task: false,
             },
             credential: (origin, digest),
             consume: &consume,
@@ -528,6 +580,11 @@ impl WorkerTransport {
                         acceptance: &request.acceptance_criteria,
                     },
                 )?;
+                if pending.request.reconcile_only {
+                    return self
+                        .reconcile_prepared_write(pending, admission, &request.command_id)
+                        .await;
+                }
                 let response = create_task_with_authority(
                     &self.lifecycle,
                     &self.connections,
@@ -554,36 +611,9 @@ impl WorkerTransport {
                     },
                 )?;
                 if pending.request.reconcile_only {
-                    let result = self
-                        .storage
-                        .with_member_report_reconciliation(
-                            admission.query,
-                            admission.credential,
-                            &request.command_id,
-                            |placements, report| {
-                                (admission.consume)(&placements)?;
-                                let Some(report) = report else {
-                                    return Ok(Err(unknown_report_outcome()));
-                                };
-                                if let Err(error) =
-                                    validate_recorded_report(&pending.request, &report)
-                                {
-                                    return Ok(Err(error));
-                                }
-                                if report.task.0 != request.assignment_id {
-                                    return Ok(Err(unknown_report_outcome()));
-                                }
-                                (admission.confirm_live)()?;
-                                Ok(Ok(azami_protocol::azami::v1::SubmitReportResponse {
-                                    report_id: report.report_id.0,
-                                    ..Default::default()
-                                }))
-                            },
-                        )
-                        .await
-                        .map_err(entry_storage_error)??;
-                    (admission.record_outcome)(azami_storage::MemberWriteOutcome::Replayed);
-                    return Ok(WireResult::WrittenTask(Box::new(result)));
+                    return self
+                        .reconcile_prepared_write(pending, admission, &request.command_id)
+                        .await;
                 }
                 let response = submit_report_with_authority(
                     &self.lifecycle,
@@ -673,6 +703,7 @@ impl WorkerTransport {
                     binding: &pending.binding,
                     team: team.as_ref(),
                     allow_ended_coordinator: pending.request.route == Route::TeamShow,
+                    infer_task: false,
                 },
                 (&pending.origin, &pending.worker_digest),
                 |placements| {
@@ -857,25 +888,65 @@ impl PreparedEntry {
     }
 }
 
-fn unknown_report_outcome() -> ConnectError {
+fn unknown_command_outcome() -> ConnectError {
     ConnectError::failed_precondition("formation_outcome_unknown")
 }
 
-fn validate_recorded_report(
+fn validate_recorded_intent(
     scope: &RequestedEntry,
-    report: &azami_storage::RecordedMemberReport,
-) -> Result<(), ConnectError> {
-    let kind = match report.kind {
-        azami_formation::ReportKind::Progress => azami_protocol::azami::v1::ReportKind::Progress,
-        azami_formation::ReportKind::Result => azami_protocol::azami::v1::ReportKind::Result,
+    record: &RecordedMemberCommand,
+) -> Result<WireResult, ConnectError> {
+    let matches_target = |target: &str| {
+        scope.targets.is_empty()
+            || matches!(scope.targets.as_slice(), [selected] if selected == target)
     };
-    let recorded = azami_protocol::formation_entry::report_payload_digest(kind, report.body_sha256);
-    if scope.payload_digest != recorded {
-        return Err(ConnectError::already_exists(
-            LedgerError::CommandConflict.code(),
-        ));
+    match record {
+        RecordedMemberCommand::Create(task) if scope.route == Route::TaskCreate => {
+            let digest = Intent::TaskCreate {
+                recipient: &task.member.0,
+                summary: &task.summary,
+                editable_paths: &task.touching,
+                acceptance: &task.acceptance,
+            }
+            .payload_digest();
+            if scope.payload_digest == digest && matches_target(&task.member.0) {
+                return Ok(WireResult::CreatedTask(Box::new(
+                    azami_protocol::azami::v1::CreateAssignmentResponse {
+                        assignment_id: task.id.0.clone(),
+                        ..Default::default()
+                    },
+                )));
+            }
+        }
+        RecordedMemberCommand::Report {
+            task,
+            kind,
+            body_sha256,
+            report_id,
+        } if scope.route == Route::TaskWrite => {
+            let kind = match kind {
+                azami_formation::ReportKind::Progress => {
+                    azami_protocol::azami::v1::ReportKind::Progress
+                }
+                azami_formation::ReportKind::Result => {
+                    azami_protocol::azami::v1::ReportKind::Result
+                }
+            };
+            let digest = azami_protocol::formation_entry::report_payload_digest(kind, *body_sha256);
+            if scope.payload_digest == digest && matches_target(&task.0) {
+                return Ok(WireResult::WrittenTask(Box::new(
+                    azami_protocol::azami::v1::SubmitReportResponse {
+                        report_id: report_id.0.clone(),
+                        ..Default::default()
+                    },
+                )));
+            }
+        }
+        _ => {}
     }
-    Ok(())
+    Err(ConnectError::failed_precondition(
+        LedgerError::CommandConflict.code(),
+    ))
 }
 
 fn entry_storage_error(error: LedgerError) -> ConnectError {
@@ -885,7 +956,7 @@ fn entry_storage_error(error: LedgerError) -> ConnectError {
             ConnectError::unauthenticated("Worker credential rejected")
         }
         LedgerError::CommandConflict => {
-            ConnectError::already_exists(LedgerError::CommandConflict.code())
+            ConnectError::failed_precondition(LedgerError::CommandConflict.code())
         }
         _ => super::registry_unavailable(),
     }
@@ -976,5 +1047,30 @@ mod tests {
                     .is_err()
             );
         }
+    }
+    #[test]
+    fn configured_capacity_is_recovered_after_consumption_or_expiry() {
+        let now = Instant::now();
+        let lifetime = Duration::from_secs(2);
+        let scope = scope();
+        let mut issuer = FormationPreparations::new(1);
+        let token = issuer.issue(scope.clone(), now, lifetime).unwrap();
+        assert!(matches!(
+            issuer.issue(scope.clone(), now, lifetime),
+            Err(EntryError::Unavailable)
+        ));
+        issuer.consume(token.expose_secret(), &scope, now).unwrap();
+        issuer.issue(scope.clone(), now, lifetime).unwrap();
+        assert!(
+            issuer
+                .issue(scope.clone(), now + lifetime, lifetime)
+                .is_ok()
+        );
+        issuer.open_reader(scope.clone(), now, lifetime).unwrap();
+        assert!(matches!(
+            issuer.open_reader(scope.clone(), now, lifetime),
+            Err(EntryError::Unavailable)
+        ));
+        assert!(issuer.open_reader(scope, now + lifetime, lifetime).is_ok());
     }
 }

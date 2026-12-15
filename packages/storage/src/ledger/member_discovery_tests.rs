@@ -510,6 +510,7 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
         binding: &binding,
         team: Some(&run),
         allow_ended_coordinator: false,
+        infer_task: false,
     };
     let read = || storage.with_member_entry(query, (origin, digest), Ok);
     let first = read().await.unwrap();

@@ -116,6 +116,11 @@ operation SHALL perform no new write or target inference.
 - **THEN** the result is unknown and no report is written to the current Task
 - **AND** restoring the original explicit inputs permits normal authorized reconciliation of that intent
 
+#### Scenario: Reused Task create ID without a Team
+- **WHEN** the CLI supplies a Command ID and omits the Team for Task create
+- **THEN** the Server uses the original authorized command range to identify the Team and verifies the supplied intent
+- **AND** if that range cannot recover the original intent, the result is unknown and no Task is created in a newly eligible Team
+
 #### Scenario: Changed intent or unconfirmed commit
 - **WHEN** the same ID has conflicting intent or the commit has not been confirmed or verified from the Ledger
 - **THEN** the operation reports conflict or unknown outcome as applicable and cannot claim success
@@ -150,6 +155,10 @@ reads when batch support is absent.
 #### Scenario: A reader renews on another issuer
 - **WHEN** fresh preparation succeeds for the same authorized seat and the issuer advertises a different visit limit or no batch capability
 - **THEN** the client adjusts group size or uses singleton reads, preserving the cursor, Result visibility and ordered error behavior
+
+#### Scenario: A seat is placed again before reader renewal
+- **WHEN** a renewed preparation returns the same Member, pane and session under a different committed placement Event
+- **THEN** the CLI refuses to open a replacement reader for the previous cursor
 
 ### Requirement: Interoperate with preceding compatible versions
 

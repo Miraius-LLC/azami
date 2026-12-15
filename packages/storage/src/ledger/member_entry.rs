@@ -2,11 +2,18 @@ use super::*;
 
 /// A matching seat and the committed Event that established its placement.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemberTaskSelection {
+    None,
+    One(TaskId),
+    Ambiguous,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberPlacement {
     pub seat: ActiveMemberSeat,
     pub event_id: String,
     pub ended: bool,
-    pub open_tasks: Vec<TaskId>,
+    pub inferred_task: Option<MemberTaskSelection>,
 }
 
 /// The acting seat selector and the limited ended-Team status exception.
@@ -15,6 +22,7 @@ pub struct MemberEntryQuery<'a> {
     pub binding: &'a SeatBinding,
     pub team: Option<&'a RunId>,
     pub allow_ended_coordinator: bool,
+    pub infer_task: bool,
 }
 
 impl Storage {
@@ -71,7 +79,13 @@ pub(super) async fn read_member_placements(
                     },
                     event_id,
                     ended: run.is_ended(),
-                    open_tasks: run.open_tasks_for(member).into_iter().cloned().collect(),
+                    inferred_task: query.infer_task.then(|| {
+                        match run.unique_open_task_for(member) {
+                            Ok(Some(task)) => MemberTaskSelection::One(task.clone()),
+                            Ok(None) => MemberTaskSelection::None,
+                            Err(_) => MemberTaskSelection::Ambiguous,
+                        }
+                    }),
                 });
             }
         }
@@ -277,85 +291,116 @@ impl Storage {
     }
 }
 
-/// Facts retained for a Report even after the separately stored body expires.
-pub struct RecordedMemberReport {
-    pub report_id: azami_formation::ReportId,
-    pub task: TaskId,
-    pub kind: azami_formation::ReportKind,
-    pub body_sha256: [u8; 32],
+/// A committed command whose author has a current eligible seat.
+pub enum RecordedMemberCommand {
+    Create(azami_formation::Task),
+    Report {
+        report_id: azami_formation::ReportId,
+        task: TaskId,
+        kind: azami_formation::ReportKind,
+        body_sha256: [u8; 32],
+    },
 }
 
 impl Storage {
-    /// Recover a committed Report only for a current, matching seated author.
+    /// Recover a committed command for its current seated author without inferring a target.
     ///
     /// # Errors
-    /// Returns authority or ledger failure. Missing historical evidence
-    /// returns no record and does not permit any append.
-    pub async fn with_member_report_reconciliation<T: Send>(
+    /// Returns a durable authority or ledger failure.
+    pub async fn with_member_command_reconciliation<T: Send>(
         &self,
         query: MemberEntryQuery<'_>,
-        credential: (&str, &[u8; 32]),
+        (origin, digest): (&str, &[u8; 32]),
         command: &str,
-        confirm: impl FnOnce(
-            Vec<MemberPlacement>,
-            Option<RecordedMemberReport>,
-        ) -> Result<T, LedgerError>
+        confirm: impl FnOnce(Option<(MemberPlacement, RecordedMemberCommand)>) -> Result<T, LedgerError>
         + Send,
     ) -> Result<T, LedgerError> {
         let mut transaction = self.begin_ledger_write().await?;
         let result = async {
-            let placements = read_member_placements(&mut transaction, query, credential).await?;
-            let report = if let [placement] = placements.as_slice() {
-                committed_member_report(&mut transaction, placement, command).await?
-            } else {
-                None
-            };
-            confirm(placements, report)
+            crate::workers::require_worker(
+                &mut transaction,
+                &query.binding.node_id,
+                origin,
+                digest,
+            )
+            .await?;
+            let recorded = committed_member_command(&mut transaction, query, command).await?;
+            confirm(recorded)
         }
         .await;
         transaction.finish(result).await
     }
 }
 
-async fn committed_member_report(
+async fn committed_member_command(
     transaction: &mut LedgerWriteTx,
-    placement: &MemberPlacement,
+    query: MemberEntryQuery<'_>,
     command: &str,
-) -> Result<Option<RecordedMemberReport>, LedgerError> {
+) -> Result<Option<(MemberPlacement, RecordedMemberCommand)>, LedgerError> {
     let Some(range) = recorded_range(transaction.connection(), command).await? else {
         return Ok(None);
     };
-    let seat = &placement.seat;
-    if range.run_id != seat.run.0 || range.first_sequence != range.last_sequence {
+    let team = RunId(range.run_id);
+    if query.team.is_some_and(|requested| requested != &team) {
         return Ok(None);
     }
-    let rows =
-        read_run_events_through(transaction.connection(), &seat.run, range.last_sequence).await?;
-    let Some(row) = rows
-        .last()
-        .filter(|row| row.sequence == range.first_sequence)
-    else {
+    let mut rows = read_run_events_through(transaction.connection(), &team, i64::MAX).await?;
+    let Ok(index) = rows.binary_search_by_key(&range.first_sequence, |row| row.sequence) else {
         return Ok(None);
     };
-    let RunTransition::RecordReport { task, report } = &row.entry.event.transition else {
+    let projection = Run::replay(
+        &rows
+            .iter()
+            .map(|row| row.entry.event.clone())
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|_| LedgerError::InvalidEvent)?;
+    let row = &rows[index];
+    let (Some(member), Some(role)) = (&row.entry.actor.member, &row.entry.actor.role) else {
         return Ok(None);
     };
-    if row.entry.command_id.as_deref() != Some(command)
-        || row.entry.actor.member.as_ref() != Some(&seat.member)
-        || row.entry.actor.role.as_ref() != Some(&seat.role)
-        || report.by != seat.member
+    if projection.is_ended()
+        || projection.occupant(role) != Some(member)
+        || projection.seat_binding(member) != Some(query.binding)
+        || row.entry.command_id.as_deref() != Some(command)
     {
         return Ok(None);
     }
-    let Some(digest) = row.report_body_digest.as_ref() else {
-        return Ok(None);
+    let placement = MemberPlacement {
+        seat: ActiveMemberSeat {
+            run: team,
+            member: member.clone(),
+            role: role.clone(),
+        },
+        event_id: placement_event_id(&rows, member)
+            .ok_or(LedgerError::InvalidEvent)?
+            .to_owned(),
+        ended: false,
+        inferred_task: None,
     };
-    let mut body_sha256 = [0; 32];
-    hex::decode_to_slice(digest, &mut body_sha256).map_err(|_| LedgerError::InvalidEvent)?;
-    Ok(Some(RecordedMemberReport {
-        report_id: report.id.clone(),
-        task: task.clone(),
-        kind: report.kind,
-        body_sha256,
-    }))
+    let row = rows.swap_remove(index);
+    let record = match row.entry.event.transition {
+        RunTransition::IssueTask { by, task } if by == placement.seat.member => {
+            RecordedMemberCommand::Create(task)
+        }
+        RunTransition::RecordReport { task, report }
+            if report.by == placement.seat.member
+                && range.first_sequence == range.last_sequence =>
+        {
+            let Some(digest) = row.report_body_digest else {
+                return Ok(None);
+            };
+            let mut body_sha256 = [0; 32];
+            hex::decode_to_slice(digest, &mut body_sha256)
+                .map_err(|_| LedgerError::InvalidEvent)?;
+            RecordedMemberCommand::Report {
+                task,
+                report_id: report.id,
+                kind: report.kind,
+                body_sha256,
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some((placement, record)))
 }

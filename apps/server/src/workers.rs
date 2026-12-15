@@ -157,6 +157,17 @@ impl WorkerTransport {
         }
     }
 
+    pub(crate) fn with_formation_entry_capacity(
+        mut self,
+        capacity: Option<std::num::NonZeroUsize>,
+    ) -> Self {
+        if let Some(capacity) = capacity {
+            self.formation_preparations =
+                Mutex::new(formation_entry::FormationPreparations::new(capacity.get()));
+        }
+        self
+    }
+
     pub(crate) fn with_server_phase(
         mut self,
         phase: tokio::sync::watch::Receiver<crate::ServerPhase>,

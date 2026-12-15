@@ -342,7 +342,7 @@ async fn run(
         let reader = {
             let preparation = task_wait_step(
                 deadline,
-                formation_entry::wait_reader(args, &mut binding),
+                formation_entry::wait_reader(args, &mut binding, None),
                 tokio::signal::ctrl_c(),
                 "azami task wait --help".into(),
             )
@@ -2502,9 +2502,12 @@ async fn run_task_wait(
     #[cfg(unix)]
     let configuration = MemberConfiguration::capture().map_err(|error| state.failure(error))?;
     #[cfg(unix)]
-    let shared = initial_reader
+    let placement = initial_reader
         .as_ref()
-        .is_some_and(|reader| matches!(reader.reader, TaskWaitChannel::Prepared(_)));
+        .and_then(|reader| match &reader.reader {
+            TaskWaitChannel::Prepared(reader) => Some(reader.placement_event_id().to_owned()),
+            TaskWaitChannel::Legacy(_) => None,
+        });
     let mut reader = initial_reader;
     let mut polling = TaskWaitPolling::new(state.args.tasks.len());
     loop {
@@ -2514,10 +2517,11 @@ async fn run_task_wait(
             &mut reader,
             async || {
                 #[cfg(unix)]
-                if shared {
-                    let (actor, reader) = formation_entry::wait_reader(&state.args, &mut binding)
-                        .await?
-                        .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+                if let Some(expected) = placement.as_deref() {
+                    let (actor, reader) =
+                        formation_entry::wait_reader(&state.args, &mut binding, Some(expected))
+                            .await?
+                            .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
                     if actor.as_member != state.args.actor.as_member {
                         return Err(Failure::MemberConnection(
                             ClientError::MemberCredentialRejected,

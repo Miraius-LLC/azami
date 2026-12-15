@@ -18834,6 +18834,8 @@ pub struct FormationEntryActor {
     pub team_id: ::buffa::alloc::string::String,
     /// Field 2: `member_id`
     pub member_id: ::buffa::alloc::string::String,
+    /// Field 3: `placement_event_id`
+    pub placement_event_id: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -18842,6 +18844,7 @@ impl ::core::fmt::Debug for FormationEntryActor {
         f.debug_struct("FormationEntryActor")
             .field("team_id", &self.team_id)
             .field("member_id", &self.member_id)
+            .field("placement_event_id", &self.placement_event_id)
             .finish()
     }
 }
@@ -18878,6 +18881,12 @@ impl ::buffa::Message for FormationEntryActor {
         if !self.member_id.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.member_id) as u64;
         }
+        if !self.placement_event_id.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.placement_event_id)
+                        as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -18893,6 +18902,9 @@ impl ::buffa::Message for FormationEntryActor {
         }
         if !self.member_id.is_empty() {
             ::buffa::types::put_string_field(2u32, &self.member_id, buf);
+        }
+        if !self.placement_event_id.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.placement_event_id, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -18921,6 +18933,13 @@ impl ::buffa::Message for FormationEntryActor {
                 )?;
                 ::buffa::types::merge_string(&mut self.member_id, buf)?;
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.placement_event_id, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -18931,6 +18950,7 @@ impl ::buffa::Message for FormationEntryActor {
     fn clear(&mut self) {
         self.team_id.clear();
         self.member_id.clear();
+        self.placement_event_id.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -54864,6 +54884,8 @@ pub mod __buffa {
             pub team_id: &'a str,
             /// Field 2: `member_id`
             pub member_id: &'a str,
+            /// Field 3: `placement_event_id`
+            pub placement_event_id: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for FormationEntryActorView<'a> {
@@ -54916,6 +54938,13 @@ pub mod __buffa {
                         )?;
                         view.member_id = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.placement_event_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -54947,6 +54976,7 @@ pub mod __buffa {
                 ::core::result::Result::Ok(super::super::FormationEntryActor {
                     team_id: self.team_id.to_string(),
                     member_id: self.member_id.to_string(),
+                    placement_event_id: self.placement_event_id.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -54971,6 +55001,13 @@ pub mod __buffa {
                         += 1u64
                             + ::buffa::types::string_encoded_len(&self.member_id) as u64;
                 }
+                if !self.placement_event_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(
+                                &self.placement_event_id,
+                            ) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -54987,6 +55024,13 @@ pub mod __buffa {
                 }
                 if !self.member_id.is_empty() {
                     ::buffa::types::put_string_field(2u32, &self.member_id, buf);
+                }
+                if !self.placement_event_id.is_empty() {
+                    ::buffa::types::put_string_field(
+                        3u32,
+                        &self.placement_event_id,
+                        buf,
+                    );
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -55092,6 +55136,11 @@ pub mod __buffa {
             #[must_use]
             pub fn member_id(&self) -> &'_ str {
                 self.0.reborrow().member_id
+            }
+            /// Field 3: `placement_event_id`
+            #[must_use]
+            pub fn placement_event_id(&self) -> &'_ str {
+                self.0.reborrow().placement_event_id
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<FormationEntryActorView<'static>>>

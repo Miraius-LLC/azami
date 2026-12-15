@@ -18,8 +18,8 @@ mod workers;
 
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
 pub use ledger::member_entry::{
-    MemberEntryQuery, MemberPlacement, MemberReadScope, MemberWriteAdmission, MemberWriteOutcome,
-    RecordedMemberReport,
+    MemberEntryQuery, MemberPlacement, MemberReadScope, MemberTaskSelection, MemberWriteAdmission,
+    MemberWriteOutcome, RecordedMemberCommand,
 };
 pub use ledger::{
     ActiveMemberSeat, CancellationOffer, DeliveryRecoveryCandidate, DeliveryReoffer, LedgerActor,
@@ -76,6 +76,8 @@ impl Backend {
 /// An open database for this deployment.
 pub struct Storage {
     pool: Pool,
+    #[cfg(feature = "test-fixtures")]
+    lose_prepared_commit_ack: std::sync::atomic::AtomicBool,
 }
 
 enum Pool {
@@ -112,7 +114,23 @@ impl Storage {
             .await
             .map_err(|_| StorageError::Connect(backend, ConnectionFailure::Timeout))?
             .map_err(|cause| StorageError::Connect(backend, cause))?;
-        Ok(Self { pool })
+        Ok(Self::from_pool(pool))
+    }
+
+    fn from_pool(pool: Pool) -> Self {
+        Self {
+            pool,
+            #[cfg(feature = "test-fixtures")]
+            lose_prepared_commit_ack: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Commit the next successful prepared mutation and discard its acknowledgement.
+    #[cfg(feature = "test-fixtures")]
+    #[doc(hidden)]
+    pub fn lose_next_prepared_commit_acknowledgement(&self) {
+        self.lose_prepared_commit_ack
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// Check whether this pool can complete a read-only query.

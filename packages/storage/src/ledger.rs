@@ -257,6 +257,7 @@ pub enum LedgerError {
     InvalidEvent,
     InvalidCommand,
     CommandConflict,
+    CommitUnknown,
     SeatingPlanStale { current_revision: Vec<usize> },
     InvalidSeatingPlan(SeatingPlanError),
     RunActorRequired,
@@ -287,6 +288,7 @@ impl LedgerError {
             Self::InvalidEvent => "ledger_invalid_event",
             Self::InvalidCommand => "ledger_invalid_command",
             Self::CommandConflict => "ledger_command_conflict",
+            Self::CommitUnknown => "formation_outcome_unknown",
             Self::SeatingPlanStale { .. } => "seating_plan_stale",
             Self::InvalidSeatingPlan(error) => error.reason.code(),
             Self::RunActorRequired => "run_actor_required",
@@ -346,6 +348,7 @@ impl std::fmt::Display for LedgerError {
             Self::ReaderLeaseExpired => f.write_str("The server's ledger reader lease expired."),
             Self::InvalidEvent => f.write_str("Invalid lifecycle event in the ledger."),
             Self::InvalidCommand => f.write_str("Invalid lifecycle command."),
+            Self::CommitUnknown => f.write_str("The ledger could not confirm COMMIT."),
             Self::CommandConflict => {
                 f.write_str("The command ID already identifies different or ambiguous work.")
             }
@@ -2198,6 +2201,11 @@ fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError
             LedgerError::RunActorRequired
         }
         TransitionError::CancellationReasonRequired => LedgerError::InvalidCommand,
+        TransitionError::AssigneeRequired | TransitionError::UnknownTask
+            if matches!(entry.event.transition, RunTransition::RecordReport { .. }) =>
+        {
+            LedgerError::RunActorRequired
+        }
         TransitionError::TaskClosed
             if matches!(entry.event.transition, RunTransition::RecordReport { .. }) =>
         {
@@ -2333,6 +2341,17 @@ async fn append_command_with_admission(
 
     if let Some(admission) = admission {
         let completion = transaction.0.complete(outcome.is_ok()).await;
+        #[cfg(feature = "test-fixtures")]
+        let completion = if completion.is_ok()
+            && outcome.as_ref().is_ok_and(|(_, replayed)| !replayed)
+            && storage
+                .lose_prepared_commit_ack
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            Err(LedgerError::Write)
+        } else {
+            completion
+        };
         let status = match (&outcome, &completion) {
             (Ok((_, true)), Ok(())) => MemberWriteOutcome::Replayed,
             (Ok((_, false)), Ok(())) => MemberWriteOutcome::Committed,
@@ -2341,6 +2360,9 @@ async fn append_command_with_admission(
             (Err(_), Err(_)) => MemberWriteOutcome::RollbackUnconfirmed,
         };
         (admission.record_outcome)(status);
+        if status == MemberWriteOutcome::CommitUnknown {
+            return Err(LedgerError::CommitUnknown);
+        }
         completion?;
         outcome.map(|(result, _)| result)
     } else {

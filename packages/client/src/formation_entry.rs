@@ -34,6 +34,7 @@ pub struct PreparedReportReader {
     client: WorkerServiceClient<OriginTransport>,
     bearer: HeaderValue,
     reader: HeaderValue,
+    placement_event_id: String,
 }
 
 impl Client {
@@ -128,7 +129,20 @@ impl PreparedFormationEntry {
     ///
     /// # Errors
     /// Returns a read or compatibility failure if the issuer cannot open the reader.
-    pub async fn open_report_reader(self) -> Result<PreparedReportReader, ClientError> {
+    pub async fn open_report_reader(
+        self,
+        expected_placement: Option<&str>,
+    ) -> Result<PreparedReportReader, ClientError> {
+        let [actor] = self.scope.actors.as_slice() else {
+            return Err(ClientError::ProtocolIncompatible);
+        };
+        if actor.placement_event_id.is_empty() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        if expected_placement.is_some_and(|expected| expected != actor.placement_event_id) {
+            return Err(ClientError::MemberCredentialRejected);
+        }
+        let placement_event_id = actor.placement_event_id.clone();
         let (headers, result) = self
             .send(Command::from(OpenPreparedReportReader::default()))
             .await?;
@@ -141,11 +155,13 @@ impl PreparedFormationEntry {
             client: self.client,
             bearer: self.bearer,
             reader,
+            placement_event_id,
         })
     }
 
     async fn send(&self, command: Command) -> Result<(http::HeaderMap, WireResult), ClientError> {
-        let write = matches!(command, Command::CreateTask(_) | Command::WriteTask(_));
+        let report = matches!(command, Command::WriteTask(_));
+        let write = report || matches!(command, Command::CreateTask(_));
         let options = call_options(&self.bearer, self.deadline)?
             .with_header(FORMATION_PREPARATION_HEADER, self.proof.clone());
         let response = timeout_at(
@@ -174,7 +190,11 @@ impl PreparedFormationEntry {
                 && error.code == ErrorCode::Internal
                 && self.response_failed.load(Ordering::Relaxed)
             {
-                return ClientError::OutcomeUnknown;
+                return if report {
+                    ClientError::Unavailable
+                } else {
+                    ClientError::OutcomeUnknown
+                };
             }
             let unsent = connect_failed_before_dispatch(&error);
             let failure = self.owner.classify_run_rpc_error(error);
@@ -183,7 +203,11 @@ impl PreparedFormationEntry {
                 && failure.retry_safe()
                 && !matches!(failure, ClientError::DeadlineExceeded)
             {
-                ClientError::OutcomeUnknown
+                if report {
+                    ClientError::Unavailable
+                } else {
+                    ClientError::OutcomeUnknown
+                }
             } else {
                 failure
             }
@@ -199,6 +223,11 @@ impl PreparedFormationEntry {
 }
 
 impl PreparedReportReader {
+    /// The committed placement pinned to the lifetime of this reader.
+    pub fn placement_event_id(&self) -> &str {
+        &self.placement_event_id
+    }
+
     /// Read one page using only the pinned report authority.
     ///
     /// # Errors
@@ -248,4 +277,116 @@ fn protected_header(
         .ok_or(ClientError::ProtocolIncompatible)?;
     value.set_sensitive(true);
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, body::Bytes, http::StatusCode, routing::post};
+    use azami_protocol::azami::v1::SubmitReportRequest;
+
+    #[tokio::test]
+    async fn reader_renewal_checks_placement_and_commit_unknown_remains_typed() {
+        let executions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let router = Router::new()
+            .route(
+                "/azami.v1.WorkerService/PrepareFormationEntry",
+                post(|| async {
+                    let response = PrepareFormationEntryResponse {
+                        version: 1,
+                        actors: vec![FormationEntryActor {
+                            team_id: "run:fixture".into(),
+                            member_id: "member".into(),
+                            placement_event_id: "placement-after-return".into(),
+                            ..Default::default()
+                        }],
+                        capabilities: vec![FORMATION_ENTRY_CAPABILITY.into()],
+                        ..Default::default()
+                    };
+                    (
+                        [
+                            (http::header::CONTENT_TYPE.as_str(), "application/proto"),
+                            (FORMATION_PREPARATION_HEADER, "fixture-proof"),
+                        ],
+                        connectrpc::codec::encode_proto(&response).unwrap(),
+                    )
+                }),
+            )
+            .route(
+                "/azami.v1.WorkerService/ExecuteFormationEntry",
+                post({
+                    let executions = Arc::clone(&executions);
+                    move |body: Bytes| {
+                        let executions = Arc::clone(&executions);
+                        async move {
+                            use axum::response::IntoResponse;
+                            executions.fetch_add(1, Ordering::Relaxed);
+                            let request: ExecuteFormationEntryRequest =
+                                connectrpc::codec::decode_proto(&body).unwrap();
+                            if matches!(request.command, Some(Command::OpenReportReader(_))) {
+                                return (
+                                    [
+                                        (http::header::CONTENT_TYPE.as_str(), "application/proto"),
+                                        (FORMATION_REPORT_READER_HEADER, "fixture-reader"),
+                                    ],
+                                    connectrpc::codec::encode_proto(
+                                        &ExecuteFormationEntryResponse {
+                                            result: Some(WireResult::ReportReader(Box::default())),
+                                            ..Default::default()
+                                        },
+                                    )
+                                    .unwrap(),
+                                )
+                                    .into_response();
+                            }
+                            assert!(matches!(request.command, Some(Command::WriteTask(_))));
+                            (
+                                StatusCode::BAD_REQUEST,
+                                [(http::header::CONTENT_TYPE, "application/json")],
+                                r#"{"code":"failed_precondition","message":"formation_outcome_unknown"}"#,
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let prepare = async || {
+            Client::new(
+                &origin,
+                2_000,
+                Credential::Worker(SecretString::from("fixture-worker")),
+            )
+            .unwrap()
+            .prepare_formation_entry(PrepareFormationEntryRequest::default())
+            .await
+            .unwrap()
+            .unwrap()
+        };
+
+        assert!(matches!(
+            prepare()
+                .await
+                .open_report_reader(Some("placement-before-return"))
+                .await,
+            Err(ClientError::MemberCredentialRejected)
+        ));
+        assert_eq!(executions.load(Ordering::Relaxed), 0);
+        let reader = prepare()
+            .await
+            .open_report_reader(Some("placement-after-return"))
+            .await
+            .unwrap();
+        assert_eq!(reader.placement_event_id(), "placement-after-return");
+
+        let attempted = prepare()
+            .await
+            .execute(Command::from(SubmitReportRequest::default()))
+            .await;
+        assert!(matches!(attempted, Err(ClientError::OutcomeUnknown)));
+        assert_eq!(executions.load(Ordering::Relaxed), 2);
+        server.abort();
+    }
 }
