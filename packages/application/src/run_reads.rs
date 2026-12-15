@@ -253,6 +253,38 @@ impl RunLifecycle {
         self.project_status(principal, run, events)
     }
 
+    /// Read only the current Message recipient IDs for a verified Member.
+    ///
+    /// # Errors
+    /// Rejects ended Teams, non-Member callers, and stale or foreign seats.
+    pub async fn read_message_recipient_ids(
+        &self,
+        principal: &RunPrincipal,
+        id: &RunId,
+    ) -> Result<Vec<String>, ReadRunError> {
+        let denied = || LoadRunError::from(crate::RunAuthorizationError::Denied);
+        let RunPrincipal::Member { member, role, .. } = principal else {
+            return Err(denied().into());
+        };
+        let (run, _) = self
+            .read_projection(principal, id, RunIntent::Status, None)
+            .await?;
+        if run.is_ended() {
+            return Err(denied().into());
+        }
+        let coordinator = role == &run.start_facts().definition.coordinator;
+        let include_self = azami_formation::message::MessageRoute::OwnMember(member.clone())
+            .allows(true, true, coordinator, member);
+        let mut ids: Vec<_> = run
+            .effective_roles()
+            .filter_map(|role| run.occupant(&role.id))
+            .filter(|id| (include_self || *id != member) && run.seat_binding(id).is_some())
+            .map(|id| id.0.clone())
+            .collect();
+        ids.sort_unstable();
+        Ok(ids)
+    }
+
     /// Read a named Team in the authenticated Operator namespace.
     ///
     /// # Errors

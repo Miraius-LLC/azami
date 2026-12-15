@@ -608,7 +608,8 @@ cli-command-team-abandon-input = Record an unknown Delivery input outcome after 
 
 cli-command-member-show = Inspect a Member; omit the target to list your verified seats. coordinator selects the coordinator, never the actor.
 
-cli-command-member-list = List authorized Members in the selected Team.
+cli-command-member-list = List Members. From a seated pane, use --team to list Message recipient IDs in that active Team.
+cli-member-message-recipients = Message recipient IDs
 
 cli-command-member-add = Fill vacant Roles or create Roles with --new-role. Use team show for vacant Roles from the Formation and later additions. Use pane list for window labels.
 
@@ -798,7 +799,7 @@ cli-example-message-write =
     Send: cat message.txt | azami message write target --team source
     Use a Team ID for a saved address or a Team named coordinator or member: cat message.txt | azami message write run:target --team run:source
     Any seated Member can send to another seated Member on the same active Team: cat reply.txt | azami message write member --team run:source --member MEMBER_ID
-    Use the sender ID shown by azami message read for a reply, or ask your coordinator for the recipient's current Member ID.
+    Use azami member list --team run:source to find recipient IDs, or use the sender ID shown by azami message read for a reply.
     Check a previous write: azami message write --team run:source --command-id COMMAND </dev/null
 cli-example-message-read =
     To reply across Teams, pass the source Team ID shown on the left as the destination:

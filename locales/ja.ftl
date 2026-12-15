@@ -608,7 +608,8 @@ cli-command-team-abandon-input = 結果が不明な Delivery の入力を、リ�
 
 cli-command-member-show = Member を確認します。省略すると自分の席の一覧。coordinator は司令塔を指し、実行者を選びません。
 
-cli-command-member-list = 選んだ Team の、見る権限がある Member を一覧表示します。
+cli-command-member-list = Member を一覧表示します。着席した窓では --team で、その稼働中の Team のメッセージ宛先 ID を確認できます。
+cli-member-message-recipients = メッセージの宛先に使える Member ID
 
 cli-command-member-add = 空き Role に配席するか、--new-role で Role と席を作ります。Formation 由来と追加分の空き Role は team show で、窓の名前は pane list で確認してください。
 
@@ -798,7 +799,7 @@ cli-example-message-write =
     送信: cat message.txt | azami message write target --team source
     保存した宛先や、名前が coordinator または member の Team には Team ID を使います。cat message.txt | azami message write run:target --team run:source
     着席中の Member は、同じ稼働中の Team の別の着席 Member に送れます。cat reply.txt | azami message write member --team run:source --member MEMBER_ID
-    返信には azami message read に表示される送信元 ID を使います。宛先の ID が分からないときは司令塔に確認してください。
+    宛先の ID は azami member list --team run:source で確認できます。返信には azami message read に表示される送信元 ID を使えます。
     送信結果の照合: azami message write --team run:source --command-id COMMAND </dev/null
 cli-example-message-read =
     別 Team への返信は、左側に表示された送信元 Team ID を宛先に指定します。
