@@ -121,7 +121,7 @@ async fn prepare_report(
             result => return result,
         }
     }
-    Err(Failure::MemberConnection(ClientError::DeadlineExceeded))
+    Err(Failure::MemberPreparationTimedOut)
 }
 
 async fn execute_report(
@@ -158,7 +158,10 @@ async fn execute_report(
             {
                 proof
             }
-            Err(Failure::MemberConnection(ClientError::DeadlineExceeded)) => {
+            Err(
+                Failure::MemberPreparationTimedOut
+                | Failure::MemberConnection(ClientError::DeadlineExceeded),
+            ) => {
                 return Err(ClientError::DeadlineExceeded);
             }
             Err(Failure::MemberConnection(error)) if error.code() == "ledger_command_conflict" => {
