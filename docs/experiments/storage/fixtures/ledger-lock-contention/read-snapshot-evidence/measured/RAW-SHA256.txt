@@ -1,0 +1,8 @@
+9c4d5490f95c928e955657fa7dd0d87cef8738ee7ca87dfc58de83b8319f7ee8  ./baseline-1/control.txt
+0aed6c8c9821bfb99a56bd224e43fcedcd748a1ae8beeddf8f3a17ea038c5652  ./baseline-1/measured.txt
+e71936e0721d695aac02de7df1356adec2a88cb7d5afd2dd877106d16644be70  ./baseline-2/control.txt
+bc0f8d4612235f77068157eab3755bdc55f68b1eb598eeec2be85b1dca7c4ecf  ./baseline-2/measured.txt
+ba5d9b614fb7a21b134cc126496a7734a501e6de1b12c789d9f986071fb3f7a4  ./candidate-1/control.txt
+a96980a2035a2215978d60b2e70515001960c840eda22ebe2671e164e539af3b  ./candidate-1/measured.txt
+9b555e997b919bf1db8ad7c7a7b118857dfec55bf17107c8469e661f614bccd7  ./candidate-2/control.txt
+549f4fdf2f14d79feb80d537b372f358c0e523c447830bbe3a1820a803a4444a  ./candidate-2/measured.txt

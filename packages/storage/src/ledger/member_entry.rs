@@ -38,6 +38,12 @@ pub struct MemberEntryQuery<'a> {
     pub infer_task: bool,
 }
 
+/// Select how the placement snapshot is ordered against Ledger writes.
+pub enum MemberEntryAccess {
+    ReadSnapshot,
+    WriterFence,
+}
+
 impl Storage {
     /// Verify the complete matching placement set under the ledger writer fence.
     ///
@@ -73,6 +79,7 @@ impl Storage {
         self.with_member_entry_authority(
             query,
             credential,
+            MemberEntryAccess::WriterFence,
             distinguish_unseated,
             |_, _| true,
             |placements, unseated, _| confirm(placements, unseated),
@@ -88,15 +95,15 @@ impl Storage {
         &self,
         query: MemberEntryQuery<'_>,
         credential: (&str, &[u8; 32]),
+        access: MemberEntryAccess,
         distinguish_unseated: bool,
         mut authorized: impl FnMut(&Run, &MemberPlacement) -> bool + Send,
         confirm: impl FnOnce(Vec<MemberPlacement>, bool, bool) -> Result<T, LedgerError> + Send,
     ) -> Result<T, LedgerError> {
-        let mut transaction = self.begin_ledger_write().await?;
-        let result = async {
+        let check = async move |transaction: &mut LedgerTransaction| {
             let mut unauthorized = std::collections::HashSet::new();
             let placements = read_member_placements_inspecting(
-                &mut transaction,
+                transaction,
                 query,
                 credential,
                 |run, placement| {
@@ -117,9 +124,19 @@ impl Storage {
                 !unauthorized.contains(&(placement.seat.run.clone(), placement.seat.member.clone()))
             });
             confirm(placements, unseated, all_authorized)
+        };
+        match access {
+            MemberEntryAccess::ReadSnapshot => {
+                let mut transaction = self.begin_ledger_read().await?;
+                let result = check(&mut transaction.0).await;
+                transaction.finish(result).await
+            }
+            MemberEntryAccess::WriterFence => {
+                let mut transaction = self.begin_ledger_write().await?;
+                let result = check(&mut transaction.0).await;
+                transaction.finish(result).await
+            }
         }
-        .await;
-        transaction.finish(result).await
     }
 }
 
@@ -128,16 +145,22 @@ pub(super) async fn read_member_placements(
     query: MemberEntryQuery<'_>,
     credential: (&str, &[u8; 32]),
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
-    read_member_placements_inspecting(transaction, query, credential, |_, _| {}).await
+    read_member_placements_inspecting(&mut transaction.0, query, credential, |_, _| {}).await
 }
 
 async fn read_member_placements_inspecting(
-    transaction: &mut LedgerWriteTx,
+    transaction: &mut LedgerTransaction,
     query: MemberEntryQuery<'_>,
     (origin, digest): (&str, &[u8; 32]),
     mut inspect: impl FnMut(&Run, &MemberPlacement) + Send,
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
-    crate::workers::require_worker(transaction, &query.binding.node_id, origin, digest).await?;
+    crate::workers::require_worker_on_connection(
+        transaction.connection(),
+        &query.binding.node_id,
+        origin,
+        digest,
+    )
+    .await?;
     let mut placements = Vec::new();
     let mut unpreferred = Vec::new();
     visit_discovery_histories(

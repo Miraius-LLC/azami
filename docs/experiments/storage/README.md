@@ -24,6 +24,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | Latency | Use read snapshots for Team status, seat discovery and Message lookup | Adopted | Team status 2 to 0, lookup 4 to 2 and send 5 to 4 locks. Mixed send and Progress waits cleared the variance gate. | [Record](../storage/read-snapshots-without-writer.md#results) |
 | 2026-12-15 | Diagnosis | Scope enrolled Team creation occupancy reads | Adopted | With 32 closed Teams, both backends return 4 events for replay instead of 104. A PostgreSQL CLI create still uses 44 application SQL exchanges. | [Record](../storage/enrolled-create-occupancy-reads.md) |
 | 2026-12-15 | Latency | Measure the Ledger startup guard | Adopted | Median added storage startup time was 0.056 ms for SQLite and 1.969 ms for local PostgreSQL, within the registered limits. | [Record](../storage/guard-startup-cost.md) |
 | 2026-12-15 | Diagnosis | Count first-sweep SQL exchanges for batched Task wait | Adopted | The first sweep uses 15 application SQL exchanges for all four candidate cases. The eight-Task before counts were 43 for empty pages and 48 for a Result on the last visit. | [Record](../storage/task-wait-batch-counts.md) |
@@ -40,6 +41,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | Latency | Measure Ledger writer contention with eight seated callers | On hold | Eight-seat PostgreSQL baseline measured. Read-only writer occupancy is the first candidate. | [Record](../storage/ledger-lock-contention.md) |
 | 2026-12-15 | Latency | Attribute CLI latency to remote PostgreSQL exchanges | On hold | Static counts and a measurement plan exist. The isolated remote TLS fixture and instrumented builds are pending. | [Record](../storage/postgres-cli-round-trips.md) |
 | 2026-12-15 | Diagnosis | Count SQL operations before and after shared Formation command entry | On hold | The candidate passed the counted one-Team and ten-Team fixtures with fewer exchanges. The fixed process matrices and ledger rollback passed. Simultaneous mixed Servers and backup recovery remain unchecked. | [Record](../storage/shared-command-entry-counts.md) |
 | 2026-12-15 | Diagnosis | Count private Team Message storage exchanges | On hold | Writer-fenced Message entry reduced cross-Node CLI write from 77 to 63 SQL exchanges, exact read from 41 to 33, and lookup from 42 to 34. Writer occupancy remains unmeasured. | [Record](../storage/team-message-sql-counts.md) |
@@ -48,8 +50,16 @@ Experiments for the storage adapter in `packages/storage`.
 | 2026-12-11 | Diagnosis | Index the report-body retention query | On hold | The batch already bounds deletions. Before adding a migration and write amplification, measure the query against the current two-second budget and include the cost to ledger writes. Revisit if scans approach the budget or expired content regularly remains after cleanup. | [Record](../decisions/index-report-body-retention.md) |
 | 2026-12-07 | Latency | Use SQLite WAL with synchronous=NORMAL | On hold | Revisit after measuring again with one transaction per command. | [Record](../decisions/sqlite-wal-and-normal-synchronous.md) |
 
+## Stopped
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | Latency | Trace the first read snapshot candidate | Stopped | The shared transaction lost a completion trace for the retained Progress preparation lock. | [Record](../storage/read-snapshots-without-writer.md#discarded-trace-comparison) |
+
 ## Revisit conditions
 
+- **Measure Ledger writer contention with eight seated callers** — Compare against 10,000 Events and eight simultaneous callers with the same lock boundaries and authority checks. ([Record](../storage/ledger-lock-contention.md))
+- **Trace the first read snapshot candidate** — Use the read and write transaction wrappers to complete the shared placement check, then require both Progress lock samples in every measured run. ([Record](../storage/read-snapshots-without-writer.md#discarded-trace-comparison))
 - **Attribute CLI latency to remote PostgreSQL exchanges** — Use the registered one-seat fixture on a disposable server VM and separate TLS PostgreSQL host. Reconcile the exchanges in the baseline, quantify the A/A spread, then test one candidate against the registered latency and correctness criteria. ([Record](../storage/postgres-cli-round-trips.md))
 - **Count SQL operations before and after shared Formation command entry** — Complete simultaneous mixed-Server and backup recovery checks. Preregister the off-host TLS comparison when a separate infrastructure team can provide isolated resources. ([Record](../storage/shared-command-entry-counts.md))
 - **Count private Team Message storage exchanges** — Measure writer occupancy in a separate controlled trial if the count or operational evidence warrants it. ([Record](../storage/team-message-sql-counts.md))

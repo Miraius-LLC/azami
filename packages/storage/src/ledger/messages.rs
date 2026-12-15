@@ -8,10 +8,11 @@ use thiserror::Error;
 
 use super::message_notices;
 use super::{
-    LedgerActor, LedgerConnection, LedgerError, LedgerWriteTx, NewLedgerEvent, Run, RunEvent,
-    RunId, RunTransition, SCHEMA_VERSION, Storage, append, database_time_ms,
+    LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, NewLedgerEvent,
+    Run, RunEvent, RunId, RunTransition, SCHEMA_VERSION, Storage, append, database_time_ms,
     member_entry::placement_event_id, read_run_events_through, record_command_range,
-    recorded_range, require_active, team_names::active_team_by_name, write_secrets,
+    recorded_range, require_active, team_names::active_team_by_name, transaction_time_ms,
+    write_secrets,
 };
 use azami_formation::{MemberId, SeatBinding, TeamName};
 
@@ -286,7 +287,7 @@ async fn finish<T>(
 }
 
 async fn load_team(
-    tx: &mut LedgerWriteTx,
+    tx: &mut LedgerTransaction,
     team: &RunId,
 ) -> Result<Option<(Run, Vec<super::LedgerEvent>)>, MessageError> {
     let rows = read_run_events_through(tx.connection(), team, i64::MAX).await?;
@@ -349,11 +350,17 @@ pub struct MessageScope<'a> {
 }
 
 async fn source(
-    tx: &mut LedgerWriteTx,
+    tx: &mut LedgerTransaction,
     scope: MessageScope<'_>,
 ) -> Result<(Run, Vec<super::LedgerEvent>, MessagePlacement), MessageError> {
     let (origin, digest) = scope.credential;
-    crate::workers::require_worker(tx, &scope.binding.node_id, origin, digest).await?;
+    crate::workers::require_worker_on_connection(
+        tx.connection(),
+        &scope.binding.node_id,
+        origin,
+        digest,
+    )
+    .await?;
     let (team, history) = load_team(tx, scope.team)
         .await?
         .ok_or(MessageError::Source)?;
@@ -386,7 +393,7 @@ async fn destination(
         None
     } else {
         Some(
-            load_team(tx, target_team)
+            load_team(&mut tx.0, target_team)
                 .await?
                 .ok_or(MessageError::DestinationUnavailable)?,
         )
@@ -425,7 +432,7 @@ async fn destination(
 }
 
 async fn preparation(
-    tx: &mut LedgerWriteTx,
+    tx: &mut LedgerTransaction,
     command: &str,
 ) -> Result<Option<PreparationRow>, MessageError> {
     query!(tx, |conn| {
@@ -438,7 +445,7 @@ async fn preparation(
 }
 
 async fn recorded(
-    tx: &mut LedgerWriteTx,
+    tx: &mut LedgerTransaction,
     command: &str,
 ) -> Result<Option<StoredMessage>, MessageError> {
     query!(tx, |conn| {
@@ -472,7 +479,7 @@ impl Storage {
     ) -> Result<MessagePreparation, MessageError> {
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
-            let (team, history, actor) = source(&mut tx, scope).await?;
+            let (team, history, actor) = source(&mut tx.0, scope).await?;
             let (route, name, target) = match address.into() {
                 MessageDestination::Route(route) => (route, None, None),
                 MessageDestination::TeamName(name) => {
@@ -527,9 +534,9 @@ impl Storage {
         let body = body.as_ref();
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
-            let (team, history, actor) = source(&mut tx, scope).await?;
+            let (team, history, actor) = source(&mut tx.0, scope).await?;
             let digest = intent_digest(command, Sha256::digest(body).into());
-            if let Some(row) = recorded(&mut tx, command).await? {
+            if let Some(row) = recorded(&mut tx.0, command).await? {
                 let intent = decode_intent(&row.intent)?;
                 if intent.source != actor {
                     return Err(MessageError::OutcomeUnavailable);
@@ -537,7 +544,7 @@ impl Storage {
                 if intent.digest != digest {
                     return Err(MessageError::Conflict);
                 }
-                let notice = message_notices::state(&mut tx, command).await?;
+                let notice = message_notices::state(&mut tx.0, command).await?;
                 (scope.confirm_live)(&actor)?;
                 return Ok(Ok(receipt(
                     &row.command_id,
@@ -546,7 +553,7 @@ impl Storage {
                     notice,
                 )));
             }
-            let prepared = preparation(&mut tx, command)
+            let prepared = preparation(&mut tx.0, command)
                 .await?
                 .ok_or(MessageError::OutcomeUnavailable)?;
             let intent = decode_intent(&prepared.intent)?;
@@ -683,7 +690,7 @@ impl Storage {
         scope: MessageScope<'_>,
         command: &str,
     ) -> Result<MessageOutcome, MessageError> {
-        let mut tx = self.begin_ledger_write().await?;
+        let mut tx = self.begin_ledger_read().await?.0;
         let result = async {
             let actor = match source(&mut tx, scope).await {
                 Ok((_, _, actor)) => actor,
@@ -703,15 +710,17 @@ impl Storage {
                     )));
                 }
             } else if let Some(row) = preparation(&mut tx, command).await? {
-                let remaining_ms = row.deadline_ms - database_time_ms(&mut tx).await?;
+                let remaining_ms = row.deadline_ms - transaction_time_ms(&mut tx).await?;
                 if remaining_ms > 0 && decode_intent(&row.intent)?.source == actor {
+                    (scope.confirm_live)(&actor)?;
                     return Ok(MessageOutcome::Pending { remaining_ms });
                 }
             }
             Ok(MessageOutcome::Unavailable)
         }
         .await;
-        finish(tx, result, false).await
+        tx.complete(result.is_ok()).await?;
+        result
     }
 
     /// Seal a definitively rejected preparation after checking its original source.
@@ -726,8 +735,8 @@ impl Storage {
     ) -> Result<(), MessageError> {
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
-            let (_, _, actor) = source(&mut tx, scope).await?;
-            if let Some(row) = preparation(&mut tx, command).await?
+            let (_, _, actor) = source(&mut tx.0, scope).await?;
+            if let Some(row) = preparation(&mut tx.0, command).await?
                 && decode_intent(&row.intent)?.source == actor
             {
                 remove_preparation(&mut tx, command).await?;
@@ -873,7 +882,7 @@ impl Storage {
     ) -> Result<MessageRead, MessageError> {
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
-            let (_, _, actor) = source(&mut tx, scope).await?;
+            let (_, _, actor) = source(&mut tx.0, scope).await?;
             let command = id.strip_prefix("message:").ok_or(MessageError::NotFound)?;
             let now = database_time_ms(&mut tx).await?;
             let sql = format!(
@@ -901,7 +910,7 @@ impl Storage {
     ) -> Result<MessagePage, MessageError> {
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
-            let (_, _, actor) = source(&mut tx, scope).await?;
+            let (_, _, actor) = source(&mut tx.0, scope).await?;
             let limit = i64::from(limit.unwrap_or(20));
             if !(1..=50).contains(&limit) {
                 return Err(MessageError::Page);
