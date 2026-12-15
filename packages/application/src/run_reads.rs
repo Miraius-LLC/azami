@@ -171,6 +171,15 @@ fn inbox_cursor_sequence(cursor: Option<&str>, scope: &str) -> Result<i64, ReadR
         .ok_or(ReadRunError::InvalidCursor)
 }
 
+/// A definitive rejection within a prepared wait batch.
+#[derive(Debug, Error)]
+pub enum WaitReportItemError {
+    #[error("Task report read is not authorized")]
+    Denied,
+    #[error("Invalid report page position")]
+    InvalidPosition,
+}
+
 /// A visible report and its available content.
 #[derive(PartialEq, Eq)]
 pub struct TaskReportEntry {
@@ -504,6 +513,66 @@ impl RunLifecycle {
             entries,
             next_after,
         })
+    }
+
+    /// Read an authorized prefix of metadata pages in one ledger snapshot.
+    ///
+    /// # Errors
+    /// Returns a request-wide authorization or ledger read failure.
+    pub async fn read_wait_report_batch(
+        &self,
+        principal: &RunPrincipal,
+        id: &RunId,
+        visits: &[(TaskId, Option<i64>)],
+        entry: MemberReadScope<'_>,
+    ) -> Result<Vec<Result<TaskReportPage, WaitReportItemError>>, ReadRunError> {
+        principal.check_run_scope(id).map_err(LoadRunError::from)?;
+        let (run, events) = self
+            .storage
+            .read_member_entry_history(id, entry)
+            .await
+            .map_err(LoadRunError::from)?;
+        let mut pages = Vec::with_capacity(visits.len());
+        let mut positions = HashMap::new();
+        for (task, after) in visits {
+            if principal
+                .authorize(&run, RunIntent::ReadReports { task })
+                .is_err()
+            {
+                pages.push(Err(WaitReportItemError::Denied));
+                break;
+            }
+            let Some(after) = after.filter(|sequence| *sequence >= 0) else {
+                pages.push(Err(WaitReportItemError::InvalidPosition));
+                break;
+            };
+            positions.insert(task, (after, pages.len()));
+            pages.push(Ok(TaskReportPage {
+                entries: Vec::new(),
+                next_after: None,
+            }));
+        }
+        for row in events {
+            let RunTransition::RecordReport { task, report } = row.entry.event.transition else {
+                continue;
+            };
+            if let Some(&(after, index)) = positions.get(&task)
+                && row.sequence > after
+                && let Ok(page) = &mut pages[index]
+            {
+                if page.entries.len() < INBOX_PAGE_SIZE {
+                    page.entries.push(TaskReportEntry {
+                        sequence: row.sequence,
+                        occurred_at: row.entry.occurred_at,
+                        report,
+                        body: None,
+                    });
+                } else {
+                    page.next_after = page.entries.last().map(|entry| entry.sequence);
+                }
+            }
+        }
+        Ok(pages)
     }
 
     async fn read_projection(

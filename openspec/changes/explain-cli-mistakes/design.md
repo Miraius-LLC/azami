@@ -10,6 +10,34 @@ Preserve the failure envelope and authority boundaries while making repair disco
 
 ## Decisions
 
+### Pairing input and unseated reads
+
+The pairing CLI already knows the source of the Operator token. Keep the
+existing remote-rejection classification when the server rejects it.
+When local token format validation stops the request, distinguish an
+unresolved 1Password reference using its prefix. Report that the token
+was not sent. Never retain the supplied value in a diagnostic and point
+both failures to pairing help.
+
+Reuse the cancellable, echo-disabled Worker join reader for pairing's
+Operator token on terminal stdin. Keep piped and redirected input
+unchanged. Restore terminal state before sending the request. During a
+request, cancellation reports an uncertain pairing outcome. Treat a
+terminal suspend signal as cancellation so echo is restored before the
+command exits. On platforms without the hidden reader, reject terminal
+input while keeping redirected input available. If no input was displayed
+before interruption, the user can obtain a fresh one. Any unseen input
+expires on the server.
+
+Distinguish a missing local pane context or a verified empty current-seat
+set from a Worker or session verification failure. Reads with an Operator
+form can direct an authorized Operator to use that form explicitly.
+Member-only reads direct the caller to a seated pane. Preserve opaque
+errors for unverified or unmatched bindings and never change the actor.
+Treat omitted Member and explicit self on member show as own-seat reads.
+Name the required Team and, for other-Member show, a non-self Member in
+the Operator guidance.
+
 ### Typed safe details, not raw clap output
 
 Retain clap error kind and safe context before mapping to the existing failure classification. Build a typed diagnostic from canonical command metadata and bounded, allowlisted shapes. Never print raw clap error text, argv values, arbitrary remote text or a reconstructed invocation. Canonical option names are safe; unknown tokens are identified using one-based argv positions excluding the executable. Missing options need no position. Use only suggestions already supplied by clap, filtered to canonical command/option names; do not implement a search, edit-distance calculation or alternative ranking. When clap has no safe suggestion, omit it and give help.

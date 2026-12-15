@@ -33,9 +33,9 @@ Unconfirmed: ["task:b"]
 --after='{"version":1,"run":"run:work","member":"lead","consumed":{"task:a":10}}'
 ```
 
-Pass the returned `next_cursor` unchanged as one `--after` argument with
-`--progress` on the next wait. For example, with the response saved in a private
-scratch file by your caller:
+Pass the returned `next_cursor` unchanged as one `--after` argument on the
+next wait. Use `--progress` to continue returning on unseen progress.
+For example, with the response saved in a private scratch file:
 
 ```sh
 cursor=$(jq -er '.result.next_cursor' wait-result.json)
@@ -48,14 +48,22 @@ Without a cursor, existing progress counts as unseen. Results always match;
 remove a Task whose Result you already handled before waiting for others.
 New targets start at zero; removed targets are dropped. Cursors are scoped to
 Team and Member, not credentials, and must not be edited or used across deployments.
-There is no server subscription or durable wait state.
+There is no server subscription or durable wait state. The prepared reader
+visits a group of up to eight Tasks in one authorized snapshot and fetches
+only report metadata. Changes committed after that snapshot apply to the
+next read. Each invocation retains its consumed pages, while the server
+reloads the Team history to authorize each batch.
 
 `observed_progress` contains at most the latest observed progress per requested
 Task, without bodies. It is not a complete report inventory. Timeout (exit 7),
 interruption (exit 130), and read failures include observation metadata and
 `next_cursor` in their JSON diagnostics on stderr. Read/authentication errors
 retain their classification; a missing target is not silently skipped. A
-successful wait does not claim every unconfirmed target was authorized or read.
+successful wait does not claim every unconfirmed target was authorized or read. When a
+prepared batch rejects a Task, the failure identifies it and includes the
+cursor from consumed reports. Remove that Task and follow the supplied wait
+command for the remaining Tasks. It carries the cursor and keeps the wait
+mode, including when the original wait only returned on a Result.
 The finite overall deadline includes Member preparation, pagination, retries
 and polling delays. No Operator credential fallback is used.
 
@@ -76,7 +84,8 @@ error code and next commands before resuming; a cursor does not repair a denied
 seat. `--after` suppresses consumed progress only, never a stored Result.
 
 Idle polling backs off to a five-second sweep across the requested Tasks,
-excluding time spent in RPCs. A negotiated read channel and its Member credential
+excluding time spent in RPCs. A sweep can take several batches and sleeps
+only after visiting every Task. A negotiated read channel and its Member credential
 are reused while valid. Eight empty Tasks over five minutes require fewer than
 500 RPCs in a healthy, immediate-response fixture (including preparation), not
 one credential exchange per poll. New pages or observations resume fast polling.
