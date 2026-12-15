@@ -52,8 +52,8 @@ date = "2026-12-15"
 topic = "server"
 trial_kind = "latency"
 title = "Check reconnect and readiness gates in a TLS Server swap"
-status = "In progress"
-reason = "Recheck the ordered drain after closing the late Worker reconnect and new readiness connection gaps."
+status = "Adopted"
+reason = "Both drain regressions passed and the isolated TLS replacement completed all 67 operations without failure, duplication, missing effects, or manual recovery."
 anchor = "drain-gaps-tls"
 +++
 
@@ -619,3 +619,23 @@ Check `SELECT 1` first. Keep one heavy queue admission and no additional
 control run. Require zero failed operations, duplicate effects, missing
 acknowledged effects and manual recovery. Preserve a partial trace and
 record host load if the run times out.
+
+Both pinned Server processes and the CLI used the patched Linux binary
+with SHA-256 `473c1c0da5d4329b0087926e7ac89ae4d16abd775d932ef94aa81863e7bc3515`.
+`SELECT 1` succeeded over the private PostgreSQL 19.0 socket. The HTTPS
+preflight accepted the matching IP and rejected the wrong IP. The
+deployment route with default trust was outside this sample.
+
+| Sample | Operations | Failed | Duplicate effects | Missing acknowledged effects | Manual recovery | Largest CLI response gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Final drain gates TLS](develop-server-swap-drain-gaps-tls.jsonl) | 67 | 0 | 0 | 0 | 0 | 747.5 ms |
+
+From SIGTERM, the outgoing process exited after 17.3 ms, the replacement
+was ready after 156.6 ms, and the new-generation snapshot was accepted
+after 328.0 ms. The Linux one-minute load went from 27.68 to 22.52 on 32
+logical CPUs. There were no workload timeouts. The queue, fixture,
+private forward and disposable database shut down successfully. This is
+one acceptance sample, with no latency comparison.
+
+Raw trace SHA-256
+`cb552ef4ed4221a9eeb0b6f157eb6f4a3938b8b8258e162090f8a3d22b2fcc59`.
