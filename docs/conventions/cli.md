@@ -607,6 +607,8 @@ positional/flag inputs agree, conflicting ones fail before mutation.
 `--machine` filters by immutable Node ID. Team list is limited to active Teams
 of the same Operator owner and is denied to ordinary Members. Member list is
 same-Team only. `member show coordinator` reads the current seat.
+From a seated pane, `member list --team TEAM` lists Message recipient IDs in
+that active Team. It includes no seat details or Task information.
 
 A coordinator can use `azami team list` from their verified seat to record
 another Team's immutable ID. The listed coordinator Node ID identifies a

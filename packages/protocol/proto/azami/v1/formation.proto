@@ -1035,6 +1035,8 @@ message AssignmentCancellation {
 message ReadRunStatusRequest {
   string run_id = 1;
   optional string team_name = 2;
+  // Request only Message recipient IDs for an explicit active Team.
+  bool message_recipients_only = 3;
 }
 
 message ReadRunStatusResponse {
@@ -1065,6 +1067,12 @@ message ReadRunStatusResponse {
   // Effective Roles with no occupant, visible to the owning Operator or current Coordinator.
   repeated string vacant_role_ids = 32;
   optional string team_name = 33;
+  MessageRecipients message_recipients = 34;
+}
+
+// A verified Member's recipient IDs in the selected Team.
+message MessageRecipients {
+  repeated string member_ids = 1;
 }
 
 // Optional, capability-gated summary. Existing status fields retain their scope.
