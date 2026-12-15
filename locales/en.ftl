@@ -249,6 +249,7 @@ cli-error-member-preparation-timeout = Verifying the Member seat timed out befor
 cli-member-no-pane = This terminal has no Herdr pane context for a Member seat, so verification stopped before observation. Use the command from your seated agent pane.
 cli-read-unseated-operator = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator from a terminal configured with the Operator credential.
 cli-member-observation-unavailable = Member seat verification stopped at observation because no usable pane and agent session observation is available. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then interact with the agent in that pane once and run azami member show.
+cli-member-observation-missing = The selected Herdr observation could not verify this pane and its agent session. Compare the socket shown by azami worker status with the socket of the Herdr session containing this pane. For a manually started Worker, check its launch settings. If the sockets differ, finish ongoing work, then run azami worker uninstall followed by azami worker install with AZAMI_WORKER_PROVIDER_SOCKET set to the intended socket. For a foreground Worker, stop it and start it again with that setting. If they match, interact with the agent in the pane once. Then run azami member show.
 cli-member-binding-changed = Member seat verification stopped because the observed binding changed during the check. Interact with the agent in that pane once, then run azami member show to verify your seat.
 cli-member-preparation-expired = Member credential exchange stopped because the verified preparation expired. Use azami member show to check your seat before issuing the command again.
 cli-member-prepare-rpc-timeout = The client could not confirm the Member credential preparation response before the deadline. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then run azami member show.
@@ -318,6 +319,7 @@ cli-error-service-activation-uncertain = The Worker replacement could not be con
 cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
 
 cli-error-service-provider-unavailable = The selected Herdr socket is unavailable or did not answer as Herdr. Start Herdr at that path before installing.
+cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the default Herdr socket could not verify the current pane. Find the socket of the Herdr session containing this pane, then run azami worker install with AZAMI_WORKER_PROVIDER_SOCKET set to that path.
 
 cli-command-worker-install = Start the enrolled Worker at login in this user session.
 

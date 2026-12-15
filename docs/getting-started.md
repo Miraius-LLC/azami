@@ -207,12 +207,13 @@ If join reports `worker_origin_save_failed`, follow
 [Worker enrollment recovery](conventions/cli.md#setup-and-remote-access).
 
 Start the Worker in the foreground. With a running Herdr session, use its
-socket so the Worker observes the intended panes. This example uses `jq`
-and the default Herdr session; add `--session NAME` to the Herdr command
-if you use a named session.
+socket so the Worker observes the intended panes. If you use several Herdr
+sessions, select the one containing the panes you want to seat. In this
+example, replace `main` with that session name. Omit `--session main` when
+you intend to use Herdr’s default session.
 
 ```sh
-herdr_socket=$(herdr status server --json | jq -er 'select(.running) | .socket') &&
+herdr_socket=$(herdr --session main status server --json | jq -er 'select(.running) | .socket') &&
   test -S "$herdr_socket" &&
   AZAMI_WORKER_PROVIDER_SOCKET="$herdr_socket" azami worker start
 ```
@@ -234,6 +235,12 @@ current work and press Ctrl+C in the foreground Worker terminal first;
 do not run a foreground Worker alongside the service. Keep the same user,
 HOME, XDG directories and enrollment. Keep the selected executable at a
 stable absolute path across logins.
+
+Keep using the selected `herdr_socket` for installation. When you run
+`azami worker install` from a Herdr pane and it selects the default socket
+implicitly, installation stops before registration if it cannot verify that
+pane. Use the session-specific socket command above and pass the result as
+`AZAMI_WORKER_PROVIDER_SOCKET`.
 
 ### macOS
 
@@ -272,7 +279,14 @@ Real Linux service acceptance is pending; the current checks use mock managers.
 ### Verify, stop and update either Worker service
 
 Require an installed, running Worker with the intended saved socket and
-running build. `azami worker status` distinguishes the selected executable
+running build. If `azami member show` cannot verify your pane, compare the
+Herdr socket shown by `azami worker status` with the socket returned by
+`herdr --session NAME status server --json` for the intended session. If the
+sockets differ, finish current work, run `azami worker uninstall`, then
+follow the install command above with the intended socket. Keep the same
+deployment configuration. Check `azami member show` again from the pane.
+
+`azami worker status` distinguishes the selected executable
 from the running version and prints log commands. Server connection remains
 `unknown` in status: inspect those logs and `azami --json pane list --operator` from the
 configured Operator terminal to confirm observations. Neither platform
