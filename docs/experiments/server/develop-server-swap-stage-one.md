@@ -125,3 +125,11 @@ The response gaps include the probe interval. The checkpoint did not observe sna
 positive seat re-verification separately. The next candidate retries
 classified infrastructure unavailability during proof preparation,
 which cannot execute the write, and retains the original deadline.
+
+For the isolation repeat, run the original 66-operation workload with
+three CLI configurations. Use the same reviewed Worker and the same
+fixture in all three. Keep `549c63a0` → `c9784805` for the control and
+first client-only change. Use `549c63a0` → the reviewed candidate for the
+end-to-end sample. Build each changed CLI in its own empty target and
+intermediate build directories, and retain the build logs. A single
+sample of each is a screen before the qualification cohorts.
