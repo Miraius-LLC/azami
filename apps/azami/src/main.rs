@@ -3,6 +3,8 @@
 mod build_identity;
 #[cfg(unix)]
 mod formation_entry;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod herdr_picker;
 mod worker_notices;
 mod worker_output;
 mod worker_pairing;
@@ -915,6 +917,8 @@ async fn run_command(
             )
         }
         Command::HookReceipt => Ok(()),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Command::HerdrPickerPopup => herdr_picker::run(language, json).await,
     }
 }
 
