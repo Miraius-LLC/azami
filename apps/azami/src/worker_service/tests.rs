@@ -84,6 +84,20 @@ fn register(paths: &Paths, plan: &Plan, manager: &FakeManager) {
 }
 
 #[test]
+fn operation_lock_releases_while_a_duplicate_descriptor_is_open() {
+    let (_temp, paths, _) = fixture();
+    let lock_guard = lock(&paths).unwrap();
+    let duplicate = lock_guard.0.try_clone().unwrap();
+    assert!(matches!(lock(&paths), Err(Error::OperationFailed)));
+
+    drop(lock_guard);
+    let next_guard = lock(&paths).expect("released lock despite the open duplicate");
+    assert!(matches!(lock(&paths), Err(Error::OperationFailed)));
+    drop(duplicate);
+    drop(next_guard);
+}
+
+#[test]
 fn private_definition_escapes_paths_and_clears_inherited_environment() {
     let (_temp, paths, plan) = fixture();
     let _lock = lock(&paths).unwrap();

@@ -363,7 +363,16 @@ fn retain_file(paths: &Paths, original: &Path) -> Result<Option<PathBuf>, Error>
     }
 }
 
-fn lock(paths: &Paths) -> Result<File, Error> {
+struct OperationLock(File);
+
+impl Drop for OperationLock {
+    fn drop(&mut self) {
+        // A child can briefly retain a duplicate descriptor before exec.
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock(paths: &Paths) -> Result<OperationLock, Error> {
     validate_paths(paths)?;
     directory(&paths.state, paths.uid, true)?;
     let path = paths.state.join("operation.lock");
@@ -378,7 +387,7 @@ fn lock(paths: &Paths) -> Result<File, Error> {
         .open(path)
         .map_err(|_| Error::OperationFailed)?;
     file.try_lock().map_err(|_| Error::OperationFailed)?;
-    Ok(file)
+    Ok(OperationLock(file))
 }
 
 fn arguments(_paths: &Paths, plan: &Plan) -> Result<Vec<String>, Error> {
