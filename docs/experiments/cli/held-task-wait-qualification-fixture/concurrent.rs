@@ -30,6 +30,16 @@
                     }
                     eprintln!("WATCH_CONCURRENT {cohort} {admitted} {snapshots} {holds} {batch_calls} {}",
                         sql_statements + 2 * sql_transactions);
+                    if mode == "capacity" {
+                        let psql = std::path::PathBuf::from(std::env::var_os("PG_CLIENT_BIN").unwrap()).join("psql");
+                        let database = std::env::var_os("AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL").unwrap();
+                        let output = std::process::Command::new(psql)
+                            .arg(database)
+                            .args(["-XAt", "-c", "SELECT count(*), count(*) FILTER (WHERE state = 'active'), count(*) FILTER (WHERE state LIKE '%in transaction%') FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"])
+                            .output().unwrap();
+                        assert!(output.status.success(), "pool observation failed");
+                        eprintln!("WATCH_POOL {cohort} {}", String::from_utf8(output.stdout).unwrap().trim());
+                    }
                     let (server, heartbeat) = if mode == "drain" {
                         heartbeat.finish().await;
                         let pid = rustix::process::Pid::from_raw(std::process::id() as i32).unwrap();

@@ -112,3 +112,10 @@ watch and poll fallback. A separate body selector would repeat the
 match rules. Removing reader renewal, continuation or typed failure
 handling would change observable behavior. No additional product
 change was introduced in the qualification branch.
+
+For the 32-wait capacity cohort, sample PostgreSQL connection count,
+active queries and connections idle in a transaction after the initial
+snapshots and before the foreground write. This query observes only the
+fixture database and excludes its own connection. Run three A/A and
+three A/B pairs for the capacity and graceful drain cohorts, with one
+warm-up per arm.
