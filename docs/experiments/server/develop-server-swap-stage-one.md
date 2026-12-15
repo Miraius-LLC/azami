@@ -83,3 +83,37 @@ enabled. Report this as isolated TLS recovery with a test trust root.
 The deployed route using the default client roots is a separate check.
 Keep the readiness listener local and verify the fixtures cannot reach
 a regular deployment.
+
+## Checkpoint results
+
+Both local HTTP samples ran on macOS with disposable PostgreSQL 19.0
+and TCP SCRAM. Both replaced Server `549c63a0` with `c9784805` and kept
+the same Worker fixture. The control CLI was `c9784805` and the
+client-only candidate was `499b1ca3`. The fixture had SHA-256
+`9179520fe1b4dbeb8d375bfa1bee9f24fb7fddcb56c0968c9e9178855bb79b3f`.
+The targeted client test and both fixture invocations exited 0.
+The fixtures record failed user operations rather than treating them as
+test-process failures.
+
+| CLI | Failed operations | Duplicate effects | Missing acknowledged effects | Largest successful-response gap | Worker interruption to new subscription |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Merged control](develop-server-swap-stage-one-control.jsonl) | 3 / 66 | 0 | 0 | 589.5 ms | 143.1 ms |
+| [First client-only fix](develop-server-swap-stage-one-client-only.jsonl) | 3 / 66 | 0 | 0 | 491.7 ms | 158.3 ms |
+
+The counts cover the four CLI probe families and 14 hook commands per
+sample. For each CLI family the gap brackets the failed exits, or
+brackets SIGTERM if that family had no failure. All six failures were
+`client_unavailable` (exit 8) from create, read and wait. They completed
+after the old process exited and before the replacement reported ready.
+Each failed create had no Ledger record. The held hook finished within
+40.8 ms in the control and 24.7 ms in the candidate, measured from its
+local invocation, and each had one matching Ledger Receipt. Neither
+sample used manual command recovery. Both rollback checks retained the
+existing Event-activation refusal.
+
+This pair leaves the failure rate unchanged. Its response gaps include
+the probing interval and do not establish a change in downtime or
+throughput. The checkpoint did not observe snapshot acceptance or
+positive seat re-verification separately. The next candidate retries
+classified infrastructure unavailability during proof preparation,
+which cannot execute the write, and retains the original deadline.
