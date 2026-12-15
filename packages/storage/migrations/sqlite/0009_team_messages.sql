@@ -17,19 +17,19 @@ CREATE TABLE azami_messages (
     recipient_member TEXT NOT NULL,
     accepted_ms INTEGER NOT NULL,
     expires_ms INTEGER NOT NULL,
+    body_swept INTEGER NOT NULL DEFAULT 0 CHECK (body_swept IN (0, 1)),
     schema_version INTEGER NOT NULL CHECK (schema_version = 1),
     intent TEXT NOT NULL
 ) STRICT;
 CREATE INDEX azami_messages_inbox ON azami_messages (recipient_team, recipient_member, sequence DESC);
 CREATE INDEX azami_messages_source_rate ON azami_messages (source_team, source_member, accepted_ms DESC);
 CREATE INDEX azami_messages_recipient_rate ON azami_messages (recipient_team, recipient_member, accepted_ms DESC);
+CREATE INDEX azami_messages_pending_expiry ON azami_messages (expires_ms, sequence) WHERE body_swept = 0;
 
 CREATE TABLE azami_message_bodies (
     sequence INTEGER PRIMARY KEY NOT NULL REFERENCES azami_messages (sequence),
-    expires_ms INTEGER NOT NULL,
     body BLOB NOT NULL
 ) STRICT;
-CREATE INDEX azami_message_bodies_expiry ON azami_message_bodies (expires_ms, sequence);
 
 CREATE TABLE azami_message_body_usage (
     team TEXT NOT NULL,
