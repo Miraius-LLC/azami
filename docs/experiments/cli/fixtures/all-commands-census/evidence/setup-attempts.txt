@@ -1,0 +1,23 @@
+Baseline ec282484 and arm64 macOS for all entries.
+
+Initial overlay launch: stopped before build when the tool shim required
+trust for the archive. Direct pinned tools allowed the build without
+changing trust settings. The clean binary's inventory check contained
+none of the fixture tests. Zero timed samples.
+
+Overlay compile v1: failed with E0597 and E0716 in fixture-only argument
+borrows. Overlay compile v2: failed with E0716 for one temporary operand.
+Both ended before any timed samples. The operand and child arguments now
+remain valid until the process is constructed.
+
+Database startup pilot: selected PostgreSQL 19's unpacked createdb.
+It aborted with exit 134 and a missing _PQcancel symbol before fixture
+seeding or any timed command. Disposable cluster stopped. The working
+PostgreSQL 19 client from PATH was used in subsequent trials.
+
+PTY pilot: completed PostgreSQL seed and 25 warm-up commands.
+Pairing reached the SQL commit, then the fixture's terminal-restoration
+assertion aborted on an extra Darwin descriptor flag (0x10000).
+The scoped PTY is disposable; the census captures the exit and discards
+its contents. No product code or existing terminal test was changed.
+The first complete validation pilot then exercised 28 cases and exited 0.
