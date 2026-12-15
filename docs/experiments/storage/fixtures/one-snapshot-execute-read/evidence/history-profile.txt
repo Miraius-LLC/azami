@@ -1,0 +1,50 @@
+HISTORY_PROFILE 0 11800 13797500 3746709 4450542 4790208
+HISTORY_SQL 0 Serialization: time=3.141 ms  output=3812kB  format=binary
+HISTORY_SQL 0 Execution Time: 4.601 ms
+HISTORY_PROFILE 1 11800 17901875 3991084 4604250 2813750
+HISTORY_SQL 1 Serialization: time=3.202 ms  output=3812kB  format=binary
+HISTORY_SQL 1 Execution Time: 4.691 ms
+HISTORY_PROFILE 2 11800 19037291 4047750 4732958 4014666
+HISTORY_SQL 2 Serialization: time=3.178 ms  output=3812kB  format=binary
+HISTORY_SQL 2 Execution Time: 4.529 ms
+HISTORY_PROFILE 3 11800 13157166 4860750 5471416 2738542
+HISTORY_SQL 3 Serialization: time=2.880 ms  output=3812kB  format=binary
+HISTORY_SQL 3 Execution Time: 4.114 ms
+HISTORY_PROFILE 4 11800 17069625 5752791 5370583 8946459
+HISTORY_SQL 4 Serialization: time=2.839 ms  output=3812kB  format=binary
+HISTORY_SQL 4 Execution Time: 3.927 ms
+HISTORY_PROFILE 5 11800 11404208 4320750 4741292 2818625
+HISTORY_SQL 5 Serialization: time=5.536 ms  output=3812kB  format=binary
+HISTORY_SQL 5 Execution Time: 7.006 ms
+HISTORY_PROFILE 6 11800 13934083 3982833 4913500 2678958
+HISTORY_SQL 6 Serialization: time=2.884 ms  output=3812kB  format=binary
+HISTORY_SQL 6 Execution Time: 4.036 ms
+HISTORY_PROFILE 7 11800 9930708 3963958 4580250 2722166
+HISTORY_SQL 7 Serialization: time=2.841 ms  output=3812kB  format=binary
+HISTORY_SQL 7 Execution Time: 4.020 ms
+HISTORY_PROFILE 8 11800 11552500 3780708 4678292 4230083
+HISTORY_SQL 8 Serialization: time=3.501 ms  output=3812kB  format=binary
+HISTORY_SQL 8 Execution Time: 4.809 ms
+HISTORY_PROFILE 9 11800 12074375 4761125 6398667 2719375
+HISTORY_SQL 9 Serialization: time=3.236 ms  output=3812kB  format=binary
+HISTORY_SQL 9 Execution Time: 4.706 ms
+HISTORY_PROFILE 10 11800 13804083 4035375 4715625 3252334
+HISTORY_SQL 10 Serialization: time=3.283 ms  output=3812kB  format=binary
+HISTORY_SQL 10 Execution Time: 4.666 ms
+HISTORY_PROFILE 11 11800 11480209 4768792 4618416 2657958
+HISTORY_SQL 11 Serialization: time=2.903 ms  output=3812kB  format=binary
+HISTORY_SQL 11 Execution Time: 4.079 ms
+HISTORY_PROFILE 12 11800 9159250 6835791 6172250 2630042
+HISTORY_SQL 12 Serialization: time=3.147 ms  output=3812kB  format=binary
+HISTORY_SQL 12 Execution Time: 4.472 ms
+HISTORY_KIND assignment_canceled 12 3696
+HISTORY_KIND assignment_closed 60 16124
+HISTORY_KIND assignment_issued 74 29110
+HISTORY_KIND assignment_reported 11551 3861455
+HISTORY_KIND cancellation_notice_registered 12 6288
+HISTORY_KIND cancellation_notice_unsupported 12 3732
+HISTORY_KIND delivery_registered 72 38706
+HISTORY_KIND member_seated_with_actor 4 1678
+HISTORY_KIND run_started_with_name 1 685
+HISTORY_KIND seating_plan_applied 2 462
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 12.77s

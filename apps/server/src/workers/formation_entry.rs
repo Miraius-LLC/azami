@@ -981,6 +981,7 @@ fn read_scope<'a>(
         binding: &pending.binding,
         credential: (&pending.origin, &pending.worker_digest),
         confirm_live: live,
+        proof_access: None,
     }
 }
 
@@ -1028,16 +1029,11 @@ impl WorkerTransport {
                 false,
                 |_, _| true,
                 |placements, _, _| {
-                    self.confirm_entry_live(pending)?;
                     let current = PreparedEntry {
                         placements,
                         ..pending.clone()
                     };
-                    self.formation_preparations
-                        .lock()
-                        .expect("Formation preparation mutex")
-                        .consume(token, &current, Instant::now())
-                        .map_err(|_| LedgerError::SeatBindingChanged)
+                    self.consume_read_proof(&current, token)
                 },
             )
             .await
@@ -1049,6 +1045,15 @@ impl WorkerTransport {
                 | LedgerError::UnsupportedSchemaVersion(_) => EntryError::Rejected.rpc_error(),
                 _ => super::registry_unavailable(),
             })
+    }
+
+    fn consume_read_proof(&self, current: &PreparedEntry, token: &str) -> Result<(), LedgerError> {
+        self.confirm_entry_live(current)?;
+        self.formation_preparations
+            .lock()
+            .expect("Formation preparation mutex")
+            .consume(token, current, Instant::now())
+            .map_err(|_| LedgerError::SeatBindingChanged)
     }
 
     async fn execute_prepared_read(
@@ -1063,6 +1068,18 @@ impl WorkerTransport {
 
         let route = pending.request.route;
         let live = || self.confirm_entry_live(&pending);
+        // Implicit selection must still compare the complete set of seated Teams.
+        let single_team = pending.request.team.is_some() && pending.placements.len() == 1;
+        let consume = || self.consume_read_proof(&pending, token);
+        let view_scope = |placement| {
+            let mut scope = read_scope(
+                &pending,
+                placement,
+                if single_team { &consume } else { &live },
+            );
+            scope.proof_access = single_team.then(|| placement_access(route));
+            scope
+        };
         let result = match command {
             WireCommand::ReadTask(request) if route == Route::TaskRead => {
                 let after = report_page_position(&request.page_token)?;
@@ -1090,7 +1107,9 @@ impl WorkerTransport {
                 {
                     return Err(EntryError::Rejected.rpc_error());
                 }
-                self.consume_prepared_read(&pending, token).await?;
+                if !single_team {
+                    self.consume_prepared_read(&pending, token).await?;
+                }
                 let mut contexts = Vec::with_capacity(pending.placements.len());
                 for placement in &pending.placements {
                     let request = azami_protocol::azami::v1::ReadInboxRequest {
@@ -1106,7 +1125,7 @@ impl WorkerTransport {
                         &self.connections,
                         &prepared_principal(&pending, placement),
                         request,
-                        Some(read_scope(&pending, placement, &live)),
+                        Some(view_scope(placement)),
                     )
                     .await?;
                     contexts.push(response.body);
@@ -1122,7 +1141,9 @@ impl WorkerTransport {
                 if pending.request.team.as_deref().unwrap_or_default() != request.run_id {
                     return Err(EntryError::Rejected.rpc_error());
                 }
-                self.consume_prepared_read(&pending, token).await?;
+                if !single_team {
+                    self.consume_prepared_read(&pending, token).await?;
+                }
                 let mut contexts = Vec::with_capacity(pending.placements.len());
                 for placement in &pending.placements {
                     let mut request = (*request).clone();
@@ -1132,7 +1153,7 @@ impl WorkerTransport {
                         &self.connections,
                         &prepared_principal(&pending, placement),
                         request,
-                        Some(read_scope(&pending, placement, &live)),
+                        Some(view_scope(placement)),
                     )
                     .await?;
                     contexts.push(response.body);
