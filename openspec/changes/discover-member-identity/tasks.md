@@ -6,13 +6,13 @@
   shared client read; regenerate committed bindings and verify generated
   output and old-peer capability rejection. Document the additive API in
   the protocol/authentication reference.
-- [ ] 1.2 Add active-seat lookup through application/storage interfaces
+- [x] 1.2 Add active-seat lookup through application/storage interfaces
   and enforce authenticated Node, current observation, generation and
   binding checks around the read. Test zero/multiple matches, ended Runs,
   wrong Node, stale observations, replacement during lookup and complete
   results on SQLite and PostgreSQL; preserve stored data without migration.
-  Implementation and SQLite coverage are complete; PostgreSQL execution against
-  an explicitly disposable database remains outstanding.
+  See the [verification record](verification.md) for the SQLite and disposable
+  PostgreSQL results.
 - [x] 1.3 Compose existing provider observation, origin pinning and Worker
   credentials with discovery and a final local recheck. Test selected panes
   without matching observation evidence and selection of another real pane
