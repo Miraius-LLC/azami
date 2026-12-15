@@ -16,7 +16,7 @@ azami-storage.workspace = true
 tokio.workspace = true
 axum.workspace = true
 axum-server.workspace = true
-connectrpc = { version = "0.9.1", default-features = false, features = ["axum"] }
+connectrpc = { version = "0.10", default-features = false, features = ["axum"] }
 futures-util = "0.3"
 getrandom = "0.4"
 hex.workspace = true

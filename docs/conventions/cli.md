@@ -155,7 +155,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `ledger_metadata_invalid`, `ledger_history_invalid`, `ledger_schema_incomplete`, `ledger_migration_failed` | 1 | No | Follow the recovery guidance in the diagnostic and the [server deployment guide](../operations/server.md#startup-migrations). |
 | `ledger_unavailable` | 1 | Depends on `cause` | Check the Ledger settings or retry the supplied server command according to the cause. JSON diagnostics and server logs include the cause without exposing the URL or driver message. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Team help is available through `azami pane list --help`, `azami team create --help`, `azami member add --help`, and `azami team close --help`. Status uses `azami team show --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
-| `task_id_prefix_required` | 2 | No | Use the complete Task ID, such as `task:example`. IDs issued by older releases keep their original prefix. See the supplied Task command help. |
+| `task_id_prefix_required` | 2 | No | Use the complete Task ID returned by the current deployment, such as `task:example`. See the supplied Task command help. |
 | `source_formation_mismatch` | 5 | No | Inspect the source Team with the supplied `azami team show` command. Supply a Formation file with the source Team's Formation ID. |
 | `ledger_contains_secret` | 2 | No | Remove recognized credential text from the original input. The diagnostic omits the submitted text. |
 | `reserved_member_id` | 2 | No | Choose a different ID for a new Member. See `azami team create --help` or the membership command's help. Existing seats and Role names keep their IDs. |
@@ -336,10 +336,11 @@ with the original actor while that actor still has authority. `azami team show`
 labels added Roles separately. The original Formation snapshot stays intact, and
 a follow-on Team only receives Roles in its submitted definition.
 
-An older server may lack Role addition support. Even a capable server rejects
-new Role writes while an incompatible Ledger reader holds a lease. Starting a
+Use a server and CLI from the same build. A server can reject new Role
+writes while an incompatible Ledger reader holds a lease. Starting a
 capable reader can activate the new Event version before any Role is added.
-After activation, use a compatible binary to reopen that Ledger.
+Before replacing a development build, verify that the candidate can open
+the retained Ledger. [Cutover policy](../adr/0013-fresh-ledger-release-cutover.md)
 
 A status read shows current Team state. After an uncertain start, a missing
 Team can mean the start is still in progress. After an uncertain seating
@@ -438,8 +439,8 @@ and arrange for an authorized user to vacate the affected seats first.
 Use `azami worker recover SERVER` to keep the existing identity. To
 intentionally replace it, confirm at the terminal or pass `--replace`.
 JSON and redirected input or diagnostics require the flag. Join stops
-before consuming the pairing input without approval, including when an
-older or unreachable server leaves the impact unknown.
+before consuming the pairing input without approval, including when
+inspection leaves the impact unknown.
 
 After a replacement, stop using the previous Worker and have the Operator
 revoke its registration with `azami worker revoke SERVER NODE` against the
@@ -485,10 +486,12 @@ succeeds and leaves the provider settings unchanged.
 For planned plugin, skill, and MCP installation, configuration, and updates,
 see the [plugin lifecycle ADR](../adr/0006-plugins.md#installation-and-updates).
 
-On a protocol incompatibility, run `azami --version`, check the server
-version, and update the incompatible component through its original
-installation channel. See [Install Azami](../getting-started.md#install-azami)
-for Homebrew, release archives, and source builds.
+For v0.0.3 use matching server, Worker, and CLI builds. On a protocol
+incompatibility, check `azami --version` and the running server and
+Worker build identities. Replace the mismatched component through its
+original installation channel. See
+[Install Azami](../getting-started.md#install-azami) and
+[identify a running build](../operations/server.md#identify-a-running-server-or-worker).
 
 The planned `azami update` command detects the installation channel.
 It directs Homebrew and mise users to their package managers. For a
