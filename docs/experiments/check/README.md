@@ -41,6 +41,7 @@ Cross-workspace checks, CI, and build and test costs.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-15 | CI time | Baseline the existing CI and local workspace check stages | On hold | The baseline distinguishes admission, compilation, test execution and cache transfer. Different commits and conditions prevent a paired estimate of any change. | [Record](../check/ci-stage-baseline-2026-12-15.md#preregistration) |
+| 2026-12-15 | Diagnosis | Diagnose the Rust job timeout during Docker cleanup | On hold | The runner trace places the delay in force-removal. A PostgreSQL shutdown change has no measured benefit. | [Record](../check/ci-stage-baseline-2026-12-15.md#rust-job-timeout-follow-up) |
 | 2026-12-15 | Wall | Narrow the build identity Git isolation fixture | On hold | The focused fixture used 24 fewer nested builds, but its 10.30-second median saving stayed within the 16.277-second A/A bound. | [Record](../check/slow-test-fixture-trials.md#build-identity) |
 | 2026-12-15 | Diagnosis | Count disk sync calls in selected SQLite tests | On hold | SQLite used no full sync calls in the sampled paths, and ordinary sync accounted for about 3% and 7% of the two slow smokes. | [Record](../check/sqlite-test-sync-audit.md) |
 | 2026-12-07 | Wall | Compare the optional compiler cache against the current check path | On hold | Benchmark the optional cache at fixed cache state and passing test identities before changing the default. | [Record](../decisions/compare-the-optional-compiler-cache-against-the-current-check-path.md) |
@@ -57,6 +58,7 @@ Cross-workspace checks, CI, and build and test costs.
 ## Revisit conditions
 
 - **Baseline the existing CI and local workspace check stages** — Compare a matched candidate only after measuring same-SHA A/A spread for the complete required check. ([Record](../check/ci-stage-baseline-2026-12-15.md#preregistration))
+- **Diagnose the Rust job timeout during Docker cleanup** — If force-removal recurs, collect Docker daemon and host I/O evidence before testing a shutdown change. ([Record](../check/ci-stage-baseline-2026-12-15.md#rust-job-timeout-follow-up))
 - **Narrow the build identity Git isolation fixture** — Repeat paired suite measurements with the same workload and qualifying negative controls. ([Record](../check/slow-test-fixture-trials.md#build-identity))
 - **Count disk sync calls in selected SQLite tests** — Reopen if a slow test shows significant sync time attributable to repeated fixture preparation that its contract permits sharing. ([Record](../check/sqlite-test-sync-audit.md))
 - **Compare the optional compiler cache against the current check path** — Compare cold and warm workspace check pairs at fixed cache state and unchanged test identities. ([Record](../decisions/compare-the-optional-compiler-cache-against-the-current-check-path.md))
