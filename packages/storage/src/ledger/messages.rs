@@ -663,13 +663,10 @@ async fn insert_message(
             .bind(encoded).execute(conn)
     })?;
     execute!(tx, |conn| {
-        sqlx::query(
-            "INSERT INTO azami_message_bodies (sequence, expires_ms, body) VALUES ($1, $2, $3)",
-        )
-        .bind(sequence)
-        .bind(now + BODY_MS)
-        .bind(body)
-        .execute(conn)
+        sqlx::query("INSERT INTO azami_message_bodies (sequence, body) VALUES ($1, $2)")
+            .bind(sequence)
+            .bind(body)
+            .execute(conn)
     })?;
     Ok(())
 }
@@ -677,15 +674,12 @@ async fn insert_message(
 const MESSAGE_VIEW: &str = "SELECT m.sequence, m.command_id, m.source_team, m.source_member,
     m.recipient_team, m.recipient_member, m.accepted_ms, m.expires_ms, b.body
     FROM azami_messages m LEFT JOIN azami_message_bodies b
-      ON b.sequence = m.sequence AND b.expires_ms = m.expires_ms AND m.expires_ms > $1";
+      ON b.sequence = m.sequence AND m.expires_ms > $1";
 
-// The Message owns the retention cutoff and sweep order. Both statements
-// use the same ordered batch under the ledger writer fence.
-const EXPIRING_BODIES: &str =
-    "SELECT b.sequence, m.recipient_team, m.recipient_member, CAST(length(b.body) AS BIGINT) AS bytes
-     FROM azami_message_bodies b JOIN azami_messages m ON m.sequence = b.sequence
-     WHERE m.expires_ms <= $1
-     ORDER BY m.expires_ms, m.sequence LIMIT $2";
+// Choose the batch from the partial index before touching bodies. Keep the
+// predicate unchanged until refunds and deletion finish under the writer fence.
+const MESSAGE_SWEEP_BATCH: &str = "SELECT sequence FROM azami_messages
+     WHERE body_swept = 0 AND expires_ms <= $1 ORDER BY expires_ms, sequence LIMIT $2";
 
 fn parse_position(token: &str, endpoint: &MessageEndpoint) -> Result<PagePosition, MessageError> {
     if token.len() > 16_384 {
@@ -810,7 +804,11 @@ impl Storage {
                 .execute(conn)
             })?;
             let refund = format!(
-                "WITH expired AS ({EXPIRING_BODIES}), refunds(team, member, bytes) AS (
+                "WITH batch AS ({MESSAGE_SWEEP_BATCH}), expired AS (
+                     SELECT m.recipient_team, m.recipient_member, CAST(length(b.body) AS BIGINT) AS bytes
+                     FROM batch JOIN azami_messages m ON m.sequence = batch.sequence
+                     JOIN azami_message_bodies b ON b.sequence = batch.sequence
+                 ), refunds(team, member, bytes) AS (
                      SELECT recipient_team, recipient_member, SUM(bytes)
                      FROM expired GROUP BY recipient_team, recipient_member
                      UNION ALL
@@ -832,8 +830,7 @@ impl Storage {
                     .execute(conn)
             })?;
             let delete = format!(
-                "DELETE FROM azami_message_bodies WHERE sequence IN
-                 (SELECT sequence FROM ({EXPIRING_BODIES}) AS expired)"
+                "DELETE FROM azami_message_bodies WHERE sequence IN ({MESSAGE_SWEEP_BATCH})"
             );
             let expired = execute!(&mut tx, |conn| {
                 sqlx::query(sqlx::AssertSqlSafe(delete.as_str()))
@@ -846,6 +843,15 @@ impl Storage {
             if (refunded == 0) != (expired == 0) {
                 return Err(MessageError::Storage);
             }
+            let mark = format!(
+                "UPDATE azami_messages SET body_swept = 1 WHERE sequence IN ({MESSAGE_SWEEP_BATCH})"
+            );
+            execute!(&mut tx, |conn| {
+                sqlx::query(sqlx::AssertSqlSafe(mark.as_str()))
+                    .bind(now)
+                    .bind(CLEANUP_BATCH)
+                    .execute(conn)
+            })?;
             Ok((sealed, expired))
         }
         .await;
