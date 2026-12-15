@@ -3763,6 +3763,10 @@ mod worker_connection {
             ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationReport,
         };
         use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+        use tracing_subscriber::prelude::*;
+        let sql = SqlExchanges::default();
+        let _subscriber =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(sql.clone()));
 
         fixture.directory.write(
             "formation.toml",
@@ -3862,10 +3866,21 @@ mod worker_connection {
             tokio::task::spawn_blocking(move || command.output().unwrap())
         };
 
+        sql.start("enrolled team create");
         let created = invoke(&["--json"], "enrolled-team", "enrolled-start")
             .await
             .unwrap();
         assert!(created.status.success(), "{created:?}");
+        {
+            let counts = sql.0.lock().unwrap();
+            let creation = counts.last().unwrap();
+            let statements = creation.entry.statements + creation.body.statements;
+            let transactions = creation.entry.commits + creation.body.commits;
+            eprintln!(
+                "enrolled team create: {statements} statements, {transactions} commits, {} application SQL exchanges including transaction boundaries",
+                creation.entry.successful_exchanges() + creation.body.successful_exchanges(),
+            );
+        }
         let replay = invoke(&["--json"], "enrolled-team", "enrolled-start")
             .await
             .unwrap();
