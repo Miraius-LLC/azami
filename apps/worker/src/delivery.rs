@@ -3445,7 +3445,7 @@ pub mod hook_receipts {
     use serde::{Deserialize, Serialize};
     use sha2::{Digest, Sha256};
     use tokio::{
-        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _},
         net::{UnixListener, UnixStream},
         time::{Instant, sleep, timeout, timeout_at},
     };
@@ -4273,8 +4273,8 @@ pub mod hook_receipts {
                     continue;
                 }
                 match timeout(read_budget, read_report(&mut stream)).await {
-                    Ok(Some(request)) => return Ok((request, stream)),
-                    Ok(None) => log_intake_failure("read_report", "unreadable_report", None, None),
+                    Ok(Ok(request)) => return Ok((request, stream)),
+                    Ok(Err(error)) => error.log(),
                     Err(_) => log_intake_failure("read_report", "read_timed_out", None, None),
                 }
             }
@@ -4289,17 +4289,40 @@ pub mod hook_receipts {
         }
     }
 
-    async fn read_report(stream: &mut UnixStream) -> Option<RecordDeliveryReceiptRequest> {
+    #[derive(Debug, thiserror::Error)]
+    enum ReportReadError {
+        #[error("could not read the hook report")]
+        Read(#[from] io::Error),
+        #[error("the hook report exceeds the size limit")]
+        TooLarge,
+        #[error("the hook report is malformed")]
+        Malformed,
+    }
+
+    impl ReportReadError {
+        fn log(self) {
+            let (reason, kind) = match self {
+                Self::Read(error) => ("read_failed", Some(error.kind())),
+                Self::TooLarge => ("report_too_large", None),
+                Self::Malformed => ("unreadable_report", None),
+            };
+            log_intake_failure("read_report", reason, None, kind);
+        }
+    }
+
+    async fn read_report(
+        stream: &mut (impl AsyncRead + Unpin),
+    ) -> Result<RecordDeliveryReceiptRequest, ReportReadError> {
         let mut bytes = Vec::new();
         stream
             .take((MAX_REPORT_BYTES + 1) as u64)
             .read_to_end(&mut bytes)
-            .await
-            .ok()?;
+            .await?;
         if bytes.len() > MAX_REPORT_BYTES {
-            return None;
+            return Err(ReportReadError::TooLarge);
         }
-        request_from_report(serde_json::from_slice(&bytes).ok()?)
+        let report = serde_json::from_slice(&bytes).map_err(|_| ReportReadError::Malformed)?;
+        request_from_report(report).ok_or(ReportReadError::Malformed)
     }
 
     fn request_from_report(report: HookReport<'_>) -> Option<RecordDeliveryReceiptRequest> {
@@ -4426,6 +4449,12 @@ pub mod hook_receipts {
                                 .await
                                 .unwrap();
                             invalid.shutdown().await.unwrap();
+                            let mut oversized = UnixStream::connect(&path).await.unwrap();
+                            oversized
+                                .write_all(&vec![b'x'; MAX_REPORT_BYTES + 1])
+                                .await
+                                .unwrap();
+                            oversized.shutdown().await.unwrap();
                             let mut valid = UnixStream::connect(&path).await.unwrap();
                             valid
                                 .write_all(&serde_json::to_vec(&report("private-session")).unwrap())
@@ -4447,12 +4476,17 @@ pub mod hook_receipts {
             )
             .await;
             let records = records.lock().unwrap();
-            assert_eq!(records.len(), 3);
+            assert_eq!(records.len(), 4);
             for (line, expected) in records.iter().zip([
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
                     "stage": "read_report",
                     "reason": "unreadable_report",
+                }),
+                serde_json::json!({
+                    "event": "hook_receipt_intake_failed",
+                    "stage": "read_report",
+                    "reason": "report_too_large",
                 }),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
@@ -4472,6 +4506,43 @@ pub mod hook_receipts {
                     expected
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn hook_receipt_read_error_logs_the_kind_without_the_reader_detail() {
+            struct FailingReader;
+
+            impl AsyncRead for FailingReader {
+                fn poll_read(
+                    self: std::pin::Pin<&mut Self>,
+                    _: &mut std::task::Context<'_>,
+                    _: &mut tokio::io::ReadBuf<'_>,
+                ) -> std::task::Poll<io::Result<()>> {
+                    std::task::Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::ConnectionReset,
+                        "private fixture detail",
+                    )))
+                }
+            }
+
+            let (send, mut records) = tokio::sync::mpsc::unbounded_channel();
+            crate::diagnostics::with_sink(
+                move |priority, line| send.send((priority, line)).unwrap(),
+                async { read_report(&mut FailingReader).await.unwrap_err().log() },
+            )
+            .await;
+            let (priority, line) = records.try_recv().unwrap();
+            assert_eq!(priority, crate::diagnostics::Priority::Cause);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+                serde_json::json!({
+                    "event": "hook_receipt_intake_failed",
+                    "stage": "read_report",
+                    "reason": "read_failed",
+                    "error_kind": io::ErrorKind::ConnectionReset.to_string(),
+                })
+            );
+            assert!(records.try_recv().is_err());
         }
 
         #[tokio::test]
@@ -4579,8 +4650,8 @@ pub mod hook_receipts {
                     .expect("hook must retry the refused connection")
                     .unwrap();
                 assert_eq!(
-                    read_report(&mut peer).await,
-                    request_from_report(report("observed"))
+                    read_report(&mut peer).await.unwrap(),
+                    request_from_report(report("observed")).unwrap()
                 );
                 peer.write_all(DURABLE_ACK).await.unwrap();
             };
@@ -4623,7 +4694,10 @@ pub mod hook_receipts {
                 result = &mut hook => panic!("hook completed before acknowledgement: {result:?}"),
                 request = read_report(&mut peer) => request,
             };
-            assert_eq!(request, request_from_report(report("observed")));
+            assert_eq!(
+                request.unwrap(),
+                request_from_report(report("observed")).unwrap()
+            );
             tokio::select! {
                 biased;
                 result = &mut hook => panic!("hook completed before acknowledgement: {result:?}"),
@@ -4650,8 +4724,8 @@ pub mod hook_receipts {
                     .unwrap()
                     .unwrap();
                 assert_eq!(
-                    read_report(&mut peer).await,
-                    request_from_report(report("observed"))
+                    read_report(&mut peer).await.unwrap(),
+                    request_from_report(report("observed")).unwrap()
                 );
                 peer
             };
