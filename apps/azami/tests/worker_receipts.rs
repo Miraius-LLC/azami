@@ -1631,7 +1631,8 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     stage("starting host");
     let mut host = {
         let receipt = receipt.clone();
-        let origin = origin.clone();
+        // The CLI passes a parsed URL, whose serialization includes the root slash.
+        let origin = format!("{origin}/");
         tokio::spawn(async move {
             managed_worker::run_host(plan, &receipt, listener, store, &origin, None, async {
                 let _ = stop.await;

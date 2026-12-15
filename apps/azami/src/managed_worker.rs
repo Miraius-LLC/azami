@@ -66,6 +66,8 @@ pub(crate) enum Error {
     Timeout,
     #[error("managed Worker replacement was refused")]
     Refused,
+    #[error("delivery child reported a different server origin")]
+    ChildOriginMismatch,
     #[error("delivery child is busy or lacks a safe reservation fence")]
     Busy,
     #[error("selected executable changed during activation")]
@@ -522,7 +524,10 @@ impl DeliveryChild {
         else {
             return Err(Error::Protocol);
         };
-        if peer_origin != origin || (replacing && !retirement_ready) {
+        if peer_origin != origin {
+            return Err(Error::ChildOriginMismatch);
+        }
+        if replacing && !retirement_ready {
             return Err(Error::Refused);
         }
         self.detach(receipts);
@@ -937,6 +942,7 @@ pub(crate) async fn run_host(
     provider: Option<Arc<dyn WorkerHost>>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), Error> {
+    let origin = azami_config::canonical_worker_origin(origin).ok_or(Error::Protocol)?;
     let installer = Socket::bind(installer_socket(receipt_path))?;
     let child_socket = Socket::bind(receipt_path.with_file_name("child.sock"))?;
     let receipts = Arc::new(ReceiptHost::new(store)?);
@@ -966,7 +972,7 @@ pub(crate) async fn run_host(
         &installer,
         &child_socket,
         &receipts,
-        origin,
+        &origin,
         &intake_fault,
         stop,
     );
@@ -1071,10 +1077,16 @@ async fn serve_host(
                             }
                         }
                         Some(message @ FromChild::Ready { .. }) if current.committing.is_none() => {
-                            if current.ready(activation, message, recovery.is_some()).await.is_ok()
-                                && let Some(pending) = recovery.take()
-                            {
-                                pending.save(activation.plan, "complete")?;
+                            match current.ready(activation, message, recovery.is_some()).await {
+                                Ok(()) => {
+                                    if let Some(pending) = recovery.take() {
+                                        pending.save(activation.plan, "complete")?;
+                                    }
+                                }
+                                Err(error) => emit(
+                                    Priority::Important,
+                                    format_args!("Managed Worker delivery admission could not open: {error}"),
+                                ),
                             }
                         }
                         Some(_) => {}
