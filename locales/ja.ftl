@@ -677,6 +677,7 @@ cli-service-admission-confirmation-failed = 配送受付は閉じています。
 cli-service-admission-open = 配送受付は開いています。
 cli-service-admission-child-disconnected = 配送受付は閉じています。配送プロセスとホストの接続が切れました。下の Worker ログを確認してください。
 cli-service-admission-activation-pending = 配送受付は閉じています。ホストが確定済みの引き継ぎを確認しています。
+cli-service-admission-stopping = 管理 Worker は停止中です。配送受付は閉じています。
 
 cli-delivery-check-worker = 次の操作の前に、届け先の機械で { $command } とログを確認してください。
 cli-delivery-check-compatibility = 届け先の機械で { $command } を確認し、Worker とサーバーのバージョンが配送に対応しているか確かめてください。

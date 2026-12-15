@@ -677,6 +677,7 @@ cli-service-admission-confirmation-failed = Delivery is closed. The host sent Op
 cli-service-admission-open = Delivery is open.
 cli-service-admission-child-disconnected = Delivery is closed. The child disconnected from the host. Check the Worker logs below.
 cli-service-admission-activation-pending = Delivery is closed while the host verifies the committed handover.
+cli-service-admission-stopping = Delivery is closed while the managed Worker is stopping.
 
 cli-delivery-check-worker = On the destination machine, inspect { $command } and its logs before taking further action.
 cli-delivery-check-compatibility = On the destination machine, inspect { $command } and compare the Worker and server versions for delivery support.

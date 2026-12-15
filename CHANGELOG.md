@@ -4,7 +4,7 @@
 
 ## Unreleased
 
-- **Explain why delivery is waiting**: Worker status shows the admission stage during confirmation. Task and Team status distinguish common deferrals, retain base recovery reasons for older clients, and suggest the next step. See the [Ledger rollback conditions](docs/operations/server.md#roll-back-detailed-delivery-deferrals).
+- **Explain why delivery is waiting**: Worker status shows the admission stage during confirmation and reports closed admission during shutdown. Task and Team status distinguish common deferrals, retain base recovery reasons for older clients, and suggest the next step. See the [Ledger rollback conditions](docs/operations/server.md#roll-back-detailed-delivery-deferrals).
 
 - **Open managed Worker delivery with any server URL form**: A managed Worker enrolled with a trailing slash in the server URL now opens delivery. Before, the host and child compared differently normalized origins, so delivery never opened and seat checks failed intermittently.
 - **Respect Codex skill settings**: Read linked Codex settings and skip disabled roles on default installs, including legacy copies, with warnings that identify the setting and line.
