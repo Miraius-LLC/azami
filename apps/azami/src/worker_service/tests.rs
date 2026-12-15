@@ -1026,7 +1026,7 @@ async fn worker_install_renders_the_outcome_in_each_language() {
             [
                 "The Worker is already running the selected executable.",
                 "Switched the Worker to the selected executable.",
-                "Could not confirm the Worker switch. Run azami worker status.",
+                "Could not confirm the Worker switch. Check azami worker status.",
                 "The Worker is still stopped.",
             ],
         ),
