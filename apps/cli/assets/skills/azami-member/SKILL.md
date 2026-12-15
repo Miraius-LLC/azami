@@ -19,6 +19,8 @@ If identity is unclear, use `azami member show` and match the delivered IDs to a
 
 When blocked, promptly write Progress with what you tried and what is needed, then wait. If Azami reporting is unavailable, explain the blocker in this conversation.
 
+Before writing a Result, run `azami message read --team '[TEAM ID]'` and incorporate any new instructions.
+
 Reports take their body from stdin. Replace every bracketed placeholder; never execute this example unchanged. Choose a delimiter absent from your actual body:
 
 ```sh
