@@ -242,6 +242,41 @@ async fn contract(storage: Storage) {
     same_team_members_exchange_messages(&storage).await;
     let [lead, member] = seed_team(&storage, "run:a", "owner", "node-a", 1).await;
     let [other, bystander] = seed_team(&storage, "run:b", "owner", "node-b", 2).await;
+    let entry = crate::MemberEntryQuery {
+        binding: &lead.binding,
+        team: Some(&lead.placement.seat.run),
+        team_name: None,
+        authorize: None,
+        allow_ended_coordinator: false,
+        infer_task: false,
+    };
+    let select = |seats: Vec<crate::MemberPlacement>| {
+        let [seat] = seats.try_into().map_err(|_| "expected one sender")?;
+        Ok((seat, ()))
+    };
+    let mut abandoned = None;
+    let refused: Result<(), _> = storage
+        .prepare_entry_message(
+            entry,
+            lead.scope().credential,
+            MessageEntryIntent::Fresh(MessageRoute::OwnCoordinator.into()),
+            [0; 32],
+            select,
+            |_, (), id| {
+                abandoned = Some(id);
+                Err("proof could not be issued")
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(refused, Err("proof could not be issued"));
+    assert_eq!(
+        storage
+            .lookup_message(lead.scope(), &abandoned.unwrap())
+            .await
+            .unwrap(),
+        MessageOutcome::Unavailable
+    );
     let [foreign, _] = seed_team_with_name(
         &storage,
         "run:foreign",
@@ -380,22 +415,54 @@ async fn contract(storage: Storage) {
         MessageOutcome::Pending { .. }
     ));
 
+    let consumed = std::sync::atomic::AtomicUsize::new(0);
+    let consume = || {
+        consumed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    };
     let (first, replay) = tokio::join!(
-        storage.submit_message(
+        storage.submit_entry_message(
             lead.scope(),
             &prepared.command_id,
-            "First cross-Team Message"
+            "First cross-Team Message",
+            consume,
         ),
-        storage.submit_message(
+        storage.submit_entry_message(
             lead.scope(),
             &prepared.command_id,
-            "First cross-Team Message"
+            "First cross-Team Message",
+            consume,
         ),
     );
     let first_write = first.unwrap();
     assert_eq!(first_write.notice_state, "pending");
     assert_eq!(replay.unwrap(), first_write);
     let first = first_write.receipt.clone();
+    assert_eq!(consumed.load(std::sync::atomic::Ordering::Relaxed), 2);
+    let occurrences = |events: Vec<super::LedgerEvent>, keep: fn(&RunTransition) -> bool| {
+        events
+            .iter()
+            .filter(|row| {
+                keep(&row.entry.event.transition)
+                    && (row.entry.event_id == first.id
+                        || row.entry.causation_id.as_deref() == Some(first.id.as_str()))
+            })
+            .count()
+    };
+    assert_eq!(
+        occurrences(
+            storage.read_run_events(&lead.team()).await.unwrap(),
+            |transition| matches!(transition, RunTransition::RecordMessage { .. })
+        ),
+        1
+    );
+    assert_eq!(
+        occurrences(
+            storage.read_run_events(&other.team()).await.unwrap(),
+            |transition| matches!(transition, RunTransition::RegisterMessageNotice { .. })
+        ),
+        1
+    );
     let writer = storage.begin_ledger_write().await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         let exact = storage
@@ -580,6 +647,19 @@ async fn contract(storage: Storage) {
     assert_eq!(
         storage
             .submit_message(lead.scope(), &expired.command_id, "Try after expiry")
+            .await,
+        Err(MessageError::OutcomeUnavailable)
+    );
+    assert_eq!(
+        storage
+            .prepare_entry_message(
+                entry,
+                lead.scope().credential,
+                MessageEntryIntent::Resume(expired.command_id.clone()),
+                Sha256::digest(b"Try after expiry").into(),
+                select,
+                |_, (), id| Ok(id),
+            )
             .await,
         Err(MessageError::OutcomeUnavailable)
     );

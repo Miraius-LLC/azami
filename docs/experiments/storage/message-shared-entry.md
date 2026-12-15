@@ -17,6 +17,15 @@ status = "Stopped"
 reason = "A client-only PostgreSQL installation and an unrelocated Server bottle both failed before the disposable cluster started. No timed sample ran."
 revisit_when = "Retry with a working relocated PostgreSQL 19 Server and compatible client on the same loopback fixture."
 anchor = "stopped-fixture"
+
+[[trials]]
+date = "2026-12-16"
+topic = "storage"
+trial_kind = "latency"
+title = "Measure shared Formation entry for new Message sends"
+status = "In progress"
+reason = "The send comparison is preregistered against the same local transport and PostgreSQL fixture."
+anchor = "send-comparison-preregistration"
 +++
 
 # Message command latency through shared Formation entry
@@ -143,3 +152,18 @@ sends, native notice latency or the cost of scanning larger Team histories.
 Preregister a separate comparison for fresh sends. Repeat the paired
 read trial with the same commands and a larger fixture before attributing
 history-dependent latency to client transport.
+
+## Send comparison preregistration
+
+Use the same paired fixture and an optimized baseline at `1ed0d8f9`,
+the merge of the snapshot integration into the read candidate. Compare a new same-Team
+send with the same sender, destination and synthetic body. Each sample
+gets a fresh Command ID. Match the recorded sender and recipient, verify
+one additional Message per invocation and finish below the sender and
+recipient quotas. Count successful connections and API requests. Require
+four connections and seven RPCs on the baseline and one connection and two
+RPCs on the candidate. Report wall time and characterize ordinary variation
+using separate A/A and A/B pairs. Use one warm-up pair, two A/A and three
+A/B pairs, alternating order. This bounds the baseline to eight notices
+for one recipient. Keep failures and stop on a contract discrepancy.
+Only connection and RPC counts are adoption criteria for this stage.

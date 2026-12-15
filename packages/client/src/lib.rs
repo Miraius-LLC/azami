@@ -152,6 +152,7 @@ pub enum ClientError {
     WorkerRetirement(WorkerRetirementRefusal),
     ServerErrorUnknown,
     RunRejected(RunRejection),
+    MessageRateLimited(Option<u64>),
     DeadlineExceeded,
     Unavailable,
     LedgerReaderUnavailable,
@@ -513,6 +514,7 @@ impl ClientError {
             Self::WorkerRetirement(reason) => reason.code(),
             Self::ServerErrorUnknown => "client_server_error_unknown",
             Self::RunRejected(rejection) => rejection.code,
+            Self::MessageRateLimited(_) => "message_rate_limited",
             Self::DeadlineExceeded | Self::FormationReportReaderExpired => {
                 "client_deadline_exceeded"
             }
@@ -558,6 +560,7 @@ impl ClientError {
             Self::WorkerRetirement(_) => 5,
             Self::ServerErrorUnknown => 14,
             Self::RunRejected(rejection) => rejection.exit_code,
+            Self::MessageRateLimited(_) => 5,
             Self::MemberCredentialRejected | Self::FormationIssuerChanged => 15,
             Self::MemberBinding(stage) => stage.classification().exit_code(),
         }
@@ -588,7 +591,9 @@ impl ClientError {
             | Self::LedgerReaderUnavailable
             | Self::LedgerReaderDeadlineExceeded => RecoveryAction::RetrySameOperation,
             Self::RunRejected(rejection) => rejection.recovery,
-            Self::OutcomeUnknown | Self::WorkerRetirement(_) => RecoveryAction::InspectOutcome,
+            Self::OutcomeUnknown | Self::WorkerRetirement(_) | Self::MessageRateLimited(_) => {
+                RecoveryAction::InspectOutcome
+            }
         }
     }
 }

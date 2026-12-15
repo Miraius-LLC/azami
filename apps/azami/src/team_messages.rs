@@ -5,8 +5,8 @@ use azami_cli::team_messages::{
     MessageCommand, MessageFailure, escape_body, message_failure, render,
 };
 use azami_client::team_messages::{
-    LookupTeamMessage, MessageCallError, PrepareTeamMessage, ReadTeamMessage, SubmitTeamMessage,
-    TeamMessageRequest, prepare_team_message::Destination, team_message_request::Action,
+    LookupTeamMessage, MessageCallError, PrepareTeamMessage, ReadTeamMessage, TeamMessageRequest,
+    prepare_team_message::Destination, team_message_request::Action,
     team_message_response::Result as WireResult,
 };
 use azami_client::team_messages::{TeamMessagePage, TeamMessageReceipt};
@@ -109,7 +109,7 @@ pub(super) async fn run(
                 );
             }
         };
-        send_legacy(
+        send(
             args,
             body.expect("fresh write has validated input"),
             json,
@@ -120,78 +120,16 @@ pub(super) async fn run(
 }
 
 #[cfg(unix)]
-async fn send_legacy(
+async fn send(
     args: azami_cli::team_messages::MessageWriteArgs,
     body: String,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
     let team = args.team.as_deref();
-    let mut binding = None;
-    let mut available = configured_member_seats_with_binding(&mut binding)
-        .await
-        .map_err(message_seat_failure)?;
-    select_team_seats(&mut available, team)?;
-    let run = available.first().filter(|_| team.is_some());
-    let actor = azami_cli::member_selection::resolve(
-        &MemberArgs {
-            run: run.map_or_else(String::new, |seat| seat.run_id.clone()),
-            as_member: String::new(),
-        },
-        &available,
-    )
-    .map_err(|_| message_failure(MessageCallError::Source, "azami member show"))?;
-    let configuration = MemberConfiguration::capture().map_err(message_seat_failure)?;
-    let settings = configuration.resolve()?;
-    let selected = binding
-        .as_ref()
-        .ok_or_else(|| message_failure(MessageCallError::Source, "azami member show"))?;
-    let worker = enrolled_worker_client(
-        &selected.origin,
-        settings.non_replayable_unary_deadline_ms().get(),
-    )?;
-    let deadline = member_phase_deadline(&settings)?;
-    let mut member = configured_member_client(&actor, &mut binding)
-        .await
-        .map_err(message_seat_failure)?;
-    let mut call = async |action: Action, mut renew: bool| {
-        azami_client::retry_unavailable(deadline, async |_| {
-            if renew {
-                member = match configured_member_client(&actor, &mut binding).await {
-                    Ok(member) => member,
-                    Err(Failure::MemberConnection(error)) => return Err(error),
-                    Err(Failure::MemberPreparationTimedOut) => {
-                        return Err(ClientError::DeadlineExceeded);
-                    }
-                    Err(_) => return Ok(Err(MessageCallError::Source)),
-                };
-            }
-            let result = worker
-                .team_message(
-                    &member,
-                    TeamMessageRequest {
-                        action: Some(action.clone()),
-                        ..Default::default()
-                    },
-                )
-                .await;
-            match result {
-                Err(MessageCallError::Connection(error)) => {
-                    renew = true;
-                    Err(error)
-                }
-                result => Ok(result),
-            }
-        })
-        .await
-        .map_err(MessageCallError::Connection)?
-    };
-    let lookup = |command_id: &str| {
-        Action::Lookup(Box::new(LookupTeamMessage {
-            command_id: command_id.to_owned(),
-            ..Default::default()
-        }))
-    };
+    let scope = team.map_or_else(String::new, |team| {
+        format!(" --team={}", quote_shell_word(team))
+    });
     let (destination, inspect) = match args.destination.as_deref() {
         Some("coordinator") => (
             Destination::OwnCoordinator(true),
@@ -199,7 +137,7 @@ async fn send_legacy(
         ),
         Some("member") => (
             Destination::OwnMemberId(args.member.expect("checked recipient")),
-            format!("azami member list --team={}", quote_shell_word(&actor.run)),
+            format!("azami member list{scope}"),
         ),
         Some(target) => {
             let destination = if team_selector_is_name(target) {
@@ -209,10 +147,7 @@ async fn send_legacy(
             };
             (
                 destination,
-                format!(
-                    "azami message write coordinator --team={}",
-                    quote_shell_word(&actor.run)
-                ),
+                format!("azami message write coordinator{scope}"),
             )
         }
         None => {
@@ -223,53 +158,25 @@ async fn send_legacy(
         destination,
         Destination::CoordinatorTeamId(_) | Destination::CoordinatorTeamName(_)
     );
-    let prepared = call(
-        Action::Prepare(Box::new(PrepareTeamMessage {
-            destination: Some(destination),
-            body_sha256: Sha256::digest(body.as_bytes()).to_vec(),
-            ..Default::default()
-        })),
-        false,
-    )
-    .await
-    .map_err(|error| write_failure(error, &inspect, team_address, None))?;
-    let WireResult::Prepared(prepared) = prepared else {
-        return Err(message_failure(
-            ClientError::ProtocolIncompatible.into(),
-            WRITE_HELP,
-        ));
-    };
-    // Verify the returned authority before dispatch and pin recovery to these IDs.
-    if prepared.source_team_id != actor.run
-        || prepared.command_id.trim().is_empty()
-        || prepared.command_id.chars().any(char::is_control)
-    {
-        return Err(message_failure(
-            ClientError::ProtocolIncompatible.into(),
-            WRITE_HELP,
-        ));
-    }
-    let command_id = prepared.command_id;
-    let recovery = lookup_command(&actor.run, &command_id);
-    let submission = Action::Submit(Box::new(SubmitTeamMessage {
-        command_id: command_id.clone(),
-        body: body.into_bytes(),
+    let draft = PrepareTeamMessage {
+        destination: Some(destination),
+        body_sha256: Sha256::digest(body.as_bytes()).to_vec(),
         ..Default::default()
-    }));
-    let result = match call(submission.clone(), false).await {
-        Err(MessageCallError::Unknown | MessageCallError::Source) => {
-            match call(lookup(&command_id), true).await {
-                Ok(result @ WireResult::Recorded(_)) => Ok(result),
-                Ok(WireResult::Pending(_)) => match call(submission, false).await {
-                    Err(MessageCallError::Connection(_)) => Err(MessageCallError::Unknown),
-                    result => result,
-                },
-                _ => Err(MessageCallError::Unknown),
-            }
-        }
-        result => result,
-    }
-    .map_err(|error| write_failure(error, &inspect, team_address, Some(&recovery)))?;
+    };
+    let (actor, command_id, result) = formation_entry::send_message(team, draft, body.into_bytes())
+        .await
+        .map_err(|error| match error {
+            Failure::MemberConnection(error) => write_failure(
+                MessageCallError::from_shared(error),
+                &inspect,
+                team_address,
+                None,
+            ),
+            error => message_seat_failure(error),
+        })?;
+    let recovery = lookup_command(&actor.run, &command_id);
+    let result =
+        result.map_err(|error| write_failure(error, &inspect, team_address, Some(&recovery)))?;
     let WireResult::Recorded(receipt) = result else {
         return Err(message_failure(MessageCallError::Unknown, recovery));
     };
@@ -294,7 +201,7 @@ async fn shared_read(
             .result
             .ok_or(ClientError::ProtocolIncompatible.into()),
         Ok(_) => Err(ClientError::ProtocolIncompatible.into()),
-        Err(Failure::MemberConnection(error)) => Err(MessageCallError::from_shared_read(error)),
+        Err(Failure::MemberConnection(error)) => Err(MessageCallError::from_shared(error)),
         Err(error) => return Err(message_seat_failure(error)),
     };
     Ok((actor, result))
