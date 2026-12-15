@@ -41,7 +41,10 @@ Ledger view, verify the original seat and placement Event and the applicable
 operation authority (including Coordinator-only create and Task ownership
 for write). Give any known session or binding mismatch precedence.
 Only an otherwise authorized operation whose observation alone is missing
-or stale receives the typed transient pre-execution result. A changed seat,
+or stale receives the typed transient pre-execution result. On a legacy
+fallback, seat discovery may wait on that same typed result after verifying
+the Worker and a matching active seat. A known mismatch or an unverified
+seat remains a refusal. A changed seat,
 revoked Worker, denied operation or opaque proof remains an immediate refusal.
 
 Keep the original issuer identity from this invocation's authenticated

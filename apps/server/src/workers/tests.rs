@@ -3125,6 +3125,174 @@ async fn the_wrong_scope_does_not_consume_a_worker_pairing_link() {
 }
 
 #[tokio::test]
+async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
+    use azami_application::{InitialSeating, SeatingCommand};
+    use azami_formation::{FormationDefinition, RunStart, SeatingActor, SeatingChange};
+    use azami_protocol::azami::v1::ObservationSnapshot;
+
+    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    storage
+        .migrate(azami_storage::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let worker_token = "member-discovery-replacement-fixture";
+    storage
+        .create_worker_pairing("node", &origin, &[51; 32], Duration::from_secs(30))
+        .await
+        .unwrap();
+    storage
+        .redeem_worker_pairing(&origin, &[51; 32], &digest(worker_token))
+        .await
+        .unwrap();
+    let transport = Arc::new(WorkerTransport::new(
+        storage,
+        Duration::from_secs(30),
+        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes {
+            client: None,
+            worker: None,
+        },
+    ));
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "pane".into(),
+        session_id: "session".into(),
+    };
+    let run = RunId("run:fixture".into());
+    transport
+        .lifecycle
+        .start_with_seating(
+            &SeatingCommand {
+                run: &run,
+                command_id: "fixture-start",
+                occurred_at: 1,
+                actor: &SeatingActor::Operator { operator_id: "operator".into() },
+            },
+            InitialSeating {
+                start: RunStart {
+                    definition: FormationDefinition::from_toml(
+                        "version = 1\nid = 'fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+                    )
+                    .unwrap(),
+                    definition_digest: "fixture-digest".into(),
+                    azami_version: "0.0.3-dev".into(),
+                    policy_version: "1".into(),
+                },
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: vec![SeatingChange::Add {
+                    role: RoleId("lead".into()),
+                    member: MemberId("leader".into()),
+                    binding: binding.clone(),
+                }],
+            },
+            |_| true,
+        )
+        .await
+        .unwrap();
+    let router = Arc::clone(&transport).router(false);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+    let discover = async |session: &str, credential: &str| {
+        http.post(format!(
+            "{origin}/azami.v1.WorkerService/DiscoverMemberSeats"
+        ))
+        .bearer_auth(credential)
+        .header("content-type", "application/proto")
+        .header("connect-protocol-version", "1")
+        .body(
+            connectrpc::codec::encode_proto(&DiscoverMemberSeatsRequest {
+                pane_id: binding.pane_id.clone(),
+                session_id: session.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+    };
+    let assert_preparing = async || {
+        let response = discover("session", worker_token).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            response
+                .text()
+                .await
+                .unwrap()
+                .contains(MEMBER_OBSERVATION_UNAVAILABLE)
+        );
+    };
+    assert_preparing().await;
+    assert_eq!(
+        discover("wrong-session", worker_token).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        discover("session", "wrong-credential").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    transport.connections.connect(
+        "node",
+        "replacement",
+        WorkerResources::default(),
+        vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+    );
+    assert_preparing().await;
+    let observe = |sequence, session: &str| {
+        transport
+            .connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: "replacement".into(),
+                    sequence,
+                    report: Some(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: binding.pane_id.clone(),
+                                session: ObservedSession {
+                                    session_id: session.into(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }
+                        .into(),
+                    ),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    };
+    observe(1, "changed-session");
+    assert_eq!(
+        discover("session", worker_token).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    observe(2, "session");
+    let response = discover("session", worker_token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response: DiscoverMemberSeatsResponse =
+        connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(response.connection_generation, "replacement");
+    assert_eq!(response.seats.len(), 1);
+    assert_eq!(response.seats[0].run_id, run.0);
+    server.abort();
+}
+
+#[tokio::test]
 async fn member_discovery_rejects_observation_changes_during_storage_read() {
     let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
     storage
