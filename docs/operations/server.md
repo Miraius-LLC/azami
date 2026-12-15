@@ -32,11 +32,14 @@ an eligible development Ledger with the same migration metadata.
 For a development Server-only replacement with approved Ledger reuse:
 
 1. Keep Teams open and leave Workers and agent sessions running. Stage the
-   pinned replacement at the existing origin. Verify the backup and test
-   the candidate and fallback reader against a disposable copy. Check the
-   fallback after candidate startup and representative writes, including
-   any Event version it activates. If only a compatible roll-forward
-   build can read the resulting Ledger, prepare that build before switching.
+   pinned replacement at the existing origin and use an already verified
+   backup. If a new backup is required, stop the source Server and any
+   other Ledger writers, then [capture and verify it](#back-up-an-admitted-ledger)
+   before switching. Test the candidate and fallback reader against a
+   disposable copy. Check the fallback after candidate startup and
+   representative writes, including any Event version it activates. If
+   only a compatible roll-forward build can read the resulting Ledger,
+   prepare that build before switching.
 2. Send the previous Server a normal shutdown signal and wait for it to
    exit. Start the staged Server at the same origin with the approved
    Ledger and existing enrollment. Keep one Server accepting requests.
@@ -532,16 +535,19 @@ is lost, keep the Ledger intact and follow the recovery procedure below.
 
 ### Back up an admitted Ledger
 
-For builds implementing the Ledger startup guard, collect recovery evidence
-with every backup:
+For a routine development backup, leave Teams open and keep Workers and
+agent sessions running. The source Server and any other processes writing
+to the Ledger must exit for the capture. For builds implementing the
+Ledger startup guard, collect a recovery record with every backup.
 
-1. Stop all Ledger writers and confirm exit. Use
+1. Stop the source Server and any other Ledger writers and confirm exit. Use
    [Create the backup artifact](upgrade-v0-0-3.md#create-the-backup-artifact)
    to copy the admitted SQLite Ledger or dump PostgreSQL.
-2. Capture and save the recovery record as shown below while writes remain
-   paused. Keep the artifact and record in the protected backup archive.
-3. For a routine backup, resume the source once the artifact and record are
-   saved.
+2. If the source implements the guard, capture and save the recovery
+   record shown below while writers are stopped. Keep the artifact and
+   any recovery record in the protected backup archive.
+3. For a routine backup, restart the source Server once the artifact and
+   any required record are saved.
 4. [Restore to a disposable target](upgrade-v0-0-3.md#verify-the-backup-in-a-disposable-target)
    and run the [read-only recovery check](#recover-a-ledger-with-the-original-build)
    against that target. Verification ends at a successful check. For a
@@ -698,16 +704,17 @@ docker exec "$container_name" azami server check-ready
 
 ### Replace a container or switch to a published image
 
-1. Stage the replacement while the current server is running. Verify the
-   local archive or pull the release tag and digest. Verify the database
-   destination and rollback artifacts against the
-   [v0.0.3 cutover guide](upgrade-v0-0-3.md). For a development replacement,
-   check the candidate's Ledger reuse decision.
-   Keep the previous image and protected configuration available.
-2. For the public cutover, follow its archive and fresh Ledger steps.
-   For approved development Ledger reuse, verify the backup and prepare
-   the fallback while work continues, as in [Replace the server](#replace-the-server).
-   Stop the old container with `compose_server stop server` or
+1. Stage the replacement while the current Server is running. Verify the
+   local archive or pull the release tag and digest. Choose the applicable
+   procedure:
+   - For the [public v0.0.3 cutover](upgrade-v0-0-3.md), follow its client
+     shutdown, archive, and fresh Ledger steps.
+   - For [approved development Ledger reuse](#replace-the-server), keep
+     Teams open, leave Workers and agents running, and use an already
+     verified backup. If you need a new backup, stop the source Server and
+     other Ledger writers for [the backup capture](#back-up-an-admitted-ledger).
+     Prepare and test the fallback reader before switching.
+2. Stop the source container with `compose_server stop server` or
    `docker stop "$old_container_name"` and confirm it exited. Start the
    staged image at the intended origin with the approved database and
    Operator token digest. Follow the [startup migration policy](#startup-migrations).
@@ -717,13 +724,14 @@ docker exec "$container_name" azami server check-ready
    deployment, enroll Workers against it. For an approved development Ledger
    replacement, [check Worker recovery](#replace-the-server) with existing
    Worker state.
-4. If the replacement fails, capture its logs and stop it. For v0.0.2, use
-   the preserved database and matching deployment. For development builds,
-   use the verified reader for the current Ledger or follow the approved
-   restore procedure.
-   For Compose, restore the previous pinned tag and digest. For a local
-   image, restore the previous deployment configuration and start the
-   retained container.
+4. If the replacement fails, capture its logs and stop it. For the
+   public cutover, follow [the cutover rollback procedure](upgrade-v0-0-3.md#roll-back-deliberately)
+   using the preserved Ledger and matching deployment. For development
+   builds, start the verified fallback reader for the current Ledger at
+   the same origin. For Compose, pin that fallback's image tag and
+   digest. For a local image, start the verified fallback image with the
+   matching deployment configuration. If recovery requires a backup
+   restore, follow the approved restore procedure for that backup.
 
 ### Verify and publish a release image
 
