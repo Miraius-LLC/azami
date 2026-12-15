@@ -58,8 +58,8 @@ command table. Each goes through research, need reviews, design and reviews.
   when a retry after the source Team ends can prove its original actor.
 - [ ] Finish Stage B acceptance for
   [seated-run-commands](openspec/changes/seated-run-commands/tasks.md#5-stage-b-after-stage-a):
-  `member add --new-role` is implemented; run the PostgreSQL retry and
-  older-CLI read checks and one native-provider delivery to an added Role.
+  the PostgreSQL retry and previous-CLI read checks passed. Run
+  [one native Delivery to an added Role](docs/reviews/stage-b-seated-team-acceptance.md#one-live-native-delivery).
 - [ ] Complete [guide-seated-agents](openspec/changes/guide-seated-agents/proposal.md)
   or close it if Stage 1 help and skills already cover its goal.
 - [ ] Decide whether a slow database COMMIT should stop the server. Shutdown
