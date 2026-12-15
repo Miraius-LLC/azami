@@ -1,18 +1,21 @@
 # Tasks
 
-## 1. Bound command recovery
+## 1. Stage 1 — Recover commands across a short interruption
 
-- [ ] 1.1 Share one command deadline across CLI entry, client connection, Member preparation, execution, and reconciliation. Retain existing deadlines, task wait cursors, backoff, and phase-specific failures.
-- [ ] 1.2 Add recognized pre-execution recovery signals on the authenticated Worker path. Test the gap before handshake, drain refusal, missing projection for the verified seat, and a restart between preparation and execution. Pin the original actor and placement. Test immediate failure for invalid or unknown credentials, changed session or placement, denied role, and unrecognized 503/error text.
-- [ ] 1.3 Resolve an uncertain write by original Command ID and immutable intent under the original authority. Test a lost reply after COMMIT, an inconclusive lookup while the first request may still execute, and confirmed no execution. Verify that matching outcomes preserve the original result and incompatible intent remains a conflict.
-- [ ] 1.4 Verify end-to-end deadline expiry, cancellation, and one localized interactive stderr notice after one second. Keep short waits silent and preserve noninteractive/JSON output.
+After Stage 1 review, implement and verify it independently of Stage 2.
 
-## 2. Commit activation with its first Event
+- [ ] 1.1 Pass the original deadline through every Formation dispatch entry. Resume reads at the same pinned authority, target and first unconfirmed cursor. Exercise create/write/read entry, wait continuation and pending Result, list/show with multiple seats, and direct Operator show.
+- [ ] 1.2 Reuse authorization under the same Ledger view for placement, operation scope and Task ownership before treating missing observation as transient. Verify known binding mismatches, revocation, and genuine denials win. Reprepare a pinned seat only with authenticated evidence of issuer change and non-execution. Test mismatched, missing and unknown proof.
+- [ ] 1.3 Use existing create/write reconcile-only paths and remove blind Report retries on generic unavailability. Verify lost reply after COMMIT, matching and conflicting intent, pre-execution failure, and a lookup miss while the original write can still commit.
+- [ ] 1.4 Test deadline expiry, cancel, silent short recovery, exactly one interactive stderr notice for recovery lasting over one second, silence while only waiting for a Result, and one final JSON diagnostic.
+- [ ] 1.5 Instrument Worker disconnect, reconnect, snapshot acceptance, seat re-verification, and durable Receipt convergence separately. Verify local hook acknowledgement within 900 ms while offline and one later Ledger Receipt. Compare one early reconnect attempt and parallel fresh snapshot acquisition without changing long-outage backoff or the new-generation input gate.
+- [ ] 1.6 Preregister and execute the Stage 1 acceptance matrix on disposable PostgreSQL 19/SCRAM. Require zero failed commands, duplicate or missing effects, and manual recovery in routine local HTTP and remote TLS swaps. Record negative tests separately and run strict OpenSpec validation and the workspace check.
 
-- [ ] 2.1 Move activation from reader registration, renewal, and retirement to the fenced append of the selected gated Event pair. Audit optional codecs and every gated append path. Preserve the existing transaction and lease checks, Event bytes, and already active pairs.
-- [ ] 2.2 On SQLite and disposable PostgreSQL, exercise both orders of reader admission versus first append, expiry and retirement, rejected input, unused fallback, rolled-back batch, and a lost COMMIT acknowledgement. Verify prior-reader admission after candidate startup and shared-format writes, and refusal after the first incompatible Event commits.
+## 2. Stage 2 — Activate the first committed Event
 
-## 3. Verify the replacement
+Use sequential replacement with confirmed drain, reader retirement and process exit.
 
-- [ ] 3.1 Preregister and repeat the active-work experiment with independent disposable PostgreSQL 19/SCRAM Ledgers. Run at least five same-build and five approved old-to-new swaps on each of local HTTP and remote verified HTTPS. Require zero failed commands, missed or duplicate effects, and manual recovery. Capture command/Worker interruption and hook convergence times.
-- [ ] 3.2 Exercise the loss-after-COMMIT, held hook, pending Result, and preparation-restart boundaries. Record negative tests and unobserved boundaries separately. Document the verified fallback and operational limits, then run strict OpenSpec validation and the workspace check.
+- [ ] 2.1 Move activation to the fenced append on both adapters. Keep the reader check, activation, Event and command result in the same transaction. Test rollback, uncertain COMMIT, and both reader-admission orderings.
+- [ ] 2.2 Keep unresolved incompatible registrations blocking mandatory new versions after expiry. On both adapters, pause an admitted old RPC through expiry, attempt the first append, and resume it. Also test failed retirement, a first mandatory Role addition, and continued shared-format work without a writer-fence wait.
+- [ ] 2.3 Separate side-effect-free append eligibility from activation for Worker Check/Seal and reoffers. Start from an unused Event pair. Verify the probe leaves the registry unchanged, recheck at fenced append, and retain the pause and admission checks.
+- [ ] 2.4 Verify approved prior-reader admission after startup and shared writes, and refusal after the first incompatible Event. Re-run Stage 1 acceptance using the updated candidate and record the fallback boundary.
