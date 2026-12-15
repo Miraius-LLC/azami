@@ -87,11 +87,25 @@ for the original source and recipient, scoped intent (including placements,
 route and protected body digest), acceptance time and expiry. Use its
 command and sequence indexes for reconciliation and its recipient index
 for inbox reads. The private bytes live in `azami_message_bodies` at the
-same sequence. Its expiry column is a copy of the authoritative expiry in
-`azami_messages`. Cleanup follows the Message expiry even if that copy
-differs. Store the metadata, bytes, ledger Event, command result and
-notice disposition atomically. Only the dedicated read can retrieve the
-private body.
+same sequence. Only `azami_messages` stores the expiry. Store the metadata,
+bytes, ledger Event, command result and notice disposition atomically.
+Only the dedicated read can retrieve the private body.
+
+Select at most 128 sweep candidates from a partial index on
+`azami_messages (expires_ms, sequence)` for rows with `body_swept = 0`.
+Select candidates before looking up their bodies. Refund retained bytes,
+delete the bodies and mark the whole batch swept in one ledger writer
+transaction. A rollback leaves the batch eligible. An expired Message
+whose body is already absent can leave the index without any refund.
+Swept metadata stays available for receipts and inbox reads.
+
+Verify the operational SQL with `EXPLAIN QUERY PLAN` on SQLite and
+`EXPLAIN` on PostgreSQL. With 512 retained bodies and 0 or 100,000 swept
+receipts, both engines use the partial expiry index for the candidate
+range at an empty cutoff and at a cutoff that fills the 128-row batch.
+With 100,000 swept receipts, neither engine scans the Message table
+for the refund or marker update. PostgreSQL can choose sequential joins
+on the small fixture. This check covers plan shape without measuring latency.
 
 #### Migration and restore handoff
 
@@ -116,11 +130,10 @@ In the startup guard's versioned logical snapshot, cover all rows and
 columns of `azami_messages`, `azami_message_bodies`, and
 `azami_message_notices` on both backends.
 Bind them to the same cutoff and locked pre-write recheck as the Event
-and command result. Verify that retained body rows have the matching
-recorded expiry and that Messages whose expiry was after the backup cutoff
-have a body. Omit row values from evidence. Test a restore that loses or
-changes any of these rows while preserving the ledger Events and command
-results. Refuse it. An expired Message may already lack its body in the
+and command result. Verify that no swept Message retains a body and that
+Messages whose expiry was after the backup cutoff have a body. Omit row
+values from evidence. Refuse a restore that loses or changes any of these
+rows while preserving the ledger Events and command results. An expired Message may already lack its body in the
 captured source. The restore still has to match that captured state.
 
 The recommended recovery policy is to rebuild
