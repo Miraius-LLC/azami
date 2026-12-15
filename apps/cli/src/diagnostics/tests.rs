@@ -165,6 +165,23 @@ fn local_and_remote_credentials_keep_classification_without_unavailable_commands
         assert_eq!(json["diagnostic"], serde_json::json!({"reason": reason}));
         assert!(!json.to_string().contains("member show"));
     }
+
+    let missing = Failure::MissingOperatorCredential;
+    let english = missing.report();
+    assert!(english.message.contains("once to run the prepared command"));
+    assert!(
+        english
+            .message
+            .contains("Never look for, request, display or transfer credentials")
+    );
+    assert_eq!(english.next_commands, ["azami config explain"]);
+    let japanese = missing.terminal_report(Language::Japanese);
+    assert!(japanese.message.contains("一度だけ"));
+    assert!(
+        japanese
+            .message
+            .contains("資格情報を探す、聞く、表示する、移す")
+    );
 }
 
 #[test]

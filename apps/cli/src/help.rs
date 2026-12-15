@@ -143,6 +143,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
     let example_key = match (parent, name.as_str()) {
         (None, "azami") => Some("cli-root-short"),
         (Some("task"), "create") => Some("cli-example-task-create"),
+        (Some("team"), "create") => Some("cli-example-team-create"),
         (Some("team"), "show") => Some("cli-example-status"),
         _ => None,
     };
@@ -254,6 +255,27 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn team_create_help_shows_the_delegated_operator_command() {
+        let example =
+            "azami team create example --operator --formation formation.toml --seat lead=lead@lead";
+        for (language, direction) in [
+            (Language::English, "run the command yourself"),
+            (Language::Japanese, "自分で実行してください"),
+        ] {
+            let cli = command(language);
+            let help = cli
+                .clone()
+                .try_get_matches_from(["azami", "team", "create", "--help"])
+                .unwrap_err()
+                .to_string();
+            assert!(help.contains(direction), "{help}");
+            assert!(help.contains(example), "{help}");
+            cli.try_get_matches_from(example.split_whitespace())
+                .unwrap();
+        }
+    }
+
     #[test]
     fn object_help_and_root_inventory_follow_the_same_verb_order() {
         for language in [Language::English, Language::Japanese] {

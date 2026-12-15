@@ -289,8 +289,12 @@ credentials, hooks, server, or Worker are configured.
 Use `/azami-member` or `/azami-coordinator` in Claude Code, or `$azami-member` or
 `$azami-coordinator` in Codex, explicitly after checking your assigned role. The
 skills request responses in your language; command names remain unchanged.
-An unseated agent must stop rather than search for Operator credentials. Reinvoke
-the role or reread `skills show` after losing context or conversation compaction.
+When the user explicitly delegates an Operator-authorized Team start, the
+coordinator runs `azami team create NAME --operator` with the Formation file and
+initial seats. Azami resolves its configured credential. If that credential is
+unavailable, give the Operator the complete command and ask them once to run it.
+Never look for, request, display or transfer credentials. Reinvoke the role or
+reread `skills show` after losing context or conversation compaction.
 
 Run `azami skills install` again to update unchanged owned files. Keep local edits
 by leaving them installed without updating; to update, move the edited directory

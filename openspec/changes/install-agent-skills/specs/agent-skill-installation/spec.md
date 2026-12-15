@@ -21,7 +21,7 @@ Azami SHALL provide skills install, status, uninstall and show. Install SHALL in
 
 ### Requirement: Avoid implicit activation outside a Run
 
-Both skills SHALL ship explicit-only provider metadata and role-specific descriptions. Bodies SHALL require a verified active seat, distinguish coordination from receipt of work, and stop outside an active Run without seeking Operator credentials. Japanese users SHALL receive responses in their requested language without translating command identifiers.
+Both skills SHALL ship explicit-only metadata and require a verified seat for seated work. The coordinator skill SHALL guide explicitly delegated Team creation using Azami's configured Operator credential. Agents SHALL neither look for, request, display nor transfer credentials. Responses SHALL preserve the user's language and command identifiers.
 
 #### Scenario: Work outside Azami
 
@@ -33,6 +33,12 @@ Both skills SHALL ship explicit-only provider metadata and role-specific descrip
 - **WHEN** a seated session selects a role skill for explicit invocation
 - **THEN** the description and body distinguish coordinator duties from a recipient's bounded Task
 - **AND** an unverified role does not justify acquiring Operator authority
+
+#### Scenario: Start a Team as explicitly requested
+
+- **WHEN** the user authorizes the coordinator to start a named Team with Operator authority
+- **THEN** the skill directs the coordinator to run `team create NAME --operator` with the Formation file and initial seats, letting Azami resolve its configured credential
+- **AND** if that credential is unavailable, the skill directs the coordinator to prepare the complete command and ask the Operator once to run it from their configured terminal
 
 ### Requirement: Prevent duplicate and foreign installation
 
