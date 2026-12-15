@@ -1019,27 +1019,43 @@ impl Storage {
             if range.run_id != run.0 {
                 return Ok(None);
             }
-            let events =
-                read_run_events_through(transaction.connection(), run, range.last_sequence).await?;
-            let Some(original) = events
-                .first()
-                .and_then(|row| match &row.entry.event.transition {
-                    RunTransition::StartWithSeating { start, .. }
-                        if row.entry.command_id.as_deref() == Some(command) =>
-                    {
-                        start.enrolled_create.as_ref()
-                    }
-                    _ => None,
-                })
-            else {
+            const SOURCE: &str = "SELECT transition FROM azami_ledger_events
+                WHERE run_id = $1 AND sequence = $2 AND command_id = $3
+                    AND node_id = $4 AND actor_kind = 'enrolled_worker_create'";
+            let payload = match transaction.connection() {
+                LedgerConnection::Sqlite(connection) => {
+                    sqlx::query_scalar::<_, String>(SOURCE)
+                        .bind(&run.0)
+                        .bind(range.first_sequence)
+                        .bind(command)
+                        .bind(&source.node_id)
+                        .fetch_optional(connection)
+                        .await
+                }
+                LedgerConnection::Postgres(connection) => {
+                    sqlx::query_scalar::<_, String>(SOURCE)
+                        .bind(&run.0)
+                        .bind(range.first_sequence)
+                        .bind(command)
+                        .bind(&source.node_id)
+                        .fetch_optional(connection)
+                        .await
+                }
+            }
+            .map_err(|_| LedgerError::Read)?;
+            let Some(payload) = payload else {
                 return Ok(None);
             };
-            if original.node_id != source.node_id {
-                return Ok(None);
-            }
-            if original != source {
+            let RunTransition::StartWithSeating { start, .. } =
+                v1::decode(&payload).map_err(|_| LedgerError::InvalidEvent)?
+            else {
+                return Err(LedgerError::InvalidEvent);
+            };
+            if start.enrolled_create.as_ref() != Some(source) {
                 return Err(LedgerError::CommandConflict);
             }
+            let events =
+                read_run_events_through(transaction.connection(), run, range.last_sequence).await?;
             Run::replay(
                 &events
                     .into_iter()

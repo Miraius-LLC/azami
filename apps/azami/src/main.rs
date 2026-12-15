@@ -254,37 +254,45 @@ async fn resolve_member_selection(
     binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<(), Failure> {
     if actor.run.is_empty() || actor.as_member.is_empty() || team_selector_is_name(&actor.run) {
-        let mut seats = configured_member_seats_with_binding(binding)
+        let seats = configured_member_seats_with_binding(binding)
             .await
             .map_err(|error| Failure::SelectedActor {
                 mode: "member",
                 error: Box::new(error),
             })?;
-        if team_selector_is_name(&actor.run) {
-            seats.retain(|seat| actor.as_member.is_empty() || seat.member_id == actor.as_member);
-            select_team_seats(&mut seats, Some(&actor.run))?;
-            actor.run.clone_from(&seats[0].run_id);
-        }
-        *actor = azami_cli::member_selection::resolve(actor, &seats).map_err(|error| {
-            Failure::SelectedActor {
-                mode: "member",
-                error: Box::new(
-                    if error == azami_cli::member_selection::SelectionError::NoMatch
-                        && !actor.run.is_empty()
-                    {
-                        Failure::ExplicitTeamSeatUnavailable {
-                            inspect: format!(
-                                "azami team show --operator --team {}",
-                                azami_cli::quote_shell_word(&actor.run)
-                            ),
-                        }
-                    } else {
-                        Failure::MemberSelection(error)
-                    },
-                ),
-            }
-        })?;
+        resolve_member_selection_from_seats(actor, seats)?;
     }
+    Ok(())
+}
+
+fn resolve_member_selection_from_seats(
+    actor: &mut MemberArgs,
+    mut seats: Vec<azami_client::DiscoveredMemberSeat>,
+) -> Result<(), Failure> {
+    if team_selector_is_name(&actor.run) {
+        seats.retain(|seat| actor.as_member.is_empty() || seat.member_id == actor.as_member);
+        select_team_seats(&mut seats, Some(&actor.run))?;
+        actor.run.clone_from(&seats[0].run_id);
+    }
+    *actor = azami_cli::member_selection::resolve(actor, &seats).map_err(|error| {
+        Failure::SelectedActor {
+            mode: "member",
+            error: Box::new(
+                if error == azami_cli::member_selection::SelectionError::NoMatch
+                    && !actor.run.is_empty()
+                {
+                    Failure::ExplicitTeamSeatUnavailable {
+                        inspect: format!(
+                            "azami team show --operator --team {}",
+                            azami_cli::quote_shell_word(&actor.run)
+                        ),
+                    }
+                } else {
+                    Failure::MemberSelection(error)
+                },
+            ),
+        }
+    })?;
     Ok(())
 }
 
@@ -486,23 +494,32 @@ async fn run(
     match &mut command {
         Command::Run { action } => {
             action.validate_proposed_name()?;
+            let member_seats: Option<Vec<azami_client::DiscoveredMemberSeat>> = None;
             #[cfg(unix)]
-            if matches!(
+            let member_seats = if matches!(
                 action,
                 azami_cli::RunSubcommand::Start {
                     operator: false,
                     run: None,
                     ..
                 }
-            ) && create_from_enrolled_pane(action, &mut binding, json, language).await?
-            {
-                return Ok(());
-            }
+            ) {
+                let Some(seats) =
+                    create_from_enrolled_pane(action, &mut binding, json, language).await?
+                else {
+                    return Ok(());
+                };
+                Some(seats)
+            } else {
+                member_seats
+            };
             if let Some((team, operator)) = action.unconfirmed_target() {
                 return inspect_unconfirmed_team(team, operator).await;
             }
             if let Some(mut actor) = action.member_actor() {
-                if matches!(action, azami_cli::RunSubcommand::Rename { .. }) {
+                if let Some(seats) = member_seats {
+                    resolve_member_selection_from_seats(&mut actor, seats)?;
+                } else if matches!(action, azami_cli::RunSubcommand::Rename { .. }) {
                     resolve_member_selection(&mut actor, &mut binding)
                         .await
                         .map_err(|error| {
@@ -1511,7 +1528,7 @@ async fn create_from_enrolled_pane(
     verified_binding: &mut Option<MemberConnectionBinding>,
     json: bool,
     language: Language,
-) -> Result<bool, Failure> {
+) -> Result<Option<Vec<azami_client::DiscoveredMemberSeat>>, Failure> {
     let configuration = MemberConfiguration::capture()?;
     let settings = configuration.resolve()?;
     let (_, binding) =
@@ -1528,11 +1545,9 @@ async fn create_from_enrolled_pane(
     {
         recorded
     } else {
-        if !configured_member_seats_with_binding(verified_binding)
-            .await?
-            .is_empty()
-        {
-            return Ok(false);
+        let seats = configured_member_seats_with_binding(verified_binding).await?;
+        if !seats.is_empty() {
+            return Ok(Some(seats));
         }
         action
             .execute_enrolled_create(&client, source, false, &mut output, json, language)
@@ -1543,7 +1558,7 @@ async fn create_from_enrolled_pane(
         .lock()
         .write_all(&output)
         .map_err(|error| recorded.output_failure(Failure::OutputFailed(error)))?;
-    Ok(true)
+    Ok(None)
 }
 
 #[cfg(not(unix))]
