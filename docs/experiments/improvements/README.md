@@ -56,6 +56,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-16 | cli | Qualify five-second Task wait holds | On hold | The fixed candidate meets the registered loopback resource, p95, CPU and drain gates. Adoption is pending coordinator approval. | [Record](../cli/held-task-wait-qualification.md) |
+| 2026-12-16 | storage | Attribute idle PostgreSQL reads and CPU by Server loop | On hold | Completed Delivery registrations drove steady full-Team replays. A per-snapshot reuse candidate has not been prototyped. | [Record](../storage/idle-history-reads.md#results) |
 | 2026-12-16 | storage | Measure Ledger writer contention with eight seated callers | On hold | Eight-seat PostgreSQL baseline measured. Read-only writer occupancy is the first candidate. | [Record](../storage/ledger-lock-contention.md) |
 | 2026-12-16 | storage | Attribute seated command latency across CLI, RPC and PostgreSQL | On hold | Client timing and independent latency injection identify serial exchanges as the largest measured opportunity. | [Record](../storage/live-read-latency.md#results) |
 | 2026-12-16 | worker | Measure Codex native queue pickup in an idle standalone session | On hold | The standalone baseline isolates a Codex-side wait. A queue call to the app server that owns the session needs a comparable measurement. | [Record](../worker/codex-native-queue-pickup.md#preregistration) |
@@ -118,13 +119,13 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-16 | storage | Attribute idle PostgreSQL reads and CPU by Server loop | In progress | Identify whether historic Delivery registrations cause repeated Team replay. | [Record](../storage/idle-history-reads.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | storage | Seed the initial idle Delivery history fixture | Stopped | The domain rejected a standalone seat change without a seating batch header, before measurement. | [Record](../storage/idle-history-reads.md#stopped-fixture) |
 | 2026-12-16 | storage | Open the initial 40 ms database-link fixture | Stopped | The original setup deadline expired during disposable Team creation, before any timed command. | [Record](../storage/live-read-latency.md#stopped-setup) |
 | 2026-12-16 | storage | Trace the first read snapshot candidate | Stopped | The shared transaction lost a completion trace for the retained Progress preparation lock. | [Record](../storage/read-snapshots-without-writer.md#discarded-trace-comparison) |
 | 2026-12-15 | cli | Hold Task wait in the Server and return the matching Report body | Stopped | One idle Task increased from 7 to 9 batch RPCs and from 39 to 47 SQL exchanges in 15 seconds. | [Record](../cli/held-task-wait.md#original-implementation) |
@@ -153,6 +154,8 @@ No recorded trials.
 ## Revisit conditions
 
 - **Qualify five-second Task wait holds** — Review the pinned candidate against these samples and qualify any additional deployment conditions before integration. ([Record](../cli/held-task-wait-qualification.md))
+- **Attribute idle PostgreSQL reads and CPU by Server loop** — Resolve a Team once per candidate page and compare the identical terminal-registration and active-recovery fixtures. ([Record](../storage/idle-history-reads.md#results))
+- **Seed the initial idle Delivery history fixture** — Use a validated seating batch with shared command identity before collecting the idle samples. ([Record](../storage/idle-history-reads.md#stopped-fixture))
 - **Measure Ledger writer contention with eight seated callers** — Compare against 10,000 Events and eight simultaneous callers with the same lock boundaries and authority checks. ([Record](../storage/ledger-lock-contention.md))
 - **Attribute seated command latency across CLI, RPC and PostgreSQL** — Pair a live client trace with a warm Server-to-database RTT baseline and correlated Server spans. ([Record](../storage/live-read-latency.md#results))
 - **Open the initial 40 ms database-link fixture** — Start a fresh database with the expanded setup-only deadline, and retain the original uncertain outcome. ([Record](../storage/live-read-latency.md#stopped-setup))

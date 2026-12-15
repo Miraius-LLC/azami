@@ -1,0 +1,83 @@
+Cohort | loop | calls/s | SQL/s | returned rows/s | history reads/s | Event rows/s | Event DataRow MiB/s | CPU ms/s
+server | message-sweep | 0.028 | 0.250 | 0.056 | 0.000 | 0.000 | 0.000 | 0.024
+server | reader-renewal | 0.111 | 0.667 | 0.222 | 0.000 | 0.000 | 0.000 | 0.064
+  SQL/s 0.917; wire rows/s 0.278; wire DataRow MiB/s 0.000; wire total MiB/s 0.000; Server fixture process CPU ms/s 0.128
+clean | WorkerHeartbeat | 3.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.397
+clean | cancellation-scan | 2.333 | 4.666 | 0.000 | 0.000 | 0.000 | 0.000 | 0.263
+clean | deferred-scan | 2.944 | 5.888 | 0.000 | 0.000 | 0.000 | 0.000 | 0.327
+clean | message-notice-scan | 2.611 | 5.222 | 0.000 | 0.000 | 0.000 | 0.000 | 0.245
+clean | message-sweep | 0.028 | 0.250 | 0.056 | 0.000 | 0.000 | 0.000 | 0.023
+clean | ordinary-reoffer | 2.916 | 5.833 | 2.916 | 0.000 | 0.000 | 0.000 | 0.412
+clean | reader-renewal | 0.111 | 0.667 | 0.222 | 0.000 | 0.000 | 0.000 | 0.056
+clean | unattributed | 0.000 | 3.000 | 3.000 | 0.000 | 0.000 | 0.000 | 0.000
+  SQL/s 25.525; wire rows/s 6.194; wire DataRow MiB/s 0.000; wire total MiB/s 0.001; Server fixture process CPU ms/s 3.005
+  foreground show: n=10; median 58.359 ms; max 61.420 ms; >=400 ms: 0
+  foreground list: n=10; median 53.906 ms; max 55.984 ms; >=400 ms: 0
+workers | WorkerHeartbeat | 2.916 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.331
+workers | cancellation-scan | 1.638 | 6.720 | 40292.630 | 3.444 | 40289.187 | 12.900 | 50.798
+  2.102 replays/completed call; 11700 rows/replay
+workers | deferred-scan | 2.833 | 40.045 | 401627.540 | 34.324 | 401592.216 | 128.587 | 501.744
+  12.118 replays/completed call; 11700 rows/replay
+workers | message-notice-scan | 1.416 | 2.833 | 0.000 | 0.000 | 0.000 | 0.000 | 0.166
+workers | message-sweep | 0.028 | 0.250 | 0.056 | 0.000 | 0.000 | 0.000 | 0.011
+workers | ordinary-reoffer | 2.888 | 5.776 | 2.888 | 0.000 | 0.000 | 0.000 | 0.396
+workers | reader-renewal | 0.083 | 0.500 | 0.167 | 0.000 | 0.000 | 0.000 | 0.034
+workers | unattributed | 0.000 | 2.916 | 2.916 | 0.000 | 0.000 | 0.000 | 0.000
+  SQL/s 59.040; wire rows/s 442432.366; wire DataRow MiB/s 141.652; wire total MiB/s 141.654; Server fixture process CPU ms/s 560.045
+  foreground show: n=10; median 68.070 ms; max 583.263 ms; >=400 ms: 1
+  foreground list: n=10; median 64.812 ms; max 754.915 ms; >=400 ms: 2
+wait | ExecuteFormationEntry | 0.194 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 3.931
+wait | WorkerHeartbeat | 2.917 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.341
+wait | cancellation-scan | 1.750 | 6.833 | 39002.000 | 3.333 | 38998.667 | 12.487 | 49.270
+  1.905 replays/completed call; 11700 rows/replay
+wait | deferred-scan | 2.889 | 41.721 | 419921.647 | 35.888 | 419885.648 | 134.444 | 519.409
+  12.423 replays/completed call; 11700 rows/replay
+wait | message-notice-scan | 1.472 | 2.944 | 0.000 | 0.000 | 0.000 | 0.000 | 0.179
+wait | message-sweep | 0.028 | 0.250 | 0.056 | 0.000 | 0.000 | 0.000 | 0.020
+wait | ordinary-reoffer | 2.944 | 5.889 | 2.944 | 0.000 | 0.000 | 0.000 | 0.494
+wait | reader-renewal | 0.111 | 0.667 | 0.222 | 0.000 | 0.000 | 0.000 | 0.057
+wait | unattributed | 0.000 | 3.500 | 2278.033 | 0.194 | 2274.922 | 0.728 | 0.000
+  11700 rows/replay
+  SQL/s 61.803; wire rows/s 461529.919; wire DataRow MiB/s 147.767; wire total MiB/s 147.769; Server fixture process CPU ms/s 583.943
+  foreground show: n=10; median 68.636 ms; max 575.339 ms; >=400 ms: 1
+  foreground list: n=10; median 62.684 ms; max 372.421 ms; >=400 ms: 0
+double | WorkerHeartbeat | 3.082 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.549
+double | cancellation-scan | 1.416 | 5.330 | 59770.250 | 2.554 | 59767.696 | 19.173 | 84.579
+  1.804 replays/completed call; 23400 rows/replay
+double | deferred-scan | 2.110 | 29.651 | 594454.703 | 25.403 | 594428.717 | 190.687 | 768.973
+  12.039 replays/completed call; 23400 rows/replay
+double | message-notice-scan | 1.055 | 2.110 | 0.000 | 0.000 | 0.000 | 0.000 | 0.131
+double | message-sweep | 0.028 | 0.250 | 0.056 | 0.000 | 0.000 | 0.000 | 0.023
+double | ordinary-reoffer | 2.054 | 4.109 | 2.054 | 0.000 | 0.000 | 0.000 | 0.299
+double | reader-renewal | 0.083 | 0.500 | 0.167 | 0.000 | 0.000 | 0.000 | 0.032
+double | unattributed | 0.000 | 3.082 | 3.082 | 0.000 | 0.000 | 0.000 | 0.000
+  SQL/s 45.031; wire rows/s 654911.000; wire DataRow MiB/s 210.081; wire total MiB/s 210.082; Server fixture process CPU ms/s 852.272
+  foreground show: n=10; median 740.905 ms; max 1296.560 ms; >=400 ms: 8
+  foreground list: n=10; median 649.584 ms; max 1377.824 ms; >=400 ms: 9
+before | WorkerHeartbeat | 2.916 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.370
+before | cancellation-scan | 1.555 | 6.471 | 38997.249 | 3.333 | 38993.916 | 12.486 | 47.474
+  2.143 replays/completed call; 11700 rows/replay
+before | deferred-scan | 2.861 | 40.799 | 410121.344 | 35.050 | 410086.017 | 131.307 | 504.501
+  12.252 replays/completed call; 11700 rows/replay
+before | message-notice-scan | 1.444 | 2.888 | 0.000 | 0.000 | 0.000 | 0.000 | 0.193
+before | message-sweep | 0.028 | 0.250 | 0.056 | 0.000 | 0.000 | 0.000 | 0.021
+before | ordinary-reoffer | 2.916 | 5.832 | 2.916 | 0.000 | 0.000 | 0.000 | 0.522
+before | reader-renewal | 0.083 | 0.500 | 0.167 | 0.000 | 0.000 | 0.000 | 0.037
+before | unattributed | 0.000 | 2.916 | 2.916 | 0.000 | 0.000 | 0.000 | 0.000
+  SQL/s 59.657; wire rows/s 449449.653; wire DataRow MiB/s 143.899; wire total MiB/s 143.901; Server fixture process CPU ms/s 562.583
+  foreground show: n=10; median 66.325 ms; max 511.191 ms; >=400 ms: 2
+  foreground list: n=10; median 62.419 ms; max 411.831 ms; >=400 ms: 1
+dense | WorkerHeartbeat | 2.916 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.340
+dense | cancellation-scan | 1.777 | 6.998 | 40292.638 | 3.444 | 40289.195 | 12.986 | 51.927
+  1.938 replays/completed call; 11700 rows/replay
+dense | deferred-scan | 2.583 | 62.344 | 668403.517 | 57.124 | 668345.755 | 215.427 | 830.341
+  22.118 replays/completed call; 11700 rows/replay
+dense | message-notice-scan | 1.750 | 3.499 | 0.000 | 0.000 | 0.000 | 0.000 | 0.210
+dense | message-sweep | 0.028 | 0.250 | 0.056 | 0.000 | 0.000 | 0.000 | 0.013
+dense | ordinary-reoffer | 2.666 | 5.332 | 2.666 | 0.000 | 0.000 | 0.000 | 0.361
+dense | reader-renewal | 0.111 | 0.666 | 0.222 | 0.000 | 0.000 | 0.000 | 0.049
+dense | unattributed | 0.000 | 2.916 | 2.916 | 0.000 | 0.000 | 0.000 | 0.000
+  SQL/s 82.006; wire rows/s 709178.776; wire DataRow MiB/s 228.572; wire total MiB/s 228.574; Server fixture process CPU ms/s 902.837
+  foreground show: n=10; median 473.504 ms; max 570.527 ms; >=400 ms: 6
+  foreground list: n=10; median 283.061 ms; max 987.608 ms; >=400 ms: 2
+EXCLUDED initial-seed-failure.txt: incomplete cohort

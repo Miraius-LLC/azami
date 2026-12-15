@@ -41,6 +41,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | CPU | Attribute idle PostgreSQL reads and CPU by Server loop | On hold | Completed Delivery registrations drove steady full-Team replays. A per-snapshot reuse candidate has not been prototyped. | [Record](../storage/idle-history-reads.md#results) |
 | 2026-12-16 | Latency | Measure Ledger writer contention with eight seated callers | On hold | Eight-seat PostgreSQL baseline measured. Read-only writer occupancy is the first candidate. | [Record](../storage/ledger-lock-contention.md) |
 | 2026-12-16 | Latency | Attribute seated command latency across CLI, RPC and PostgreSQL | On hold | Client timing and independent latency injection identify serial exchanges as the largest measured opportunity. | [Record](../storage/live-read-latency.md#results) |
 | 2026-12-15 | Latency | Attribute CLI latency to remote PostgreSQL exchanges | On hold | Static counts and a measurement plan exist. The isolated remote TLS fixture and instrumented builds are pending. | [Record](../storage/postgres-cli-round-trips.md) |
@@ -51,21 +52,18 @@ Experiments for the storage adapter in `packages/storage`.
 | 2026-12-11 | Diagnosis | Index the report-body retention query | On hold | The batch already bounds deletions. Before adding a migration and write amplification, measure the query against the current two-second budget and include the cost to ledger writes. Revisit if scans approach the budget or expired content regularly remains after cleanup. | [Record](../decisions/index-report-body-retention.md) |
 | 2026-12-07 | Latency | Use SQLite WAL with synchronous=NORMAL | On hold | Revisit after measuring again with one transaction per command. | [Record](../decisions/sqlite-wal-and-normal-synchronous.md) |
 
-## In progress
-
-| Date | Category | Title | Decision | Reason | Details |
-| --- | --- | --- | --- | --- | --- |
-| 2026-12-16 | CPU | Attribute idle PostgreSQL reads and CPU by Server loop | In progress | Identify whether historic Delivery registrations cause repeated Team replay. | [Record](../storage/idle-history-reads.md) |
-
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | CPU | Seed the initial idle Delivery history fixture | Stopped | The domain rejected a standalone seat change without a seating batch header, before measurement. | [Record](../storage/idle-history-reads.md#stopped-fixture) |
 | 2026-12-16 | Latency | Open the initial 40 ms database-link fixture | Stopped | The original setup deadline expired during disposable Team creation, before any timed command. | [Record](../storage/live-read-latency.md#stopped-setup) |
 | 2026-12-16 | Latency | Trace the first read snapshot candidate | Stopped | The shared transaction lost a completion trace for the retained Progress preparation lock. | [Record](../storage/read-snapshots-without-writer.md#discarded-trace-comparison) |
 
 ## Revisit conditions
 
+- **Attribute idle PostgreSQL reads and CPU by Server loop** — Resolve a Team once per candidate page and compare the identical terminal-registration and active-recovery fixtures. ([Record](../storage/idle-history-reads.md#results))
+- **Seed the initial idle Delivery history fixture** — Use a validated seating batch with shared command identity before collecting the idle samples. ([Record](../storage/idle-history-reads.md#stopped-fixture))
 - **Measure Ledger writer contention with eight seated callers** — Compare against 10,000 Events and eight simultaneous callers with the same lock boundaries and authority checks. ([Record](../storage/ledger-lock-contention.md))
 - **Attribute seated command latency across CLI, RPC and PostgreSQL** — Pair a live client trace with a warm Server-to-database RTT baseline and correlated Server spans. ([Record](../storage/live-read-latency.md#results))
 - **Open the initial 40 ms database-link fixture** — Start a fresh database with the expanded setup-only deadline, and retain the original uncertain outcome. ([Record](../storage/live-read-latency.md#stopped-setup))
