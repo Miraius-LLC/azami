@@ -5,6 +5,7 @@
 ## Unreleased
 
 - **Reduce Formation command SQL exchanges**: In the first-attempt PostgreSQL fixture, application SQL and transaction boundaries fall from 50 to 23 for `task create`, 45 to 18 for `task write`, 38 to 20 for `task read` and the first Result page of `task wait`, and 35 to 15 for `task list`, `member show`, and seated `team show`. Elapsed time was not measured.
+- **Keep pane activity current**: The Worker compares the full Herdr snapshot every five seconds, so working and idle changes appear without another pane event, including after Herdr restarts.
 - **Explain Member seat verification failures**: Identify missing pane context, unavailable observation, changed bindings, and an expired preparation or unconfirmed response. Keep safe Report retries tied to the same Command ID and stdin, distinguish managed and manual Worker checks, and keep unknown or foreign seats opaque.
 - **Explain why delivery is waiting**: Worker status shows the admission stage during confirmation and reports closed admission during shutdown. Task and Team status distinguish common deferrals, retain base recovery reasons for older clients, and suggest the next step. See the [Ledger rollback conditions](docs/operations/server.md#roll-back-detailed-delivery-deferrals).
 - **Separate Task creation from Delivery**: `task create` keeps the recorded Task ID even when Delivery dispatch or retry reservation cannot be confirmed, with Team inspection guidance.
