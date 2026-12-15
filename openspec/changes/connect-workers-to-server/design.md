@@ -273,3 +273,22 @@ provider enforces an expected session when sending. A network partition can
 leave delivery uncertain. Reconciliation retains that fact and protects
 against repeated input. Repository evidence relies on the paired Worker.
 Retaining provenance allows that trust decision to be audited.
+
+### Herdr activity reconciliation
+
+Keep one lifecycle subscription through pane creation, changes and removal.
+Treat events as invalidations and reconcile with a stable snapshot before
+publishing updates. A snapshot invalidated by concurrent events is discarded.
+The existing attempt cap and read budget bound the retry work. On lost
+continuity the Worker reconnects and bootstraps from a new subscription and
+snapshot. Snapshot-only seat checks stop after the initial stable snapshot.
+
+Reconcile after five seconds without a successful snapshot using a separate
+local socket. A persistent status-only change on a healthy provider is
+observed within the five-second interval plus the two-second read budget.
+Server receipt additionally depends on Worker scheduling and report transport.
+The [30-pane experiment](../../../docs/experiments/herdr/observation-snapshot-cadence.md)
+records the interval decision. Only differences become reports to the Server.
+The reported receive time describes the last report for the pane. A quiet, unchanged pane
+can retain an old receive time. The service status probe verifies an independent
+initial subscription and snapshot and cannot detect an old running projection.

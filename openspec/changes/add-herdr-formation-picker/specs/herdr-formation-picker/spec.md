@@ -2,285 +2,172 @@
 
 ## Purpose
 
-The bundled Herdr plugin provides a keyboard-driven picker for starting a
-Formation Run and managing the Members seated in a running Run.
+Create a named Team with its initial seating and inspect authorized Team and
+setup information from a single Herdr popup.
 
 ## ADDED Requirements
 
-### Requirement: Open the picker through Herdr's plugin host
+### Requirement: Open one Herdr-managed popup
 
-The plugin SHALL declare workspace and pane actions and open the picker in
-a Herdr-managed terminal popup with the invoking context. The picker SHALL
-use the host popup for focus, input, and lifecycle.
+The plugin SHALL expose one Herdr action that opens a centered terminal popup.
+Its internal tabs SHALL be Picker, Teams and Settings. The user SHALL control
+the launch binding. Herdr SHALL own host focus and the popup lifecycle.
 
-#### Scenario: Open from the context of a pane
+#### Scenario: Open and navigate from an existing pane
 
-- **WHEN** the caller invokes the picker from a Herdr pane
-- **THEN** the picker opens in a Herdr popup with the pane's workspace context
-- **AND** closing the popup restores focus to the underlying Herdr view
+- **WHEN** the user invokes the action from a pane
+- **THEN** the popup uses the invoking workspace and pane as context and provides keyboard tab navigation
+- **AND** changing tabs preserves the Picker draft and closing restores the previous Herdr focus
+- **AND** the invoking context supplies no credentials or authority
 
 #### Scenario: Herdr is already showing a modal
 
-- **WHEN** Herdr cannot open the picker because another modal is active
-- **THEN** the action reports that the picker can be opened after the modal closes
+- **WHEN** Herdr refuses to open the popup because another modal is active
+- **THEN** the launcher explains the refusal and asks the user to close the modal before trying again
 
-### Requirement: Use the picker to start and manage a Run
+### Requirement: Create a named Team from one confirmed draft
 
-The picker SHALL submit each confirmed draft as one
-`establish-formation-run-lifecycle` command. It SHALL use the opaque binding revision
-from the server projection for each target session being placed. A seating
-change SHALL also carry the expected seating-plan revision. The server
-SHALL apply the lifecycle's seating preconditions and commit the complete
-draft atomically.
+Picker SHALL use one explicitly selected Formation TOML, its declared Role order
+and a required Team name. Only explicit Operator authority SHALL submit the
+confirmed draft. The initial seats and Team creation SHALL commit as one command.
 
-#### Scenario: Start a Run from a selected definition
+#### Scenario: Review and create a Team
 
-- **WHEN** the caller selects a Formation definition, chooses panes for
-  its Roles, and confirms the draft
-- **THEN** the picker starts a Run with the selected seating and shows the
-  result returned by the server
+- **WHEN** the Operator supplies a valid definition and name, selects eligible panes and confirms the placements
+- **THEN** Picker submits one create request with the full initial seating and shows the resulting Team name and ID
+- **AND** it uses the binding revision for each target and writes no partial seating if validation fails
 
-#### Scenario: Change the seating of a running Run
+#### Scenario: Keep Role choices while navigating
 
-- **WHEN** the Operator or current coordinator Member opens a running Run in the picker
-- **THEN** the picker shows its current seating as the starting draft
-- **AND** the caller can confirm changes that add, remove, or move panes
-  within the Run's Roles
+- **WHEN** the Operator moves between pane rows or tabs
+- **THEN** Picker retains choices and cycles each eligible pane through Unassigned and the Roles in declaration order with Left and Right
+- **AND** the reverse order is available and the coordinator Role keeps its declared label
 
-#### Scenario: Move a seated session within the same Run
+#### Scenario: Require valid inputs and a valid draft
 
-- **WHEN** the caller moves an already seated session whose Member has
-  no open Assignments to an available Role in the same Run and confirms
-  the valid draft
-- **THEN** the picker submits the source and destination as a move in the
-  confirmed plan
-- **AND** the server commits the new seating with the same Member
-  seated once, in the destination Role
+- **WHEN** the TOML or name is missing or invalid, the coordinator is unseated, or Role or pane selections conflict
+- **THEN** Picker identifies the input or rows that need correction and offers a next step without submitting a write
 
-#### Scenario: A multi-pane change fails validation
+#### Scenario: Cancel before submission
 
-- **WHEN** a confirmed draft adds, removes, or moves several panes and
-  the server rejects any part of the draft
-- **THEN** the picker shows why the draft could not be applied
-- **AND** all seating remains as it was before the command
+- **WHEN** the Operator exits the draft before confirming a create request
+- **THEN** Picker discards it and the server receives no write
 
-#### Scenario: The response to a confirmed draft is lost
+#### Scenario: Name conflict preserves the draft
 
-- **WHEN** the response to a start or seating change is lost and the
-  server's idempotency guarantee makes retry safe
-- **THEN** a retry uses the same command ID, intent, and authenticated actor
-- **AND** a committed command returns its saved result without creating
-  another Run or applying another seating change
+- **WHEN** the server definitively refuses creation before commit because the name is occupied
+- **THEN** Picker preserves the Formation input, name and seat choices and focuses the name field
+- **AND** a corrected name requires another explicit confirmation and a new Command ID
 
-#### Scenario: A lost response cannot be retried safely
+### Requirement: Use the shared observations and reject stale placements
 
-- **WHEN** a command may have been submitted and the client has no
-  idempotency guarantee for the operation
-- **THEN** the picker shows that the outcome is unknown and offers to
-  inspect the Run without resending the command
+Picker SHALL use the shared client's `ReadPickerView` for pane observations.
+Only current eligible bindings with a revision SHALL be placement targets.
+The Worker SHALL own native observation I/O.
 
-#### Scenario: Open the picker without a definition
+#### Scenario: Observation is missing, pending or stale
 
-- **WHEN** the caller opens the start flow before choosing a Formation
-  definition
-- **THEN** the picker directs the caller to select a definition before
-  editing or confirming seating
+- **WHEN** a pane has no usable observation, requires agent interaction, or has lost continuity
+- **THEN** Picker distinguishes these conditions and gives the corresponding recovery step
+- **AND** the pane cannot be confirmed while its binding is unavailable
 
-#### Scenario: The seating plan becomes stale during editing
+#### Scenario: A selected binding changes
 
-- **WHEN** the server rejects the expected seating-plan revision after
-  seating or an affected Member's open Assignments changed
-- **THEN** the picker explains the conflict and asks the caller to
-  review and confirm the refreshed draft
-- **AND** the explanation omits the internal revision
+- **WHEN** the server finds a selected binding stale or changed while validating a new create before commit
+- **THEN** the server rejects the whole draft
+- **AND** Picker refreshes the view and requests another review and confirmation
+- **AND** an unrelated observation change leaves valid choices intact
 
-#### Scenario: A pane observation changes before submission
+### Requirement: Recover creation under the original authority
 
-- **WHEN** a target binding revision in a confirmed start or seating
-  draft is stale
-- **THEN** the server rejects the draft without applying it
-- **AND** the picker refreshes the server view and asks the caller to
-  review and confirm the new choices
+Before dispatch, Picker SHALL save one protected recovery record outside the
+popup, scoped to the server and original Operator, with the immutable Team ID
+and Command ID. The record SHALL durably contain the complete confirmed
+intent for exact replay and SHALL omit credentials and other secrets.
+Picker SHALL resolve pending recovery before a new create.
 
-#### Scenario: An unrelated pane observation changes
+#### Scenario: Stop when recovery cannot be saved
 
-- **WHEN** an observation changes for a pane outside the confirmed draft
-- **THEN** the unrelated update leaves the draft valid
+- **WHEN** the complete secret-free retry input cannot be safely persisted or its slot contains an unresolved create
+- **THEN** Picker sends no create request and explains what prevented dispatch and the next step without revealing secrets
 
-### Requirement: Preserve Run actor authority
+#### Scenario: Reopen after saving but before dispatch
 
-The server SHALL authorize Run operations under the lifecycle contract.
-Only an authorized Operator may start the first Run of a Formation.
-A current coordinator Member may start a follow-on Run of the same
-Formation for the same Operator. Either actor may change seating or
-end a Run they control. The server SHALL record the actual actor
-separately from ownership. Local configuration locks SHALL constrain
-the local user's picker and CLI actions.
+- **WHEN** the popup closes just after persisting the complete record and before sending the request
+- **THEN** Picker reopens in recovery and inspection does not establish a committed result
+- **AND** an explicit retry with the saved input, original authority and IDs creates exactly one Team if the request is valid
 
-#### Scenario: A coordinator Member starts a follow-on Run
+#### Scenario: Reopen after a create response is lost
 
-- **WHEN** the current coordinator of an active Run starts another
-  Run of the same Formation
-- **THEN** the picker supplies the source Run to the lifecycle command
-- **AND** the server preserves the owning Operator and records the
-  coordinator Member as the actor
+- **WHEN** the popup closes with an uncertain create outcome and reopens
+- **THEN** Picker first inspects the original Team and command under the recorded server and Operator authority
+- **AND** an empty read, refusal to read, or failed read leaves the outcome uncertain
+- **AND** Picker blocks a new create and offers a manual retry only after inspection and with the exact original intent, authority and IDs
+- **AND** a retry after a committed create returns the original result and leaves exactly one Team for that command
 
-#### Scenario: The Operator confirms a seating change
+#### Scenario: A committed response is delayed while observations or name ownership change
 
-- **WHEN** the Operator submits a permitted change using their own client
-  credentials
-- **THEN** the server records the Operator as the actor
+- **WHEN** a create commits but its response is delayed or lost, and a binding changes or another Team later takes the original name
+- **THEN** Picker keeps the outcome pending until it can establish the result
+- **AND** the server returns a matching committed result before rechecking live bindings or name availability
+- **AND** only a definitive pre-commit refusal can return the operation to an editable draft
 
-#### Scenario: A coordinator Member confirms a seating change
+#### Scenario: The Operator credential or permission is unavailable
 
-- **WHEN** the coordinator submits a permitted change using a short-lived
-  Member token issued after the local Worker verified its pane and session
-- **THEN** the server records that Member as the actor
+- **WHEN** the selected authority cannot perform creation or local policy disallows it
+- **THEN** Picker identifies the applicable setup or policy check and submits no write
+- **AND** it does not switch credentials
 
-#### Scenario: The Worker's Member token is rejected
+### Requirement: Inspect only authorized Teams
 
-- **WHEN** the shared client reports a rejected Member token
-- **THEN** the picker directs the caller back to the Worker to restore
-  the verified session binding and refresh the Run state
-- **AND** recovery submits no Run command and preserves the chosen actor
+Teams SHALL list authorized active Teams by their authoritative names and
+immutable IDs using the shared directory read. It SHALL fetch detail only for
+the selected Team ID using the shared status read.
 
-#### Scenario: A local lock disallows a picker action
+#### Scenario: Inspect a selected Team
 
-- **WHEN** a local configuration lock disallows an action for the current user
-- **THEN** the picker explains the restriction and submits no command
+- **WHEN** a caller selects a Team in an authorized directory page
+- **THEN** the detail shows the permitted state, Roles, Members and vacancies available from the status read
+- **AND** selection and refresh do not modify a Team
 
-### Requirement: Select pane Roles with arrow keys
+#### Scenario: Distinguish empty and unavailable data
 
-Up and Down SHALL move focus between panes. Right SHALL cycle the focused
-pane through Unassigned and the Formation's Roles in declaration order.
-Left SHALL cycle in reverse. The picker SHALL display each Role's name.
-Enter SHALL confirm the seating draft and Esc SHALL discard it. Role
-selection SHALL use the arrow keys as its sole keyboard controls.
+- **WHEN** the directory or detail is empty, refused, fails to load, or contains unavailable observations
+- **THEN** Teams renders the distinct outcome without broadening access or interpreting absent observations as stopped work
 
-#### Scenario: Move through declared Roles in both directions
+### Requirement: Inspect public settings and setup guidance
 
-- **WHEN** the definition declares Roles named Lead, Build, and Verify in
-  that order and the focused pane is Unassigned
-- **THEN** Right cycles through Lead, Build, Verify, and Unassigned
-- **AND** Left from Unassigned selects Verify
-- **AND** the same Role labels appear even when Lead is the coordinator Role
+Settings SHALL display the effective public endpoint, language, authority mode
+and settings sources or correction locations. It SHALL perform no writes to
+local configuration or Herdr.
 
-#### Scenario: Change focus before confirming
+#### Scenario: Set up a launch binding and coexist with Auto Title
 
-- **WHEN** the caller changes a pane's draft Role and presses Down
-- **THEN** focus moves to another pane and the first pane's draft choice
-  remains in the picker
-- **AND** the Run changes only after the caller confirms the draft
+- **WHEN** the user reads setup guidance
+- **THEN** it explains how to choose an unused binding and omits `prefix+f` and `prefix+a` as recommended bindings
+- **AND** separate optional coexistence guidance describes `HERDR_AUTO_TITLE_PANES=false` without changing the environment or a pane label
 
-#### Scenario: Cancel a seating draft
+### Requirement: Document one first-install path through Team creation
 
-- **WHEN** the caller changes a Role selection and presses Esc
-- **THEN** the popup closes and discards the unapplied draft
-- **AND** the server's Run and seating stay unchanged
+The release SHALL document the verified Herdr version, install source and
+command, keyless open action, existing Operator and Worker setup, and a
+sample Formation file in one procedure available outside the popup.
 
-#### Scenario: Two panes select the same Role
+#### Scenario: Create the first Team from an uninstalled environment
 
-- **WHEN** two pane rows in the seating draft select the same Role
-- **THEN** the picker marks both rows and prevents submission
-- **AND** an existing occupant remains selected until the caller
-  explicitly changes that row
+- **WHEN** a user follows the published procedure in a fresh environment with no plugin or custom binding
+- **THEN** they can install the plugin, open it without a keybinding and confirm a named Team with an initial seat
+- **AND** Teams shows the resulting Team and seat
+- **AND** the procedure offers recovery for installation, launch and configuration without requiring changes to Auto Title
 
-#### Scenario: Review changes before applying seating
+### Requirement: Keep typed data and localized diagnostics at the UI boundary
 
-- **WHEN** the draft removes a pane or moves it to another Role
-- **THEN** the picker displays the affected panes and choices before
-  Enter can submit the draft
+The popup SHALL use typed shared client and configuration data. It SHALL
+localize controls and diagnostics in English and Japanese and omit credentials,
+session IDs and internal revisions.
 
-### Requirement: Show choices, pane activity, and results
+#### Scenario: Explain a failed action without exposing internals
 
-The picker SHALL show Herdr pane labels, current activity when
-available, Role choices, and the result of a confirmed Run command.
-It SHALL show shared agent and model values once and highlight
-differences on the affected rows. It SHALL identify a Run by its
-Formation name and start time. Internal pane and Run IDs, revisions,
-storage locations, and account names SHALL remain hidden.
-
-#### Scenario: Panes share an agent and differ in model
-
-- **WHEN** all visible panes use the same agent and one uses a different model
-- **THEN** the agent is shown once and the different model is shown on the
-  affected row
-
-#### Scenario: An observation is missing or stale
-
-- **WHEN** observation continuity is lost or the host cannot supply activity
-- **THEN** the picker marks retained observations with lost continuity as
-  stale and shows unavailable where there is no observation to display
-- **AND** the pane label and Role choice remain visible
-
-#### Scenario: A pane becomes unavailable before application
-
-- **WHEN** a selected pane becomes unavailable before the server applies the
-  draft
-- **THEN** the picker identifies the affected pane and offers a way to review
-  the available panes before trying again
-
-### Requirement: Read pane observations through the server client
-
-The Worker provider SHALL obtain Herdr pane and agent observations using
-the structured host APIs and publish them to the server. The server SHALL
-provide the revisioned projection defined by `connect-workers-to-server`.
-The picker SHALL read that projection through the shared client for
-display and selection. Only a current pane-to-session binding with a
-binding revision can supply a placement target. All native observation
-I/O SHALL stay in the Worker provider.
-
-#### Scenario: Pane activity changes while the picker is open
-
-- **WHEN** the Worker publishes an updated pane observation to the server
-- **THEN** the picker updates the pane's displayed activity from the
-  server view
-- **AND** after a read interruption the picker restores observation
-  continuity through the server client
-
-### Requirement: Confirm destructive Run actions separately
-
-The initial picker SHALL limit seating confirmation to Run start and
-seating changes. After v0.0.2, if the follow-up disband action is enabled, the plugin
-SHALL expose it as a separate Herdr action with explicit confirmation,
-the Formation name and Run start time, and the consequence of ending the
-Run. The confirmation SHALL default to cancellation.
-
-#### Scenario: Apply seating with Enter
-
-- **WHEN** the caller presses Enter while editing seating
-- **THEN** the picker submits the seating draft and leaves the Run active
-
-#### Scenario: Disband a running Run
-
-- **WHEN** the follow-up Herdr disband action is available after v0.0.2 and the caller invokes it for a selected Run
-- **THEN** the popup shows the Formation name and Run start time with
-  cancellation focused
-- **AND** the Run ends only if the caller explicitly selects and confirms
-  the disband action
-
-### Requirement: Localize the picker in English and Japanese
-
-The picker SHALL resolve its interface labels, help, confirmations, and
-results through the shared localization defined by `add-localized-messages`.
-English and Japanese SHALL both cover the picker flow. Formation Role names
-and Herdr pane labels SHALL retain their supplied text.
-
-#### Scenario: Open and confirm in Japanese
-
-- **WHEN** the caller opens the picker in Japanese and applies a draft
-- **THEN** the picker renders controls and the result in Japanese
-- **AND** the Role names defined in the Formation are displayed unchanged
-
-### Requirement: Keep picker presentation at the integration boundary
-
-The picker renderer SHALL own its interface text and map its display
-values to the shared public localization API. That API SHALL remain
-independent of the Formation domain and the Herdr plugin.
-
-#### Scenario: Render a Role and a Run command outcome
-
-- **WHEN** the picker displays a Role and the outcome of a Run command
-- **THEN** the renderer supplies the Role name and outcome values to the
-  localization API
-- **AND** the shared API requires only generic keys and values
+- **WHEN** a popup action, read or creation fails
+- **THEN** the selected language describes what stopped, why and what to do next
+- **AND** any authorization-sensitive data remains within the existing access rules
