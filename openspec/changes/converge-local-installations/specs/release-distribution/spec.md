@@ -2,16 +2,25 @@
 
 ## ADDED Requirements
 
-### Requirement: Gate automatic updates on steady-state mixed-version acceptance
+### Requirement: Gate automatic updates on steady-state deployment acceptance
 
-Automatic updates SHALL require steady-state acceptance for all supported server, Worker, and CLI combinations of the previous stable and candidate. Acceptance SHALL execute delivered command text unchanged, installed hooks, and reports and verify task and delivery outcomes. Stage 1 can ship independently of automatic-update eligibility.
+Automatic updates SHALL require steady-state acceptance for each deployment combination promised by the release. Acceptance SHALL run delivered commands unchanged, installed hooks, and reports and verify Task and Delivery outcomes. Stage 1 can ship independently of automatic-update eligibility.
 
-#### Scenario: Previous stable and candidate coexist
-- **WHEN** a candidate is evaluated for automatic updates
-- **THEN** acceptance tests all eight server, Worker, and CLI combinations on supported Worker platforms and providers
-- **AND** it tests actual previous and candidate hook executables against each running Worker version
+#### Scenario: Matched deployment with an exact candidate
+- **WHEN** a v0.0.3 candidate is evaluated for automatic updates under [ADR 0012](../../../../../docs/adr/0012-fresh-ledger-release-cutover.md)
+- **THEN** acceptance tests exact matching artifacts and a fresh public Ledger on supported Worker platforms and providers
+- **AND** it tests the actual hook executables required by each supported transition
 - **AND** candidate guidance uses first-stage vocabulary including `team` and `task write`
 - **AND** emitted commands succeed unchanged and reports reach the intended task and member
+
+#### Scenario: A future release promises full mixed-version operation
+- **WHEN** a release promises full previous-stable and candidate interoperability
+- **THEN** acceptance tests all eight server, Worker, and CLI combinations
+
+#### Scenario: Unsupported deployment combination
+- **WHEN** an unsupported mixed deployment is evaluated for automatic updates
+- **THEN** it is ineligible and the unsupported combination is explicit
+- **AND** acceptance verifies a clear refusal where an unsupported peer attempts to connect
 
 #### Scenario: Steady-state incompatibility
 - **WHEN** a delivered command, installed hook, or report fails in a required combination

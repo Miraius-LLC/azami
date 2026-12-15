@@ -162,27 +162,24 @@ image, digest or floating tag is promised for an RC.
 
 ### Ledger and configuration transitions
 
-A version suffix is not a compatibility promise. Candidate records must name
-schema generation, activated Event versions, configuration/Formation changes,
-and tested rollback targets. `packages/storage/src/compatibility.rs:235-270`
-checks generation and known migration history; accepting additive migrations
-alone is insufficient. `packages/storage/src/ledger/event_registry.rs:303-337`
-rejects readers lacking activated Event support. Never lower floors, delete
-registry entries or rewrite historical Events to force a downgrade.
+[ADR 0012](../../../docs/adr/0012-fresh-ledger-release-cutover.md) requires
+a fresh public v0.0.3 Ledger and matching server, Worker, and CLI builds.
+Candidate records must name schema generation, activated Event versions,
+configuration and Formation changes, and tested rollback targets.
+`packages/storage/src/compatibility.rs:235-270` checks generation and known
+migration history. `packages/storage/src/ledger/event_registry.rs:303-337`
+rejects readers lacking activated Event support. Preserve compatibility
+floors, registry entries, and historical Events during recovery.
 
 | Transition | Ledger | Configuration and commands |
 | --- | --- | --- |
-| RC to final from the accepted candidate | Expected same storage contract; prove replay of RC-written data on SQLite/PostgreSQL before saying so; release-only version bump introduces no migration | Preserve protected configuration and Worker enrollment; version-label any final changes; replace server/Workers/CLI together |
-| RC to 0.0.2 with verified compatible schema and Event set | In-place return is allowed only by candidate-specific old-binary evidence; retain original IDs | Restore 0.0.2 commands, launchers, Formation files and saved old configuration; Task rename is a CLI/file break, not automatic backward translation |
-| RC to 0.0.2 with new unsupported Events, raised floor, or unknown compatibility | In-place downgrade unsupported. Restore a tested pre-RC backup into a separate recovery target; preserve RC data separately | Restore matching old config/credentials and binaries. All post-backup records are absent from restored state; no automatic merge/replay |
+| RC to final from the accepted candidate | Decide reuse for the exact final candidate after replay of RC-written data on disposable SQLite and PostgreSQL copies. Use a separate Ledger if reuse remains unverified. | Preserve protected configuration and Worker enrollment for approved reuse. Replace server, Workers, and CLI together. |
+| RC to v0.0.2 | Keep candidate data separate and use the preserved v0.0.2 Ledger or restore its verified backup into a separate recovery target. | Restore matching v0.0.2 artifacts, configuration, credentials, and original origin. Confirm the restore cutoff before returning to work. |
 
-No unconditional RC-to-0.0.2 rollback is promised. For example, future additive
-Role Events from seated-run-commands cannot be assumed readable by 0.0.2.
-The rename proposal preserves old storage names, but new `task:` creations
-cannot safely be retried under the old ID factory. Resolve uncertain Run start
-and Task creation outcomes with the originating toolchain before either upgrade
-or rollback. Empty reports are not proof of failed creation; do not mint a new
-command ID. See [rename cutover](../rename-assignment-to-task/design.md).
+Resolve uncertain Team and Task creation outcomes with the originating
+toolchain before moving between deployments. Retain the original Command ID,
+actor, and input if the outcome is unknown. See the
+[coordinated cutover](../../../docs/operations/upgrade-v0-0-3.md).
 
 Operational sequence: stage verified artifacts; pause agent commands; resolve
 uncertain writes; stop Workers, then server; take a consistent database backup
