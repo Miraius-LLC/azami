@@ -118,6 +118,77 @@ Picker SHALL resolve pending recovery before a new create.
 - **THEN** Picker identifies the applicable setup or policy check and submits no write
 - **AND** it does not switch credentials
 
+#### Scenario: A registered Worker opens the popup without Operator authorization
+
+- **WHEN** a Herdr action or popup confirmation comes from a machine without authorized Operator credentials
+- **THEN** the popup preserves the draft and points to existing Operator setup
+- **AND** an enrolled Worker, verified pane or programmatic invocation does not confer create authority
+
+### Requirement: Register one initial coordinator notice with Team creation
+
+Shared Team creation SHALL atomically record one notice registration and
+original Delivery ID when it commits an initial coordinator seat. Picker
+and CLI SHALL use the same rule. The notice SHALL bind to the original
+Team, coordinator Member and placement epoch. A replay SHALL return the
+original result without creating a second notice.
+
+#### Scenario: A named Team is created in Picker or CLI
+
+- **WHEN** either entry point commits a name and initial coordinator seat
+- **THEN** the same commit records the coordinator notice or its typed capacity skip
+- **AND** both entry points explain the notice before creation and report its evidence separately from the committed Team
+
+#### Scenario: Create or dispatch reply is lost
+
+- **WHEN** create commits and the Server stops before dispatch or the client loses the result
+- **THEN** the notice is recoverable independently of the popup and continues under its original Delivery ID
+- **AND** exact create replay and competing scans cannot create another notice or initial reservation
+
+#### Scenario: No initial coordinator or create is refused
+
+- **WHEN** an allowed CLI create has no initial coordinator, or either entry point cancels or is refused before commit
+- **THEN** it registers no native notice
+- **AND** later seating or renaming does not retrospectively send it
+
+### Requirement: Deliver initial coordinator notices through fenced native routes
+
+The Server and Worker SHALL reuse bounded notice dispatch, input admission
+and Receipt evidence for the initial coordinator's verified binding. They
+SHALL keep uncertain input fenced and SHALL only reoffer the original
+Delivery after affirmative evidence of non-submission permits it.
+
+#### Scenario: Coordinator is busy or temporarily offline
+
+- **WHEN** the original coordinator still owns the verified placement but is busy or disconnected
+- **THEN** the notice uses safe native queuing or remains pending within the shared notice deadline
+- **AND** the current turn is undisturbed and no simulated typing occurs
+
+#### Scenario: Coordinator moves or provider input becomes uncertain
+
+- **WHEN** the original placement changes before admission or a native write may already have occurred
+- **THEN** the Server suppresses the ineligible notice or reports the uncertain outcome as appropriate
+- **AND** the notice cannot follow a successor or produce another input based on a timeout or missing Receipt
+
+### Requirement: Give the coordinator a first action and show notice evidence separately
+
+The notice SHALL name the Team and immutable ID, coordinator Member and
+Role, initial role-to-member assignments and the next read commands in
+English or Japanese. CLI create and authorized Team detail SHALL distinguish
+notice state from Team existence and show a usable next step if notice
+delivery was unconfirmed or unsuccessful.
+
+#### Scenario: The coordinator receives a notice for a new Team
+
+- **WHEN** the notice reaches the verified coordinator, including one with other seats
+- **THEN** it points to the bundled coordinator skill and names the new Team ID for scoped inspection
+- **AND** it avoids credentials, raw session IDs and local paths and links to the complete roster when shortened
+
+#### Scenario: Notice settlement fails after create
+
+- **WHEN** the Team exists and the notice is pending, skipped, expired, unconfirmed or has a Receipt
+- **THEN** the CLI and authorized Team detail show the relevant notice state without claiming the agent read or replied
+- **AND** notice failure preserves the successful Team result and its inspection guidance
+
 ### Requirement: Inspect only authorized Teams
 
 Teams SHALL list authorized active Teams by their authoritative names and
@@ -159,6 +230,7 @@ sample Formation file in one procedure available outside the popup.
 - **THEN** they can install the plugin, open it without a keybinding and confirm a named Team with an initial seat
 - **AND** Teams shows the resulting Team and seat
 - **AND** the procedure offers recovery for installation, launch and configuration without requiring changes to Auto Title
+- **AND** the initial coordinator receives the first notice and can follow it using Member authority
 
 ### Requirement: Keep typed data and localized diagnostics at the UI boundary
 

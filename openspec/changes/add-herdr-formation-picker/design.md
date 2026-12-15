@@ -4,21 +4,32 @@
 
 The [Herdr research](../../../docs/research/herdr-picker-and-labels.md#central-popup-internal-tabs-and-shortcuts)
 records the clauth popup pattern and Auto Title controls. The existing
-picker has draft, localization and shared-client fixtures in
-`apps/cli/tests/formation_picker.rs` and
-`apps/cli/src/formation_picker/server.rs`. The server implements
-`ReadPickerView` in `apps/server/src/run_commands.rs`. The live
-manifest, popup and input loop still need wiring. The current Team
-directory returns IDs. The first popup release uses the Team naming
-change's authoritative names.
+popup at `0a120f3e` opens through its manifest, supports three tabs and
+persists one protected recovery draft with fixtures. Its confirmed action
+has no live named-create adapter (`apps/azami/src/herdr_picker.rs:528–550,606–609`).
+The Server already implements `ReadPickerView`. Use the authoritative names
+and immutable IDs from the Team naming work at `780698e5`. The Team Message
+branch at `85f465e1` has native notice scanning and reservation in
+`apps/server/src/workers/registry/messages.rs:6–74`. Reuse that infrastructure
+when those dependencies are integrated.
+
+### Agent Room reference
+
+The source at Agent Room `9c45dcd63` was inspected without running it.
+
+| Observed behavior | Adopt | Leave in Agent Room |
+| --- | --- | --- |
+| Confirm checks the active roster and saves selection before side effects. Once native launch returns, the Picker explains that the commander will start the Formation (`apps/herdr-plugin/src/formation/runtime.ts:913–949,969–1007`). | One confirmation, current selections and a visible outcome. | The local roster format, the extra commander round trip and multi-commander routing. Azami creates the Team before notifying its one coordinator. |
+| The initial text asks the pane to start as commander and supplies workspace, repository root, commander and member pane IDs, and roster revision (`src/formation/adapters/picker-commander-launch.ts:43–98`). The commander skill explains the role and how to start and claim (`skills/formation-commander/SKILL.md:8–30`). | Explicit role, roster and a short first action. | Paths, raw pane/session identifiers, AR-specific start/claim commands and a second Team create. The Azami seat already exists. |
+| The launcher checks the selected recipient twice before native input, uses Codex queue or Claude socket, keeps a process-local attempt set, and handles a Claude socket write with unknown acceptance as launched (`src/formation/adapters/picker-commander-launch.ts:117–173,188–237`). | Fresh recipient binding and native queuing behind ongoing work. | The launcher, in-memory deduplication and collapsing unknown acceptance into success. Azami uses its Ledger and Receipt evidence. |
 
 ## Goals / Non-Goals
 
-Let an Operator create a named Team with initial seating and inspect it
-without leaving Herdr. Keep one write path in the popup and reuse the
-existing authority and ledger boundaries. Use the matching v0.0.3 CLI,
-server and Worker. Existing-Team mutations, auth setup and title updates
-remain outside this release.
+Let an Operator create and inspect a named Team without leaving Herdr.
+Guide its initial coordinator into the committed Team from both Picker and
+CLI. Keep one write path in the popup and reuse the existing authority and
+Ledger boundaries. Use matching CLI, Server and Worker builds. Existing-Team
+mutations, new authentication flows and title updates remain deferred.
 
 ## Decisions
 
@@ -66,7 +77,8 @@ validated definition and all initial seats with their binding revisions.
 The server validates and commits the whole draft. A rejected placement
 writes nothing when the server definitively refuses it before commit.
 After that refusal, refresh a stale or replaced binding, retain unaffected
-selections and require a new review. For a definitive name conflict,
+selections and require a new review. Show the coordinator as the initial
+notice recipient in the confirmation. For a definitive name conflict,
 preserve the Formation input, typed name and seating draft and focus the
 name field. A corrected draft requires fresh confirmation and a new
 Command ID. Unrelated updates leave valid selections alone.
@@ -76,6 +88,27 @@ Show the active authority and make creation unavailable under a Member
 view. A missing credential gives setup guidance. The popup never
 switches authority after a failed operation or asks the agent for a
 token. Apply the shared configuration locks.
+
+The UI lists the selected authority and effective origin. A Worker
+enrollment, a verified seat, a plugin invocation and a keystroke are
+insufficient to authorize creation. Herdr can open the popup through a
+programmatic action, and Azami cannot distinguish a person from an agent
+operating within the same OS user this way. Existing Operator authorization
+is evaluated at the Server. Its token stays in Azami's credential resolver
+and transport without appearing in prompts, arguments or the recovery file.
+On setup failure, keep the draft and give the applicable existing setup
+step on an authorized machine. No authority is upgraded by the popup.
+
+Settings stays read-only in this stage. It can later host a code
+authorization flow that hands the same create client an explicit capability
+bound to the selected origin and owning Operator. A trusted, independently
+authenticated Operator surface must approve the displayed create intent
+before a credentialless popup can submit it. Scope an initial grant to one
+confirmed draft, including name, Formation and placements, and make it
+short-lived and redeemable once under the same create transaction. Its
+successful outcome must remain recoverable by the same authority and Command
+ID without redeeming a new grant or giving the popup a general Operator token.
+Issuance, exchange and recovery for that grant are a follow-on design.
 
 ### Keep one pending create record outside the popup
 
@@ -121,6 +154,96 @@ of the original attempt before commit can do that. An exact replay of
 the committed command retrieves its original result even after an
 observation changes or the original name is reused.
 
+### Guide the initial coordinator after commit
+
+Use the same Server-side rule for Picker and `azami team create`. A fresh
+create with an initial coordinator seat registers the notice automatically,
+including an authorized CLI follow-on with an initial coordinator. If CLI
+creation permits a Team with no initial coordinator seat, record that no
+notice was due. Adding a coordinator later, renaming the Team, and retrying
+a previously recorded create never register a new notice. CLI help and
+Picker confirmation explain this input side effect before submission.
+Use the new Team's ID throughout, even when its coordinator has other seats.
+
+Write the notice registration and its original Delivery ID in the same
+transaction as the Team, name, seats and create result. Scope the single
+registration to the immutable Team and original create command. Capture the
+initial coordinator's Member, Role, Node, pane, session and placement epoch
+from the committed seats. Matching replay returns the original Team and
+current notice evidence, without another registration. A rollback leaves
+neither Team nor notice. Recover a committed pending notice on startup and
+Worker reconnect, even if the popup closed or the Server stopped before
+the first reservation. Reopening the popup handles create recovery only.
+
+Use one additional notice purpose on the Team Message delivery path. Reuse
+its bounded pending budget, conditional reservation, startup and reconnect
+scan, generation fences and Receipt correlation. Keep ordinary Task offers
+ahead of notices and keep existing private Message reads and sender rules.
+A system notice needs neither a Task nor a Member-sent mailbox entry.
+Render a bounded, versioned template from the immutable create facts with
+the creator's effective display language captured at commit. No sender can
+provide free-form text. Carry the Team name, immutable IDs and declared
+Role-to-Member list as data. Omit labels, file paths, prompt bodies,
+credentials and provider session identifiers from the text and logs. If the
+roster exceeds the native payload limit, omit excess rows at row boundaries
+and point to `team show` for the full list. Use the existing safe formatting
+for generated commands and keep the rendered notice stable across retry.
+
+At reservation and again at input admission, require the original active
+Team, coordinator Role, Member and placement epoch, and the authenticated
+Node and live Worker generation. The Worker revalidates the native binding
+at handoff. Movement, movement back, role transfer or Team closure makes
+an unadmitted notice ineligible. Never redirect it to a successor. Apply the
+existing restore fence so a backup admitted after restore cannot replay a
+notice that may have reached a provider since the backup cutoff.
+
+Use the verified native Codex queue or Claude socket. An active turn can
+receive a valid native queue entry for later processing without interrupting
+that turn. If the verified route cannot safely queue yet, keep the original
+notice pending within the existing notice deadline. No synthetic keystrokes
+or secondary provider route. Only affirmative evidence of non-submission and
+the existing fenced recovery predicate permit another attempt under the same
+Delivery ID. A timeout, disconnect, lost output or missing Receipt after
+possible input stays uncertain and can only be settled by evidence. One
+notice and at most one effective input are the contract. Delivery and agent
+response depend on provider availability and safety evidence.
+
+The CLI create result and authorized Team detail show the committed Team
+independently of notice evidence: pending (including offline or busy),
+queued or handed off, Receipt observed, definitively undelivered or expired,
+and input outcome unknown. Show a typed reason when known, including a
+durable skip when the notice budget is full. Show queuing or handoff only
+when supported by evidence. Receipt is evidence of its reported transport
+or turn stage. To proceed without a confirmed notice,
+show the original Team ID and a verified coordinator's `team show --team
+TEAM-ID` and skill commands. Never ask the operator to create the Team again
+to obtain a notice. Keep notice failures out of the create failure path once
+the Team commits.
+
+#### Initial notice text
+
+English:
+
+```text
+Team “<NAME>” (<TEAM_ID>) was created. You are its coordinator (<MEMBER_ID>, Role <ROLE>).
+Initial seats: <ROLE=MEMBER_ID list>.
+Read `azami skills show coordinator` and verify your seat with `azami member show`.
+Run `azami team show --team '<TEAM_ID>'` to review the Team. Continue work the user has authorized.
+```
+
+Japanese:
+
+```text
+Team「<NAME>」(<TEAM_ID>) が作成されました。あなたは司令塔です（Member <MEMBER_ID>、Role <ROLE>）。
+最初の席: <ROLE=MEMBER_ID の一覧>。
+`azami skills show coordinator` を読み、`azami member show` で自分の席を確かめてください。
+`azami team show --team '<TEAM_ID>'` で Team を確認し、利用者から任された作業を進めてください。
+```
+
+The notice supplies team context and a first read. It grants no new work or
+authority. With no user objective yet, the coordinator can verify the
+roster and wait for an objective.
+
 ### First installation through the first Team
 
 Use Herdr 0.9.5 as the initial acceptance baseline, with the matched
@@ -140,7 +263,9 @@ inventory. Provide the [minimal Formation TOML](../../../docs/formation-file.md#
 as the one-file starting point. Open the action without a key, select
 the configured Operator, choose the file, supply a name, seat the
 coordinator, review and confirm. Verify the created name, ID and seat
-in Teams. Put the procedure and recovery for install, action launch or
+in Teams, then verify that the initial coordinator receives the notice and
+can run its first commands without Operator authority. Put the procedure
+and recovery for install, action launch or
 missing configuration in the shipped guide outside the popup.
 
 ### Teams and Settings are read-only
