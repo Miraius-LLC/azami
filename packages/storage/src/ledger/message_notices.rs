@@ -364,11 +364,12 @@ impl Storage {
                 LedgerError::Read
             )?;
             let mut candidates = Vec::new();
+            let mut teams = HashMap::new();
             for (command, delivery, team, member, source_team_id, source_member_id) in rows {
                 let team = RunId(team);
                 let delivery = DeliveryId(delivery);
-                let Some((run, _, _)) =
-                    scan_delivery_history(tx.connection(), &team, i64::MAX, skipped).await?
+                let Some(run) =
+                    restore_delivery_scan_team(&mut teams, &mut tx, &team, skipped).await?
                 else {
                     continue;
                 };
