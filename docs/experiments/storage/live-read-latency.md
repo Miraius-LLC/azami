@@ -5,8 +5,8 @@ topic = "storage"
 trial_kind = "latency"
 title = "Attribute seated command latency across CLI, RPC and PostgreSQL"
 status = "On hold"
-reason = "Client timing and independent latency injection identify serial exchanges as the largest measured opportunity."
-revisit_when = "Pair a live client trace with a warm Server-to-database RTT baseline and correlated Server spans."
+reason = "Idle history replay was identified and addressed first. Deployment TCP timings weaken the case for large network RTT as the cause of the observed latency."
+revisit_when = "After page reuse is deployed, measure residual client and Server latency. Reopen round-trip work if correlated Server spans and warm same-driver SQL timings show a material remaining cost."
 anchor = "results"
 
 [[trials]]
@@ -229,7 +229,7 @@ of injected latency can produce the measured magnitude in the lab.
 The deployment follow-up changes the interpretation of that sensitivity
 test.
 
-### Deployment follow-up
+### 2026-12-16 deployment follow-up
 
 The deployment operator measured 1.2 ms median to open a TCP connection
 from the Server to its database, including roughly 0.75 ms of shell
@@ -238,11 +238,16 @@ RTT was outside its scope. These timings provide evidence against
 treating the laboratory's 17.8–44.3 ms database-link cells as representative
 of production network delay. The injection results remain valid as a
 sensitivity test.
+The medians of three 25-call groups ranged from 1.16 to 1.31 ms.
 
 The same observation found roughly 112 GiB of ingress over 20 minutes
 and sustained Server CPU even without foreground reads. Ingress by
 connection was unavailable. The [idle history experiment](idle-history-reads.md)
-tests whether repeated Ledger history reads explain those counters.
+localized the fixture's large idle reads to deferred Delivery and
+cancellation discovery. The
+[page restoration trial](restore-team-once.md#decision) adopted a
+reduction in those reads first. The candidates below retain the
+original ranking under the laboratory's injected delay.
 
 Ranked candidates for separate measurement. Line ranges estimate
 product Rust changes, excluding tests and wire generation. The
@@ -287,11 +292,12 @@ estimated savings overlap and must not be added.
 
 ## Revisit conditions
 
-Pair a live client profile with monotonic Server timing and a warm,
-same-driver Server-to-database RTT reference before selecting a network
-or database deployment change. Repeat the isolated API and DB cells
-with the same inputs to evaluate individual changes. Do not combine
-unrelated improvements in one measurement.
+Measure the remaining command latency after page restoration is deployed.
+If it remains material, pair a live client profile with monotonic Server
+timing and a warm, same-driver SQL reference. Reopen round-trip work
+when that paired profile attributes a material share of the remaining
+latency to exchanges. Use the isolated API and DB cells to evaluate
+one change at a time.
 
 The disposable release harness built and completed the API series and all
 four final database cells. The live read-only cohort completed 48 calls.

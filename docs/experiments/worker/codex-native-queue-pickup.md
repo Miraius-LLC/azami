@@ -5,9 +5,9 @@ topic = "worker"
 trial_kind = "latency"
 title = "Measure Codex native queue pickup in an idle standalone session"
 status = "On hold"
-reason = "The standalone baseline isolates a Codex-side wait. A queue call to the app server that owns the session needs a comparable measurement."
+reason = "Direct-owner and per-pane rehearsals reproduced faster pickup. Matched polling phases and end-to-end Worker acceptance remain open."
 anchor = "preregistration"
-revisit_when = "Compare external queue and same-owner queue in disposable Codex sessions using matched idle samples and one turn per enqueue."
+revisit_when = "Repeat external and same-owner sends at matched polling phases, then validate one turn and one genuine Worker Receipt per enqueue."
 
 [[trials]]
 date = "2026-12-16"
@@ -140,6 +140,16 @@ native enqueue. A live four-Message observation measured 6.8–24.3 s from
 the corresponding CLI responses to first user items. The live cohort lacks
 matching native enqueue timestamps, so neither cohort establishes the Azami
 share of an individual live delay.
+
+### 2026-12-16 follow-up
+
+The [shared owner](#shared-app-server-results) and
+[per-pane owner](#per-pane-app-server-results) rehearsals now cover
+direct submission. The default route remains in place while
+phase-matched comparisons and full Worker Receipt acceptance are open.
+The writer-lock counts above describe the original baseline. The
+[adopted read snapshots](../storage/read-snapshots-without-writer.md#results)
+reduced the counts for send and status lookup.
 
 ## Revisit conditions
 
