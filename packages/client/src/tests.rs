@@ -127,15 +127,14 @@ async fn report_without_recorded_lookup_retries_gate_but_stops_after_generic_503
             post({
                 let requests = std::sync::Arc::clone(&requests);
                 move || async move {
-                    let message = match requests.fetch_add(1, Ordering::Relaxed) {
-                        0 => azami_protocol::LEDGER_READER_UNAVAILABLE,
-                        _ => "unclassified failure",
+                    let response = match requests.fetch_add(1, Ordering::Relaxed) {
+                        0 => r#"{"code":"unavailable","message":"ledger_reader_unavailable"}"#,
+                        _ => r#"{"code":"unavailable","message":"unclassified failure"}"#,
                     };
                     (
                         StatusCode::SERVICE_UNAVAILABLE,
-                        axum::Json(serde_json::json!({
-                            "code": "unavailable", "message": message,
-                        })),
+                        [(header::CONTENT_TYPE, "application/json")],
+                        response,
                     )
                 }
             }),
