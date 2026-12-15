@@ -1,0 +1,403 @@
+//! Local stdin, seat selection and presentation for Message commands.
+
+use azami_cli::team_messages::{MESSAGE_BODY_LIMIT, MessageBodyError};
+use azami_cli::team_messages::{
+    MessageCommand, MessageFailure, escape_body, message_failure, render,
+};
+use azami_client::team_messages::{
+    LookupTeamMessage, MessageCallError, PrepareTeamMessage, ReadTeamMessage, SubmitTeamMessage,
+    TeamMessageRequest, prepare_team_message::Destination, team_message_request::Action,
+    team_message_response::Result as WireResult,
+};
+use azami_client::team_messages::{TeamMessagePage, TeamMessageReceipt};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use std::io::{IsTerminal as _, Read as _};
+
+use super::*;
+
+const WRITE_HELP: &str = "azami message write --help";
+const READ_HELP: &str = "azami message read --help";
+
+pub(super) async fn run(
+    command: MessageCommand,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let team = match &command {
+        MessageCommand::Write(args) => args.team.as_deref(),
+        MessageCommand::Read(args) => args.team.as_deref(),
+    };
+    let body = match &command {
+        MessageCommand::Write(args) if args.command_id.is_some() => {
+            if !stdin_is_lookup_safe() {
+                return Err(message_failure(MessageCallError::InvalidInput, WRITE_HELP));
+            }
+            None
+        }
+        MessageCommand::Write(_) => Some(read_body(io::stdin().lock())?),
+        MessageCommand::Read(_) => None,
+    };
+    #[cfg(not(unix))]
+    {
+        let _ = (team, body, json, language);
+        Err(message_failure(
+            MessageCallError::Source,
+            "azami member show",
+        ))
+    }
+    #[cfg(unix)]
+    {
+        let mut binding = None;
+        let available = configured_member_seats_with_binding(&mut binding)
+            .await
+            .map_err(message_seat_failure)?;
+        let actor = azami_cli::member_selection::resolve(
+            &MemberArgs {
+                run: team.unwrap_or_default().into(),
+                as_member: String::new(),
+            },
+            &available,
+        )
+        .map_err(|_| message_failure(MessageCallError::Source, "azami member show"))?;
+        let configuration = MemberConfiguration::capture().map_err(message_seat_failure)?;
+        let settings = configuration.resolve()?;
+        let selected = binding
+            .as_ref()
+            .ok_or_else(|| message_failure(MessageCallError::Source, "azami member show"))?;
+        let worker = enrolled_worker_client(
+            &selected.origin,
+            settings.non_replayable_unary_deadline_ms().get(),
+        )?;
+        let member = configured_member_client(&actor, &mut binding)
+            .await
+            .map_err(message_seat_failure)?;
+        let call = |action| {
+            worker.team_message(
+                &member,
+                TeamMessageRequest {
+                    action: Some(action),
+                    ..Default::default()
+                },
+            )
+        };
+        let read_command = format!("azami message read --team={}", quote_shell_word(&actor.run));
+        match command {
+            MessageCommand::Write(args) if args.command_id.is_some() => {
+                let command_id = args.command_id.expect("lookup mode requires a Command ID");
+                let recovery = lookup_command(&actor.run, &command_id);
+                let result = call(Action::Lookup(Box::new(LookupTeamMessage {
+                    command_id,
+                    ..Default::default()
+                })))
+                .await
+                .map_err(|error| lookup_failure(error, &recovery))?;
+                match result {
+                    WireResult::Recorded(receipt) => write_receipt(&receipt, json, language),
+                    WireResult::Pending(pending) => Err(lookup_failure(
+                        MessageCallError::Pending {
+                            remaining_ms: pending.remaining_ms,
+                        },
+                        &recovery,
+                    )),
+                    _ => Err(message_failure(
+                        ClientError::ProtocolIncompatible.into(),
+                        WRITE_HELP,
+                    )),
+                }
+            }
+            MessageCommand::Write(args) => {
+                let body = body.expect("fresh write has validated input");
+                let inspect = match args.destination.as_deref() {
+                    Some("coordinator") => "azami member show".to_owned(),
+                    Some("member") => {
+                        format!("azami member list --team={}", quote_shell_word(&actor.run))
+                    }
+                    _ => "azami team list".to_owned(),
+                };
+                let destination = match args.destination.as_deref() {
+                    Some("coordinator") => Destination::OwnCoordinator(true),
+                    Some("member") => {
+                        Destination::OwnMemberId(args.member.expect("checked recipient"))
+                    }
+                    Some(target) => Destination::CoordinatorTeamId(target.into()),
+                    None => {
+                        return Err(message_failure(MessageCallError::InvalidInput, WRITE_HELP));
+                    }
+                };
+                let prepared = call(Action::Prepare(Box::new(PrepareTeamMessage {
+                    destination: Some(destination),
+                    body_sha256: Sha256::digest(body.as_bytes()).to_vec().into(),
+                    ..Default::default()
+                })))
+                .await
+                .map_err(|error| write_failure(error, &inspect, None))?;
+                let WireResult::Prepared(prepared) = prepared else {
+                    return Err(message_failure(
+                        ClientError::ProtocolIncompatible.into(),
+                        WRITE_HELP,
+                    ));
+                };
+                // Verify the returned authority before dispatch and pin recovery to these IDs.
+                if prepared.source_team_id != actor.run
+                    || prepared.command_id.trim().is_empty()
+                    || prepared.command_id.chars().any(char::is_control)
+                {
+                    return Err(message_failure(
+                        ClientError::ProtocolIncompatible.into(),
+                        WRITE_HELP,
+                    ));
+                }
+                let recovery = lookup_command(&actor.run, &prepared.command_id);
+                let result = call(Action::Submit(Box::new(SubmitTeamMessage {
+                    command_id: prepared.command_id,
+                    body: body.into_bytes().into(),
+                    ..Default::default()
+                })))
+                .await
+                .map_err(|error| write_failure(error, &inspect, Some(&recovery)))?;
+                let WireResult::Recorded(receipt) = result else {
+                    return Err(message_failure(MessageCallError::Unknown, recovery));
+                };
+                write_receipt(&receipt, json, language)
+            }
+            MessageCommand::Read(args) => {
+                let action = Action::Read(Box::new(ReadTeamMessage {
+                    message_id: args.message.unwrap_or_default(),
+                    page_token: args.page_token.unwrap_or_default(),
+                    page_size: args.page_size.unwrap_or_default(),
+                    ..Default::default()
+                }));
+                let result = call(action).await.map_err(|error| {
+                    let next = match error {
+                        MessageCallError::Source => "azami member show",
+                        MessageCallError::NotFound | MessageCallError::Page => &read_command,
+                        _ => READ_HELP,
+                    };
+                    message_failure(error, next)
+                })?;
+                let WireResult::Page(page) = result else {
+                    return Err(message_failure(
+                        ClientError::ProtocolIncompatible.into(),
+                        READ_HELP,
+                    ));
+                };
+                write_page(&page, &read_command, json, language)
+            }
+        }
+    }
+}
+
+fn message_seat_failure(error: Failure) -> Failure {
+    match error {
+        Failure::MemberConnection(
+            ClientError::MemberBinding(_) | ClientError::MemberCredentialRejected,
+        )
+        | Failure::MemberSelection(_) => {
+            message_failure(MessageCallError::Source, "azami member show")
+        }
+        other => other,
+    }
+}
+
+fn lookup_command(team: &str, command: &str) -> String {
+    format!(
+        "azami message write --team={} --command-id={} </dev/null",
+        quote_shell_word(team),
+        quote_shell_word(command)
+    )
+}
+
+fn write_failure(error: MessageCallError, inspect: &str, recovery: Option<&str>) -> Failure {
+    use MessageCallError as Error;
+    let next = match error {
+        Error::DestinationUnavailable | Error::DestinationChanged => inspect,
+        Error::Source => "azami member show",
+        Error::Unknown | Error::Conflict => recovery.unwrap_or(WRITE_HELP),
+        Error::OutcomeUnavailable | Error::Rate { .. } | Error::Capacity => "",
+        _ => WRITE_HELP,
+    };
+    message_failure(error, next)
+}
+
+fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
+    let next = match error {
+        MessageCallError::Pending { .. }
+        | MessageCallError::Connection(ClientError::Unavailable | ClientError::DeadlineExceeded) => {
+            command
+        }
+        MessageCallError::Source | MessageCallError::OutcomeUnavailable => "",
+        _ => WRITE_HELP,
+    };
+    let error = if matches!(error, MessageCallError::Source) {
+        MessageCallError::OutcomeUnavailable
+    } else {
+        error
+    };
+    Failure::Message(MessageFailure {
+        error,
+        next: next.into(),
+        lookup: true,
+    })
+}
+
+#[cfg(unix)]
+fn stdin_is_lookup_safe() -> bool {
+    use rustix::fs::{FileType, fstat, stat};
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        return true;
+    }
+    fstat(&stdin)
+        .ok()
+        .zip(stat("/dev/null").ok())
+        .is_some_and(|(actual, null)| {
+            FileType::from_raw_mode(actual.st_mode) == FileType::CharacterDevice
+                && actual.st_rdev == null.st_rdev
+        })
+}
+
+#[cfg(not(unix))]
+fn stdin_is_lookup_safe() -> bool {
+    io::stdin().is_terminal()
+}
+
+fn read_body(input: impl io::Read) -> Result<String, Failure> {
+    let mut bytes = Vec::new();
+    input
+        .take((MESSAGE_BODY_LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| message_failure(MessageCallError::Unreadable, WRITE_HELP))?;
+    if bytes.len() > MESSAGE_BODY_LIMIT {
+        return Err(message_failure(MessageCallError::TooLarge, WRITE_HELP));
+    }
+    let body = String::from_utf8(bytes)
+        .map_err(|_| message_failure(MessageCallError::Encoding, WRITE_HELP))?;
+    MessageBodyError::validate(&body).map_err(|error| {
+        message_failure(
+            match error {
+                MessageBodyError::Blank => MessageCallError::Blank,
+                MessageBodyError::TooLarge => MessageCallError::TooLarge,
+            },
+            WRITE_HELP,
+        )
+    })?;
+    Ok(body)
+}
+
+fn receipt_json(receipt: &TeamMessageReceipt) -> Value {
+    json!({
+        "message_id": receipt.message_id,
+        "source_team_id": receipt.source_team_id,
+        "source_member_id": receipt.source_member_id,
+        "recipient_team_id": receipt.recipient_team_id,
+        "recipient_member_id": receipt.recipient_member_id,
+        "accepted_unix_ms": receipt.accepted_unix_ms,
+        "notice_state": receipt.notice_state,
+    })
+}
+
+fn write_receipt(
+    receipt: &TeamMessageReceipt,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let mut output = io::stdout().lock();
+    if json {
+        return write_json(&mut output, &json!({"result": receipt_json(receipt)}))
+            .map_err(Failure::OutputFailed);
+    }
+    writeln!(
+        output,
+        "{} {} → {} / {}\n{}: {}\n{}",
+        render(language, "cli-message-recorded", &[]),
+        receipt.message_id.escape_debug(),
+        receipt.recipient_team_id.escape_debug(),
+        receipt.recipient_member_id.escape_debug(),
+        render(language, "cli-message-notice", &[]),
+        receipt.notice_state.escape_debug(),
+        render(language, "cli-message-recipient-can-read", &[]),
+    )
+    .map_err(Failure::OutputFailed)
+}
+
+fn write_page(
+    page: &TeamMessagePage,
+    command: &str,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let mut output = io::stdout().lock();
+    if json {
+        let messages = page
+            .messages
+            .iter()
+            .map(|item| {
+                let mut result = item
+                    .receipt
+                    .as_option()
+                    .map(receipt_json)
+                    .unwrap_or_else(|| json!({}));
+                result["body"] = json!(item.body);
+                result
+            })
+            .collect::<Vec<_>>();
+        return write_json(&mut output, &json!({"result": {
+            "messages": messages, "next_page_token": (!page.next_page_token.is_empty()).then_some(&page.next_page_token),
+        }})).map_err(Failure::OutputFailed);
+    }
+    if page.messages.is_empty() {
+        writeln!(output, "{}", render(language, "cli-message-none", &[]))
+            .map_err(Failure::OutputFailed)?;
+    }
+    for item in &page.messages {
+        let receipt = item
+            .receipt
+            .as_option()
+            .ok_or_else(|| message_failure(ClientError::ProtocolIncompatible.into(), READ_HELP))?;
+        writeln!(
+            output,
+            "{}  {} / {} → {} / {}",
+            receipt.message_id.escape_debug(),
+            receipt.source_team_id.escape_debug(),
+            receipt.source_member_id.escape_debug(),
+            receipt.recipient_team_id.escape_debug(),
+            receipt.recipient_member_id.escape_debug(),
+        )
+        .map_err(Failure::OutputFailed)?;
+        let body = item
+            .body
+            .as_deref()
+            .map(escape_body)
+            .unwrap_or_else(|| render(language, "cli-message-expired", &[]));
+        writeln!(output, "{body}").map_err(Failure::OutputFailed)?;
+    }
+    if !page.next_page_token.is_empty() {
+        writeln!(
+            output,
+            "{} {command} --page-token={}",
+            render(language, "cli-message-continue", &[]),
+            quote_shell_word(&page.next_page_token)
+        )
+        .map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_text_is_rejected_without_echoing_it() {
+        let private = [b"private fixture".as_slice(), &[0xff]].concat();
+        let failure = read_body(private.as_slice()).unwrap_err();
+        let diagnostic = failure.report();
+        assert_eq!(diagnostic.code, "invalid_arguments");
+        assert_eq!(diagnostic.exit_code, 2);
+        assert_eq!(diagnostic.next_commands, [WRITE_HELP]);
+        assert!(!diagnostic.message.contains("private fixture"));
+        assert!(read_body(&vec![b'x'; MESSAGE_BODY_LIMIT + 1][..]).is_err());
+        assert_eq!(read_body(" 日本語\n".as_bytes()).unwrap(), " 日本語\n");
+    }
+}

@@ -83,6 +83,82 @@ service WorkerService {
 
   // Read only the active seats on the authenticated Node, without a generation.
   rpc InspectWorkerEnrollment(InspectWorkerEnrollmentRequest) returns (InspectWorkerEnrollmentResponse);
+
+  // Requires a verified Member credential in addition to the Worker bearer.
+  rpc TeamMessage(TeamMessageRequest) returns (TeamMessageResponse);
+}
+
+message TeamMessageRequest {
+  oneof action {
+    PrepareTeamMessage prepare = 1;
+    SubmitTeamMessage submit = 2;
+    LookupTeamMessage lookup = 3;
+    ReadTeamMessage read = 4;
+  }
+}
+
+message PrepareTeamMessage {
+  oneof destination {
+    bool own_coordinator = 1;
+    string coordinator_team_id = 2;
+    string own_member_id = 3;
+  }
+  bytes body_sha256 = 4;
+}
+
+message SubmitTeamMessage {
+  string command_id = 1;
+  bytes body = 2;
+}
+
+message LookupTeamMessage { string command_id = 1; }
+
+message ReadTeamMessage {
+  string message_id = 1;
+  string page_token = 2;
+  uint32 page_size = 3;
+}
+
+message TeamMessageResponse {
+  oneof result {
+    TeamMessagePrepared prepared = 1;
+    TeamMessageReceipt recorded = 2;
+    TeamMessagePending pending = 3;
+    TeamMessagePage page = 4;
+  }
+}
+
+message TeamMessagePrepared {
+  string command_id = 1;
+  string source_team_id = 2;
+  string recipient_team_id = 3;
+  string recipient_member_id = 4;
+}
+
+message TeamMessageReceipt {
+  string message_id = 1;
+  string source_team_id = 2;
+  string source_member_id = 3;
+  string recipient_team_id = 4;
+  string recipient_member_id = 5;
+  int64 accepted_unix_ms = 6;
+  string notice_state = 7;
+}
+
+message TeamMessagePending { uint64 remaining_ms = 1; }
+
+message TeamMessagePage {
+  repeated TeamMessageItem messages = 1;
+  string next_page_token = 2;
+}
+
+message TeamMessageItem {
+  TeamMessageReceipt receipt = 1;
+  optional string body = 2;
+}
+
+message TeamMessageRefusal {
+  uint64 retry_after_ms = 1;
 }
 
 message InspectWorkerEnrollmentRequest {}

@@ -12,6 +12,7 @@ use crate::output::product_message;
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    Message(crate::team_messages::MessageFailure),
     #[error("Member IDs self and coordinator are reserved.")]
     ReservedMemberId,
     #[error("Provide a nonempty target using {flag}.")]
@@ -363,6 +364,7 @@ impl Failure {
             return report;
         }
         let (code, retry_safe, next_command, exit_code) = match self {
+            Self::Message(error) => error.classification(),
             Self::MissingTarget { help, .. } => ("missing_target", false, help.as_str(), 2),
             Self::ConflictingTarget { help, .. } => ("conflicting_target", false, help.as_str(), 2),
             Self::TaskIdPrefixRequired { help } => {
@@ -759,6 +761,7 @@ impl Failure {
             },
             retry_safe,
             next_commands: match self {
+                Self::Message(_) if next_command.is_empty() => Vec::new(),
                 Self::WorkerReplacementRequired { .. } => {
                     vec![next_command, "azami worker recover --help"]
                 }
@@ -967,6 +970,9 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if let Self::Message(error) = self {
+            return error.message(language);
+        }
         if let Self::WorkerReplacementRequired { previous } = self {
             return crate::worker_pairing::replacement_guidance(language, previous);
         }

@@ -2,6 +2,7 @@
 
 mod formation_entry;
 mod registry;
+mod team_messages;
 
 pub use registry::WorkerConnections;
 pub(crate) use registry::{SeatingBindingRejection, TaskOfferDispatch};
@@ -665,6 +666,16 @@ impl EnrollmentService for WorkerTransport {
 }
 
 impl WorkerService for WorkerTransport {
+    async fn team_message<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, azami_protocol::azami::v1::TeamMessageRequest>,
+    ) -> ServiceResult<
+        impl Encodable<azami_protocol::azami::v1::TeamMessageResponse> + Send + use<'a>,
+    > {
+        self.execute_team_message(ctx, request.to_owned_message())
+            .await
+    }
     async fn prepare_formation_entry<'a>(
         &'a self,
         ctx: RequestContext,
