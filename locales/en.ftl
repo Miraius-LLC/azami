@@ -827,4 +827,4 @@ herdr-picker-operator-missing = Operator setup needed
 herdr-picker-keyless = Open without a binding: herdr plugin action invoke azami.open
 herdr-picker-binding = To add a shortcut, bind azami.open to an unused key in Herdr.
 
-formation-recovery-waiting = Waiting to reconnect to the Azami server or confirm the previous operation.
+formation-recovery-waiting = Waiting for the Azami server to respond.

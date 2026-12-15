@@ -2409,7 +2409,6 @@ async fn retry_unavailable_with_backoff<T>(
     max_delay: Duration,
     mut attempt: impl AsyncFnMut(Instant) -> Result<T, ClientError>,
 ) -> Result<T, ClientError> {
-    let mut recovery = None;
     let mut reader_gated = false;
     loop {
         if Instant::now() >= deadline {
@@ -2422,7 +2421,6 @@ async fn retry_unavailable_with_backoff<T>(
         match attempt(deadline).await {
             Err(error @ (ClientError::Unavailable | ClientError::LedgerReaderUnavailable)) => {
                 reader_gated |= error == ClientError::LedgerReaderUnavailable;
-                recovery.get_or_insert_with(formation_entry::begin_recovery);
                 let pause = delay.min(deadline.saturating_duration_since(Instant::now()));
                 sleep(pause).await;
                 delay = (delay * 2).min(max_delay);

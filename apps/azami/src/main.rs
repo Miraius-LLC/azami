@@ -221,6 +221,7 @@ async fn run_invocation(
                         | Command::Task(_)
                         | Command::Pane { .. }
                 );
+            let waiting_for_reports = matches!(&command, Command::Task(TaskCommand::Wait(_)));
             let language = invocation.language;
             let work = Box::pin(run(
                 command,
@@ -230,16 +231,21 @@ async fn run_invocation(
                 worker_output,
             ));
             if interactive {
-                azami_client::formation_entry::with_recovery_notice(
-                    move || {
-                        let notice = azami_cli::product_catalog(language)
-                            .and_then(|catalog| catalog.render("formation-recovery-waiting", &[]))
-                            .unwrap_or_else(|_| String::from("Waiting for the Azami server."));
-                        let _ = writeln!(io::stderr().lock(), "{notice}");
-                    },
-                    work,
-                )
-                .await
+                SERVER_WAIT_NOTICE
+                    .scope(
+                        ServerWaitNotice {
+                            language,
+                            shown: std::cell::Cell::new(false),
+                        },
+                        async {
+                            if waiting_for_reports {
+                                work.await
+                            } else {
+                                observe_server_response(work).await
+                            }
+                        },
+                    )
+                    .await
             } else {
                 work.await
             }
@@ -334,6 +340,55 @@ fn reject_task_create_input() -> Result<(), Failure> {
     } else {
         Ok(())
     }
+}
+
+struct ServerWaitNotice {
+    language: Language,
+    shown: std::cell::Cell<bool>,
+}
+
+tokio::task_local! {
+    static SERVER_WAIT_NOTICE: ServerWaitNotice;
+}
+
+// Observe one command, or one request phase of a polling command. Nothing
+// observes the idle interval between report polls.
+async fn observe_server_response<T>(work: impl std::future::Future<Output = T>) -> T {
+    if !SERVER_WAIT_NOTICE
+        .try_with(|notice| !notice.shown.get())
+        .unwrap_or(false)
+    {
+        return work.await;
+    }
+    tokio::pin!(work);
+    tokio::select! {
+        biased;
+        result = &mut work => return result,
+        () = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+    }
+    SERVER_WAIT_NOTICE.with(|notice| {
+        notice.shown.set(true);
+        let text = azami_cli::product_catalog(notice.language)
+            .and_then(|catalog| catalog.render("formation-recovery-waiting", &[]))
+            .unwrap_or_else(|_| String::from("Waiting for the Azami server to respond."));
+        let _ = writeln!(io::stderr().lock(), "{text}");
+    });
+    work.await
+}
+
+fn wait_preparation_deadline(
+    wait_deadline: tokio::time::Instant,
+) -> Result<tokio::time::Instant, Failure> {
+    let (local, environment) = capture_config_environment(|xdg, home| {
+        LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(formation_configuration_failure)
+    })?;
+    let settings = resolve(local.inputs(), &environment, &Invocation::default())
+        .map_err(formation_configuration_failure)?;
+    azami_client::formation_entry::deadline_within_invocation(std::time::Duration::from_millis(
+        settings.unary_deadline_ms.value.get(),
+    ))
+    .map(|deadline| deadline.min(wait_deadline))
+    .map_err(Failure::MemberConnection)
 }
 
 async fn run(
@@ -453,7 +508,12 @@ async fn run_with_context(
         let reader = {
             let preparation = task_wait_step(
                 deadline,
-                formation_entry::wait_reader(args, &mut binding, None, deadline),
+                observe_server_response(formation_entry::wait_reader(
+                    args,
+                    &mut binding,
+                    None,
+                    deadline,
+                )),
                 tokio::signal::ctrl_c(),
                 "azami task wait --help".into(),
             )
@@ -484,6 +544,17 @@ async fn run_with_context(
     let mut selected = if let Some(actor) = actor {
         let resolution = if wait.as_ref().is_some_and(|wait| wait.reader.is_some()) {
             Ok(())
+        } else if let Some(wait) = &wait {
+            let deadline = wait_preparation_deadline(wait.deadline)?;
+            observe_server_response(azami_client::formation_entry::with_invocation_deadline(
+                deadline,
+                async {
+                    tokio::time::timeout_at(deadline, resolve_member_selection(actor, &mut binding))
+                        .await
+                        .map_err(|_| Failure::MemberPreparationTimedOut)?
+                },
+            ))
+            .await
         } else {
             resolve_member_selection(actor, &mut binding).await
         };
@@ -2747,6 +2818,8 @@ async fn run_task_wait(
         async |request, args, command: String| {
             task_wait_read(
                 &mut reader,
+                deadline,
+                &command,
                 async || {
                     #[cfg(unix)]
                     if let Some(expected) = placement.as_deref() {
@@ -2846,7 +2919,7 @@ async fn run_task_wait_batches(
         let command = state.repeat_command();
         let batch = task_wait_step(
             deadline,
-            read(request.clone(), &state.args, command.clone()),
+            observe_server_response(read(request.clone(), &state.args, command.clone())),
             tokio::signal::ctrl_c(),
             command,
         )
@@ -3026,39 +3099,39 @@ impl TaskWaitPolling {
 /// one verified renewal; a newly issued token or binding rejection is final.
 async fn task_wait_read<C, T>(
     cached: &mut Option<C>,
+    deadline: tokio::time::Instant,
+    command: &str,
     mut prepare: impl AsyncFnMut() -> Result<C, Failure>,
     read: impl AsyncFn(&C) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
     let mut may_renew = cached.is_some();
     let mut retry = TaskWaitPolling::new(1);
-    let mut recovery = None;
-    loop {
-        let result = if let Some(client) = cached.as_ref() {
-            read(client).await
-        } else {
-            match prepare().await {
-                Ok(client) => {
-                    *cached = Some(client);
-                    drop(recovery.take());
-                    continue;
-                }
-                Err(error) => Err(error),
+    let mut reader_gated = false;
+    while tokio::time::Instant::now() < deadline {
+        let attempt = async {
+            if let Some(client) = cached.as_ref() {
+                read(client).await.map(Some)
+            } else {
+                *cached = Some(prepare().await?);
+                Ok(None)
             }
         };
+        let Ok(result) = tokio::time::timeout_at(deadline, attempt).await else {
+            break;
+        };
         match result {
-            Ok(value) => return Ok(value),
+            Ok(Some(value)) => return Ok(value),
+            Ok(None) => continue,
             Err(Failure::TaskWaitReportsRead {
                 error: ClientError::FormationIssuerChanged,
                 ..
             }) => {
-                recovery.get_or_insert_with(azami_client::formation_entry::begin_recovery);
                 *cached = None;
             }
             Err(Failure::TaskWaitReportsRead {
                 error: ClientError::MemberCredentialRejected,
                 ..
             }) if may_renew => {
-                recovery.get_or_insert_with(azami_client::formation_entry::begin_recovery);
                 may_renew = false;
                 *cached = None;
             }
@@ -3070,13 +3143,36 @@ async fn task_wait_read<C, T>(
                     _ => false,
                 } =>
             {
-                recovery.get_or_insert_with(azami_client::formation_entry::begin_recovery);
+                reader_gated |= matches!(
+                    failure,
+                    Failure::MemberConnection(
+                        ClientError::LedgerReaderUnavailable
+                            | ClientError::LedgerReaderDeadlineExceeded,
+                    ) | Failure::TaskWaitReportsRead {
+                        error: ClientError::LedgerReaderUnavailable
+                            | ClientError::LedgerReaderDeadlineExceeded,
+                        ..
+                    }
+                );
                 *cached = None;
                 may_renew = false;
-                tokio::time::sleep(retry.delay(false)).await;
+                tokio::time::sleep_until(
+                    (tokio::time::Instant::now() + retry.delay(false)).min(deadline),
+                )
+                .await;
             }
             Err(error) => return Err(error),
         }
+    }
+    if reader_gated {
+        Err(Failure::TaskWaitReportsRead {
+            error: ClientError::LedgerReaderDeadlineExceeded,
+            command: command.to_owned(),
+        })
+    } else {
+        Err(Failure::TaskWaitTimeout {
+            command: command.to_owned(),
+        })
     }
 }
 
@@ -3089,8 +3185,8 @@ async fn task_wait_step<T>(
     tokio::select! {
         biased;
         _ = interrupt => Err(Failure::TaskWaitInterrupted),
-        () = tokio::time::sleep_until(deadline) => Err(Failure::TaskWaitTimeout { command }),
         result = work => result,
+        () = tokio::time::sleep_until(deadline) => Err(Failure::TaskWaitTimeout { command }),
     }
 }
 
@@ -3186,6 +3282,8 @@ mod task_wait_deadline_tests {
         while tokio::time::Instant::now() < deadline {
             task_wait_read(
                 &mut cached,
+                deadline,
+                "retry",
                 async || {
                     preparations.set(preparations.get() + 1);
                     Ok(())
@@ -3375,10 +3473,13 @@ mod task_wait_deadline_tests {
         let reads = Cell::new(0);
         let mut cached = None;
         let started = tokio::time::Instant::now();
+        let deadline = started + Duration::from_secs(30);
         let value = task_wait_step(
-            started + Duration::from_secs(30),
+            deadline,
             task_wait_read(
                 &mut cached,
+                deadline,
+                "retry",
                 async || {
                     attempts.set(attempts.get() + 1);
                     match attempts.get() {
@@ -3414,8 +3515,11 @@ mod task_wait_deadline_tests {
     async fn server_replacement_renews_stale_cached_token_and_continues() {
         let mut cached = Some(0);
         let preparations = Cell::new(0);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let result = task_wait_read(
             &mut cached,
+            deadline,
+            "retry",
             async || {
                 preparations.set(preparations.get() + 1);
                 Ok(1)
@@ -3444,8 +3548,11 @@ mod task_wait_deadline_tests {
             let attempts = Cell::new(0);
             let reads = Cell::new(0);
             let mut cached = Some(());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             let result = task_wait_read(
                 &mut cached,
+                deadline,
+                "retry",
                 async || {
                     attempts.set(attempts.get() + 1);
                     if binding_rejected {
@@ -3472,43 +3579,64 @@ mod task_wait_deadline_tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn wait_recovery_notice_stops_before_an_ordinary_slow_read() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
+    async fn slow_server_response_notices_once_and_idle_wait_has_no_notice() {
+        SERVER_WAIT_NOTICE
+            .scope(
+                ServerWaitNotice {
+                    language: Language::English,
+                    shown: Cell::new(false),
+                },
+                async {
+                    let shown = || SERVER_WAIT_NOTICE.with(|notice| notice.shown.get());
+                    observe_server_response(tokio::time::sleep(Duration::from_millis(100))).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    assert!(!shown(), "idle report wait stays quiet");
+                    observe_server_response(async {
+                        tokio::time::sleep(Duration::from_millis(999)).await;
+                        assert!(!shown());
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                        assert!(
+                            shown(),
+                            "notice appears while the first slow request is pending"
+                        );
+                    })
+                    .await;
+                    assert!(shown());
+                    observe_server_response(tokio::time::sleep(Duration::from_secs(2))).await;
+                },
+            )
+            .await;
+    }
 
-        let notices = Arc::new(AtomicUsize::new(0));
-        let notice = Arc::clone(&notices);
-        azami_client::formation_entry::with_recovery_notice(
-            move || {
-                notice.fetch_add(1, Ordering::Relaxed);
-            },
-            async {
-                let attempts = Cell::new(0);
-                let mut cached = None;
-                let result = task_wait_read(
+    #[tokio::test(start_paused = true)]
+    async fn wait_preserves_reader_gate_at_the_overall_deadline() {
+        for error in [
+            ClientError::LedgerReaderUnavailable,
+            ClientError::LedgerReaderDeadlineExceeded,
+        ] {
+            let started = tokio::time::Instant::now();
+            let deadline = started + Duration::from_millis(350);
+            let mut cached: Option<()> = None;
+            let result = task_wait_step(
+                deadline,
+                task_wait_read(
                     &mut cached,
-                    async || {
-                        attempts.set(attempts.get() + 1);
-                        if attempts.get() == 1 {
-                            Err(Failure::MemberConnection(ClientError::Unavailable))
-                        } else {
-                            Ok(())
-                        }
-                    },
-                    async |_: &()| {
-                        tokio::time::sleep(Duration::from_secs(2)).await;
-                        Ok(17)
-                    },
-                )
-                .await;
-                assert_eq!(result.unwrap(), 17);
-                assert_eq!(attempts.get(), 2);
-            },
-        )
-        .await;
-        assert_eq!(notices.load(Ordering::Relaxed), 0);
+                    deadline,
+                    "retry",
+                    async || Err(Failure::MemberConnection(error)),
+                    async |_: &()| Ok(()),
+                ),
+                std::future::pending(),
+                "retry".into(),
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(result, Failure::TaskWaitReportsRead {
+                error: ClientError::LedgerReaderDeadlineExceeded,
+                command,
+            } if command == "retry"));
+            assert_eq!(started.elapsed(), Duration::from_millis(350));
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -3516,10 +3644,13 @@ mod task_wait_deadline_tests {
         let started = tokio::time::Instant::now();
         let mut cached: Option<()> = None;
         let calls = Cell::new(0);
+        let deadline = started + Duration::from_secs(10);
         let result = task_wait_step(
-            started + Duration::from_secs(10),
+            deadline,
             task_wait_read(
                 &mut cached,
+                deadline,
+                "retry",
                 async || {
                     calls.set(calls.get() + 1);
                     Err(Failure::MemberConnection(ClientError::Unavailable))

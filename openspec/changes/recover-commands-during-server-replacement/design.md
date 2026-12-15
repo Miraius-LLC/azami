@@ -58,13 +58,13 @@ and rejection with forged, missing and unknown proof evidence.
 
 ### Keep ordinary recovery quiet
 
-After one continuous second spent in reconnect, seat recovery or outcome
-lookup, show exactly one localized line per invocation on interactive
-text stderr. Normal polling or time spent waiting for a Result does not
-count toward the notice. Short recoveries stay silent. JSON, pipes and
-other noninteractive calls stay silent until the final result or
-diagnostic. Preserve the machine output contract, existing deadline or
-uncertainty diagnostic, retry safety and original command identity.
+Show one localized line on interactive text stderr if the Server response
+is still pending after one second. This includes the first request and
+recovery or reconciliation. For `task wait`, time only active query and
+preparation phases. Idle Result polling, short requests, JSON, pipes and
+other noninteractive calls stay quiet until the final result or diagnostic.
+A wait that expires on the reader gate keeps that typed reason. Preserve
+machine output, retry safety and the original command identity.
 
 ### Measure the Worker boundaries separately
 
