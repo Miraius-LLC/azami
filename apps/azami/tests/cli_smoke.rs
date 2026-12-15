@@ -10460,7 +10460,8 @@ mod worker_connection {
         assert_eq!(replacement.node_id(), first.node_id());
         assert_ne!(first.generation(), replacement.generation());
         replacement.heartbeat().await.unwrap();
-        assert_eq!(first.heartbeat().await, Err(ClientError::Unavailable));
+        let expired = first.heartbeat().await.unwrap_err();
+        assert_eq!(expired.code(), "worker_delivery_connection_expired");
         assert!(
             timeout(Duration::from_secs(1), first_stream.receive())
                 .await
@@ -10489,7 +10490,7 @@ mod worker_connection {
             loop {
                 match reconnected.heartbeat().await {
                     Ok(()) => tokio::task::yield_now().await,
-                    Err(ClientError::Unavailable) => break,
+                    Err(error) if error.code() == "worker_delivery_connection_expired" => break,
                     Err(error) => panic!("unexpected disconnect outcome: {error}"),
                 }
             }
