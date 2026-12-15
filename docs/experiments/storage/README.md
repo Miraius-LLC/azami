@@ -27,6 +27,7 @@ Experiments for the storage adapter in `packages/storage`.
 | 2026-12-16 | Latency | Remove the writer fence from Message reads | Adopted | All 48 contended reads finished before writer completion, up from zero. Access and body retention checks still pass. | [Record](../storage/message-read-snapshot.md#results) |
 | 2026-12-16 | Diagnosis | Restore each Team once per Message notice scan | Adopted | Three notices across two Teams need two history reads instead of three. Notice order and attempts matched. | [Record](../storage/message-read-snapshot.md#results) |
 | 2026-12-16 | Latency | Measure shared Formation entry for Message commands | Adopted | All three reads used one connection and two RPCs instead of three and six. Only the lookup timing improvement cleared the baseline A/A spread. | [Record](../storage/message-shared-entry.md#results) |
+| 2026-12-16 | Latency | Measure shared Formation entry for new Message sends | Adopted | Healthy sends used one connection and two RPCs instead of four and seven. Local timing was within the baseline A/A spread. | [Record](../storage/message-shared-entry.md#send-comparison-results) |
 | 2026-12-16 | Latency | Use read snapshots for Team status, seat discovery and Message lookup | Adopted | Team status 2 to 0, lookup 4 to 2 and send 5 to 4 locks. Mixed send and Progress waits cleared the variance gate. | [Record](../storage/read-snapshots-without-writer.md#results) |
 | 2026-12-16 | CPU | Reuse one Team restoration per delivery candidate page | Adopted | Fixture database ingress fell from 141–251 to 9–11 MiB/s. Deployed Server ingress fell from 95.8 to 7.5 MiB/s in one before-and-after observation. | [Record](../storage/restore-team-once.md) |
 | 2026-12-15 | Diagnosis | Scope enrolled Team creation occupancy reads | Adopted | With 32 closed Teams, both backends return 4 events for replay instead of 104. A PostgreSQL CLI create still uses 44 application SQL exchanges. | [Record](../storage/enrolled-create-occupancy-reads.md) |
@@ -55,12 +56,6 @@ Experiments for the storage adapter in `packages/storage`.
 | 2026-12-12 | Latency | Auxiliary SQLite Member credential fallback baseline | On hold | One pair per condition preserved outputs and stayed below the 20 ms threshold, with no estimate of timing variation. | [Record](../storage/member-credential-writer-fallback.md#trial-records) |
 | 2026-12-11 | Diagnosis | Index the report-body retention query | On hold | The batch already bounds deletions. Before adding a migration and write amplification, measure the query against the current two-second budget and include the cost to ledger writes. Revisit if scans approach the budget or expired content regularly remains after cleanup. | [Record](../decisions/index-report-body-retention.md) |
 | 2026-12-07 | Latency | Use SQLite WAL with synchronous=NORMAL | On hold | Revisit after measuring again with one transaction per command. | [Record](../decisions/sqlite-wal-and-normal-synchronous.md) |
-
-## In progress
-
-| Date | Category | Title | Decision | Reason | Details |
-| --- | --- | --- | --- | --- | --- |
-| 2026-12-16 | Latency | Measure shared Formation entry for new Message sends | In progress | The send comparison is preregistered against the same local transport and PostgreSQL fixture. | [Record](../storage/message-shared-entry.md#send-comparison-preregistration) |
 
 ## Stopped
 
