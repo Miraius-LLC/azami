@@ -903,6 +903,9 @@ async fn run_scoped_read(
                 restart: args.start_command(),
             }
         }
+        (None, Failure::MemberConnection(error)) if error.code() == "member_pane_unseated" => {
+            no_read_seat(OperatorRead::TeamShow)
+        }
         (
             None,
             error @ Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch),
@@ -998,17 +1001,18 @@ async fn write_member_contexts(
         Some(_) => Some(OperatorRead::MemberShow),
         None => Some(OperatorRead::MemberList),
     };
-    let classify_read = |error: Failure| match operator_read {
-        _ if team.is_some()
-            && matches!(
-                error,
-                Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch)
-            ) =>
-        {
-            error
+    let classify_read = |error: Failure| match (operator_read, error) {
+        (read, Failure::MemberConnection(error)) if error.code() == "member_pane_unseated" => {
+            let no_match =
+                Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch);
+            read.map_or(no_match, no_read_seat)
         }
-        Some(read) => error.for_operator_read(read),
-        None => error,
+        (
+            _,
+            error @ Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch),
+        ) if team.is_some() => error,
+        (Some(read), error) => error.for_operator_read(read),
+        (None, error) => error,
     };
     #[cfg(unix)]
     let mut prepared = if operator || target.is_none() {

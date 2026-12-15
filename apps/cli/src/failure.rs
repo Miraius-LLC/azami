@@ -204,7 +204,9 @@ pub enum Failure {
         next_command: &'static str,
     },
     WorkerPairingInterrupted,
+    WorkerPairingOutcomeUnknown,
     WorkerRevocationInterrupted,
+    WorkerRevocationOutcomeUnknown,
     InvalidWorkerNodeId,
     WorkerInputCancelled,
     WorkerInputFailed,
@@ -684,13 +686,13 @@ impl Failure {
             Self::WorkerEnrollmentInterrupted => (
                 "worker_enrollment_interrupted",
                 false,
-                "azami worker recover --help",
+                "azami worker revoke --help",
                 130,
             ),
             Self::WorkerEnrollmentOutcomeUnknown => client_classification(
                 ClientError::OutcomeUnknown,
                 None,
-                |_| "azami worker recover --help",
+                |_| "azami worker revoke --help",
             ),
             Self::WorkerReplacementRequired { .. } => (
                 "worker_replacement_required",
@@ -729,11 +731,21 @@ impl Failure {
                 "azami worker pairing --help",
                 130,
             ),
+            Self::WorkerPairingOutcomeUnknown => client_classification(
+                ClientError::OutcomeUnknown,
+                None,
+                |_| "azami worker pairing --help",
+            ),
             Self::WorkerRevocationInterrupted => (
                 "worker_revocation_interrupted",
                 false,
                 "azami worker revoke --help",
                 130,
+            ),
+            Self::WorkerRevocationOutcomeUnknown => client_classification(
+                ClientError::OutcomeUnknown,
+                None,
+                |_| "azami worker revoke --help",
             ),
             Self::InvalidWorkerNodeId => client_classification(
                 ClientError::InvalidConfiguration,
@@ -902,6 +914,9 @@ impl Failure {
             },
             retry_safe,
             next_commands: match self {
+                Self::WorkerEnrollmentInterrupted | Self::WorkerEnrollmentOutcomeUnknown => {
+                    vec![next_command, "azami worker recover --help"]
+                }
                 Self::WorkerReplacementRequired { .. } => {
                     vec![next_command, "azami worker recover --help"]
                 }
@@ -1011,6 +1026,12 @@ impl Failure {
             Self::OperatorTokenInputFailed { .. } => "cli-operator-token-input-failed".to_owned(),
             Self::WorkerEnrollmentOutcomeUnknown => {
                 "cli-error-worker-enrollment-outcome-unknown".to_owned()
+            }
+            Self::WorkerPairingOutcomeUnknown => {
+                "cli-error-worker-pairing-outcome-unknown".to_owned()
+            }
+            Self::WorkerRevocationOutcomeUnknown => {
+                "cli-error-worker-revocation-outcome-unknown".to_owned()
             }
             Self::InvalidTaskCommandId => "cli-error-invalid-task-command-id".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),

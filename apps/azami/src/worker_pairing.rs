@@ -65,7 +65,10 @@ pub(crate) async fn revoke(
                 client
                     .revoke_worker(node)
                     .await
-                    .map_err(super::worker_failure)
+                    .map_err(|error| match error {
+                        ClientError::OutcomeUnknown => Failure::WorkerRevocationOutcomeUnknown,
+                        other => super::worker_failure(other),
+                    })
             },
             Failure::WorkerRevocationInterrupted,
         )
@@ -96,6 +99,7 @@ async fn request_pairing(
         .map_err(|error| match error {
             ClientError::RemoteAuthenticationRejected => Failure::PairingOperatorTokenRejected,
             ClientError::AuthenticationFailed => Failure::PairingOperatorTokenInvalid { reference },
+            ClientError::OutcomeUnknown => Failure::WorkerPairingOutcomeUnknown,
             other => super::worker_failure(other),
         })
 }

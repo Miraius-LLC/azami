@@ -2869,6 +2869,247 @@ mod worker_connection {
         }
     }
 
+    // Forward one loopback HTTP request per connection. For the armed route,
+    // wait for the real server's status line and drop the response to the CLI.
+    #[cfg(unix)]
+    mod response_loss {
+        use std::{
+            io,
+            net::SocketAddr,
+            sync::{Arc, Mutex},
+        };
+        use tokio::{
+            io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+            net::{TcpListener, TcpStream},
+            sync::oneshot,
+            task::JoinHandle,
+        };
+
+        type PendingLoss = Option<(String, oneshot::Sender<String>)>;
+
+        pub(super) struct Proxy {
+            pub(super) origin: String,
+            pending: Arc<Mutex<PendingLoss>>,
+            listener: JoinHandle<()>,
+        }
+
+        impl Proxy {
+            pub(super) async fn start(backend: SocketAddr) -> Self {
+                let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let origin = format!("http://{}", socket.local_addr().unwrap());
+                let pending = Arc::new(Mutex::new(None));
+                let next = Arc::clone(&pending);
+                let listener = tokio::spawn(async move {
+                    while let Ok((front, _)) = socket.accept().await {
+                        let next = Arc::clone(&next);
+                        tokio::spawn(async move { forward(front, backend, &next).await });
+                    }
+                });
+                Self {
+                    origin,
+                    pending,
+                    listener,
+                }
+            }
+
+            pub(super) fn drop_next(&self, route: String) -> oneshot::Receiver<String> {
+                let (send, receive) = oneshot::channel();
+                assert!(
+                    self.pending
+                        .lock()
+                        .unwrap()
+                        .replace((route, send))
+                        .is_none()
+                );
+                receive
+            }
+        }
+
+        impl Drop for Proxy {
+            fn drop(&mut self) {
+                self.listener.abort();
+            }
+        }
+
+        async fn forward(
+            front: TcpStream,
+            backend: SocketAddr,
+            pending: &Mutex<PendingLoss>,
+        ) -> io::Result<()> {
+            let mut front = BufReader::new(front);
+            let mut request = Vec::new();
+            if front.read_until(b'\n', &mut request).await? == 0 {
+                return Ok(());
+            }
+            let lose = {
+                let mut pending = pending.lock().unwrap();
+                if pending
+                    .as_ref()
+                    .is_some_and(|(route, _)| request.starts_with(route.as_bytes()))
+                {
+                    pending.take().map(|(_, send)| send)
+                } else {
+                    None
+                }
+            };
+            let mut content_length = 0;
+            loop {
+                let mut line = String::new();
+                if front.read_line(&mut line).await? == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse().unwrap();
+                    }
+                    if name.eq_ignore_ascii_case("connection") {
+                        continue;
+                    }
+                }
+                request.extend_from_slice(line.as_bytes());
+            }
+            request.extend_from_slice(b"Connection: close\r\n\r\n");
+            let mut server = BufReader::new(TcpStream::connect(backend).await?);
+            server.get_mut().write_all(&request).await?;
+            tokio::io::copy(&mut (&mut front).take(content_length), server.get_mut()).await?;
+            if let Some(lose) = lose {
+                let mut status = String::new();
+                server.read_line(&mut status).await?;
+                let _ = lose.send(status);
+            } else {
+                tokio::io::copy(&mut server, front.get_mut()).await?;
+            }
+            front.get_mut().shutdown().await
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lost_worker_management_responses_offer_operation_specific_recovery() {
+        use super::pairing_terminal::{Terminal, finish};
+        use secrecy::ExposeSecret as _;
+        use std::process::Stdio;
+        use tokio::io::AsyncWriteExt as _;
+
+        let fixture = ServerFixture::new("worker-management-response-loss");
+        let server = fixture.start().await;
+        let proxy = response_loss::Proxy::start(fixture.listeners.api_address()).await;
+        let origin = &proxy.origin;
+        let drop_pairing = proxy.drop_next("POST /worker/pairing ".into());
+        let mut pairing = fixture.directory.azami();
+        pairing.args(["--lang", "en", "worker", "pairing", origin]);
+        let output = tokio::task::spawn_blocking(move || {
+            let mut terminal = Terminal::new();
+            let mut child = pairing
+                .stdin(terminal.slave.try_clone().unwrap())
+                .stdout(terminal.slave.try_clone().unwrap())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            terminal.wait_hidden(&mut child);
+            terminal.send(format!("{OPERATOR}\n").as_bytes());
+            let output = finish(child);
+            terminal.assert_restored();
+            assert!(terminal.output().is_empty());
+            output
+        })
+        .await
+        .unwrap();
+        assert_eq!(output.status.code(), Some(9), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("Any unseen pairing input expires on the server."));
+        assert!(stderr.contains("azami worker pairing --help"));
+        assert!(!stderr.contains(OPERATOR));
+        assert!(drop_pairing.await.unwrap().starts_with("HTTP/1.1 201"));
+
+        let operator = Client::new(origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+        let pairing = operator.grant_worker_pairing().await.unwrap();
+        let invoke = |args: &[&str], input: &str| {
+            let mut command = fixture.directory.azami();
+            command.args(["--lang", "en", "--json"]).args(args);
+            let input = format!("{input}\n");
+            async move {
+                let mut child = tokio::process::Command::from(command)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .unwrap();
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(input.as_bytes())
+                    .await
+                    .unwrap();
+                timeout(Duration::from_secs(10), child.wait_with_output())
+                    .await
+                    .unwrap()
+                    .unwrap()
+            }
+        };
+        let drop_enroll = proxy.drop_next("POST /azami.v1.EnrollmentService/Enroll ".into());
+        let join_args = ["worker", "join", origin];
+        let pairing_input = pairing.pairing_input.expose_secret();
+        let output = invoke(&join_args, pairing_input).await;
+        assert_eq!(output.status.code(), Some(9), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!stderr.contains(pairing_input));
+        let report: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+        assert_eq!(report["code"], "client_outcome_unknown");
+        assert_eq!(report["retry_safe"], false);
+        assert_eq!(
+            report["next_commands"],
+            serde_json::json!(["azami worker revoke --help", "azami worker recover --help"])
+        );
+        assert!(
+            report["message"]
+                .as_str()
+                .unwrap()
+                .contains("Do not reuse the pairing input")
+        );
+        assert!(drop_enroll.await.unwrap().starts_with("HTTP/1.1 200"));
+        assert!(!fixture.directory.0.join("data/azami/credentials").exists());
+        assert!(!fixture.directory.0.join("xdg/azami/worker-origin").exists());
+        assert_eq!(
+            Client::enroll_worker(origin, 4_000, pairing.pairing_input.clone())
+                .await
+                .err(),
+            Some(ClientError::WorkerPairingInvalid)
+        );
+
+        let drop_revoke =
+            proxy.drop_next(format!("DELETE /worker/registrations/{} ", pairing.node_id));
+        let revoke_args = ["worker", "revoke", origin, &pairing.node_id];
+        let output = invoke(&revoke_args, OPERATOR).await;
+        assert_eq!(output.status.code(), Some(9), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!stderr.contains(OPERATOR));
+        let report: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+        assert_eq!(report["code"], "client_outcome_unknown");
+        assert_eq!(report["retry_safe"], false);
+        assert_eq!(report["next_commands"][0], "azami worker revoke --help");
+        assert!(
+            report["message"]
+                .as_str()
+                .unwrap()
+                .contains("Revoking the same Node twice is safe")
+        );
+        assert!(drop_revoke.await.unwrap().starts_with("HTTP/1.1 204"));
+        let output = invoke(&revoke_args, OPERATOR).await;
+        assert!(output.status.success(), "{output:?}");
+
+        let fresh = operator.grant_worker_pairing().await.unwrap();
+        let output = invoke(&join_args, fresh.pairing_input.expose_secret()).await;
+        assert!(output.status.success(), "{output:?}");
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["result"]["node_id"], fresh.node_id);
+        assert!(fixture.directory.0.join("xdg/azami/worker-origin").exists());
+        server.abort();
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn pairing_rejection_explains_stdin_token_without_echoing_it() {

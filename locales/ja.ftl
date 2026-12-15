@@ -401,7 +401,9 @@ cli-join-prompt = ペアリング入力を貼り付けて Enter を押してく�
 cli-pairing-operator-prompt = Operator トークンを貼り付けて Enter を押してください（入力は表示されません）:
 cli-operator-token-input-cancelled = Operator トークンの入力を取り消しました。要求は送信されていません。
 cli-operator-token-input-failed = Operator トークンを非表示で読み取れなかったか、端末設定を復元できませんでした。要求は送信されていません。端末設定を確認して非表示入力を使うか、アクセスを制限したトークンファイルを標準入力にリダイレクトしてください。
-cli-error-worker-pairing-interrupted = サーバーからの応答を確認する前にペアリングが中断されました。サーバーはペアリング入力を発行済みの可能性があります。入力が画面に表示されなかった場合は、azami worker pairing をもう一度実行して新しい入力を取得してください。受け取っていないペアリング入力はサーバー側で期限切れになります。
+cli-error-worker-pairing-interrupted = サーバーからの応答を確認する前にペアリングが中断されました。{ -worker-pairing-recovery }
+cli-error-worker-pairing-outcome-unknown = サーバーから Worker のペアリング結果を確認できませんでした。{ -worker-pairing-recovery }
+-worker-pairing-recovery = サーバーはペアリング入力を発行済みの可能性があります。入力が画面に表示されなかった場合は、azami worker pairing をもう一度実行して新しい入力を取得してください。受け取っていないペアリング入力はサーバー側で期限切れになります。
 
 cli-error-worker-input-cancelled = Worker のペアリング入力を取り消しました。登録は試みていません。
 cli-error-worker-input-failed = Worker の非表示入力、または端末設定の復元に失敗しました。端末を確認してからやり直してください。登録は試みていません。
@@ -409,7 +411,9 @@ cli-error-worker-input-failed = Worker の非表示入力、または端末設�
 cli-error-worker-enrollment-interrupted = Worker の登録待ちを中断しました。{ -worker-enrollment-recovery }
 cli-error-worker-enrollment-outcome-unknown = サーバーから Worker の登録結果を確認できませんでした。{ -worker-enrollment-recovery }
 -worker-enrollment-recovery = サーバーでは登録が完了した可能性があります。新しい資格情報は保存していません。ペアリング入力は使い回さないでください。以前の資格情報があれば azami worker recover SERVER で確認できます。この操作で確認できるのは保存済みの資格情報だけです。登録をやり直す場合は、Operator にペアリング出力の Node ID を azami worker revoke SERVER NODE で取り消してから、新しいペアリング入力を発行するよう依頼してください。
-cli-error-worker-revocation-interrupted = Worker の登録取り消しの応答待ちを中断しました。サーバーでは取り消しが完了した可能性があります。もう一度実行する前に azami worker revoke --help を参照し、サーバーと Node を確認してください。
+cli-error-worker-revocation-interrupted = Worker の登録取り消しの応答待ちを中断しました。{ -worker-revocation-recovery }
+cli-error-worker-revocation-outcome-unknown = サーバーから Worker の登録取り消しの結果を確認できませんでした。{ -worker-revocation-recovery }
+-worker-revocation-recovery = サーバーでは取り消しが完了した可能性があります。元のサーバーと Node ID を確認し、同じサーバーと Node ID を指定して azami worker revoke をもう一度実行してください。同じ Node を取り消し直しても安全です。
 
 cli-heading-advanced = 詳細設定
 cli-command-pane = 観測されたペインを確認します。
@@ -473,6 +477,7 @@ cli-skills-retained = 保持したファイル（スキルとして読み込ま�
 cli-skills-cross-device = スキルの配置先は HOME の退避先とは別のファイルシステムです: { $path }。この配置への導入は非対応です。ファイルは保持しています。azami skills show で読んでください。
 
 cli-error-member-selection-no-match = 一致する有効な席がありません。azami member show で自分の席を確認してください。打ち直すときは記録で元の Team ID を確かめ、同じ Team を指定してください。
+cli-error-member-pane-unseated = このペインに有効な Member の席がありません。Member として操作するには、席のあるペインを開いてください。
 cli-error-member-selection-ambiguous = 一致する席が複数あります。azami member show で確認し、目的の Team を --team で指定してください。
 
 cli-member-added = Member を { $count } 人追加しました。

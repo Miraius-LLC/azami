@@ -238,6 +238,7 @@ impl RunRejection {
     const IDENTITY_PENDING: &'static str = "seat_identity_pending";
 
     const PRECONDITION_CODES: &[&'static str] = &[
+        "member_pane_unseated",
         "member_selection_no_match",
         "member_selection_ambiguous",
         "task_selection_no_match",

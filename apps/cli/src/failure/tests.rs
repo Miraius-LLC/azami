@@ -521,6 +521,9 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         },
         Failure::WorkerInputCancelled,
         Failure::WorkerEnrollmentInterrupted,
+        Failure::WorkerEnrollmentOutcomeUnknown,
+        Failure::WorkerPairingOutcomeUnknown,
+        Failure::WorkerRevocationOutcomeUnknown,
         Failure::WorkerReplacementRequired { previous: vec![] },
         Failure::WorkerEnrollmentBusy,
         Failure::WorkerInputFailed,
@@ -680,7 +683,10 @@ fn unconfirmed_enrollment_requires_recovery_before_another_attempt() {
             assert_eq!(report.code, code);
             assert_eq!(report.exit_code, exit);
             assert!(!report.retry_safe);
-            assert_eq!(report.next_commands, ["azami worker recover --help"]);
+            assert_eq!(
+                report.next_commands,
+                ["azami worker revoke --help", "azami worker recover --help"]
+            );
             assert!(report.message.contains(may_be_enrolled));
             assert!(report.message.contains(no_reuse));
             assert!(report.message.contains("azami worker recover SERVER"));

@@ -103,8 +103,13 @@ The diagnostic SHALL distinguish credentials absent locally from credentials rej
 
 #### Scenario: Interrupt pairing while awaiting its response
 
-- **WHEN** Worker pairing is interrupted after submitting a request without confirming a response
+- **WHEN** Worker pairing is interrupted after submitting a request without confirming a response, or the response is lost
 - **THEN** the diagnostic says issuance may have happened and explains that a user who received no pairing input can request a fresh one and any unseen input expires on the server
+
+#### Scenario: Lose the result of Worker revocation
+
+- **WHEN** revocation is interrupted while waiting for the server or the response is lost
+- **THEN** the diagnostic says revocation may have completed and explains how to repeat it safely for the same server and Node
 
 #### Scenario: Fail to save a Worker credential after enrollment
 
@@ -117,6 +122,7 @@ The diagnostic SHALL distinguish credentials absent locally from credentials rej
 - **WHEN** Worker join is interrupted while awaiting enrollment or the enrollment result is unknown
 - **THEN** the diagnostic states that server enrollment may have completed and tells the user not to reuse the pairing input
 - **AND** it distinguishes recovering a prior saved credential from confirming this attempt and directs the Operator to revoke the Node from the pairing output before issuing fresh input
+- **AND** structured guidance includes the Operator revocation help and the optional recovery help
 
 #### Scenario: Fail to save the origin of an enrolled Worker
 
@@ -133,6 +139,7 @@ The diagnostic SHALL distinguish credentials absent locally from credentials rej
 - **AND** Operator guidance for `team show` and `member list` requires an explicit Team
 - **AND** for a Member-only read it directs the caller to a seated pane
 - **AND** observation failures and failures to match an explicit Team after discovery retain their own diagnostic scope
+- **AND** a verified unseated pane with an explicit Team still gets the unseated guidance, while an observed seat on a different Team remains an ordinary selection miss
 
 ### Requirement: Add equivalent structured repair details
 
