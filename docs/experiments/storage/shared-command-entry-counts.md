@@ -4,8 +4,8 @@ topic = "storage"
 trial_kind = "diagnosis"
 title = "Count SQL operations before and after shared Formation command entry"
 status = "On hold"
-reason = "The candidate passed the counted one-Team and ten-Team fixtures with fewer exchanges. Mixed-version and recovery verification govern adoption."
-revisit_when = "Complete the mixed-version and recovery matrix, then compare latency on the preregistered off-host TLS path."
+reason = "The candidate passed the counted one-Team and ten-Team fixtures with fewer exchanges. Shared-entry wrong-seat diagnostics differ from legacy despite successful command and rollback checks."
+revisit_when = "Restore the preceding diagnostic and rerun both process matrices. Preregister the off-host TLS comparison when isolated ai-lab resources are available."
 +++
 
 # SQL counts for shared Formation command entry
@@ -48,7 +48,8 @@ separate checks. No elapsed-time sample or latency claim is in scope.
 This comparison uses the mini heavy-check queue on arm64 macOS 27.2.1,
 Rust 1.100.1, an unoptimized test build, and a standalone PostgreSQL
 19.0 instance on loopback. Timing and host contention are outside the
-statement-count claim. The remote TLS trial remains separate.
+statement-count claim. Remote latency was not measured because the isolated
+ai-lab VM and PostgreSQL TLS measurement path were unavailable.
 
 ## Results
 
@@ -98,15 +99,20 @@ have SHA-256
 The first candidate invocation completed all eight commands and triggered
 the old exact budgets, before the revised budgets passed both cohorts.
 
-The measured write paths take two transactions each. They exceed the
-design's 12–14 and 11–13 exchange estimates because admission separately
-verifies Worker registration and the eligible placement set under the
-writer fence, and command replay, Event activation, and fenced delivery
-still issue their own statements. Reads retain fenced proof admission
-and authorize data inside the read snapshots, including a separate
-authority check when fetching retained Report bodies. These fixtures
-count successful first attempts only. They provide no new latency,
-volume or lock occupancy measurement.
+Create measured 23 exchanges against the estimate of 12–14, and
+Report write measured 18 against 11–13. Preparation is six exchanges
+instead of four. The estimate budgeted BEGIN, advisory lock, a combined
+authority read and COMMIT. The implementation looks up the Worker
+before the fence and rereads its registration and the eligible placement
+history in separate statements after acquiring the lock. The write body
+takes 17 exchanges for create and 12 for Report, against 8–10 and 7–9.
+Within that transaction, admission again reads registration and
+placements separately. Command lookup checks both the command-range
+table and the legacy Event index on a miss. The decision rereads current
+Team history, applies Event activation checks and appends the Event and
+command range. Fenced create also checks separate delivery gates and
+appends registration and reservation Events. Report writes retained
+content separately. Both paths still use exactly two transactions.
 
 Excluded attempts: the first database setup failed before sampling
 because the bundled `createdb` could not load its `libpq` symbol.
@@ -131,14 +137,71 @@ the candidate Operator status agreed with the release CLI on the Team
 ID, formation, seat count, Task counts, end state, and Ledger sequence.
 Invalid Worker credentials were rejected in all three configurations.
 
+### Pinned CLI, Server and Worker matrix and rollback
+
+The preceding clean build was
+`ad501e97238e8d98a1b5ddcb8c5af07a56f2dd18`, SHA-256
+`c5548a876fc31b8d2ff2f534f1c7d07b707cccd22afe02dd6701d7fd5072fcd2`.
+The candidate clean build was
+`b4d5de17b167a6cda998dcb5e12c81b1b4542cac`, SHA-256
+`fc53544d8a5c011a475a9b8f87421cb7b1414aa4c1b60b21f1202f94e9491202`.
+Each cell used real CLI, Server and Worker processes, a fresh local
+database, an isolated configuration and a fixture Herdr socket. The
+Worker published two pane observations. There was no native agent to
+receive input, so the Worker deferred delivery while the CLI wrote
+and read a fixture Report.
+
+All eight cells on each backend returned the expected Task ID,
+Report ID, assignee and exact retained body. A loopback trace recorded
+only known RPC paths. Both candidate CLI and candidate Server were
+needed for shared execution. Candidate CLI against the preceding
+Server attempted Prepare and used the preceding credential and command
+routes. The preceding CLI always used those routes.
+
+Both paths rejected the coordinator's attempt to report on the
+reviewer's Task. In the six legacy cells the CLI reported
+`team_actor_required` (exit 6). In the two shared-entry cells it
+reported `client_server_error_unknown` (exit 14), regardless of
+Worker version. The preceding application policy rejects the actor
+before appending. Shared entry reaches the fenced domain transition,
+where `AssigneeRequired` becomes `LedgerError::InvalidEvent` and is
+reported as an internal failure. The authorized write that followed
+recorded exactly one Report. Both matrix tests fail their final
+diagnostic parity assertion after running every cell and rollback.
+
+With all processes on the candidate, the fixture stopped the Worker
+and Server and started the preceding Server on the same database
+without restoring a backup. The preceding CLI and Worker read the
+exact Report response and replayed the same Report Command ID with
+the original body. The decoded Team history, including Event versions
+and identities, matched before and after the replay. These checks
+passed on both engines. Raw database bytes, simultaneous mixed Servers,
+and backup restoration were outside this trial.
+
+[Normalized matrix output](fixtures/shared-command-entry/process-matrix.txt)
+uses `0` for the preceding build and `1` for the candidate.
+SHA-256: `bb5c984079f96c04dac88ed8b2d155f460dfcb3e67c21ef4d3bde14516f9fa17`.
+
+To reproduce, set `AZAMI_TEST_COMPAT_DEVELOP` and
+`AZAMI_TEST_COMPAT_CANDIDATE` to the two pinned executables and run
+`cargo test --locked -p azami --test shared_entry_compat process_matrix_and_rollback -- --ignored --nocapture --test-threads=1`.
+For PostgreSQL, use eight fresh databases named
+`shared_entry_matrix_0` through `shared_entry_matrix_7`. Set
+`AZAMI_TEST_POSTGRES_DISPOSABLE=1` and
+`AZAMI_TEST_POSTGRES_SHARED_ENTRY_MATRIX_URL` to the disposable database
+URL with `/shared_entry_matrix_` as the database-name prefix.
+
 ## Decision
 
 Keep the exact measured budgets as regression checks. The count results
-support the shared-entry path. Adoption remains on hold until the
-mixed-version and recovery checks pass.
+support the shared-entry path. Adoption remains on hold because the
+wrong-seat diagnostic changed and remaining recovery qualification is
+incomplete.
 
 ## Revisit conditions
 
-Complete the mixed-version and recovery checks. Repeat the fixture when
-the protected authority reads or the command's SQL change, and use the
-separately preregistered off-host test before making a latency claim.
+Restore the preceding authorization diagnostic, show both matrix tests
+pass, and complete the remaining qualification and backup recovery
+checks. Repeat the count fixture when protected authority reads or
+command SQL change. Preregister the isolated ai-lab comparison before
+making a latency claim.
