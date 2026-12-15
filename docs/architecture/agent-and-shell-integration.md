@@ -201,7 +201,11 @@ left the settings file unchanged.
 Herdr's Claude Code integration must report a native Claude session
 for the pane. The Worker and Claude Code must run as the same OS user.
 Claude Code must expose its PID-named session socket in the provider's
-default private socket directory, owned by that user.
+default private socket directory, owned by that user. The Worker selects the
+one eligible socket in the foreground process group. Claude may share that
+group with MCP or language server processes. Those processes can come and go
+as long as the same verified Claude session remains the sole socket candidate.
+Zero eligible sockets and multiple eligible sockets are deferred separately.
 
 Setting `XDG_RUNTIME_DIR` on Claude Code can move its socket outside that
 directory on macOS. Pass a custom Worker runtime directory to the

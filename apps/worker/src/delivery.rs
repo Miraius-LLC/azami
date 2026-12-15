@@ -543,7 +543,7 @@ pub mod native_input {
     use std::{borrow::Cow, path::PathBuf, process::Stdio, time::Duration};
 
     use azami_agent_runtime::AgentCatalog;
-    use azami_client::BindDeliverySessionRequest;
+    use azami_client::{BindDeliverySessionRequest, DeliveryPurpose};
     use azami_i18n::{Catalog, Language, MessageValue};
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use azami_plugin::worker::NativeSocket;
@@ -596,6 +596,7 @@ pub mod native_input {
     }
 
     struct SelectedInput<'a> {
+        offer: &'a Delivery,
         host: &'a dyn WorkerHost,
         identity: NativeSessionIdentity,
         endpoint: Endpoint,
@@ -646,6 +647,7 @@ pub mod native_input {
     }
 
     fn native_deferral_diagnostic(
+        offer: &Delivery,
         stage: &'static str,
         reason: NativeRouteRejection,
         reobservation: Option<&ForegroundReobservation>,
@@ -653,13 +655,18 @@ pub mod native_input {
         let mut diagnostic = serde_json::json!({
             "event": "native_delivery_deferred",
             "stage": stage,
+            "delivery_id": offer.delivery_id,
+            "purpose": match offer.purpose.as_known() {
+                Some(DeliveryPurpose::Work) => "work",
+                Some(DeliveryPurpose::TaskCancellation) => "task_cancellation",
+                Some(DeliveryPurpose::TeamMessage) => "team_message",
+                _ => "unknown",
+            },
+            "notice_attempt": offer.notice_attempt,
             "reason": reason.code(),
         });
-        if let NativeRouteRejection::ForegroundAuxiliary(rejection) = reason {
-            diagnostic["foreground_auxiliary"] = serde_json::json!({
-                "classification": "rejected",
-                "reason": rejection.code(),
-            });
+        if let Some(count) = foreground_count_mismatch(reason) {
+            diagnostic["foreground_count"] = serde_json::json!(count);
         }
         if let Some(reobservation) = reobservation {
             diagnostic["foreground_reobservation"] = serde_json::json!(reobservation);
@@ -667,10 +674,10 @@ pub mod native_input {
         diagnostic
     }
 
-    fn log_native_deferral(stage: &'static str, reason: NativeRouteRejection) {
+    fn log_native_deferral(offer: &Delivery, stage: &'static str, reason: NativeRouteRejection) {
         crate::diagnostics::emit(
             crate::diagnostics::Priority::Routine,
-            format_args!("{}", native_deferral_diagnostic(stage, reason, None)),
+            format_args!("{}", native_deferral_diagnostic(offer, stage, reason, None)),
         );
     }
 
@@ -761,7 +768,6 @@ pub mod native_input {
             NativeRouteRejection::ForegroundCountMismatch
                 | NativeRouteRejection::ForegroundEmpty
                 | NativeRouteRejection::ForegroundMultiple
-                | NativeRouteRejection::ForegroundAuxiliary(_)
                 | NativeRouteRejection::ForegroundIdentityMismatch
                 | NativeRouteRejection::ForegroundChanged
         )
@@ -807,12 +813,12 @@ pub mod native_input {
         report_offer_deferral(worker, request).await.map(|_| ())
     }
 
-    #[cfg(any(target_os = "macos", test))]
     const fn foreground_count_mismatch(reason: NativeRouteRejection) -> Option<&'static str> {
         match reason {
-            NativeRouteRejection::ForegroundEmpty => Some("zero"),
-            NativeRouteRejection::ForegroundMultiple
-            | NativeRouteRejection::ForegroundAuxiliary(_) => Some("multiple"),
+            NativeRouteRejection::ForegroundEmpty | NativeRouteRejection::SocketMissing => {
+                Some("zero")
+            }
+            NativeRouteRejection::ForegroundMultiple => Some("multiple"),
             _ => None,
         }
     }
@@ -925,7 +931,11 @@ pub mod native_input {
         let sessions = match until(deadline, host.native_sessions()).await {
             Some(Ok(sessions)) => sessions,
             Some(Err(_)) | None => {
-                log_native_deferral("selection", NativeRouteRejection::ObservationUnavailable);
+                log_native_deferral(
+                    &offer,
+                    "selection",
+                    NativeRouteRejection::ObservationUnavailable,
+                );
                 if recovery_check {
                     return report_recovery(worker, offer, RecoveryOutcome::ObservationUnavailable)
                         .await;
@@ -938,7 +948,7 @@ pub mod native_input {
         let identity = match bound_session(sessions, &target, &binding) {
             Ok(identity) => identity,
             Err(reason) => {
-                log_native_deferral("selection", reason);
+                log_native_deferral(&offer, "selection", reason);
                 let outcome = recovery_outcome(reason);
                 if recovery_check {
                     return report_recovery(worker, offer, outcome).await;
@@ -952,7 +962,7 @@ pub mod native_input {
             }
         };
         let Some(agent) = catalog.agents.resolve_herdr_alias(&identity.agent_label) else {
-            log_native_deferral("selection", NativeRouteRejection::AgentUnsupported);
+            log_native_deferral(&offer, "selection", NativeRouteRejection::AgentUnsupported);
             if recovery_check {
                 return report_recovery(worker, offer, RecoveryOutcome::UnsupportedRuntime).await;
             }
@@ -1023,7 +1033,12 @@ pub mod native_input {
                 crate::diagnostics::Priority::Routine,
                 format_args!(
                     "{}",
-                    native_deferral_diagnostic("selection", rejection, reobservation.as_ref())
+                    native_deferral_diagnostic(
+                        &offer,
+                        "selection",
+                        rejection,
+                        reobservation.as_ref()
+                    )
                 ),
             );
             let outcome = recovery_outcome(rejection);
@@ -1083,6 +1098,7 @@ pub mod native_input {
             return report_recovery(worker, offer, RecoveryOutcome::Ready).await;
         }
         let selected = SelectedInput {
+            offer: &offer,
             host,
             identity,
             endpoint,
@@ -1566,6 +1582,7 @@ pub mod native_input {
                 let Some(Ok(sessions)) = until(request.deadline, self.host.native_sessions()).await
                 else {
                     log_native_deferral(
+                        self.offer,
                         "before_input",
                         NativeRouteRejection::ObservationUnavailable,
                     );
@@ -1576,7 +1593,7 @@ pub mod native_input {
                 if let Err(reason) = live_identity
                     .and_then(|identity| compare_native_identity(&self.identity, &identity))
                 {
-                    log_native_deferral("before_input", reason);
+                    log_native_deferral(self.offer, "before_input", reason);
                     if recovery_outcome(reason) != RecoveryOutcome::BindingChanged {
                         return SubmissionOutcome::Unavailable;
                     }
@@ -1590,11 +1607,11 @@ pub mod native_input {
                     }
                     #[cfg(target_os = "linux")]
                     (Endpoint::Claude(socket), NativeRoute::SessionSocket) => {
-                        submit_claude(self.host, socket, &self.identity, request).await
+                        submit_claude(self.offer, self.host, socket, &self.identity, request).await
                     }
                     #[cfg(target_os = "macos")]
                     (Endpoint::Claude(socket), NativeRoute::SessionSocket) => {
-                        submit_macos_claude(self.host, socket, request).await
+                        submit_macos_claude(self.offer, self.host, socket, request).await
                     }
                     _ => SubmissionOutcome::Unavailable,
                 }
@@ -1631,6 +1648,7 @@ pub mod native_input {
 
     #[cfg(target_os = "linux")]
     async fn submit_claude(
+        offer: &Delivery,
         host: &dyn WorkerHost,
         socket: &NativeSocket,
         identity: &NativeSessionIdentity,
@@ -1659,16 +1677,16 @@ pub mod native_input {
         .await;
         match current {
             Some(Ok(current)) if &current == socket => {}
-            Some(Err(reason)) => return defer_claude_input(reason),
-            _ => return defer_claude_input(NativeRouteRejection::ObservationUnavailable),
+            Some(Err(reason)) => return defer_claude_input(offer, reason),
+            _ => return defer_claude_input(offer, NativeRouteRejection::ObservationUnavailable),
         }
         let Some(Ok(sessions)) = until(request.deadline, host.native_sessions()).await else {
-            return defer_claude_input(NativeRouteRejection::ObservationUnavailable);
+            return defer_claude_input(offer, NativeRouteRejection::ObservationUnavailable);
         };
         if let Err(reason) = bound_session(sessions, request.target, request.expected_session)
             .and_then(|current| compare_native_identity(identity, &current))
         {
-            return defer_claude_input(reason);
+            return defer_claude_input(offer, reason);
         }
         let payload = claude_payload(&identity.id, request.text);
         if Instant::now() >= request.deadline {
@@ -1701,6 +1719,7 @@ pub mod native_input {
 
     #[cfg(target_os = "macos")]
     async fn submit_macos_claude(
+        offer: &Delivery,
         host: &dyn WorkerHost,
         expected: &NativeSocket,
         request: Submission<'_>,
@@ -1710,13 +1729,17 @@ pub mod native_input {
         let payload = claude_payload(&expected.identity.id, request.text);
         let stream = match until(request.deadline, UnixStream::connect(&expected.path)).await {
             Some(Ok(stream)) => stream,
-            Some(Err(_)) => return defer_claude_input(NativeRouteRejection::SocketConnectFailed),
-            None => return defer_claude_input(NativeRouteRejection::DeadlineExpired),
+            Some(Err(_)) => {
+                return defer_claude_input(offer, NativeRouteRejection::SocketConnectFailed);
+            }
+            None => return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired),
         };
         match until(request.deadline, stream.writable()).await {
             Some(Ok(())) => {}
-            Some(Err(_)) => return defer_claude_input(NativeRouteRejection::SocketNotWritable),
-            None => return defer_claude_input(NativeRouteRejection::DeadlineExpired),
+            Some(Err(_)) => {
+                return defer_claude_input(offer, NativeRouteRejection::SocketNotWritable);
+            }
+            None => return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired),
         }
         let observed = match until(
             request.deadline,
@@ -1725,11 +1748,12 @@ pub mod native_input {
         .await
         {
             Some(Ok(socket)) => socket,
-            Some(Err(reason)) => return defer_claude_input(reason),
-            None => return defer_claude_input(NativeRouteRejection::DeadlineExpired),
+            Some(Err(reason)) => return defer_claude_input(offer, reason),
+            None => return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired),
         };
 
         write_verified_macos_claude(
+            offer,
             stream,
             nix::unistd::geteuid().as_raw(),
             expected,
@@ -1741,8 +1765,8 @@ pub mod native_input {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn defer_claude_input(reason: NativeRouteRejection) -> SubmissionOutcome {
-        log_native_deferral("before_input", reason);
+    fn defer_claude_input(offer: &Delivery, reason: NativeRouteRejection) -> SubmissionOutcome {
+        log_native_deferral(offer, "before_input", reason);
         match reason {
             NativeRouteRejection::DeadlineExpired => {
                 SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
@@ -1776,6 +1800,7 @@ pub mod native_input {
 
     #[cfg(target_os = "macos")]
     async fn write_verified_macos_claude(
+        offer: &Delivery,
         mut stream: tokio::net::UnixStream,
         uid: u32,
         expected: &NativeSocket,
@@ -1788,26 +1813,26 @@ pub mod native_input {
         use tokio::io::AsyncWriteExt as _;
 
         let Some(observed) = observed else {
-            return defer_claude_input(NativeRouteRejection::SocketMissing);
+            return defer_claude_input(offer, NativeRouteRejection::SocketMissing);
         };
         if let Err(reason) = compare_macos_socket(expected, observed) {
-            return defer_claude_input(reason);
+            return defer_claude_input(offer, reason);
         }
         let peer_uid = getpeereid(&stream).ok().map(|(uid, _)| uid.as_raw());
         let peer_pid = getsockopt(&stream, LocalPeerPid)
             .ok()
             .and_then(|pid| u32::try_from(pid).ok());
         let (Some(peer_uid), Some(peer_pid)) = (peer_uid, peer_pid) else {
-            return defer_claude_input(NativeRouteRejection::PeerIdentityUnavailable);
+            return defer_claude_input(offer, NativeRouteRejection::PeerIdentityUnavailable);
         };
         if peer_uid != uid {
-            return defer_claude_input(NativeRouteRejection::PeerUidMismatch);
+            return defer_claude_input(offer, NativeRouteRejection::PeerUidMismatch);
         }
         if peer_pid != expected.process_id {
-            return defer_claude_input(NativeRouteRejection::PeerPidMismatch);
+            return defer_claude_input(offer, NativeRouteRejection::PeerPidMismatch);
         }
         if Instant::now() >= deadline {
-            return defer_claude_input(NativeRouteRejection::DeadlineExpired);
+            return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired);
         }
         // Reconcile once any input may have reached the verified stream.
         match stream.try_write(payload) {
@@ -1819,7 +1844,7 @@ pub mod native_input {
                 .await;
                 SubmissionOutcome::Uncertain
             }
-            _ => defer_claude_input(NativeRouteRejection::NoBytesWritten),
+            _ => defer_claude_input(offer, NativeRouteRejection::NoBytesWritten),
         }
     }
     #[cfg(all(test, target_os = "macos"))]
@@ -1885,6 +1910,7 @@ pub mod native_input {
                 };
                 stream.writable().await.unwrap();
                 let outcome = write_verified_macos_claude(
+                    &Delivery::default(),
                     stream,
                     uid,
                     &expected,
@@ -2005,41 +2031,40 @@ pub mod native_input {
         }
 
         #[test]
-        fn native_deferral_diagnostic_contains_only_fixed_codes() {
-            let diagnostic = native_deferral_diagnostic(
-                "selection",
-                NativeRouteRejection::AgentSessionMissing,
-                None,
-            );
-            assert_eq!(
-                diagnostic,
-                serde_json::json!({
-                    "event": "native_delivery_deferred",
-                    "stage": "selection",
-                    "reason": "agent_session_missing"
-                })
-            );
-        }
-
-        #[test]
-        fn auxiliary_rejection_keeps_the_existing_reason_code_and_exposes_the_decision() {
-            use azami_plugin::worker::ForegroundAuxiliaryRejection;
-            let reason = NativeRouteRejection::ForegroundAuxiliary(
-                ForegroundAuxiliaryRejection::SignatureRejected,
-            );
-            assert!(can_reobserve_foreground(reason));
-            assert_eq!(
-                native_deferral_diagnostic("selection", reason, None),
-                serde_json::json!({
-                    "event": "native_delivery_deferred",
-                    "stage": "selection",
-                    "reason": "foreground_count_mismatch",
-                    "foreground_auxiliary": {
-                        "classification": "rejected",
-                        "reason": "auxiliary_signature_rejected"
-                    }
-                }),
-            );
+        fn native_deferral_diagnostic_identifies_the_offer_without_private_details() {
+            let offer = Delivery {
+                delivery_id: "delivery:fixture".into(),
+                purpose: DeliveryPurpose::TeamMessage.into(),
+                notice_attempt: 3,
+                expected_session_id: "private-session".into(),
+                pane_id: "private-pane".into(),
+                ..Default::default()
+            };
+            for (rejection, code, count) in [
+                (
+                    NativeRouteRejection::SocketMissing,
+                    "socket_missing",
+                    "zero",
+                ),
+                (
+                    NativeRouteRejection::ForegroundMultiple,
+                    "foreground_count_mismatch",
+                    "multiple",
+                ),
+            ] {
+                assert_eq!(
+                    native_deferral_diagnostic(&offer, "selection", rejection, None),
+                    serde_json::json!({
+                        "event": "native_delivery_deferred",
+                        "stage": "selection",
+                        "delivery_id": "delivery:fixture",
+                        "purpose": "team_message",
+                        "notice_attempt": 3,
+                        "foreground_count": count,
+                        "reason": code
+                    })
+                );
+            }
         }
 
         #[tokio::test(start_paused = true)]
@@ -2060,6 +2085,7 @@ pub mod native_input {
             };
             assert_eq!(
                 native_deferral_diagnostic(
+                    &Delivery::default(),
                     "selection",
                     failure.reason,
                     failure.reobservation.as_ref(),
@@ -2067,6 +2093,9 @@ pub mod native_input {
                 serde_json::json!({
                     "event": "native_delivery_deferred",
                     "stage": "selection",
+                    "delivery_id": "",
+                    "purpose": "work",
+                    "notice_attempt": 0,
                     "reason": "deadline_expired",
                     "foreground_reobservation": {
                         "last_count_mismatch": "multiple",
@@ -2090,6 +2119,7 @@ pub mod native_input {
             };
             assert_eq!(
                 native_deferral_diagnostic(
+                    &Delivery::default(),
                     "selection",
                     failure.reason,
                     failure.reobservation.as_ref(),
@@ -2151,8 +2181,10 @@ pub mod native_input {
                 failure: None,
             };
             let deadline = (tokio::time::Instant::now() + Duration::from_secs(1)).into_std();
+            let offer = Delivery::default();
             let (outcome, received) = tokio::join!(
                 submit_macos_claude(
+                    &offer,
                     &host,
                     &socket,
                     Submission {

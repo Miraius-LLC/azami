@@ -838,7 +838,7 @@ cli-message-lookup-connection = 照合でサーバーの応答を確認できま
 cli-message-connection = 有効なサーバー応答を確認できませんでした。接続とコマンドのヘルプを確認してください。
 cli-message-recorded = メッセージを記録しました
 cli-message-notice = 窓への通知
-cli-message-recipient-can-read = 宛先は確認済みの席で azami message read を実行して読めます。
+cli-message-recipient-can-read = 受信者は確認済みの席で azami message read を実行すると本文を読めます。通知の状態は次のコマンドで確認できます。
 cli-message-none = 受信したメッセージはありません。
 cli-message-expired = サーバーに保存された本文は期限切れです。
 cli-message-continue = 続きを読むには
@@ -846,7 +846,7 @@ worker-team-message = { $run } の { $member } 宛てに非公開メッセージ
     メッセージ { $message } は { $command } で読めます。
 cli-message-notice-pending = 宛先の窓への通知を待っています。
 cli-message-notice-capacity = 通知の待ち行列が満杯のため省略しました。
-cli-message-notice-expired = 通知を送る前に期限が切れました。
+cli-message-notice-expired = 相手に知らせる前に期限が切れました。本文は残っています。
 cli-message-notice-suppressed = 指定した席が現在の席と合わないため省略しました。
 cli-message-notice-deferred = Worker が通知を送れませんでした。
 cli-message-notice-received = Worker が窓への受け渡しを確認しました。
