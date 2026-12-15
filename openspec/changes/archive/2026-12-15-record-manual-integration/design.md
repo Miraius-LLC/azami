@@ -8,7 +8,7 @@ using evidence from a paired Worker and records the facts needed by the
 Run lifecycle. The Worker connection, shared configuration, Run lifecycle,
 Formation CLI, and message delivery contracts supply the existing
 authority and delivery mechanisms. This design follows
-[ADR 0008](../../../docs/adr/0008-separate-formation-from-integration.md)
+[ADR 0008](../../../../docs/adr/0008-separate-formation-from-integration.md)
 for the separation of acceptance, outcomes, and closure.
 
 ## Goals / Non-Goals
@@ -164,5 +164,5 @@ and dependent work.
 - Operator wait includes repository checks, CI, review, and intervention.
   Keep those waits separate from the initial 500 ms p95 target from
   ancestry verification through recorded closure in a fixed small local
-  repository. The [manual Integration measurement plan](../measure-formation-workflow/tasks.md#6-measure-manual-integration)
+  repository. The [manual Integration measurement plan](../../measure-formation-workflow/tasks.md#6-measure-manual-integration)
   defines the procedure. Run deterministic fixture and replay checks in CI.

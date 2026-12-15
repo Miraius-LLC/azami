@@ -20,7 +20,7 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
   failures from interruptions**, the `not_implemented` row of **Stable
   invocation failure classification**, and the unavailable-command
   scenario of **Actionable failure reports**.
-- [CLI classification](../../../apps/cli/src/failure.rs) and
-  [failure report tests](../../../apps/cli/tests/failure_reports.rs)
+- [CLI classification](../../../../apps/cli/src/failure.rs) and
+  [failure report tests](../../../../apps/cli/tests/failure_reports.rs)
   cover the variants and their reports. They supply fixtures for the
   executable checks above.

@@ -16,11 +16,9 @@ for domain vocabulary.
 - Keep the lifecycle testable with a repeatable SQLite fixture, then verify
   the real receipt and reconnect paths with a Member on each of the three
   Nodes in the acceptance Run.
-- Defer pane spawning, session recycling, workload placement policy,
-  external plugin loading, and repository Integration. The
-  [manual Integration change](../record-manual-integration/design.md)
-  owns Candidate and review evidence and preserves repository refs when
-  recording that evidence.
+- Defer pane spawning, session recycling, and external plugin loading.
+  [ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
+  leaves check scheduling and Git integration to repository tools.
 
 - Preserve Assignment identity, authorship, and history across a change of
   occupant, with an explicit record of who takes responsibility.
@@ -41,11 +39,11 @@ and the [protocol and authentication contract](../../../docs/adr/0003-protocol-t
 for enrollment, handshake, and request transport. Check effective session
 and pane identity against recorded observations.
 
-The coordinator assigns work and can close result-only work after
+The coordinator assigns work and can close it after
 reviewing the result. The assigned Member acknowledges and reports work.
 A report records evidence for the coordinator's decision and leaves the
-Assignment open. Code work follows the manual Integration contract. Use separate Events for statements about
-a Delivery and statements about Assignment state.
+Assignment open. Use separate Events for statements about a Delivery and
+statements about Assignment state.
 
 ### One transaction for state and evidence
 
@@ -114,15 +112,13 @@ submitting more input.
 - The shared configuration and agent definition changes own those contracts.
   The Herdr picker consumes the lifecycle commands and owns session
   selection. CLI clients and future MCP operations share the server's authorization and
-  lifecycle rules. Integration queues supply recorded dispositions, while
-  the lifecycle owns the decision to end a Run.
+  lifecycle rules. The lifecycle owns the decision to end a Run.
 
 ### Contract ownership
 
 This change owns Run start and end Events and lifecycle actor provenance.
-ADR 0008's change owns the `CONTEXT.md` definitions for Operator, Candidate
-acceptance, Integration outcome, and shipper Role. `connect-workers-to-server`
-owns Member token issuance. `add-message-delivery` owns the recorded
+`CONTEXT.md` defines the Operator. `connect-workers-to-server` owns Member
+token issuance. `add-message-delivery` owns the recorded
 guidance key and named arguments. `add-localized-messages` owns the
 `azami-i18n` catalog and Worker rendering. The lifecycle passes its recorded
 communication tag to those consumers.
@@ -176,9 +172,7 @@ other Roles. Write `run_started_with_communication` and the associated
 `member_seated_with_actor` Events as one command. All new seating
 writes use the tagged actor, including additions to an existing Run.
 Replay reads legacy `run_started` without a stored tag. The server assigns
-the Run and Member identifiers once. The optional Shipper declaration
-and its start/replay record are tracked in
-[repository shipping policy](../configure-repository-shipping-policy/tasks.md#1-wire-formation-policy-inputs).
+the Run and Member identifiers once.
 
 A confirmed plan can add, remove, transfer, and explicitly reseat Members.
 An addition targets a Role that is vacant at the end of withdrawals. A
@@ -245,18 +239,15 @@ and launch downstream work only after it commits.
 
 ### Assignment closure and Run completion
 
-The assigned Member submits reports for the coordinator. Result-only work
-closes on coordinator acceptance, with the acting Member recorded in the
-existing `assignment_closed` payload. The [manual Integration design](../record-manual-integration/design.md)
-owns Candidate evaluation, Shipper handoff, Git evidence, and code closure.
+The assigned Member submits reports for the coordinator. Work closes on
+coordinator acceptance, with the acting Member recorded in the existing
+`assignment_closed` payload.
 
 Completion records a terminal Run even if Roles are still occupied. It
 ends their active authority and leaves prior seating visible in history.
 Ordinary Run end requires closed Assignments and no unresolved Delivery
 input admission. Serialize these checks with Assignment changes and new
-admissions. Preserve unresolved admissions without reissuing input. The
-separate Integration workflow adds its own terminal-disposition check
-at the same Run end boundary.
+admissions. Preserve unresolved admissions without reissuing input.
 
 ### Event format and compatibility
 
@@ -315,9 +306,7 @@ rejects incomplete seating or transfer batches.
 Schema version is per Event kind. Each new kind starts at
 `schema_version = 1`. Existing kinds keep their codecs and bytes, and
 replay preserves earlier seating and closure semantics. Readers fail
-closed on an unsupported kind or payload version. The
-[manual Integration design](../record-manual-integration/design.md)
-defines the causation checks for code closure.
+closed on an unsupported kind or payload version.
 
 A server advertises the Event kinds and versions its generation can read
 in the deployment registry. Activate a new write kind automatically as a
@@ -506,9 +495,6 @@ This reason also applies to `ListAssignmentReports` for the final coordinator.
 | Public `CloseAssignment` and Run end | Open without an unresolved admission | The ledger write transaction checks the persisted admission. A seating transfer uses the same check without changing ownership. Once closure wins, a later admission is refused. | `DeliveryInputUnresolved` with one affected Delivery ID, `AssignmentClosed`, or `RunEnded`, according to ordering. | `a_closed_assignment_cannot_admit_its_reserved_delivery`, `one_admission_blocks_closure_and_end_until_receipt`, `late_evidence_is_read_only_and_does_not_change_command_replays`, `input_admission_requires_the_specialized_writer_and_expires_durably`, `closure_error_identifies_the_unresolved_delivery_without_changing_the_code`, `end_identifies_the_unresolved_delivery_even_when_a_newer_offer_is_pending` |
 | Legacy single-event ledger append | Cannot insert an admission or end a Run directly | The writer checks each Receipt against the registered destination Node and validates seat replacement, Assignment closure, and handover when an admission exists. It preserves v1 payload writes for histories without admissions. | `InvalidCommand`, `InvalidReceiptEvidence`, or `DeliveryInputUnresolved`. | `input_admission_requires_the_specialized_writer_and_expires_durably`, `reads_and_writes_frozen_v1_payloads` |
 | Public `AbandonDeliveryInput` RPC | Resolves an existing admission after expiry | The owning Operator supplies a reason. The writer uses the persisted expiry and database clock. The persisted expiry rounds up beyond the SQLite millisecond boundary. The server also waits the full recorded period on a monotonic clock. After restart it starts that wait when it first observes the persisted admission. No Worker generation is required. | `delivery_input_lease_active` with the earliest allowed time. Reconciliation can still record late evidence. | `input_admission_requires_the_specialized_writer_and_expires_durably`, `an_active_input_lease_keeps_its_code_with_or_without_a_deadline_detail`, `wall_clock_jump_cannot_expire_a_live_or_rediscovered_input_permit`, `failed_admission_commit_does_not_start_the_next_permits_lease`, `late_evidence_is_read_only_and_does_not_change_command_replays` |
-
-Serialization with verified Integration admission remains separate from
-Delivery input admission.
 
 The native evidence reconciliation follow-up owns issuing and handling `RECONCILE` offers.
 The Operator status and Member inbox CLI follow-up owns displaying routes, reasons, and receipts recorded after the Run ends.

@@ -1,5 +1,8 @@
 # 0008 — Separate Formation from integration
 
+[ADR 0014](0014-keep-checks-and-shipping-outside-core.md) supersedes the
+Candidate acceptance, check policy, and Integration workflow below.
+
 ## Context
 
 Formation coordinates work among Members and keeps track of their results.
@@ -14,7 +17,7 @@ The division between Formation and Integration is the architectural
 decision. The original release design below assigned Candidate acceptance
 and manual Integration evidence to v0.0.2. Those operations remain
 planned as of v0.0.2. See the [release roadmap](../roadmap/v0-0-2.md)
-and the [manual Integration tasks](../../openspec/changes/record-manual-integration/tasks.md)
+and the [manual Integration tasks](../../openspec/changes/archive/2026-12-15-record-manual-integration/tasks.md)
 for implementation scope.
 
 ### Domain boundaries

@@ -1,5 +1,10 @@
 # Nodes and checks
 
+[ADR 0014](../adr/0014-keep-checks-and-shipping-outside-core.md) supersedes the
+plans below for check capacity, CI, merge queues, and shipping. Repositories
+and their tools own these workflows. The Worker handshake remains part of
+Formation.
+
 ## Worker reports in v0.0.2
 
 A Node is a computer running an Azami Worker. The Worker reports the

@@ -152,6 +152,10 @@ The terms under **Avoid** can have other meanings in their own contexts.
 
 ## Integration
 
+These terms describe the superseded integration design. See
+[ADR 0014](docs/adr/0014-keep-checks-and-shipping-outside-core.md) for the
+current boundary.
+
 - **Candidate** is a reported change identified by a repository and a fixed
   Git revision range.
 - **Candidate acceptance** is the Formation decision that authorizes a
@@ -172,10 +176,6 @@ The terms under **Avoid** can have other meanings in their own contexts.
   an eligible Worker. The server records the evidence and its provenance.
   Ancestry evidence ties the Candidate head to an observed integration
   target tip.
-
-The [v0.0.3 roadmap](docs/roadmap/v0-0-3.md#user-interaction-and-policy)
-tracks Candidate acceptance, the Shipper Role, verified Integration, and
-authorized repository reads as deferred work.
 
 ## Extensions and storage
 

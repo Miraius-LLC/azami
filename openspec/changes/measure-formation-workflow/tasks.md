@@ -134,16 +134,5 @@ records the functional replay checks.
 
 ## 6. Measure manual Integration
 
-Use the
-[provisional Integration budget](../record-manual-integration/design.md#risks--trade-offs).
-
-- [ ] 6.1 Once the Integration path is available, use a pinned small
-  local repository on a controlled host. Measure Git verification and
-  Ledger outcome recording separately and together. Evaluate the initial
-  500 ms p95 target from ancestry verification through recorded closure.
-  Track repository checks, CI, review, and Operator intervention waits
-  separately.
-- [ ] 6.2 Publish fixture, load, sample counts, p50, p95, p99, and
-  failures in `docs/experiments/formation/`. Record each adoption
-  decision under `docs/experiments/decisions/`. Keep deterministic Git
-  fixture and replay checks with the owning change in CI.
+Closed under [ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
+because repository tools own Git integration.
