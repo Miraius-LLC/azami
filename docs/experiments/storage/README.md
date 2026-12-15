@@ -51,6 +51,12 @@ Experiments for the storage adapter in `packages/storage`.
 | 2026-12-11 | Diagnosis | Index the report-body retention query | On hold | The batch already bounds deletions. Before adding a migration and write amplification, measure the query against the current two-second budget and include the cost to ledger writes. Revisit if scans approach the budget or expired content regularly remains after cleanup. | [Record](../decisions/index-report-body-retention.md) |
 | 2026-12-07 | Latency | Use SQLite WAL with synchronous=NORMAL | On hold | Revisit after measuring again with one transaction per command. | [Record](../decisions/sqlite-wal-and-normal-synchronous.md) |
 
+## In progress
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | CPU | Attribute idle PostgreSQL reads and CPU by Server loop | In progress | Identify whether historic Delivery registrations cause repeated Team replay. | [Record](../storage/idle-history-reads.md) |
+
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |
