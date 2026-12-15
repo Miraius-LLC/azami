@@ -119,6 +119,7 @@ mod target_tests {
             "AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL",
             "AZAMI_TEST_POSTGRES_REPORT_E2E_URL",
             "AZAMI_TEST_POSTGRES_STAGE_B_URL",
+            "AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL",
         ];
         let optional = OPTIONAL
             .iter()
@@ -209,7 +210,7 @@ mod target_tests {
     }
 }
 
-static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
+pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
 
 #[cfg(test)]
 mod admission_tests;
@@ -304,7 +305,7 @@ pub(super) async fn migrate(
     migrate_with(pool, &MIGRATIONS, deadline).await
 }
 
-async fn migrate_with(
+pub(crate) async fn migrate_with(
     pool: &PgPool,
     migrations: &Migrator,
     deadline: Option<Instant>,

@@ -577,6 +577,7 @@ name = "azami-storage"
 version = "0.0.3-dev"
 dependencies = [
  "azami-formation",
+ "getrandom 0.4.4",
  "hex",
  "proptest",
  "regex",

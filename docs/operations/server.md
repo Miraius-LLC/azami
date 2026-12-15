@@ -516,6 +516,7 @@ evidence for work after the backup cutoff before reconnecting Workers. If
 evidence is missing, keep the restored Ledger for inspection and start a
 fresh deployment for work known to be needed. Avoid replaying unresolved
 Commands or Deliveries.
+After restoring a backup, wait until five minutes have elapsed since its cutoff before resuming Workers so previously displayed private Message notices cannot be sent again.
 
 ### Build and run from source
 

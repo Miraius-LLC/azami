@@ -5,6 +5,7 @@ mod build_identity;
 mod formation_entry;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod herdr_picker;
+mod team_messages;
 mod worker_notices;
 mod worker_output;
 mod worker_pairing;
@@ -186,6 +187,7 @@ async fn run_invocation(
                 | Command::Run { .. }
                 | Command::Pane { .. }
                 | Command::Task(_)
+                | Command::Message(_)
                 | Command::Worker {
                     action: WorkerCommand::Join { .. } | WorkerCommand::Revoke { .. },
                     ..
@@ -577,6 +579,7 @@ async fn run_with_context(
         return Ok(());
     }
     command = match command {
+        Command::Message(args) => return team_messages::run(args, json, language).await,
         Command::Task(TaskCommand::List(args)) => {
             args.validate_continuation()?;
             return run_scoped_read(Some(args), None, json, language).await;
@@ -889,6 +892,7 @@ async fn run_command(
         wait,
     } = formation;
     match command {
+        Command::Message(_) => Err(Failure::InvalidArguments),
         Command::Member(azami_cli::member_current::MemberCommand::Current(args)) => {
             write_member_contexts(
                 args.team.as_deref(),

@@ -1,6 +1,7 @@
 //! Worker generations, observation projections, and Delivery subscriptions.
 
 mod cancellation;
+mod messages;
 mod recovery;
 use recovery::{DeferredRecovery, RecoveryCheck};
 
@@ -348,6 +349,7 @@ impl WorkerConnections {
             deferred: DeferredRecovery::default(),
             cancellation_cursor: 0,
             next_cancellation_scan: Instant::now(),
+            next_message_scan: Instant::now(),
         };
         Box::pin(futures_util::stream::try_unfold(
             recovery,
@@ -388,6 +390,18 @@ impl WorkerConnections {
             return Some(false);
         }
         Some(nodes.get(node)?.projection.is_current())
+    }
+
+    pub(super) fn confirm_message_notice_binding(
+        &self,
+        destination: &SeatBinding,
+        generation: &str,
+    ) -> Result<(), LedgerError> {
+        self.recovery_binding(destination, generation)
+            .map(|_| ())
+            .ok_or(LedgerError::DeliveryTransition(
+                azami_formation::TransitionError::InvalidDeliveryDestination,
+            ))
     }
 
     fn recovery_binding(
@@ -1035,6 +1049,7 @@ struct DeliveryRecovery {
     deferred: DeferredRecovery,
     cancellation_cursor: i64,
     next_cancellation_scan: Instant,
+    next_message_scan: Instant,
 }
 
 impl DeliveryRecovery {
@@ -1111,6 +1126,9 @@ impl DeliveryRecovery {
                 .recovery_check_pending(&self.node, &self.generation)
                 || self.candidates.is_empty()
             {
+                if let Some(offer) = self.next_message_notice().await {
+                    return Ok(Some(offer));
+                }
                 if !self.wait_for_scan_or_observation().await {
                     return Ok(None);
                 }
@@ -1219,6 +1237,9 @@ impl DeliveryRecovery {
                     }
                     Err(error) => return Err(recovery_error(error)),
                 }
+            }
+            if let Some(offer) = self.next_message_notice().await {
+                return Ok(Some(offer));
             }
             if self.gate_retry.is_none() && !self.wait_for_scan_or_observation().await {
                 return Ok(None);

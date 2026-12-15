@@ -1,0 +1,114 @@
+//! Pure correspondence rules shared by storage and the command boundary.
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::{MemberId, RoleId, RunId};
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "RunId")]
+struct MessageTeamId(String);
+
+/// The maximum size of an accepted private Message body.
+pub const MESSAGE_BODY_LIMIT: usize = 16 * 1024;
+
+/// A stable mailbox identity. Role and pane changes do not rename a mailbox.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageEndpoint {
+    #[serde(with = "MessageTeamId")]
+    pub team: RunId,
+    pub member: MemberId,
+}
+
+/// A mailbox and the particular committed placement authorized for a write.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessagePlacement {
+    pub endpoint: MessageEndpoint,
+    pub role: RoleId,
+    pub epoch: String,
+}
+
+/// Routes resolved within the verified sender's authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MessageRoute {
+    OwnCoordinator,
+    TeamCoordinator(#[serde(with = "MessageTeamId")] RunId),
+    OwnMember(MemberId),
+}
+
+impl MessageRoute {
+    /// Determine the Team to inspect after establishing the acting seat.
+    #[must_use]
+    pub fn team<'a>(&'a self, source: &'a RunId) -> &'a RunId {
+        match self {
+            Self::TeamCoordinator(team) => team,
+            Self::OwnCoordinator | Self::OwnMember(_) => source,
+        }
+    }
+
+    /// Resolve the allowed role before looking up its current occupant.
+    #[must_use]
+    pub fn allows(&self, same_team: bool, same_owner: bool, source_is_coordinator: bool) -> bool {
+        match self {
+            Self::OwnCoordinator => same_team,
+            Self::OwnMember(_) => same_team && source_is_coordinator,
+            Self::TeamCoordinator(_) => same_team || (same_owner && source_is_coordinator),
+        }
+    }
+}
+
+/// Why the supplied text cannot be a Message body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum MessageBodyError {
+    #[error("the Message body exceeds 16 KiB")]
+    TooLarge,
+    #[error("the Message body is blank")]
+    Blank,
+}
+
+impl MessageBodyError {
+    /// Check a decoded body without reproducing it in an error.
+    ///
+    /// # Errors
+    /// Returns the first applicable input rejection.
+    pub fn validate(body: &str) -> Result<(), Self> {
+        if body.len() > MESSAGE_BODY_LIMIT {
+            return Err(Self::TooLarge);
+        }
+        if body.trim().is_empty() {
+            return Err(Self::Blank);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_coordinators_can_address_other_teams_under_the_same_owner() {
+        let route = MessageRoute::TeamCoordinator(RunId("run:other".into()));
+        assert!(route.allows(true, true, false));
+        assert!(route.allows(false, true, true));
+        assert!(!route.allows(false, true, false));
+        assert!(!route.allows(false, false, true));
+        let own = MessageRoute::OwnMember(MemberId("member".into()));
+        assert!(!own.allows(true, true, false));
+        assert!(own.allows(true, true, true));
+    }
+
+    #[test]
+    fn body_limits_use_utf8_bytes_and_omit_text_on_rejection() {
+        assert_eq!(
+            MessageBodyError::validate("  \n"),
+            Err(MessageBodyError::Blank)
+        );
+        let full = "é".repeat(MESSAGE_BODY_LIMIT / 2);
+        assert_eq!(MessageBodyError::validate(&full), Ok(()));
+        assert_eq!(
+            MessageBodyError::validate(&(full + "a")),
+            Err(MessageBodyError::TooLarge)
+        );
+    }
+}

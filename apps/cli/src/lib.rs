@@ -20,6 +20,7 @@ pub mod skills;
 pub mod task_selection;
 pub mod task_wait;
 pub mod team_directory;
+pub mod team_messages;
 mod worker_pairing;
 mod worker_running;
 
@@ -107,6 +108,9 @@ pub enum Command {
     /// Create Tasks, read reports, cancel work, or accept results.
     #[command(subcommand, alias = "tasks")]
     Task(TaskCommand),
+    /// Exchange private text between verified Member seats.
+    #[command(subcommand)]
+    Message(team_messages::MessageCommand),
     /// Install, inspect, remove, or read bundled agent skills.
     #[command(display_order = 105)]
     Skills {
@@ -560,6 +564,7 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         action.normalize_authority()?;
     }
     match &mut command {
+        Command::Message(args) => args.validate()?,
         Command::Member(member_current::MemberCommand::Current(args)) => args.normalize()?,
         Command::Member(member_current::MemberCommand::List(args)) => args.normalize()?,
         Command::Task(TaskCommand::Create(args)) => args.normalize_target()?,

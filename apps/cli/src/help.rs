@@ -21,6 +21,7 @@ const OBJECTS: &[(&str, &[&str])] = &[
         "task",
         &["create", "list", "write", "read", "wait", "close", "cancel"],
     ),
+    ("message", &["write", "read"]),
     ("pane", &["list"]),
     ("skills", &["show"]),
 ];
@@ -31,6 +32,7 @@ pub(super) fn topic_parser() -> clap::builder::PossibleValuesParser {
         PossibleValue::new("team"),
         PossibleValue::new("member"),
         PossibleValue::new("task"),
+        PossibleValue::new("message"),
         PossibleValue::new("pane"),
         PossibleValue::new("skills"),
         PossibleValue::new("server"),
@@ -48,7 +50,9 @@ pub(super) fn topic_parser() -> clap::builder::PossibleValuesParser {
 fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Command {
     let name = command.get_name().to_owned();
     let key = match (parent, name.as_str()) {
-        (Some("team" | "member" | "task"), _) => format!("cli-command-{}-{name}", parent.unwrap()),
+        (Some("team" | "member" | "task" | "message"), _) => {
+            format!("cli-command-{}-{name}", parent.unwrap())
+        }
         (Some("skills"), _) => format!("cli-command-skills-{name}"),
         (None, "azami") => "cli-about".to_owned(),
         (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
@@ -143,6 +147,9 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
     let example_key = match (parent, name.as_str()) {
         (None, "azami") => Some("cli-root-short"),
         (Some("task"), "create") => Some("cli-example-task-create"),
+        (Some("message"), "write") => Some("cli-example-message-write"),
+        (Some("message"), "read") => Some("cli-example-message-read"),
+        (Some("team"), "list") => Some("cli-example-team-list-message"),
         (Some("team"), "create") => Some("cli-example-team-create"),
         (Some("team"), "show") => Some("cli-example-status"),
         _ => None,
@@ -213,6 +220,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             Some("ROLE@LABEL") if id == "entries" => "add",
             Some("ROLE=MEMBER") => "move-entry",
             _ if id == "page_size" && parent == Some("team") => "team-page-size",
+            _ if id == "page_size" && parent == Some("message") => "message-page-size",
             _ if id == "after" && parent == Some("task") && name == "list" => "task-list-after",
             _ => id,
         };

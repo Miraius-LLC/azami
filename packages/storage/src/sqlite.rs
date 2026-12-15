@@ -4,7 +4,7 @@ use sqlx::pool::PoolConnection;
 use sqlx::{Connection, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tokio::time::Instant;
 
-static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
+pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
 
 #[cfg(test)]
 mod admission_tests;
@@ -66,7 +66,7 @@ pub(super) async fn migrate(
     migrate_with(pool, &MIGRATIONS, deadline).await
 }
 
-async fn migrate_with(
+pub(crate) async fn migrate_with(
     pool: &SqlitePool,
     migrations: &Migrator,
     deadline: Option<Instant>,

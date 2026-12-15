@@ -76,7 +76,11 @@ impl Run {
         let Some(state) = self.deliveries.get(delivery) else {
             return false;
         };
-        let Ok(task) = self.open_task(&state.task) else {
+        let Some(task) = state
+            .task
+            .as_ref()
+            .and_then(|task| self.open_task(task).ok())
+        else {
             return false;
         };
         if self.ended
@@ -155,7 +159,7 @@ impl Run {
         if prior.recovery_outcome != Some(DeliveryRecoveryOutcome::Ready) {
             return Err(TransitionError::InvalidReceiptEvidence);
         }
-        let task = prior.task.clone();
+        let task = prior.task.clone().ok_or(TransitionError::UnknownDelivery)?;
         self.register_delivery(delivery, &task, &destination)?;
         self.deliveries
             .get_mut(delivery)
@@ -300,9 +304,12 @@ impl Run {
                     }
                 }
             };
+            let Some(task) = current.task.as_ref() else {
+                continue;
+            };
             summaries.push(DeliveryRecoverySummary {
                 node_id: current.destination.node_id.clone(),
-                task_id: current.task.0.clone(),
+                task_id: task.0.clone(),
                 root_delivery_id: root.0.clone(),
                 current_delivery_id: head.0.clone(),
                 attempt_count,

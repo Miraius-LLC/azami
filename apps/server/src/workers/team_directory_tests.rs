@@ -335,3 +335,108 @@ async fn team_directory_foreign_teams_do_not_change_page_counts_or_tokens() {
         assert_eq!(continuation, before[1]);
     }
 }
+
+#[tokio::test]
+async fn message_lookup_distinguishes_missing_submission_and_discarded_replies() {
+    use azami_protocol::{
+        MESSAGE_MEMBER_AUTHORIZATION,
+        azami::v1::{
+            LookupTeamMessage, PrepareTeamMessage, SubmitTeamMessage, TeamMessageRequest,
+            TeamMessageResponse, prepare_team_message::Destination, team_message_request::Action,
+            team_message_response::Result as Outcome,
+        },
+    };
+    use sha2::{Digest as _, Sha256};
+
+    let fixture = Fixture::new().await;
+    fixture.observe(1, "a").await;
+    fixture.seed("a", "owner").await;
+    let credential = fixture.credential("leader", "a").await;
+    let send = async |action| {
+        fixture
+            .rpc("WorkerService/TeamMessage", "directory-worker")
+            .header(MESSAGE_MEMBER_AUTHORIZATION, format!("Bearer {credential}"))
+            .body(
+                encode_proto(&TeamMessageRequest {
+                    action: Some(action),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+    };
+    let prepare = async |body: &str| {
+        let reply = send(Action::Prepare(Box::new(PrepareTeamMessage {
+            destination: Some(Destination::OwnCoordinator(true)),
+            body_sha256: Sha256::digest(body.as_bytes()).to_vec(),
+            ..Default::default()
+        })))
+        .await
+        .error_for_status()
+        .unwrap();
+        let response: TeamMessageResponse = decode_proto(&reply.bytes().await.unwrap()).unwrap();
+        let Some(Outcome::Prepared(prepared)) = response.result else {
+            panic!("expected a verified preparation");
+        };
+        prepared.command_id
+    };
+    let lookup = |id: &str| {
+        Action::Lookup(Box::new(LookupTeamMessage {
+            command_id: id.into(),
+            ..Default::default()
+        }))
+    };
+
+    let text = "A synthetic private question";
+    let prepared = prepare(text).await;
+    let response = send(lookup(&prepared)).await.error_for_status().unwrap();
+    let pending: TeamMessageResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
+    assert!(matches!(pending.result, Some(Outcome::Pending(_))));
+
+    // Discard the successful reply. The client did not read its receipt.
+    drop(
+        send(Action::Submit(Box::new(SubmitTeamMessage {
+            command_id: prepared.clone(),
+            body: text.as_bytes().to_vec(),
+            ..Default::default()
+        })))
+        .await,
+    );
+    let response = send(lookup(&prepared)).await.error_for_status().unwrap();
+    let recorded: TeamMessageResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
+    let Some(Outcome::Recorded(recorded)) = recorded.result else {
+        panic!("lookup did not recover the committed Message");
+    };
+    assert_eq!(recorded.message_id, format!("message:{prepared}"));
+
+    // Discard a typed failure reply after a submission has rolled back.
+    let rejected = "Bearer aSyntheticFixtureValue123456";
+    let preparation = prepare(rejected).await;
+    drop(
+        send(Action::Submit(Box::new(SubmitTeamMessage {
+            command_id: preparation.clone(),
+            body: rejected.as_bytes().to_vec(),
+            ..Default::default()
+        })))
+        .await,
+    );
+    let response = send(lookup(&preparation)).await;
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    let refusal: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+    assert_eq!(refusal["code"], "failed_precondition");
+    assert_eq!(refusal["message"], "message_outcome_unavailable");
+    let response = send(Action::Read(Box::default()))
+        .await
+        .error_for_status()
+        .unwrap();
+    let page: TeamMessageResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
+    let Some(Outcome::Page(page)) = page.result else {
+        panic!("expected the original mailbox");
+    };
+    assert_eq!(page.messages.len(), 1);
+    assert_eq!(page.messages[0].body.as_deref(), Some(text));
+    assert_eq!(page.messages[0].receipt.message_id, recorded.message_id);
+    assert!(!format!("{page:?}").contains(text));
+}

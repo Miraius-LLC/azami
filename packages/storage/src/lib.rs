@@ -21,11 +21,12 @@ pub use ledger::member_entry::{
     MemberEntryAuthorization, MemberEntryQuery, MemberPlacement, MemberReadScope,
     MemberTaskSelection, MemberWriteAdmission, MemberWriteOutcome, RecordedMemberCommand,
 };
+pub use ledger::messages;
 pub use ledger::team_names::TeamRename;
 pub use ledger::write_secrets::contains_ledger_secret;
 pub use ledger::{
     ActiveMemberSeat, CancellationOffer, DeliveryRecoveryCandidate, DeliveryReoffer, LedgerActor,
-    LedgerCommandResult, LedgerError, LedgerEvent, NewLedgerEvent,
+    LedgerCommandResult, LedgerError, LedgerEvent, MessageNoticeOffer, NewLedgerEvent,
 };
 #[doc(hidden)]
 pub use postgres::{PostgresTestTargetError, test_postgres_url};

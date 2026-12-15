@@ -759,6 +759,64 @@ cli-delivery-check-socket = On the destination machine, use { $command } to insp
 cli-hook-settings-removed = { $provider }: Removed the managed receipt hook.
 cli-hook-settings-absent = { $provider }: No managed receipt hook found.
 
+cli-command-message = Exchange private text between verified Member seats.
+cli-command-message-write = Send up to 16 KiB of UTF-8 text from standard input, or look up an earlier write.
+cli-command-message-read = Read received Messages or one Message you sent or received. Read output may remain in transcripts and saved files after the server deletes the body.
+cli-example-message-write =
+    Get the destination from the team_name or team_id column of azami team list.
+    Pass the recipient Team name or ID as the positional argument. --team selects your own source Team.
+    Send: cat message.txt | azami message write target --team source
+    Use a Team ID for a saved address or a Team named coordinator or member: cat message.txt | azami message write run:target --team run:source
+    Send to a Member on your own Team: cat reply.txt | azami message write member --team run:source --member MEMBER_ID
+    Check a previous write: azami message write --team run:source --command-id COMMAND </dev/null
+cli-example-message-read =
+    To reply across Teams, pass the source Team ID shown on the left as the destination:
+    cat reply.txt | azami message write run:original-source --team run:your-team
+    This addresses the Team's coordinator. To reply to a Member on your own Team, use the shown source Member ID with message write member --member MEMBER_ID.
+cli-example-team-list-message =
+    The team_name and team_id columns supply destinations for azami message write.
+    An empty coordinator_node_id means the Team has no seated coordinator to receive a Message.
+cli-option-message-page-size = Return 1 to 50 Messages per page. The default is 20.
+cli-message-invalid-input = Check the destination and its required options. For a lookup, pass the original Team and Command ID with terminal or null-device standard input.
+cli-message-body-blank = The Message body is blank. Supply nonblank UTF-8 text on standard input.
+cli-message-body-too-large = The Message body exceeds 16 KiB. Shorten the UTF-8 text before sending.
+cli-message-body-encoding = The Message body is not valid UTF-8. Convert it before sending.
+cli-message-body-unreadable = Could not read the Message body. Check the file or pipe supplying standard input.
+cli-message-secret = The Message matches a credential pattern. Remove the credential before sending.
+cli-message-source-required = The command needs one verified Member seat. Use a seated pane and specify the Team if several seats are available.
+cli-message-destination-unavailable = The destination is unavailable to this sender. Inspect the authorized scope before selecting a destination.
+cli-message-destination-changed = The pinned destination changed before the write. Check the current destination before deciding to send.
+cli-message-conflict = The Command ID conflicts with the recorded intent. Look up the original outcome.
+cli-message-unknown = The server did not confirm whether the Message was recorded. Look up the outcome before deciding to send again.
+cli-message-unavailable-outcome = The original outcome could not be verified. A commit is still possible. Confirm with the intended recipient through an authorized channel before deciding whether to send again.
+cli-message-not-found = The requested Message is unavailable to this Member. Read the mailbox for the verified seat.
+cli-message-page-invalid = This page token cannot be used for the current mailbox. Start again from the first page.
+cli-message-rate-after = The write rate limit was reached before recording. Wait at least { $seconds } seconds before deciding whether to send again.
+cli-message-rate = The write rate limit was reached before recording. Wait before deciding whether to send again.
+cli-message-capacity = Capacity was exhausted before recording. Maintenance can free capacity for a new send.
+cli-message-pending = The outcome is pending. The preparation has at most { $seconds } seconds remaining. Repeat the lookup.
+cli-message-incompatible = This server does not support the Message operation. Check that the client and server releases match.
+cli-message-lookup-connection = The lookup could not obtain a server reply. The write outcome is still unknown.
+cli-message-connection = The operation could not obtain a valid server reply. Check the connection and command help.
+cli-message-recorded = Recorded Message
+cli-message-notice = Pane notice
+cli-message-recipient-can-read = The recipient can use azami message read from their verified seat.
+cli-message-none = No received Messages.
+cli-message-expired = The server-managed Message body has expired.
+cli-message-continue = Continue with
+worker-team-message = A private Team message is available for { $member } on { $run }.
+    Message { $message }: Read it with { $command }.
+cli-message-notice-pending = Waiting to notify the recipient.
+cli-message-notice-capacity = Skipped because the notice queue is full.
+cli-message-notice-expired = Expired before submission.
+cli-message-notice-suppressed = Skipped because the selected seat is no longer current.
+cli-message-notice-deferred = The Worker could not submit the notice.
+cli-message-notice-received = The Worker confirmed handoff.
+cli-message-notice-turn-started = The pane reported that a turn started.
+cli-message-notice-unknown = Native input was authorized and handoff is unconfirmed.
+cli-message-notice-unavailable = No notice evidence is available.
+cli-message-body-missing = The ledger contains the Message record, but its body is missing before the retention deadline. Ask the Server operator to check the ledger and its backup.
+cli-message-recorded-output = The Server recorded the Message, but its receipt could not be written to standard output. Use the lookup command to recover the receipt without sending again.
 cli-error-invalid-team-selector = Use an exact active Team name or an immutable Team ID beginning with run:.
 cli-error-team-create-inspect-owner = If you have no verified seat in the new Team, ask its owning Operator to inspect the same Team ID in their own terminal with --operator.
 cli-error-team-name-invalid = Use 1 to 63 lowercase ASCII letters or digits with single hyphens between segments.

@@ -80,15 +80,70 @@ automatic reply on coordinator transfer.
 
 ### Atomic write and recovery
 
-Append a versioned Message fact with the Message ID, server sequence and
-time, original Command ID, verified source and resolved recipient, pinned
-placement epochs, routing purpose, and private content reference. Store
-a protected intent digest bound to the command namespace and body.
-Use the existing versioned ledger, shared write fences, per-command result,
-and private content cleanup. Persist one inbox projection keyed by
-recipient Team and Member, one exact Message index, and the optional
-notice registration or skip reason. Derive discovery from the committed
-state only. Only the dedicated read can retrieve the private body.
+The versioned `message_recorded` Event records acceptance by the sender at
+its ledger sequence. It contains no body and does not reconstruct the
+mailbox. The versioned row in `azami_messages` is the durable authority
+for the original source and recipient, scoped intent (including placements,
+route and protected body digest), acceptance time and expiry. Use its
+command and sequence indexes for reconciliation and its recipient index
+for inbox reads. The private bytes live in `azami_message_bodies` at the
+same sequence. Only `azami_messages` stores the expiry. Store the metadata,
+bytes, ledger Event, command result and notice disposition atomically.
+Only the dedicated read can retrieve the private body.
+
+Select at most 128 sweep candidates from a partial index on
+`azami_messages (expires_ms, sequence)` for rows with `body_swept = 0`.
+Select candidates before looking up their bodies. Refund retained bytes,
+delete the bodies and mark the whole batch swept in one ledger writer
+transaction. A rollback leaves the batch eligible. An expired Message
+whose body is already absent can leave the index without any refund.
+Swept metadata stays available for receipts and inbox reads.
+
+Verify the operational SQL with `EXPLAIN QUERY PLAN` on SQLite and
+`EXPLAIN` on PostgreSQL. With 512 retained bodies and 0 or 100,000 swept
+receipts, both engines use the partial expiry index for the candidate
+range at an empty cutoff and at a cutoff that fills the 128-row batch.
+With 100,000 swept receipts, neither engine scans the Message table
+for the refund or marker update. PostgreSQL can choose sequential joins
+on the small fixture. This check covers plan shape without measuring latency.
+
+#### Migration and restore handoff
+
+Land the Team-name migrations (PostgreSQL 0004, SQLite 0008) before the
+Message migrations (PostgreSQL 0005 and 0006, SQLite 0009 and 0010). A disposable database
+created with only the Message branch has skipped the Team-name migration.
+Recreate it from the integrated branch. Once the branches are combined,
+exercise an explicit upgrade on each backend starting from the exact
+production migration prefix through Team names, with a saved Team name,
+before registering a new reader and sending a Message. Keep the original
+migration checksums and verify the existing name and new Message survive.
+For the integration fixture, follow the partial `Migrator` and
+`migrate_with` pattern in the storage migration tests. Use production
+migration entries through PostgreSQL 0004 or SQLite 0008 to initialize the
+empty database, save a Team name, then run the full explicit migrator.
+Compare the applied version and checksum prefix before and after, and
+assert that only the Message tables and the separate notice migration were added.
+Read the original name and run a Message write and exact read using the
+same fixture.
+
+In the startup guard's versioned logical snapshot, cover all rows and
+columns of `azami_messages`, `azami_message_bodies`, and
+`azami_message_notices` on both backends.
+Bind them to the same cutoff and locked pre-write recheck as the Event
+and command result. Verify that no swept Message retains a body and that
+Messages whose expiry was after the backup cutoff have a body. Omit row
+values from evidence. Refuse a restore that loses or changes any of these
+rows while preserving the ledger Events and command results. An expired Message may already lack its body in the
+captured source. The restore still has to match that captured state.
+
+The recommended recovery policy is to rebuild
+`azami_message_body_usage` under the writer lock from all physically
+retained bytes (including expired rows awaiting cleanup), with both
+recipient totals and the Server total. Close every open preparation on
+actual restore admission by deleting `azami_message_preparations` without
+touching committed receipts. Do both in the admission transaction after
+verification, before serving reads or writes. Ordinary restarts leave open
+preparations intact. The startup guard owns this integration.
 
 Use the same authority fences as seating, naming, and Team closure. Follow
 the established ordering between Worker revocation, binding and Team
@@ -189,7 +244,8 @@ normal string encoding. Apart from authorized read output, omit submitted
 text from instrumentation, errors, command arguments and diagnostics,
 including unknown-outcome guidance. Reuse the ledger credential detector
 on the body before persisting it to private content storage. Apply the
-30-day boundary at read time and reuse bounded content cleanup. The expiry
+30-day boundary at read time and reuse bounded content cleanup. Before that boundary, a missing
+body for an authorized Message is a storage-integrity error. The expiry
 applies to the Server-managed body only. Help for `message read` explains
 that authorized output can remain in tool transcripts, agent conversation
 histories, or saved files after Server expiry. Keep deduplication metadata
@@ -246,7 +302,10 @@ recorded. This change uses verified native routes only.
 Quotas count only new committed writes and are shared across Nodes.
 Check and charge them atomically against the Server clock, using bounded
 indexes or counters. Charge body bytes in the same transaction as the
-Message and release them in the deletion transaction. The Server budget
+Message and release them in the deletion transaction. Sweep at most 128
+bodies per transaction with set-based deletion and quota refunds. Refund only
+the selected recipients and Server totals. Roll the batch back on any failure
+and leave completed batches intact. The Server budget
 limits aggregate retention independently of the send rate. The recipient
 budget keeps one inbox from consuming the deployment budget. When either
 budget is full, reject the new write without a Message or a notice. Keep

@@ -94,7 +94,7 @@ impl Run {
         if let Some(destination) = destination {
             self.deliveries.insert(
                 delivery.clone(),
-                DeliveryState::new(task.clone(), generation, destination.clone()),
+                DeliveryState::new(Some(task.clone()), generation, destination.clone()),
             );
         }
         self.cancellation_notices.insert(
@@ -117,6 +117,10 @@ impl Run {
             .deliveries
             .get(delivery)
             .ok_or(TransitionError::UnknownDelivery)?;
+        let task_id = state
+            .task
+            .as_ref()
+            .ok_or(TransitionError::UnknownDelivery)?;
         let task = match self.cancellation_notices.get(delivery) {
             Some(notice) => {
                 if notice.withdrawn
@@ -126,13 +130,13 @@ impl Run {
                     return Err(TransitionError::InvalidDeliveryDestination);
                 }
                 self.tasks
-                    .get(&state.task)
+                    .get(task_id)
                     .filter(|task| {
                         task.cancellation_reason.is_some() && task.task.member == notice.member
                     })
                     .ok_or(TransitionError::InvalidDeliveryDestination)?
             }
-            None => self.open_task(&state.task)?,
+            None => self.open_task(task_id)?,
         };
         if task.generation != state.task_generation
             || self.seat_bindings.get(&task.task.member) != Some(&state.destination)
@@ -181,6 +185,8 @@ impl Run {
     }
 
     pub(super) fn withdraw_notices(&mut self, member: &MemberId) {
+        self.message_notices
+            .retain(|_, recipient| recipient != member);
         for notice in self
             .cancellation_notices
             .values_mut()

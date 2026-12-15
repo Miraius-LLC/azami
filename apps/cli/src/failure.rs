@@ -42,6 +42,7 @@ impl OperatorRead {
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    Message(crate::team_messages::MessageFailure),
     TeamNameInvalid {
         subcommand: &'static str,
     },
@@ -276,6 +277,12 @@ pub enum Failure {
         partial: bool,
     },
     OutputFailed(#[source] std::io::Error),
+    #[error("The recorded Message could not be displayed.")]
+    MessageRecordedOutput {
+        next: String,
+        #[source]
+        error: std::io::Error,
+    },
     RecordedOutput {
         summary_key: &'static str,
         recorded_id: String,
@@ -558,6 +565,7 @@ impl Failure {
             return report;
         }
         let (code, retry_safe, next_command, exit_code) = match self {
+            Self::Message(error) => error.classification(),
             Self::TeamNameInvalid { subcommand } => (
                 "invalid_arguments",
                 false,
@@ -918,6 +926,7 @@ impl Failure {
                 ("worker_input_failed", true, "azami worker join --help", 74)
             }
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
+            Self::MessageRecordedOutput { next, .. } => ("output_failed", false, next.as_str(), 74),
             Self::RecordedOutput { inspect, .. } => ("output_failed", false, inspect.as_str(), 74),
             Self::Client {
                 error,
@@ -1079,6 +1088,7 @@ impl Failure {
             },
             retry_safe,
             next_commands: match self {
+                Self::Message(_) if next_command.is_empty() => Vec::new(),
                 Self::WorkerEnrollmentInterrupted | Self::WorkerEnrollmentOutcomeUnknown => {
                     vec![next_command, "azami worker recover --help"]
                 }
@@ -1371,6 +1381,12 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if matches!(self, Self::MessageRecordedOutput { .. }) {
+            return crate::team_messages::render(language, "cli-message-recorded-output", &[]);
+        }
+        if let Self::Message(error) = self {
+            return error.message(language);
+        }
         if let Self::ReportTooLarge { bytes, .. } = self {
             let bytes = bytes.to_string();
             return crate::formation::render_run_message(
