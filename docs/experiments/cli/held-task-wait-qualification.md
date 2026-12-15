@@ -65,3 +65,23 @@ In progress.
 
 Repeat any unqualified cohort with the same Revision, workload, time
 limits, and original adoption thresholds.
+
+### Concurrency fixture and comparison statistic
+
+The test-only [overlay](held-task-wait-qualification-fixture/extend.ts)
+adds [32 simultaneous CLI waiters](held-task-wait-qualification-fixture/concurrent.rs)
+to the same disposable fixture. The Server sees 32 distinct reader
+handles, and the candidate records all 32 reservations in use. Apply
+the overlay after the historical instrument and pacing overlays to both
+source copies. Use the actual SIGTERM path of the disposable in-process
+Server and record signal-to-serve-return. Restart the same fixture,
+restore verified observations, and require each wait's expected Result.
+Record query counts after the initial reads, before the foreground
+write or shutdown. The pass boundary is unchanged reader authority,
+successful shutdown and no increase beyond ordinary baseline variance.
+
+The [summary](held-task-wait-qualification-fixture/summarize.ts) uses the
+95th percentile of absolute paired A/A differences as the spread.
+CPU uses milliseconds per wall second with the median paired A/B
+difference and a limit of the greater of 10 percent of baseline median
+CPU and A/A spread. Latency uses the nearest-rank p95 with ten pairs.
