@@ -29,6 +29,11 @@ Recovery of an established selection never searches for a different actor.
 Formation preparation issues only a scoped proof and cannot dispatch the
 command. The client may retry a temporary infrastructure failure while
 preparing or determining capability support, subject to the same deadline.
+The Member credential exchange has the same pre-dispatch boundary. Retry
+from preparation with the same binding so no exchange reuses a proof.
+For an active Result wait, distinguish missing Worker observations after
+the Ledger confirms the reader's seat. Reopen the reader through the existing
+retry path when observations return.
 Replace the Report execution loop that repeats on generic `Unavailable`
 with proven pre-execution recovery or reconcile-only mode. Preserve the
 original target, intent and stdin. Reconciliation has no new generic RPC.

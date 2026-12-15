@@ -2507,7 +2507,12 @@ impl Client {
     }
 }
 
-async fn retry_unavailable<T>(
+/// Retry classified transient unavailability within the supplied deadline.
+///
+/// # Errors
+/// Returns the final refusal or the deadline error. Each attempt must observe
+/// the supplied deadline and must be safe to repeat after a transient error.
+pub async fn retry_unavailable<T>(
     deadline: Instant,
     attempt: impl AsyncFnMut(Instant) -> Result<T, ClientError>,
 ) -> Result<T, ClientError> {
