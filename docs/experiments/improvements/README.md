@@ -96,7 +96,9 @@ for the source format.
 
 ## In progress
 
-No recorded trials.
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | check | Refresh the develop CI stage baseline | In progress | A read-only cohort was registered before retrieval. | [Record](../check/ci-stage-baseline-refresh.md) |
 
 ## Stopped
 
