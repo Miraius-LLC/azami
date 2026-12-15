@@ -95,5 +95,5 @@ ID lookup before target resolution and seating revision selection.
   replay and lock occupancy. Verify reader renewal under contention.
 - [ ] 4.4 Run the workspace check and
   `mise exec -- .config/openspec-ci validate --all --strict`; record results.
-  Remote latency remains pending until isolated ai-lab resources and a
+  Remote latency remains pending until isolated test resources and a
   preregistered shared-entry comparison are available.

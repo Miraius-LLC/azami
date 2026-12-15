@@ -5,7 +5,7 @@ trial_kind = "diagnosis"
 title = "Count SQL operations before and after shared Formation command entry"
 status = "On hold"
 reason = "The candidate passed the counted one-Team and ten-Team fixtures with fewer exchanges. The fixed process matrices and ledger rollback passed. Simultaneous mixed Servers and backup recovery remain unchecked."
-revisit_when = "Complete simultaneous mixed-Server and backup recovery checks. Preregister the off-host TLS comparison when isolated ai-lab resources are available."
+revisit_when = "Complete simultaneous mixed-Server and backup recovery checks. Preregister the off-host TLS comparison when a separate infrastructure team can provide isolated resources."
 +++
 
 # SQL counts for shared Formation command entry
@@ -49,7 +49,7 @@ This comparison uses the mini heavy-check queue on arm64 macOS 27.2.1,
 Rust 1.100.1, an unoptimized test build, and a standalone PostgreSQL
 19.0 instance on loopback. Timing and host contention are outside the
 statement-count claim. Remote latency was not measured because the isolated
-ai-lab VM and PostgreSQL TLS measurement path were unavailable.
+VM and PostgreSQL TLS measurement path were unavailable.
 
 ## Results
 
@@ -275,4 +275,4 @@ includes simultaneous mixed Servers and separate backup recovery.
 
 Complete the remaining mixed-Server and backup recovery checks. Repeat
 the count fixture when protected authority reads or command SQL change.
-Preregister the isolated ai-lab comparison before making a latency claim.
+Preregister the isolated off-host comparison before making a latency claim.
