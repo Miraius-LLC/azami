@@ -32,6 +32,8 @@ pub enum RunCommandError {
     Load(#[from] LoadRunError),
     #[error("The Run does not exist")]
     MissingRun,
+    #[error("No active Team has that name")]
+    TeamNameNotFound,
     #[error(transparent)]
     Ledger(#[from] LedgerError),
 }
@@ -529,6 +531,36 @@ impl RunLifecycle {
         Ok(self
             .storage
             .append_task_cancellation(&entry, &actor, expected)
+            .await?)
+    }
+
+    /// Cancels a Task in the active Team named by its owning Operator.
+    ///
+    /// # Errors
+    /// Rejects unowned names and applies the same Task checks as cancellation by ID.
+    pub async fn cancel_named_task(
+        &self,
+        principal: &RunPrincipal,
+        name: &azami_formation::TeamName,
+        command_id: &str,
+        occurred_at: i64,
+        task: TaskId,
+        reason: String,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        let (run, _) = self
+            .load_operator_named_team(principal, name)
+            .await?
+            .ok_or(RunCommandError::TeamNameNotFound)?;
+        let actor = principal.authorize(&run, RunIntent::CancelTask)?;
+        let command = RunCommand {
+            run: run.id(),
+            command_id,
+            occurred_at,
+        };
+        let entry = command.event(RunTransition::CancelTask { task, reason }, &actor, None);
+        Ok(self
+            .storage
+            .append_task_cancellation(&entry, &actor, None)
             .await?)
     }
 

@@ -499,6 +499,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     let start = |initial_seats| {
         unary(FORMATION_SERVICE_START_RUN_SPEC.procedure, "fixture-operator")
                 .body(connectrpc::codec::encode_proto(&StartRunRequest {
+                    team_name: "fixture-start".into(),
                     command_id: "start-picker-fixture".into(),
                     formation_toml: "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'coordinator'\n".into(),
                     initial_seats,
@@ -756,7 +757,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         ServerCredentialLifetimes::resolve(None, None).unwrap(),
         hashes,
     ));
-    let run = RunId("run".into());
+    let run = RunId("run:member-fixture".into());
     let member = MemberId("member".into());
     let role = RoleId("coordinator".into());
     let binding = SeatBinding {
@@ -767,7 +768,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let operator = SeatingActor::Operator {
         operator_id: "operator".into(),
     };
-    let operator_run = RunId("operator-run".into());
+    let operator_run = RunId("run:operator-run".into());
     let initial = InitialSeating {
                 start: RunStart {
                     definition: FormationDefinition::from_toml(
@@ -950,7 +951,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             .iter()
             .map(|seat| seat.run_id.as_str())
             .collect::<Vec<_>>(),
-        ["operator-run", "run"]
+        ["run:member-fixture", "run:operator-run"]
     );
     assert_eq!(discovered.connection_generation, "generation");
     assert!(!discovered.binding_revision.is_empty());
@@ -971,8 +972,8 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             ))
             .collect::<Vec<_>>(),
         [
-            ("operator-run", "other-member", "reviewer"),
-            ("run", "other-member", "reviewer"),
+            ("run:member-fixture", "other-member", "reviewer"),
+            ("run:operator-run", "other-member", "reviewer"),
         ]
     );
 
@@ -1018,7 +1019,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let discovered: DiscoverMemberSeatsResponse =
         connectrpc::codec::decode_proto(&discovered.bytes().await.unwrap()).unwrap();
     assert_eq!(discovered.seats.len(), 1);
-    assert_eq!(discovered.seats[0].run_id, "run");
+    assert_eq!(discovered.seats[0].run_id, "run:member-fixture");
 
     let exchange_handshake = HandshakeRequestOwnedView::from_owned(&HandshakeRequest {
         peer: PeerCompatibility {
@@ -1063,7 +1064,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         Some("generation")
     );
     let verified_binding = |session: &str| MemberCredentialBinding {
-        run_id: "run".into(),
+        run_id: "run:member-fixture".into(),
         member_id: "member".into(),
         pane_id: "pane".into(),
         session_id: session.into(),
@@ -1255,7 +1256,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         () = std::future::ready(()) => {}
     }
     let pending_status_request = connectrpc::codec::encode_proto(&ReadRunStatusRequest {
-        run_id: "run".into(),
+        run_id: "run:member-fixture".into(),
         ..Default::default()
     })
     .unwrap();
@@ -1277,7 +1278,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         }
     }
     let pending_inbox_request = connectrpc::codec::encode_proto(&ReadInboxRequest {
-        run_id: "run".into(),
+        run_id: "run:member-fixture".into(),
         member_id: "member".into(),
         ..Default::default()
     })
@@ -1395,7 +1396,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         StatusCode::NO_CONTENT
     );
     let status_request = connectrpc::codec::encode_proto(&ReadRunStatusRequest {
-        run_id: "run".into(),
+        run_id: "run:member-fixture".into(),
         ..ReadRunStatusRequest::default()
     })
     .unwrap();
@@ -1434,7 +1435,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .unwrap()
     };
     let inbox = unary("FormationService/ReadInbox", assignee_token)
-        .body(inbox_request("run", "other-member"))
+        .body(inbox_request("run:member-fixture", "other-member"))
         .send()
         .await
         .unwrap();
@@ -1448,7 +1449,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     assert!(inbox.entries[0].delivery_receipts.is_empty());
     assert_eq!(inbox.entries.len(), 1);
     let coordinator_inbox = unary("FormationService/ReadInbox", token)
-        .body(inbox_request("run", "member"))
+        .body(inbox_request("run:member-fixture", "member"))
         .send()
         .await
         .unwrap();
@@ -1461,7 +1462,10 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         status.latest_delivery_deferral
     );
     assert!(coordinator_inbox.entries[0].delivery_receipts.is_empty());
-    for (run_id, member_id) in [("run", "other-member"), ("another-run", "member")] {
+    for (run_id, member_id) in [
+        ("run:member-fixture", "other-member"),
+        ("run:another-run", "member"),
+    ] {
         let denied = unary("FormationService/ReadInbox", token)
             .body(inbox_request(run_id, member_id))
             .send()
@@ -1472,7 +1476,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let reports = unary("FormationService/ListAssignmentReports", assignee_token)
         .body(
             connectrpc::codec::encode_proto(&ListAssignmentReportsRequest {
-                run_id: "run".into(),
+                run_id: "run:member-fixture".into(),
                 assignment_id: inbox.entries[0].assignment_id.clone(),
                 ..ListAssignmentReportsRequest::default()
             })
@@ -1670,6 +1674,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
 
     let start_request = |command_id: &str, formation: &str, source_run_id, initial_seats| {
         connectrpc::codec::encode_proto(&StartRunRequest {
+                team_name: "seated-follow-on".into(),
                 command_id: command_id.into(),
                 formation_toml: format!(
                     "version = 1\nid = '{formation}'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'reviewer'\n"
@@ -1761,7 +1766,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             .any(|pane| pane.pane_id == "unseated-pane" && pane.eligible)
     );
     // Session IDs and unrelated Run names exist in the fixture but not on this wire.
-    for hidden in ["session", "other-session", "operator-run"] {
+    for hidden in ["session", "other-session", "run:operator-run"] {
         assert!(
             !bytes
                 .windows(hidden.len())
@@ -1769,9 +1774,13 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         );
     }
     for (credential, scope, expected) in [
-        (reviewer, "operator-run", StatusCode::FORBIDDEN),
-        (operator_credential, "run", StatusCode::FORBIDDEN),
-        (worker, "run", StatusCode::UNAUTHORIZED),
+        (reviewer, "run:operator-run", StatusCode::FORBIDDEN),
+        (
+            operator_credential,
+            "run:member-fixture",
+            StatusCode::FORBIDDEN,
+        ),
+        (worker, "run:member-fixture", StatusCode::UNAUTHORIZED),
     ] {
         let denied = unary("FormationService/ListMemberPanes", credential)
             .body(inventory_request(scope))
@@ -4386,6 +4395,8 @@ async fn prepared_write_and_revocation(storage: Storage) {
                     MemberWriteAdmission {
                         query: MemberEntryQuery {
                             binding: &binding,
+                            team_name: None,
+                            authorize: None,
                             team: Some(&run),
                             allow_ended_coordinator: false,
                             infer_task: false,

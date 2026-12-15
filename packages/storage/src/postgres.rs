@@ -509,9 +509,35 @@ mod tests {
         .await
         .unwrap();
 
+        let formation = Migrator {
+            migrations: MIGRATIONS
+                .iter()
+                .filter(|migration| migration.version <= 3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        migrate(&fresh, startup()).await.unwrap();
+        migrate_with(&upgrade, &formation, startup()).await.unwrap();
+        for mode in [startup(), None] {
+            assert_eq!(
+                migrate(&upgrade, mode).await,
+                Err(MigrationFailure::FreshLedgerRequired)
+            );
+        }
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM azami_active_team_names")
+                .fetch_one(&upgrade)
+                .await
+                .is_err()
+        );
+        let version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+            .fetch_one(&upgrade)
+            .await
+            .unwrap();
+        assert_eq!(version, 3);
         for pool in [&fresh, &upgrade] {
-            migrate(pool, startup()).await.unwrap();
-
             let history: Vec<(i64, Vec<u8>)> = sqlx::query_as(
                 "SELECT version, checksum FROM _sqlx_migrations
                  WHERE version <= 3 AND success ORDER BY version",

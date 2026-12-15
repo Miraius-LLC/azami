@@ -121,6 +121,10 @@ pub enum KeyringError {
     Unavailable,
     #[error("The operating system keyring could not complete the operation.")]
     Failed,
+    #[error(
+        "The operating system keyring did not confirm the save. Check the keyring before trying again."
+    )]
+    WriteUnconfirmed,
 }
 
 /// The host keyring interface also allows tests to exercise headless resolution.
@@ -143,7 +147,7 @@ impl OsKeyring {
             return Err(KeyringError::Unavailable);
         }
 
-        keyring::Entry::new(KEYRING_SERVICE, &target.account()).map_err(keyring_error)
+        keyring::Entry::new(KEYRING_SERVICE, &target.account()).map_err(keyring_access_error)
     }
 }
 
@@ -152,24 +156,66 @@ impl CredentialKeyring for OsKeyring {
         match Self::entry(target)?.get_password() {
             Ok(value) => Ok(Some(value.into())),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(keyring_error(error)),
+            Err(error) => Err(keyring_access_error(error)),
         }
     }
 
     fn write(&self, target: &CredentialTarget, secret: &SecretString) -> Result<(), KeyringError> {
         Self::entry(target)?
             .set_password(secret.expose_secret())
-            .map_err(keyring_error)
+            .map_err(keyring_write_error)
     }
 }
 
-fn keyring_error(error: keyring::Error) -> KeyringError {
+fn keyring_access_error(error: keyring::Error) -> KeyringError {
     match error {
         // A host may have a session bus but no accessible Secret Service.
+        keyring::Error::NoDefaultStore
+        | keyring::Error::NoStorageAccess(_)
+        | keyring::Error::PlatformFailure(_) => KeyringError::Unavailable,
+        _ => KeyringError::Failed,
+    }
+}
+
+fn keyring_write_error(error: keyring::Error) -> KeyringError {
+    match error {
+        // An error from the native write may arrive after the store applied it.
+        // Only entry creation can establish unavailability before writing.
         keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_) => {
-            KeyringError::Unavailable
+            KeyringError::WriteUnconfirmed
         }
         _ => KeyringError::Failed,
+    }
+}
+
+#[cfg(test)]
+mod keyring_error_tests {
+    use super::*;
+
+    #[test]
+    fn unavailability_before_saving_is_distinct_from_an_unconfirmed_write() {
+        assert!(matches!(
+            keyring_access_error(keyring::Error::NoDefaultStore),
+            KeyringError::Unavailable
+        ));
+        let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied).into();
+        assert!(matches!(
+            keyring_access_error(keyring::Error::NoStorageAccess(denied())),
+            KeyringError::Unavailable
+        ));
+        for error in [
+            keyring::Error::NoStorageAccess(denied()),
+            keyring::Error::PlatformFailure(denied()),
+        ] {
+            assert!(matches!(
+                keyring_write_error(error),
+                KeyringError::WriteUnconfirmed
+            ));
+        }
+        assert!(matches!(
+            keyring_access_error(keyring::Error::Ambiguous(Vec::new())),
+            KeyringError::Failed
+        ));
     }
 }
 

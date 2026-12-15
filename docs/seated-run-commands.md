@@ -10,16 +10,17 @@ Member can inspect its own work and the authorized minimal pane inventory.
 azami member show
 azami pane list
 azami team show --team 'run:example'
-azami team create --team 'run:example' --formation formation.toml \
+azami team create follow-up --team 'run:example' --formation formation.toml \
   --seat 'lead=member-lead@lead-pane' --command-id create-follow-on-1
 ```
 
 Replace example IDs and labels with your verified selections. In Member mode,
 create inherits the source Team's owner and requires the same Formation. It
 returns the new `team_id` separately from `source_team_id`. Existing Tasks and
-seats remain in the source Team. `team create` accepts no positional name in
-Stage 1. An Operator bootstraps with `--operator`, no source `--team`, and an
-explicit Formation and initial seating plan.
+seats remain in the source Team. `team create` takes the new Team name as its
+first argument. Use `--team` to select the source by name or ID. An Operator
+bootstraps with `--operator` and supplies the name, Formation, and initial
+seating plan.
 
 ## Add colleagues to vacant Roles
 

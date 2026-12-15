@@ -4,7 +4,10 @@
 
 ## Unreleased
 
+- **Name Teams**: Use `team create NAME` and select active Teams by name. The Team list and Herdr popup show names alongside IDs. Use a Team ID to rename, close, or abandon input. A resumed Task wait keeps the original Team ID.
+
 - **Reduce Formation command SQL exchanges**: In the first-attempt PostgreSQL fixture, application SQL and transaction boundaries fall from 50 to 23 for `task create`, 45 to 18 for `task write`, 38 to 20 for `task read` and the first Result page of `task wait`, and 35 to 15 for `task list`, `member show`, and seated `team show`. Elapsed time was not measured.
+- **Keep pane activity current**: The Worker compares the full Herdr snapshot every five seconds, so working and idle changes appear without another pane event, including after Herdr restarts.
 - **Explain Member seat verification failures**: Identify missing pane context, unavailable observation, changed bindings, and an expired preparation or unconfirmed response. Keep safe Report retries tied to the same Command ID and stdin, distinguish managed and manual Worker checks, and keep unknown or foreign seats opaque.
 - **Explain why delivery is waiting**: Worker status shows the admission stage during confirmation and reports closed admission during shutdown. Task and Team status distinguish common deferrals, retain base recovery reasons for older clients, and suggest the next step. See the [Ledger rollback conditions](docs/operations/server.md#roll-back-detailed-delivery-deferrals).
 - **Separate Task creation from Delivery**: `task create` keeps the recorded Task ID even when Delivery dispatch or retry reservation cannot be confirmed, with Team inspection guidance.
@@ -30,15 +33,21 @@
 - **Notify Members of cancelled Tasks**: Cancelling a Task delivers a durable notice to the assigned Member through the native route.
 - **Diagnose missing Receipts**: Distinguish hook Receipt socket read failures from timeouts, oversized or invalid input, and reply failures in Worker diagnostics. The recovery guide explains how to close a Task with a Result after the Operator records unknown input.
 - **Recover deferred Deliveries**: When evidence proves a deferred Delivery was never submitted, azami schedules a successor for the same Task and shows the recovery state in status.
-- **Clarify Delivery recovery**: Guidance points to `azami task list`, Team status JSON uses `recovery_details_in_task_list`, and `task close` reports the unresolved Delivery ID and how to proceed.
+- **Clarify Delivery recovery**: `task close` names the Delivery that still needs a Receipt and gives the next step. Team status separates past deferrals from current recovery. Use `azami task list` for details and `recovery_details_in_task_list` in Team status JSON.
 - **Explain native route deferrals**: Record route selection deadlines, including macOS foreground rechecks and socket deadlines before any input. Continue safe recovery after temporary foreground changes and reconcile possible partial input without sending again. Existing `binding_changed` records remain blocked because they do not identify the failed observation.
-- **Explain ledger reader shutdown**: The server log says why the server stopped when its ledger reader lease expired, and whether it recovered. Readiness reasons in `server check-ready` remain planned.
-- **Converge local installations**: Repeating `worker install` and `hooks install` brings them to the current build without losing saved settings; unverified hooks and missing Worker executables are rejected.
+- **Keep serving during brief ledger contention**: Retry temporary reader-lock and connection-pool failures within the confirmed lease. If renewal must stop, the server log gives the reason and what to do next.
+- **Converge local installations**: Repeating `worker install` reports whether the Worker was unchanged, switched, unconfirmed, or left stopped. `hooks install` updates verified hooks while preserving local settings.
 - **Unblock managed Worker replacement**: An unused Delivery reservation for a closed Task no longer blocks switching the Worker build.
 - **Worker login services**: Manage a macOS LaunchAgent or Linux user service with verified Herdr selection, retained private logs, preserved installer PATH and Codex route repair guidance.
 - **Wait for Task reports**: Add bounded `task wait` with optional progress wake-up and resumable per-Task observation. Continue from the latest fully read page and retain idle backoff when no new reports arrive.
 - **Preserve old agent skills**: Updates and uninstall keep whole directories in timestamped backups and protect edited or foreign skills.
-- **Clarify Worker pairing**: Label the Node and pairing input, show a secret-free join command, and hide terminal join input.
+- **Update saved Client credentials to keyring 4**: Follow the [v0.0.3 upgrade guide](docs/operations/upgrade-v0-0-3.md) to set up the new Operator token and enroll Workers.
+- **Guide the first Team setup**: A delegated coordinator uses the configured Operator credential to start a named Team. If the credential is unavailable, the skill gives the Operator one complete command to run.
+- **Clarify Worker enrollment**: Label the pairing input, show a secret-free join command, hide terminal input for pairing, join, and revoke, and explain how to recover when the server response is lost.
+- **Read waiting Tasks in batches**: `task wait` reads up to eight Tasks per request and rechecks every Task within five seconds while idle. After a Task is rejected, the suggested command resumes the rest without repeating consumed Progress.
+- **Explain Delivery outcomes and oversized input**: Distinguish recorded outcomes from input refusals, show where to inspect oversized Codex input, and point to Team records before any resend.
+- **Identify recorded Team creation**: When printing the result fails, `team create` keeps the Team ID and shows how to read it instead of suggesting another create. Adding a Role explains when the server must be updated first.
+- **Preview Teams in a Herdr popup**: The read-only popup lists observed panes, active Teams, and effective settings. Team creation is unavailable in the popup.
 - **Protect Worker enrollment**: Show the previous Node and affected seats when available, and require confirmation or `--replace` before replacing an existing registration.
 - **Identify development builds**: Use `0.0.3-dev` and show the build commit and source state in `azami --version` and at server and Worker startup.
 - **Update major dependencies**: Build with ConnectRPC 0.10, Axum Server 0.9, Base64 0.23, and Nix 0.32, and regenerate the protocol bindings. Development checks use Syn 3.

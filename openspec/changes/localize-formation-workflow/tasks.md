@@ -17,14 +17,14 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
   and exit status. JSON and logs stay canonical English. Keep literal
   values free of formatting-added directional marks. Once parity is
   verified, align **Actionable failure reports** and the CLI conventions.
-  See the [localization design](../add-localized-messages/design.md).
+  See the [localization design](../archive/2026-12-15-add-localized-messages/design.md).
 - [ ] 1.3 Extend server error details with approved, typed named values
   alongside the current stable code. Regenerate bindings and verify
   old/new compatibility. Keep transport status stable, with no
   localized server prose, secrets, or raw driver errors. Client
   renderers escape values for their surface. Exercise unknown codes
   and missing or incompatible arguments, retaining the original code
-  in generic localized output. See [client-side error rendering](../add-localized-messages/design.md#render-typed-error-codes-at-the-client-boundary).
+  in generic localized output. See [client-side error rendering](../archive/2026-12-15-add-localized-messages/design.md#render-typed-error-codes-at-the-client-boundary).
 - [ ] 1.4 Record the Run-start communication tag and persist the
   guidance key and named arguments for seating notices and shared
   Assignment instructions. Keep new event kinds at `schema_version: 1`
@@ -40,7 +40,7 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
   key, a missing argument, or the wrong type, record a typed deferral
   before any adapter input and retain the original body and guidance.
   Verify both client languages render the same underlying facts and
-  actor provenance. See the [localization design](../add-localized-messages/design.md) for the persisted guidance contract.
+  actor provenance. See the [localization design](../archive/2026-12-15-add-localized-messages/design.md) for the persisted guidance contract.
 
 Existing evidence includes the [Worker catalog fixture](../../../apps/worker/src/catalog.rs),
 [CLI failure report fixtures](../../../apps/cli/tests/failure_reports.rs),

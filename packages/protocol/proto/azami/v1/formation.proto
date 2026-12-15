@@ -214,6 +214,8 @@ service FormationService {
   // Validate a TOML Formation and start a Run when it is valid.
   rpc StartRun(StartRunRequest) returns (StartRunResponse);
 
+  rpc RenameTeam(RenameTeamRequest) returns (RenameTeamResponse);
+
   // Create a bounded Assignment and schedule its Message for Delivery.
   rpc CreateAssignment(CreateAssignmentRequest) returns (CreateAssignmentResponse);
 
@@ -766,6 +768,7 @@ message StartRunRequest {
 
   // The same Formation's current Run when a coordinator starts a follow-on.
   optional string source_run_id = 4;
+  string team_name = 5;
 }
 
 // Identifies the new Run and its recorded start facts.
@@ -781,6 +784,22 @@ message StartRunResponse {
 
   // Policy version recorded when the Run started.
   string policy_version = 4;
+  string team_name = 5;
+}
+
+message RenameTeamRequest {
+  string team_id = 1;
+  string command_id = 2;
+  string name = 3;
+}
+
+message TeamNameCandidates {
+  repeated string team_ids = 1;
+}
+
+message RenameTeamResponse {
+  string team_id = 1;
+  string team_name = 2;
 }
 
 // Creates a bounded Assignment from the coordinator to a Member in the Run.
@@ -879,6 +898,8 @@ message CancelAssignmentRequest {
   string run_id = 2;
   string assignment_id = 3;
   string reason = 4;
+  // Exact active Team name, only available to the owning Operator.
+  optional string team_name = 5;
 }
 
 // Confirms cancellation, including on a matching retry.
@@ -1000,6 +1021,7 @@ message AssignmentCancellation {
 
 message ReadRunStatusRequest {
   string run_id = 1;
+  optional string team_name = 2;
 }
 
 message ReadRunStatusResponse {
@@ -1029,6 +1051,7 @@ message ReadRunStatusResponse {
   repeated string added_role_ids = 31;
   // Effective Roles with no occupant, visible to the owning Operator or current Coordinator.
   repeated string vacant_role_ids = 32;
+  optional string team_name = 33;
 }
 
 // Optional, capability-gated summary. Existing status fields retain their scope.
@@ -1194,6 +1217,7 @@ message ReadPickerViewRequest {
   // Both fields are present only when looking up a seating command for a Run.
   optional string seating_command_id = 2;
   optional bytes seating_intent = 3;
+  optional string team_name = 4;
 }
 
 message ReadPickerViewResponse {
@@ -1261,6 +1285,7 @@ message PickerSeating {
   // The Run's current Members and their seating.
   repeated PickerSeat seats = 4;
   repeated string added_role_ids = 5;
+  optional string team_name = 6;
 }
 
 message PickerSeat {
@@ -1281,6 +1306,7 @@ message DiscoveredMemberSeat {
   string run_id = 1;
   string member_id = 2;
   string role = 3;
+  optional string team_name = 4;
 }
 
 // A complete point-in-time result, not authority for a later command.
@@ -1394,12 +1420,14 @@ message PrepareFormationEntryRequest {
   bytes payload_digest = 8;
   // A caller-supplied Command ID with an omitted target requires lookup only.
   bool reconcile_only = 9;
+  optional string team_name = 10;
 }
 
 message FormationEntryActor {
   string team_id = 1;
   string member_id = 2;
   string placement_event_id = 3;
+  optional string team_name = 4;
 }
 
 message PrepareFormationEntryResponse {
@@ -1420,10 +1448,41 @@ message ExecuteFormationEntryRequest {
     ReadRunStatusRequest show = 5;
     // Wait starts a scoped report reader on the pinned actor and target set.
     OpenPreparedReportReader open_report_reader = 6;
+    ReadWaitReportBatch read_wait_batch = 7;
   }
 }
 
 message OpenPreparedReportReader {}
+
+// One visit per distinct Task, in the caller's cyclic order.
+message ReadWaitReportBatch {
+  string team_id = 1;
+  repeated WaitReportVisit visits = 2;
+}
+
+message WaitReportVisit {
+  string task_id = 1;
+  string page_token = 2;
+}
+
+enum WaitReportRejection {
+  WAIT_REPORT_REJECTION_UNSPECIFIED = 0;
+  WAIT_REPORT_REJECTION_DENIED = 1;
+  WAIT_REPORT_REJECTION_INVALID_POSITION = 2;
+  WAIT_REPORT_REJECTION_PAGE_TOO_LARGE = 3;
+}
+
+message WaitReportVisitResult {
+  string task_id = 1;
+  oneof outcome {
+    ListAssignmentReportsResponse page = 2;
+    WaitReportRejection rejection = 3;
+  }
+}
+
+message WaitReportBatch {
+  repeated WaitReportVisitResult visits = 1;
+}
 
 message FormationEntryInboxes {
   repeated ReadInboxResponse contexts = 1;
@@ -1442,5 +1501,6 @@ message ExecuteFormationEntryResponse {
     FormationEntryStatuses statuses = 5;
     // Reader credentials use a sensitive response header.
     OpenPreparedReportReader report_reader = 6;
+    WaitReportBatch wait_batch = 7;
   }
 }
