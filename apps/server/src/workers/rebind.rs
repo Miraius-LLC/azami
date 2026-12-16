@@ -28,7 +28,8 @@ struct Target {
 impl Target {
     fn decode(reference: &str) -> Option<Self> {
         let bytes = hex::decode(reference.strip_prefix("rebind-v1-")?).ok()?;
-        serde_json::from_slice(&bytes).ok()
+        let target: Self = serde_json::from_slice(&bytes).ok()?;
+        (target.reference().ok()?.as_str() == reference).then_some(target)
     }
 
     fn reference(&self) -> Result<String, LedgerError> {
