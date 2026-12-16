@@ -550,7 +550,7 @@ mod tests {
             .fetch_one(&upgrade)
             .await
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, MIGRATIONS.iter().last().unwrap().version);
         for pool in [&fresh, &upgrade] {
             let history: Vec<(i64, Vec<u8>)> = sqlx::query_as(
                 "SELECT version, checksum FROM _sqlx_migrations

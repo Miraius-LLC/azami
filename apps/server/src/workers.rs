@@ -1,6 +1,7 @@
 //! Authentication and RPC transport for enrolled Workers.
 
 mod formation_entry;
+mod managed_restart;
 mod rebind;
 mod registry;
 mod team_messages;
@@ -131,6 +132,7 @@ pub(crate) struct WorkerTransport {
     pub(crate) lifecycle: Arc<RunLifecycle>,
     members: Mutex<MemberCredentials>,
     formation_preparations: Mutex<formation_entry::FormationPreparations>,
+    managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
     hashes: crate::config::TokenHashes,
@@ -151,6 +153,7 @@ impl WorkerTransport {
             connections: Arc::new(WorkerConnections::new(lease_timeout)),
             members: Mutex::default(),
             formation_preparations: Mutex::default(),
+            managed_launches: Mutex::default(),
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),
             hashes,
@@ -668,6 +671,30 @@ impl EnrollmentService for WorkerTransport {
 }
 
 impl WorkerService for WorkerTransport {
+    async fn watch_managed_claude(
+        &self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, azami_protocol::azami::v1::ReportManagedClaudeRequest>,
+    ) -> ServiceResult<
+        ServiceStream<
+            impl Encodable<azami_protocol::azami::v1::ManagedRestartStatus> + Send + use<>,
+        >,
+    > {
+        WorkerTransport::watch_managed_claude(self, ctx, request.to_owned_message()).await
+    }
+
+    async fn report_managed_claude<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, azami_protocol::azami::v1::ReportManagedClaudeRequest>,
+    ) -> ServiceResult<
+        impl Encodable<azami_protocol::azami::v1::ManagedRestartStatus> + Send + use<'a>,
+    > {
+        WorkerTransport::report_managed_claude(self, ctx, request.to_owned_message())
+            .await
+            .map(Response::new)
+    }
+
     async fn prepare_formation_entry<'a>(
         &'a self,
         ctx: RequestContext,

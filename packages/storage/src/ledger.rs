@@ -14,6 +14,7 @@ use sqlx::{postgres::PgRow, sqlite::SqliteRow};
 use crate::{Backend, Pool, Storage};
 
 pub(super) mod event_registry;
+pub mod managed_restart;
 // Frozen persistence codecs own serialized vocabulary; domain names are not
 pub(super) mod member_entry;
 mod message_notices;
@@ -309,6 +310,10 @@ pub enum LedgerError {
     DeliveryWorkerMaintenance,
     WorkerCredentialRejected,
     WorkerDeliveryConnectionExpired,
+    ManagedRestartPending,
+    ManagedChildRunning,
+    ManagedParentUnavailable,
+    ManagedRestartWorkUnresolved,
     RunEnded,
     DeliveryTransition(TransitionError),
     TaskClosure(TransitionError),
@@ -347,6 +352,10 @@ impl LedgerError {
             Self::DeliveryWorkerMaintenance => "delivery_worker_maintenance",
             Self::WorkerCredentialRejected => "worker_credential_rejected",
             Self::WorkerDeliveryConnectionExpired => "worker_delivery_connection_expired",
+            Self::ManagedRestartPending => "managed_restart_pending",
+            Self::ManagedChildRunning => "managed_child_running",
+            Self::ManagedParentUnavailable => "managed_parent_unavailable",
+            Self::ManagedRestartWorkUnresolved => "managed_restart_work_unresolved",
             Self::RunEnded => "run_ended",
             Self::DeliveryTransition(TransitionError::DeliveryInputUnresolved { .. }) => {
                 "delivery_input_unresolved"
@@ -437,6 +446,12 @@ impl std::fmt::Display for LedgerError {
             Self::WorkerDeliveryConnectionExpired => {
                 f.write_str("The Worker delivery subscription is no longer current.")
             }
+            Self::ManagedRestartPending => {
+                f.write_str("Inspect the pending managed restart before assigning or delivering new work to this seat.")
+            }
+            Self::ManagedChildRunning => f.write_str("Exit Claude Code in the managed terminal before requesting another conversation."),
+            Self::ManagedParentUnavailable => f.write_str("The managed terminal could not prove the previous child's exit."),
+            Self::ManagedRestartWorkUnresolved => f.write_str("Resolve open work and unsettled Delivery input before restarting this seat."),
             Self::RunEnded => f.write_str("The Run has ended."),
             Self::DeliveryTransition(error) | Self::TaskClosure(error) => error.fmt(f),
             Self::RunHasOpenTasks => f.write_str("The Run has open Assignments."),
@@ -1651,7 +1666,11 @@ impl Storage {
             if lease_ms <= 0 || grace_ms < 0 {
                 return Err(LedgerError::InvalidCommand);
             }
-            let history = read_run_events_through(transaction.connection(), &run, i64::MAX).await?;
+            let (history, holds) = managed_restart::history_with_holds(
+                &mut transaction,
+                &run,
+                managed_restart::HoldSubject::Session(expected_session_id),
+            ).await?;
             let bind_matches = history
                 .iter()
                 .rev()
@@ -1714,8 +1733,9 @@ impl Storage {
                     },
                 },
             };
-            let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
+            let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
             let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+            managed_restart::reject_held_delivery(&mut transaction, &projection, &history, delivery, holds).await?;
             projection
                 .apply(&entry.event)
                 .map_err(LedgerError::DeliveryTransition)?;
@@ -3005,16 +3025,24 @@ async fn append_in_transaction(
             ));
         }
     }
-    let bind_projection = if let RunTransition::BindDeliverySession { delivery, .. } =
-        &first.event.transition
+    let bind_projection = if let RunTransition::BindDeliverySession {
+        delivery, evidence, ..
+    } = &first.event.transition
     {
-        let history = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
+        let (history, holds) = managed_restart::history_with_holds(
+            transaction,
+            run,
+            managed_restart::HoldSubject::Session(&evidence.session_id),
+        )
+        .await?;
         let projection = replay_delivery_projection(
             &history
-                .into_iter()
-                .map(|row| row.entry.event)
+                .iter()
+                .map(|row| row.entry.event.clone())
                 .collect::<Vec<_>>(),
         )?;
+        managed_restart::reject_held_delivery(transaction, &projection, &history, delivery, holds)
+            .await?;
         if let Some(current) = projection.fenced_delivery_generation(delivery)
             && !matches!(&write, CommandWrite::WorkerEvidence { generation: Some(generation), .. } if *generation == current)
         {
@@ -3422,7 +3450,19 @@ async fn project_command(
     task_delivery: bool,
 ) -> Result<Run, LedgerError> {
     let run = &first.event.run;
-    let rows = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
+    let (rows, holds) = if let RunTransition::IssueTask { task, .. } = &first.event.transition {
+        managed_restart::history_with_holds(
+            transaction,
+            run,
+            managed_restart::HoldSubject::Member(&task.member),
+        )
+        .await?
+    } else {
+        (
+            read_run_events_through(transaction.connection(), run, i64::MAX).await?,
+            Vec::new(),
+        )
+    };
     let admissions = match (&write, &first.event.transition) {
         (
             CommandWrite::BoundMember {
@@ -3469,7 +3509,22 @@ async fn project_command(
             }),
         _ => None,
     };
-    let mut history: Vec<_> = rows.into_iter().map(|row| row.entry.event).collect();
+    let (mut history, held_projection) = if !holds.is_empty()
+        && let RunTransition::IssueTask { by, task } = &first.event.transition
+    {
+        let history = rows
+            .iter()
+            .map(|row| row.entry.event.clone())
+            .collect::<Vec<_>>();
+        let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+        if projection.occupant(&projection.start_facts().definition.coordinator) == Some(by) {
+            managed_restart::reject_held_seat(transaction, &projection, &rows, &task.member, holds)
+                .await?;
+        }
+        (history, Some(projection))
+    } else {
+        (rows.into_iter().map(|row| row.entry.event).collect(), None)
+    };
     if entries.len() == 1
         && matches!(
             first.event.transition,
@@ -3501,7 +3556,10 @@ async fn project_command(
             close_lease,
             ..
         } => {
-            let mut projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+            let mut projection = match held_projection {
+                Some(projection) => projection,
+                None => Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?,
+            };
             require_member_binding(
                 &projection,
                 first.actor.member.as_ref(),
@@ -4417,13 +4475,22 @@ fn collect_discovery_seats(
     Ok(())
 }
 
-const READ_RANGE: &str =
-    "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
+macro_rules! read_range {
+    ($extra:expr) => {
+        concat!(
+            "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
         occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
-        command_id, causation_id, transition, actor_kind, actor_operator_id
-     FROM azami_ledger_events
+        command_id, causation_id, transition, actor_kind, actor_operator_id",
+            $extra,
+            " FROM azami_ledger_events
      WHERE run_id = $1 AND sequence >= $2 AND sequence <= $3
-     ORDER BY sequence";
+     ORDER BY sequence"
+        )
+    };
+}
+use read_range;
+
+const READ_RANGE: &str = read_range!("");
 
 async fn read<'c>(
     executor: impl SqliteExecutor<'c>,
@@ -6285,3 +6352,41 @@ mod release_contract;
 mod delivery_scan_tests;
 #[cfg(test)]
 mod member_discovery_tests;
+
+/// Command metadata supplied by the server after authenticating the caller
+/// and authorizing access to the repository.
+/// The actor is derived from that authenticated identity.
+pub struct SeatingCommand<'a> {
+    pub run: &'a RunId,
+    pub command_id: &'a str,
+    pub occurred_at: i64,
+    pub actor: &'a SeatingActor,
+}
+
+/// Build the canonical event batch for a seating command.
+pub fn seating_entries(
+    command: &SeatingCommand<'_>,
+    header: RunTransition,
+    changes: impl IntoIterator<Item = RunTransition>,
+) -> Vec<NewLedgerEvent> {
+    std::iter::once(header)
+        .chain(changes)
+        .enumerate()
+        .map(|(index, transition)| NewLedgerEvent {
+            event_id: format!("seating:{}:{index}", command.command_id),
+            occurred_at: command.occurred_at,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: match command.actor {
+                SeatingActor::EnrolledWorker { node_id } => Some(node_id.clone()),
+                _ => None,
+            },
+            command_id: Some(command.command_id.to_owned()),
+            causation_id: None,
+            event: RunEvent {
+                run: command.run.clone(),
+                transition,
+            },
+        })
+        .collect()
+}

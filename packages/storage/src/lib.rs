@@ -17,6 +17,7 @@ pub mod test_fixtures;
 mod workers;
 
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
+pub use ledger::managed_restart;
 pub use ledger::member_entry::{
     MemberEntryAccess, MemberEntryAuthorization, MemberEntryQuery, MemberPlacement,
     MemberReadScope, MemberTaskSelection, MemberWriteAdmission, MemberWriteOutcome,
@@ -29,6 +30,7 @@ pub use ledger::write_secrets::contains_ledger_secret;
 pub use ledger::{
     ActiveMemberSeat, CancellationOffer, DeliveryRecoveryCandidate, DeliveryReoffer, LedgerActor,
     LedgerCommandResult, LedgerError, LedgerEvent, MessageNoticeOffer, NewLedgerEvent,
+    SeatingCommand, seating_entries,
 };
 #[doc(hidden)]
 pub use postgres::{PostgresTestTargetError, test_postgres_url};

@@ -295,6 +295,10 @@ impl RunRejection {
         "ledger_event_kind_unavailable",
         "run_ended",
         "run_has_open_assignments",
+        "managed_restart_pending",
+        "managed_child_running",
+        "managed_parent_unavailable",
+        "managed_restart_work_unresolved",
         "delivery_input_unresolved",
         "delivery_input_lease_active",
         "delivery_input_already_admitted",
@@ -1295,7 +1299,104 @@ impl ReplayPolicy {
     }
 }
 
+/// A connection for reporting managed Claude lifecycle evidence.
+pub use azami_protocol::azami::v1::{
+    ManagedClaudePhase, ManagedRestartStatus, ReportManagedClaudeRequest,
+    RequestManagedRestartRequest,
+};
+
+pub struct ManagedLaunchChannel {
+    client: WorkerServiceClient<OriginTransport>,
+    bearer: HeaderValue,
+    budget: Duration,
+}
+
+/// Open server-side liveness for one locally connected parent.
+pub struct ManagedLaunchWatch {
+    pub connection: String,
+    stream: ServerStream<
+        ObservedBody,
+        azami_protocol::azami::v1::__buffa::view::ManagedRestartStatusView<'static>,
+    >,
+}
+
+impl ManagedLaunchWatch {
+    pub async fn closed(&mut self) {
+        let _ = self.stream.message::<ManagedRestartStatus>().await;
+    }
+}
+
+impl ManagedLaunchChannel {
+    pub async fn watch(
+        &self,
+        request: ReportManagedClaudeRequest,
+    ) -> Result<ManagedLaunchWatch, ClientError> {
+        let deadline = deadline_after(self.budget)?;
+        let options = CallOptions::default().with_header(AUTHORIZATION, self.bearer.clone());
+        timeout_at(deadline, async {
+            let mut stream = self
+                .client
+                .watch_managed_claude_with_options(request, options)
+                .await
+                .map_err(worker_rpc_error)?;
+            let first = stream
+                .message::<ManagedRestartStatus>()
+                .await
+                .map_err(worker_rpc_error)?
+                .ok_or(ClientError::Unavailable)?
+                .to_owned_message();
+            if first.parent_connection.is_empty() {
+                return Err(ClientError::ProtocolIncompatible);
+            }
+            Ok(ManagedLaunchWatch {
+                connection: first.parent_connection,
+                stream,
+            })
+        })
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+    }
+
+    /// Report one lifecycle observation. A lost claim response is never replayed here.
+    pub async fn report(
+        &self,
+        request: azami_protocol::azami::v1::ReportManagedClaudeRequest,
+    ) -> Result<azami_protocol::azami::v1::ManagedRestartStatus, ClientError> {
+        let deadline = deadline_after(self.budget)?;
+        timeout_at(
+            deadline,
+            self.client
+                .report_managed_claude_with_options(request, call_options(&self.bearer, deadline)?),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map(|response| response.into_owned())
+        .map_err(worker_rpc_error)
+    }
+}
+
 impl Client {
+    /// Open a channel using the saved Worker credential without owning the delivery subscription.
+    pub async fn managed_launch_channel(&self) -> Result<ManagedLaunchChannel, ClientError> {
+        if !matches!(self.credential, Credential::Worker(_)) {
+            return Err(ClientError::AuthenticationFailed);
+        }
+        let (transport, config, bearer) = self.prepare()?;
+        let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
+        self.handshake(
+            &handshake,
+            &bearer,
+            deadline_after(self.unary_budget)?,
+            Some(MEMBER_IDENTITY_CAPABILITY),
+        )
+        .await?;
+        Ok(ManagedLaunchChannel {
+            client: WorkerServiceClient::new(transport, config),
+            bearer,
+            budget: self.unary_budget,
+        })
+    }
+
     /// Check an origin before a caller normalizes its spelling.
     ///
     /// # Errors

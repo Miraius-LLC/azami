@@ -137,6 +137,9 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
         .into_iter()
         .map(|kind| (kind.name(), SCHEMA_VERSION))
         .chain([
+            // Writers without the restart table's hold checks must retire
+            // before the first reservation, even though it isn't an Event.
+            (super::managed_restart::READER_CAPABILITY, SCHEMA_VERSION),
             (
                 GatedEventKind::RunStartedWithName.name(),
                 super::ENROLLED_CREATE_VERSION,

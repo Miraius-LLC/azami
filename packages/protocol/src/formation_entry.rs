@@ -29,6 +29,7 @@ pub enum Route {
     TaskWaitOpen = 17,
     MemberRebindPreview = 18,
     MemberRebind = 19,
+    MemberRestart = 20,
 }
 
 /// How the Server resolves the caller, independently of any target.
@@ -64,6 +65,7 @@ impl Route {
             Self::TaskWaitOpen,
             Self::MemberRebindPreview,
             Self::MemberRebind,
+            Self::MemberRestart,
         ]
         .into_iter()
         .find(|route| *route as u8 == code)
@@ -155,6 +157,10 @@ pub enum Intent<'a> {
         member: &'a str,
         target: &'a str,
     },
+    MemberRestart {
+        member: &'a str,
+        fresh: bool,
+    },
 }
 
 impl<'a> Intent<'a> {
@@ -181,6 +187,7 @@ impl<'a> Intent<'a> {
             Self::TeamClose => Route::TeamClose,
             Self::MemberRebindPreview { .. } => Route::MemberRebindPreview,
             Self::MemberRebind { .. } => Route::MemberRebind,
+            Self::MemberRestart { .. } => Route::MemberRestart,
         }
     }
 
@@ -188,7 +195,10 @@ impl<'a> Intent<'a> {
     #[must_use]
     pub fn targets(self) -> Targets<'a> {
         match self {
-            Self::TaskCreate { recipient, .. } => Targets::Recipient(recipient),
+            Self::TaskCreate { recipient, .. }
+            | Self::MemberRestart {
+                member: recipient, ..
+            } => Targets::Recipient(recipient),
             Self::MemberRebindPreview { member } | Self::MemberRebind { member, .. } => {
                 Targets::Recipient(member)
             }
@@ -247,6 +257,7 @@ impl<'a> Intent<'a> {
             Self::TaskCancel { reason, .. } => hash_field(&mut digest, reason.as_bytes()),
             Self::TeamRename { name } => hash_field(&mut digest, name.as_bytes()),
             Self::MemberRebind { target, .. } => hash_field(&mut digest, target.as_bytes()),
+            Self::MemberRestart { fresh, .. } => digest.update([u8::from(fresh)]),
             _ => {}
         }
         digest.finalize().into()
@@ -323,7 +334,8 @@ mod tests {
         assert_eq!(Route::from_code(17), Some(Route::TaskWaitOpen));
         assert_eq!(Route::from_code(18), Some(Route::MemberRebindPreview));
         assert_eq!(Route::from_code(19), Some(Route::MemberRebind));
-        assert_eq!(Route::from_code(20), None);
+        assert_eq!(Route::from_code(20), Some(Route::MemberRestart));
+        assert_eq!(Route::from_code(21), None);
         assert_eq!(Route::TeamShow.authority(true), Some(Authority::Operator));
         assert_eq!(
             Route::MemberShow.authority(false),
@@ -358,6 +370,7 @@ mod tests {
             (17, FormationEntryRoute::TaskWaitOpen),
             (18, FormationEntryRoute::MemberRebindPreview),
             (19, FormationEntryRoute::MemberRebind),
+            (20, FormationEntryRoute::MemberRestart),
         ] {
             assert_eq!(route as i32, number);
         }

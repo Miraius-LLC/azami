@@ -1,0 +1,379 @@
+use std::{
+    collections::HashMap,
+    sync::Weak,
+    time::{Duration, Instant},
+};
+
+use azami_formation::SeatBinding;
+use azami_protocol::azami::v1::{
+    ManagedClaudePhase, ManagedRestartStatus, ReportManagedClaudeRequest,
+    RequestManagedRestartRequest,
+};
+use azami_storage::managed_restart::{ExitedLaunch, RestartIntent, RestartReservation};
+use uuid::Uuid;
+
+use super::*;
+use crate::{observations::PaneView, run_commands::ledger_error};
+
+const EXIT_LEASE: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+pub(super) struct ManagedLaunches {
+    by_pane: HashMap<(String, String), ParentConnection>,
+}
+
+struct ParentConnection {
+    parent: String,
+    id: String,
+    live: Weak<()>,
+    launch: Option<Launch>,
+}
+
+struct Launch {
+    session: String,
+    exited_at: Option<Instant>,
+}
+
+impl ManagedLaunches {
+    fn exited(&self, binding: &SeatBinding) -> Result<ExitedLaunch, LedgerError> {
+        let key = (binding.node_id.clone(), binding.pane_id.clone());
+        let connection = self
+            .by_pane
+            .get(&key)
+            .filter(|connection| connection.live.strong_count() != 0)
+            .ok_or(LedgerError::ManagedParentUnavailable)?;
+        let launch = connection
+            .launch
+            .as_ref()
+            .filter(|launch| launch.session == binding.session_id)
+            .ok_or(LedgerError::ManagedParentUnavailable)?;
+        let exited = launch.exited_at.ok_or(LedgerError::ManagedChildRunning)?;
+        if exited.elapsed() >= EXIT_LEASE {
+            return Err(LedgerError::ManagedParentUnavailable);
+        }
+        Ok(ExitedLaunch {
+            parent: connection.parent.clone(),
+            session: launch.session.clone(),
+        })
+    }
+}
+
+fn phase(name: &str) -> ManagedRestartStatus {
+    ManagedRestartStatus {
+        phase: name.into(),
+        ..Default::default()
+    }
+}
+
+fn status(saved: RestartReservation) -> ManagedRestartStatus {
+    let successor_member_id = if saved.phase == "seated" {
+        saved.successor_id
+    } else {
+        String::new()
+    };
+    ManagedRestartStatus {
+        command_id: saved.command_id,
+        team_id: saved.run_id,
+        member_id: saved.member_id,
+        phase: saved.phase,
+        successor_member_id,
+        role_id: saved.role_id,
+        ..Default::default()
+    }
+}
+
+impl WorkerTransport {
+    pub(super) async fn request_managed_restart(
+        &self,
+        pending: &super::formation_entry::PreparedEntry,
+        placement: &azami_storage::MemberPlacement,
+        proof: &str,
+        request: RequestManagedRestartRequest,
+    ) -> Result<ManagedRestartStatus, ConnectError> {
+        if Uuid::parse_str(&request.command_id).is_err() {
+            return Err(ConnectError::invalid_argument("invalid_arguments"));
+        }
+        let seat = &placement.seat;
+        let origin = pending.origin.as_str();
+        let successor_session = Uuid::new_v4().to_string();
+        let successor_member = format!("member-{}", Uuid::new_v4());
+        let target = MemberId(request.member_id);
+        let saved = self
+            .storage
+            .managed_restart_request(
+                &request.command_id,
+                &target,
+                (
+                    &seat.run,
+                    &seat.member,
+                    &pending.binding,
+                    (origin, &pending.worker_digest),
+                ),
+                request.fresh.then_some(RestartIntent {
+                    origin,
+                    successor_session: &successor_session,
+                    successor_member: &successor_member,
+                }),
+                |binding| {
+                    self.managed_launches
+                        .lock()
+                        .expect("managed launch registry")
+                        .exited(binding)
+                },
+                |current| {
+                    if current != placement.event_id {
+                        return Err(LedgerError::FormationPreparationRejected);
+                    }
+                    self.confirm_entry_live(pending)?;
+                    self.consume_entry_proof(pending, proof)
+                        .map_err(|_| LedgerError::FormationPreparationRejected)
+                },
+            )
+            .await
+            .map_err(ledger_error)?;
+        let mut response = saved.map_or_else(|| phase("missing"), status);
+        response.team_id = seat.run.0.clone();
+        response.member_id = target.0;
+        response.command_id = request.command_id;
+        Ok(response)
+    }
+
+    fn managed_claude_revision(&self, binding: &SeatBinding) -> Option<(String, String)> {
+        self.connections
+            .with_active_projection(&binding.node_id, |generation, projection| {
+                let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
+                    return None;
+                };
+                let session = pane.observation.session.as_ref()?;
+                (session.session_id == binding.session_id
+                    && session.agent_runtime_id.as_deref() == Some("claude-code"))
+                .then(|| (generation.to_owned(), pane.revision.opaque_token()))
+            })
+            .flatten()
+    }
+
+    pub(super) async fn watch_managed_claude(
+        &self,
+        ctx: RequestContext,
+        request: ReportManagedClaudeRequest,
+    ) -> ServiceResult<ServiceStream<impl Encodable<ManagedRestartStatus> + Send + use<>>> {
+        use futures_util::StreamExt as _;
+
+        if request.pane_id.is_empty() || Uuid::parse_str(&request.parent_id).is_err() {
+            return Err(ConnectError::invalid_argument("invalid_arguments"));
+        }
+        let node = self.authenticate(&ctx).await?;
+        let id = Uuid::new_v4().to_string();
+        let live = Arc::new(());
+        let mut parents = self
+            .managed_launches
+            .lock()
+            .expect("managed launch registry");
+        parents
+            .by_pane
+            .retain(|_, connection| connection.live.strong_count() != 0);
+        parents.by_pane.insert(
+            (node, request.pane_id),
+            ParentConnection {
+                parent: request.parent_id,
+                id: id.clone(),
+                live: Arc::downgrade(&live),
+                launch: None,
+            },
+        );
+        let stream = futures_util::stream::once(async move {
+            Ok(ManagedRestartStatus {
+                parent_connection: id,
+                ..Default::default()
+            })
+        })
+        .chain(futures_util::stream::once(async move {
+            let _live = live;
+            std::future::pending::<Result<ManagedRestartStatus, ConnectError>>().await
+        }));
+        Response::ok(Box::pin(stream) as ServiceStream<_>)
+    }
+
+    pub(super) async fn report_managed_claude(
+        &self,
+        ctx: RequestContext,
+        request: ReportManagedClaudeRequest,
+    ) -> Result<ManagedRestartStatus, ConnectError> {
+        if request.pane_id.is_empty()
+            || Uuid::parse_str(&request.parent_id).is_err()
+            || Uuid::parse_str(&request.session_id).is_err()
+            || request.binding_session_id.is_empty()
+        {
+            return Err(ConnectError::invalid_argument("invalid_arguments"));
+        }
+        let (origin, digest) = request_credential(&ctx)?;
+        let node = self.authenticate_credential(origin, &digest).await?;
+        let binding = SeatBinding {
+            node_id: node.clone(),
+            pane_id: request.pane_id,
+            session_id: request.binding_session_id,
+        };
+        let pane = (node.clone(), binding.pane_id.clone());
+        let key = ExitedLaunch {
+            parent: request.parent_id,
+            session: binding.session_id.clone(),
+        };
+        let is_current = |connection: &ParentConnection| {
+            connection.parent == key.parent
+                && connection.id == request.parent_connection
+                && connection.live.strong_count() != 0
+        };
+        let parent_live = || {
+            self.managed_launches
+                .lock()
+                .expect("managed launch registry")
+                .by_pane
+                .get(&pane)
+                .is_some_and(is_current)
+        };
+        if !parent_live() {
+            return Ok(phase("unobserved"));
+        }
+        match request.phase.as_known() {
+            Some(ManagedClaudePhase::Running) => {
+                if self.managed_claude_revision(&binding).is_none() {
+                    return Ok(phase("unobserved"));
+                }
+                let mut launches = self
+                    .managed_launches
+                    .lock()
+                    .expect("managed launch registry");
+                let Some(connection) = launches
+                    .by_pane
+                    .get_mut(&pane)
+                    .filter(|entry| is_current(entry))
+                else {
+                    return Ok(phase("unobserved"));
+                };
+                if connection.launch.as_ref().is_some_and(|launch| {
+                    launch.session == key.session && launch.exited_at.is_some()
+                }) {
+                    return Ok(phase("unobserved"));
+                }
+                connection.launch = Some(Launch {
+                    session: key.session.clone(),
+                    exited_at: None,
+                });
+                Ok(phase("running"))
+            }
+            Some(ManagedClaudePhase::Exited) => {
+                {
+                    let mut launches = self
+                        .managed_launches
+                        .lock()
+                        .expect("managed launch registry");
+                    let Some(connection) = launches
+                        .by_pane
+                        .get_mut(&pane)
+                        .filter(|entry| is_current(entry))
+                    else {
+                        return Ok(phase("unobserved"));
+                    };
+                    if connection
+                        .launch
+                        .as_ref()
+                        .is_some_and(|launch| launch.session != key.session)
+                    {
+                        return Ok(phase("unobserved"));
+                    }
+                    connection.launch = Some(Launch {
+                        session: key.session.clone(),
+                        exited_at: Some(Instant::now()),
+                    });
+                }
+                let saved = self
+                    .storage
+                    .claim_managed_restart(&node, (origin, &digest), &key, |parent, coordinator| {
+                        let node = &node;
+                        let key = &key;
+                        let binding = &binding;
+                        async move {
+                            let guard = self.connections.create_observations.read().await;
+                            (parent_live()
+                                && discovery_revision(&self.connections, &coordinator).is_some()
+                                && self
+                                    .managed_launches
+                                    .lock()
+                                    .expect("managed launch registry")
+                                    .exited(binding)
+                                    .is_ok_and(|launch| launch.parent == parent)
+                                && self.connections.with_active_projection(
+                                    node,
+                                    |_, projection| match projection.pane(&binding.pane_id) {
+                                        PaneView::Current(pane) => {
+                                            pane.observation.session.as_ref().is_none_or(
+                                                |session| session.session_id == key.session,
+                                            )
+                                        }
+                                        PaneView::Stale(_) | PaneView::Unavailable => false,
+                                    },
+                                ) == Some(true))
+                            .then_some(guard)
+                        }
+                    })
+                    .await
+                    .map_err(ledger_error)?;
+                Ok(saved.map_or_else(
+                    || phase("waiting"),
+                    |saved| ManagedRestartStatus {
+                        successor_session_id: saved.successor_session.clone(),
+                        ..status(saved)
+                    },
+                ))
+            }
+            Some(ManagedClaudePhase::Started) => {
+                let Some(revision) = self.managed_claude_revision(&binding) else {
+                    return Ok(phase("unobserved"));
+                };
+                let original = ExitedLaunch {
+                    parent: key.parent.clone(),
+                    session: request.exited_session_id,
+                };
+                let observed_binding = &binding;
+                let result = self
+                    .storage
+                    .complete_managed_restart(
+                        &node,
+                        (origin, &digest),
+                        (&request.command_id, &original),
+                        (&binding, &request.session_id),
+                        |coordinator| async move {
+                            let guard = self.connections.create_observations.read().await;
+                            (parent_live()
+                                && self.managed_claude_revision(observed_binding).as_ref()
+                                    == Some(&revision)
+                                && discovery_revision(&self.connections, &coordinator).is_some())
+                            .then_some(guard)
+                            .ok_or(LedgerError::TargetSessionIneligible)
+                        },
+                    )
+                    .await
+                    .map_err(ledger_error)?;
+                Ok(status(result))
+            }
+            Some(ManagedClaudePhase::NoStart | ManagedClaudePhase::Unseated) => {
+                let original = ExitedLaunch {
+                    parent: key.parent.clone(),
+                    session: request.exited_session_id,
+                };
+                self.storage
+                    .finish_managed_restart_unseated(
+                        &node,
+                        (origin, &digest),
+                        (&request.command_id, &original, &request.session_id),
+                        request.phase.as_known() == Some(ManagedClaudePhase::NoStart),
+                        parent_live,
+                    )
+                    .await
+                    .map(status)
+                    .map_err(ledger_error)
+            }
+            _ => Err(ConnectError::invalid_argument("invalid_arguments")),
+        }
+    }
+}

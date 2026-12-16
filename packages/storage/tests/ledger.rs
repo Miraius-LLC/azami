@@ -190,6 +190,19 @@ const PRE_NAMING_GENERATION: &str = "CREATE TABLE azami_ledger_compatibility (
     );
     INSERT INTO azami_ledger_compatibility VALUES (1, 1);";
 
+const PRE_NAMING_ASSIGNMENT: &str = r#"
+    INSERT INTO azami_ledger_events
+        (event_id, run_id, assignment_id, event_type, schema_version, occurred_at,
+         actor_member_id, actor_role_id, actor_session_id, command_id, transition)
+    VALUES ('assign', 'run:pre-naming-team', 'assignment', 'assignment_issued', 1, 1,
+            'lead', 'coordinator', 'session-lead', 'assign',
+            '{"issue_assignment":{"by":"lead","assignment":{"id":"assignment","member":"worker",
+             "summary":"Check the example","touching":[],"acceptance":["The example runs"]}}}');
+    INSERT INTO azami_ledger_command_results
+        (command_id, run_id, first_sequence, last_sequence)
+    SELECT command_id, run_id, sequence, sequence FROM azami_ledger_events WHERE event_id = 'assign';
+"#;
+
 async fn resume_active_team_from_develop_ledger(url: &str) {
     let previous = Storage::connect(url).await.unwrap();
     let f = Fixture::with_run(
@@ -199,10 +212,21 @@ async fn resume_active_team_from_develop_ledger(url: &str) {
     )
     .await;
     let reader = f.storage.register_ledger_reader().await.unwrap();
-    f.storage
-        .append_bound_member_command(&f.create_task(), &f.lead_binding)
-        .await
-        .unwrap();
+    // Seed the keyed Event with the previous writer's envelope before the
+    // restart table exists. The current writer requires the migrated schema.
+    if url.starts_with("sqlite:") {
+        let mut old = SqliteConnection::connect(url).await.unwrap();
+        sqlx::raw_sql(PRE_NAMING_ASSIGNMENT)
+            .execute(&mut old)
+            .await
+            .unwrap();
+    } else {
+        let mut old = PgConnection::connect(url).await.unwrap();
+        sqlx::raw_sql(PRE_NAMING_ASSIGNMENT)
+            .execute(&mut old)
+            .await
+            .unwrap();
+    }
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     let task = TaskId("assignment".into());
     let report = f.event(
@@ -3118,4 +3142,365 @@ async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
         before,
         "{case:?}"
     );
+}
+
+#[tokio::test]
+async fn managed_restart_claim_is_single_and_transfer_retires_old_seat() {
+    let fixture = Fixture::new().await;
+    let path = fixture._directory.path().join("ledger.sqlite");
+    managed_restart_contract(fixture, &format!("sqlite://{}", path.display())).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+async fn postgres_managed_restart_claim_is_single_and_transfer_retires_old_seat() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let mut control = PgConnection::connect(&url).await.unwrap();
+    sqlx::query("CREATE SCHEMA azami_managed_restart_test")
+        .execute(&mut control)
+        .await
+        .unwrap();
+    let mut isolated = url::Url::parse(&url).unwrap();
+    isolated
+        .query_pairs_mut()
+        .append_pair("options", "-csearch_path=azami_managed_restart_test");
+    let storage = Storage::connect(isolated.as_str()).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    managed_restart_contract(
+        Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await,
+        isolated.as_str(),
+    )
+    .await;
+    sqlx::query("DROP SCHEMA azami_managed_restart_test CASCADE")
+        .execute(&mut control)
+        .await
+        .unwrap();
+}
+
+async fn managed_restart_contract(f: Fixture, database: &str) {
+    use azami_storage::managed_restart::{ExitedLaunch, RestartIntent};
+    let origin = "https://fixture.invalid";
+    let token = [2; 32];
+    assert!(
+        f.storage
+            .create_worker_pairing("node", origin, &[1; 32], std::time::Duration::from_secs(60),)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        f.storage
+            .redeem_worker_pairing(origin, &[1; 32], &token)
+            .await
+            .unwrap(),
+        azami_storage::WorkerPairingOutcome::Enrolled("node".into())
+    );
+    let launch = ExitedLaunch {
+        parent: "parent".into(),
+        session: f.worker_binding.session_id.clone(),
+    };
+    let intent = || RestartIntent {
+        origin,
+        successor_session: "replacement-session",
+        successor_member: "replacement",
+    };
+    let actor = (&f.run, &f.lead, &f.lead_binding, (origin, &token));
+    let previous_placement = f
+        .storage
+        .with_member_entry(
+            azami_storage::MemberEntryQuery {
+                binding: &f.worker_binding,
+                team: Some(&f.run),
+                team_name: None,
+                authorize: None,
+                allow_ended_coordinator: false,
+                infer_task: false,
+            },
+            (origin, &token),
+            |mut seats| Ok(seats.pop().unwrap()),
+        )
+        .await
+        .unwrap();
+    let previous_scope = azami_storage::MemberReadScope {
+        placement: &previous_placement,
+        binding: &f.worker_binding,
+        credential: (origin, &token),
+        confirm_live: &|| Ok(()),
+        proof_access: Some(azami_storage::MemberEntryAccess::ReadSnapshot),
+    };
+    assert!(
+        f.storage
+            .read_member_entry_history(&f.run, previous_scope)
+            .await
+            .is_ok()
+    );
+    let replacement = SeatBinding {
+        session_id: "replacement-provider-binding".into(),
+        ..f.worker_binding.clone()
+    };
+    assert!(matches!(
+        f.storage
+            .managed_restart_request(
+                "restart",
+                &f.worker,
+                actor,
+                Some(intent()),
+                |_| Ok(launch.clone()),
+                |_| Err(LedgerError::FormationPreparationRejected),
+            )
+            .await,
+        Err(LedgerError::FormationPreparationRejected)
+    ));
+    assert!(
+        f.storage
+            .managed_restart_request(
+                "restart",
+                &f.worker,
+                actor,
+                None,
+                |_| Ok(launch.clone()),
+                |_| Ok(())
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "a failed final proof check rolls back the reservation"
+    );
+    assert!(matches!(
+        f.storage
+            .managed_restart_request(
+                "restart",
+                &f.worker,
+                actor,
+                Some(intent()),
+                |_| Err(LedgerError::ManagedParentUnavailable),
+                |_| Ok(()),
+            )
+            .await,
+        Err(LedgerError::ManagedParentUnavailable)
+    ));
+    let first = f
+        .storage
+        .managed_restart_request(
+            "restart",
+            &f.worker,
+            actor,
+            Some(intent()),
+            |_| Ok(launch.clone()),
+            |_| Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.phase, "reserved");
+    assert!(matches!(
+        f.storage
+            .managed_restart_request(
+                "different-parent",
+                &f.worker,
+                actor,
+                Some(intent()),
+                |_| Ok(ExitedLaunch {
+                    parent: "different-parent".into(),
+                    ..launch.clone()
+                }),
+                |_| Ok(()),
+            )
+            .await,
+        Err(LedgerError::CommandConflict)
+    ));
+    assert!(matches!(
+        f.storage
+            .managed_restart_request(
+                "restart",
+                &f.worker,
+                (&f.run, &f.worker, &f.worker_binding, (origin, &token)),
+                None,
+                |_| Err(LedgerError::ManagedParentUnavailable),
+                |_| Ok(()),
+            )
+            .await,
+        Err(LedgerError::RunActorRequired)
+    ));
+    let replay = f
+        .storage
+        .managed_restart_request(
+            "restart",
+            &f.worker,
+            actor,
+            Some(intent()),
+            |_| Ok(launch.clone()),
+            |_| Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.successor_session, replay.successor_session);
+    assert!(matches!(
+        f.storage
+            .managed_restart_request(
+                "competing",
+                &f.worker,
+                actor,
+                Some(intent()),
+                |_| Ok(launch.clone()),
+                |_| Ok(()),
+            )
+            .await,
+        Err(LedgerError::CommandConflict)
+    ));
+    assert_eq!(
+        f.storage
+            .append_bound_member_command(&f.create_task(), &f.lead_binding)
+            .await,
+        Err(LedgerError::ManagedRestartPending)
+    );
+
+    let expire = "UPDATE azami_managed_restarts SET expires_at = 0 WHERE command_id = 'restart'";
+    if database.starts_with("sqlite:") {
+        let mut connection = SqliteConnection::connect(database).await.unwrap();
+        sqlx::query(expire).execute(&mut connection).await.unwrap();
+    } else {
+        let mut connection = PgConnection::connect(database).await.unwrap();
+        sqlx::query(expire).execute(&mut connection).await.unwrap();
+    }
+
+    assert_eq!(
+        f.storage
+            .managed_restart_request(
+                "restart",
+                &f.worker,
+                actor,
+                None,
+                |_| Ok(launch.clone()),
+                |_| Ok(())
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .phase,
+        "closed"
+    );
+    assert_eq!(
+        f.storage
+            .managed_restart_request(
+                "renewed",
+                &f.worker,
+                actor,
+                Some(intent()),
+                |_| Ok(launch.clone()),
+                |_| Ok(())
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .phase,
+        "reserved"
+    );
+    let claimed = f
+        .storage
+        .claim_managed_restart("node", (origin, &token), &launch, |_, _| async { Some(()) })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.phase, "claimed");
+    assert_eq!(claimed.command_id, "renewed");
+    assert!(matches!(
+        f.storage
+            .managed_restart_request(
+                "after-claim",
+                &f.worker,
+                actor,
+                Some(intent()),
+                |_| Ok(launch.clone()),
+                |_| panic!("a conflicting INSERT must return before the final proof check")
+            )
+            .await,
+        Err(LedgerError::CommandConflict)
+    ));
+    assert!(
+        f.storage
+            .claim_managed_restart("node", (origin, &token), &launch, |_, _| async { Some(()) })
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let completed = f
+        .storage
+        .complete_managed_restart(
+            "node",
+            (origin, &token),
+            ("renewed", &launch),
+            (&replacement, "replacement-session"),
+            |_| async { Err::<(), _>(LedgerError::TargetSessionIneligible) },
+        )
+        .await;
+    assert!(
+        matches!(completed, Err(LedgerError::TargetSessionIneligible)),
+        "{completed:?}"
+    );
+    let completed = f
+        .storage
+        .complete_managed_restart(
+            "node",
+            (origin, &token),
+            ("renewed", &launch),
+            (&replacement, "replacement-session"),
+            |_| async { Ok(()) },
+        )
+        .await
+        .unwrap();
+    assert_eq!(completed.phase, "seated");
+    assert!(matches!(
+        f.storage
+            .read_member_entry_history(&f.run, previous_scope)
+            .await,
+        Err(LedgerError::FormationPreparationRejected)
+    ));
+    let repeated = f
+        .storage
+        .complete_managed_restart(
+            "node",
+            (origin, &token),
+            ("renewed", &launch),
+            (&replacement, "replacement-session"),
+            |_| async { Err::<(), _>(LedgerError::CommandConflict) },
+        )
+        .await
+        .unwrap();
+    assert_eq!(repeated.successor_id, completed.successor_id);
+    let late_disposition = f
+        .storage
+        .finish_managed_restart_unseated(
+            "node",
+            (origin, &token),
+            ("renewed", &launch, "replacement-session"),
+            false,
+            || true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(late_disposition.phase, "seated");
+    let history = f.storage.read_run_events(&f.run).await.unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .filter(|row| matches!(
+                row.entry.event.transition,
+                RunTransition::ChangeSeat(SeatingChange::Transfer { .. })
+            ))
+            .count(),
+        1
+    );
+    let run = Run::replay(
+        &history
+            .into_iter()
+            .map(|row| row.entry.event)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert_eq!(
+        run.occupant(&RoleId("worker".into())),
+        Some(&MemberId("replacement".into()))
+    );
+    assert_eq!(run.seat_binding(&f.worker), None);
 }
