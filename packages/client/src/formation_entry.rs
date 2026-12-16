@@ -300,7 +300,7 @@ impl PreparedFormationEntry {
             || Command::from(OpenPreparedReportReader::default()),
             Command::from,
         );
-        let (headers, result) = self.send(command).await?;
+        let (headers, result) = self.send(command, &mut None).await?;
         let first = match result {
             WireResult::OpenWait(first) if read_open => {
                 if first.report.as_option().is_some() {
