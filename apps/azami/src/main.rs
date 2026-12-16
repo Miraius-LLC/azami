@@ -2784,6 +2784,7 @@ fn classify_storage_failure(
     migration_command: Option<String>,
 ) -> Failure {
     use azami_server::ConnectionFailure;
+    use azami_storage::MigrationFailure;
 
     let connection_failure = match error {
         StorageError::Connect(_, cause) => *cause,
@@ -2792,6 +2793,11 @@ fn classify_storage_failure(
             let recovery_action = match migration.remediation() {
                 MigrationRemediation::RunMigration => {
                     return Failure::ServerMigrationRequired { migration_command };
+                }
+                MigrationRemediation::RetryStartup
+                    if *migration == MigrationFailure::StartupBudgetInsufficient =>
+                {
+                    return Failure::ServerMigrationBudgetInsufficient { retry_command };
                 }
                 MigrationRemediation::RetryStartup => {
                     return Failure::ServerMigrationTimedOut { retry_command };
@@ -2867,6 +2873,12 @@ mod config_environment_tests {
                 retry,
             ),
             (
+                MigrationFailure::StartupBudgetInsufficient,
+                "retry_startup",
+                true,
+                retry,
+            ),
+            (
                 MigrationFailure::IncompatibleGeneration,
                 "use_compatible_release",
                 false,
@@ -2911,6 +2923,28 @@ mod config_environment_tests {
             let english = failure.report();
             let japanese = failure.terminal_report(Language::Japanese);
             assert_ne!(english.message, japanese.message, "{}", kind.code());
+            let cause = match kind {
+                MigrationFailure::RequiresMigration => {
+                    assert!(english.message.contains("requires an explicit migration"));
+                    assert!(japanese.message.contains("明示的なマイグレーションが必要"));
+                    None
+                }
+                MigrationFailure::StartupTimeout => {
+                    assert!(english.message.contains("startup time budget"));
+                    assert!(english.message.contains("operations holding Ledger locks"));
+                    assert!(japanese.message.contains("起動時の制限時間"));
+                    assert!(japanese.message.contains("台帳をロックしている操作"));
+                    Some("startup_deadline_exceeded")
+                }
+                MigrationFailure::StartupBudgetInsufficient => {
+                    assert!(english.message.contains("upper time bound"));
+                    assert!(english.message.contains("remaining startup time"));
+                    assert!(japanese.message.contains("所要時間の上限"));
+                    assert!(japanese.message.contains("起動の残り時間"));
+                    Some("startup_budget_insufficient")
+                }
+                _ => None,
+            };
             for report in [&english, &japanese] {
                 assert_eq!(report.log_code(), kind.code());
                 assert_eq!(report.code, kind.code());
@@ -2918,11 +2952,15 @@ mod config_environment_tests {
                 assert_eq!(report.retry_safe, retry_safe);
                 assert_eq!(report.next_commands, [next]);
                 assert_eq!(report.exit_code, 1);
+                assert_eq!(report.cause, cause);
             }
 
             let mut json = Vec::new();
             write_json(&mut json, &english).unwrap();
             let json = String::from_utf8(json).unwrap();
+            if let Some(cause) = cause {
+                assert!(json.contains(&format!(r#""cause":"{cause}""#)), "{json}");
+            }
             assert!(
                 json.contains(&format!(r#""code":"{}""#, kind.code())),
                 "{json}"
@@ -2944,6 +2982,10 @@ mod config_environment_tests {
                 "azami server migrate --help",
             ),
             (MigrationFailure::StartupTimeout, "azami server --help"),
+            (
+                MigrationFailure::StartupBudgetInsufficient,
+                "azami server --help",
+            ),
         ] {
             let failure = classify_storage_failure(
                 &StorageError::Migrate(Backend::Postgres, kind),
