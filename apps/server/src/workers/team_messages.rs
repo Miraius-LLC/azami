@@ -49,6 +49,21 @@ pub(super) fn message_destination(
     }
 }
 
+fn validate_submit(
+    request: &azami_protocol::azami::v1::SubmitTeamMessage,
+    command_id: Option<&str>,
+    check_payload: impl FnOnce(Intent<'_>) -> Result<(), ConnectError>,
+) -> Result<(), ConnectError> {
+    if request.body.len() > MESSAGE_BODY_LIMIT {
+        return Err(message_error(MessageBodyError::TooLarge.into()));
+    }
+    check_payload(Intent::MessageWrite(Sha256::digest(&request.body).into()))?;
+    if command_id != Some(&request.command_id) {
+        return Err(invalid_input());
+    }
+    Ok(())
+}
+
 impl WorkerTransport {
     pub(super) async fn execute_prepared_message(
         &self,
@@ -87,13 +102,9 @@ impl WorkerTransport {
                 result?
             }
             Command::SubmitMessage(request) => {
-                if request.body.len() > MESSAGE_BODY_LIMIT {
-                    return Err(message_error(MessageBodyError::TooLarge.into()));
-                }
-                proof.check_payload(Intent::MessageWrite(Sha256::digest(&request.body).into()))?;
-                if proof.request.command_id.as_deref() != Some(request.command_id.as_str()) {
-                    return Err(invalid_input());
-                }
+                validate_submit(&request, proof.request.command_id.as_deref(), |intent| {
+                    proof.check_payload(intent)
+                })?;
                 let receipt = if proof.request.announcement {
                     self.storage
                         .submit_announcement(
@@ -152,14 +163,11 @@ impl WorkerTransport {
                 wire_outcome(outcome.map_err(message_error)?)?
             }
             Command::SubmitMessage(request) if proof.request.route == Route::MessageWrite => {
-                if request.body.len() > MESSAGE_BODY_LIMIT
-                    || proof.request.command_id.as_deref() != Some(&request.command_id)
-                    || proof.request.payload_digest
-                        != Intent::MessageWrite(Sha256::digest(&request.body).into())
-                            .payload_digest()
-                {
-                    return Err(invalid_input());
-                }
+                validate_submit(&request, proof.request.command_id.as_deref(), |intent| {
+                    (proof.request.payload_digest == intent.payload_digest())
+                        .then_some(())
+                        .ok_or_else(invalid_input)
+                })?;
                 wire_announcement(
                     self.storage
                         .submit_announcement(

@@ -131,6 +131,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | storage | Qualify coordinator announcement resource budgets | In progress | Check the statement, writer hold, and response size targets at the supported audience limit. | [Record](../storage/coordinator-announcement-budget.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped

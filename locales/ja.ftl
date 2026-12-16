@@ -798,6 +798,7 @@ cli-example-message-write =
     位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。
     送信: cat message.txt | azami message write target --team source
     保存した宛先や、名前が coordinator または member の Team には Team ID を使います。cat message.txt | azami message write run:target --team run:source
+    自分以外の全司令塔へ: azami message write --all < notice.txt（Operator は --operator を足すと全員に送れます）。
     着席中の Member は、同じ稼働中の Team の別の着席 Member に送れます。cat reply.txt | azami message write member --team run:source --member MEMBER_ID
     宛先の ID は azami member list --team run:source で確認できます。返信には azami message read に表示される送信元 ID を使えます。
     送信結果の照合: azami message write --team run:source --command-id COMMAND </dev/null
@@ -992,6 +993,6 @@ cli-message-announcement-individual = 一覧で確認し、Team ごとに送っ�
 worker-team-message-operator = 送信元 Operator
 worker-team-announcement = { $run } の { $member } 宛てのお知らせです。
     { $command }
-cli-message-audience-empty = 記録は0件です。お知らせを受け取れるほかの司令塔がいません。
+cli-message-audience-empty = 記録は0件です。お知らせを受け取れる司令塔がいません。
 cli-message-announcement-expired = 記録は0件です。準備は期限切れで閉じました。書き直す前に宛先を確認してください。
 cli-message-announcement-response-too-large = 記録は0件です。結果が通信の上限を超えます。{ $advice }

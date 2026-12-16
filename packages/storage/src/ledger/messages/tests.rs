@@ -920,6 +920,54 @@ async fn announcement_contract(storage: &Storage) {
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
 
+    let expired_during_submit = start().await.unwrap();
+    // Observe the write before expiring it, then discard the refusal as if
+    // the connection died after the writer committed the closure.
+    let reply = storage
+        .submit_announcement_with_expiry(
+            AnnouncementScope::Operator(OWNER),
+            &expired_during_submit,
+            BODY,
+            || Ok(()),
+            async |tx, _| {
+                assert!(
+                    recorded(&mut tx.0, &expired_during_submit)
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
+                Ok(true)
+            },
+        )
+        .await;
+    assert_eq!(reply, Err(MessageError::AnnouncementExpired));
+    drop(reply);
+    assert_eq!(
+        storage
+            .lookup_operator_announcement(OWNER, &expired_during_submit)
+            .await
+            .unwrap(),
+        MessageOutcome::Unavailable
+    );
+    assert_eq!(
+        submit(&expired_during_submit).await,
+        Err(MessageError::OutcomeUnavailable)
+    );
+    let mut tx = storage.begin_ledger_read().await.unwrap().0;
+    assert!(
+        recorded(&mut tx, &expired_during_submit)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        preparation(&mut tx, &expired_during_submit)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    tx.complete(true).await.unwrap();
+
     let stale = start().await.unwrap();
     storage
         .append_run_end(
@@ -1548,8 +1596,8 @@ async fn sweep_full_batch(storage: &Storage, lead: &Seat, route: MessageRoute) {
             .unwrap();
         insert_message(
             &mut tx,
+            sequence,
             MessageRecord {
-                sequence,
                 command: &command,
                 now: 1,
                 sender: SenderColumns::member(&intent.source.endpoint),

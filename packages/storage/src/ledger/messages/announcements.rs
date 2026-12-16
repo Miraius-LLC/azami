@@ -1,11 +1,11 @@
 use super::{
-    LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, MessageBodyError,
-    MessageEndpoint, MessageError, MessageOutcome, MessagePlacement, MessageRecord, MessageScope,
-    NewLedgerEvent, PREPARE_MS, RunEvent, RunId, RunTransition, SCHEMA_VERSION, SeatBinding,
-    SenderColumns, Sha256, Storage, append, charge_body, check_sender_recipient_rate,
-    database_time_ms, encode, finish, insert_message, intent_digest, load_team, message_id,
-    message_notices, message_savepoint, placement, preparation, record_command_range, recorded,
-    recorded_range, remove_preparation, require_active, source, transaction_time_ms, write_secrets,
+    LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, MessageEndpoint,
+    MessageError, MessageOutcome, MessagePlacement, MessageRecord, MessageScope, NewLedgerEvent,
+    RunEvent, RunId, RunTransition, SeatBinding, SenderColumns, Sha256, Storage, check_new_ids,
+    check_sender_recipient_rate, close_submission, database_time_ms, encode, finish, intent_digest,
+    load_team, message_id, message_notices, message_savepoint, new_command_id, placement,
+    preparation, record_message, recorded, recorded_range, reserve_preparation, source,
+    transaction_time_ms, validate_message_body,
 };
 use azami_formation::SeatingActor;
 use serde::{Deserialize, Serialize};
@@ -43,16 +43,16 @@ pub enum AnnouncementScope<'a> {
 }
 
 impl AnnouncementScope<'_> {
-    async fn verify(self, tx: &mut LedgerTransaction) -> Result<Sender, MessageError> {
+    async fn verify(self, tx: &mut LedgerTransaction) -> Result<(Sender, String), MessageError> {
         match self {
             Self::Member(scope) => {
                 let (team, _, actor) = source(tx, scope).await?;
-                if actor.role != team.start_facts().definition.coordinator {
-                    return Err(MessageError::Source);
-                }
-                Ok(Sender::Member(actor))
+                let owner = coordinator_owner(&team, &actor)?.to_owned();
+                Ok((Sender::Member(actor), owner))
             }
-            Self::Operator(operator) => Ok(Sender::Operator(operator.to_owned())),
+            Self::Operator(operator) => {
+                Ok((Sender::Operator(operator.to_owned()), operator.to_owned()))
+            }
         }
     }
 
@@ -90,21 +90,14 @@ fn decode(value: &str) -> Result<Intent, MessageError> {
     serde_json::from_str(value).map_err(|_| MessageError::Storage)
 }
 
-async fn owner(tx: &mut LedgerTransaction, sender: &Sender) -> Result<String, MessageError> {
-    match sender {
-        Sender::Operator(operator) => Ok(operator.clone()),
-        Sender::Member(actor) => {
-            let (team, _) = load_team(tx, &actor.endpoint.team)
-                .await?
-                .ok_or(MessageError::Source)?;
-            if team.is_ended() || team.start_facts().definition.coordinator != actor.role {
-                return Err(MessageError::Source);
-            }
-            team.operator_id()
-                .map(str::to_owned)
-                .ok_or(MessageError::Source)
-        }
+fn coordinator_owner<'a>(
+    team: &'a super::Run,
+    actor: &MessagePlacement,
+) -> Result<&'a str, MessageError> {
+    if team.is_ended() || team.start_facts().definition.coordinator != actor.role {
+        return Err(MessageError::Source);
     }
+    team.operator_id().ok_or(MessageError::Source)
 }
 
 async fn active_candidates(
@@ -207,38 +200,30 @@ async fn registered_nodes(
     Ok(registered.into_iter().collect())
 }
 
-async fn unused_id(tx: &mut LedgerTransaction) -> Result<String, MessageError> {
-    let mut random = [0; 32];
-    getrandom::fill(&mut random).map_err(|_| MessageError::Storage)?;
-    let id = format!("message-write-{}", hex::encode(random));
-    if preparation(tx, &id).await?.is_some()
-        || recorded_range(tx.connection(), &id).await?.is_some()
-    {
-        return Err(MessageError::Conflict);
-    }
-    Ok(id)
-}
-
 pub(super) async fn reserve_member(
     tx: &mut LedgerWriteTx,
     actor: MessagePlacement,
     body: [u8; 32],
     response_limit: usize,
 ) -> Result<String, MessageError> {
-    reserve(tx, Sender::Member(actor), body, response_limit).await
+    let (team, _) = load_team(&mut tx.0, &actor.endpoint.team)
+        .await?
+        .ok_or(MessageError::Source)?;
+    let owner = coordinator_owner(&team, &actor)?;
+    reserve(tx, Sender::Member(actor), owner, body, response_limit).await
 }
 
 async fn reserve(
     tx: &mut LedgerWriteTx,
     sender: Sender,
+    owner: &str,
     body: [u8; 32],
     response_limit: usize,
 ) -> Result<String, MessageError> {
-    let owner = owner(&mut tx.0, &sender).await?;
-    let candidates = active_candidates(&mut tx.0, &owner).await?;
+    let candidates = active_candidates(&mut tx.0, owner).await?;
     let mut seats = Vec::new();
     for team in candidates {
-        if let Some(seat) = coordinator(&mut tx.0, &RunId(team), &owner).await?
+        if let Some(seat) = coordinator(&mut tx.0, &RunId(team), owner).await?
             && !matches!(&sender, Sender::Member(actor) if actor == &seat.0)
         {
             seats.push(seat);
@@ -265,35 +250,15 @@ async fn reserve(
     if response_size > response_limit {
         return Err(MessageError::AnnouncementResponseTooLarge);
     }
-    let source = sender.columns();
-    let full = query!(tx, |conn| sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM azami_message_preparations LIMIT 1 OFFSET 4095)
-        OR EXISTS (SELECT 1 FROM azami_message_preparations WHERE source_team = $1
-            AND source_member = $2 AND source_operator IS NOT DISTINCT FROM $3 LIMIT 1 OFFSET 63)"
-    )
-    .bind(source.team)
-    .bind(source.member)
-    .bind(source.operator)
-    .fetch_one(conn))?;
-    if full {
-        return Err(MessageError::Capacity);
-    }
-    let id = unused_id(&mut tx.0).await?;
-    let deadline = database_time_ms(tx).await? + PREPARE_MS;
-    let encoded = encode(&Intent {
-        digest: intent_digest(&id, body),
-        sender: sender.clone(),
-        recipients,
-        children: Vec::new(),
-    })?;
-    execute!(tx, |conn| {
-        sqlx::query(
-        "INSERT INTO azami_message_preparations
-         (command_id, source_team, source_member, deadline_ms, intent, announcement, source_operator)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)"
-    ).bind(&id).bind(source.team).bind(source.member).bind(deadline).bind(encoded)
-        .bind(ROOT).bind(source.operator).execute(conn)
-    })?;
+    let (id, _) = reserve_preparation(tx, sender.columns(), ROOT, |id| {
+        encode(&Intent {
+            digest: intent_digest(id, body),
+            sender: sender.clone(),
+            recipients,
+            children: Vec::new(),
+        })
+    })
+    .await?;
     Ok(id)
 }
 
@@ -403,7 +368,7 @@ impl Storage {
             }
             command.to_owned()
         } else {
-            reserve(&mut tx, sender, body, response_limit).await?
+            reserve(&mut tx, sender, operator, body, response_limit).await?
         };
         let issued = issue(id);
         tx.0.complete(issued.is_ok()).await?;
@@ -451,9 +416,24 @@ impl Storage {
         body: &[u8],
         consume: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<AnnouncementReceipt, MessageError> {
+        self.submit_announcement_with_expiry(scope, id, body, consume, async |tx, deadline| {
+            Ok(database_time_ms(tx).await? >= deadline)
+        })
+        .await
+    }
+
+    pub(super) async fn submit_announcement_with_expiry(
+        &self,
+        scope: AnnouncementScope<'_>,
+        id: &str,
+        body: &[u8],
+        consume: impl FnOnce() -> Result<(), LedgerError> + Send,
+        expired_after_recording: impl AsyncFnOnce(&mut LedgerWriteTx, i64) -> Result<bool, LedgerError>
+        + Send,
+    ) -> Result<AnnouncementReceipt, MessageError> {
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
-            let sender = scope.verify(&mut tx.0).await?;
+            let (sender, owner) = scope.verify(&mut tx.0).await?;
             consume()?;
             let digest = intent_digest(id, Sha256::digest(body).into());
             if let Some(row) = recorded(&mut tx.0, id).await? {
@@ -485,18 +465,16 @@ impl Storage {
                 return Err(MessageError::Conflict);
             }
             message_savepoint(&mut tx, "SAVEPOINT message_submission").await?;
-            let recorded = write(&mut tx, scope, id, intent, body, row.deadline_ms).await;
-            if recorded.is_err() {
-                message_savepoint(&mut tx, "ROLLBACK TO SAVEPOINT message_submission")
-                    .await
-                    .map_err(|_| MessageError::CommitUnknown)?;
-            }
-            message_savepoint(&mut tx, "RELEASE SAVEPOINT message_submission")
-                .await
-                .map_err(|_| MessageError::CommitUnknown)?;
-            remove_preparation(&mut tx, id)
-                .await
-                .map_err(|_| MessageError::CommitUnknown)?;
+            let recorded = write(&mut tx, scope, &owner, id, intent, body, row.deadline_ms).await;
+            let recorded = match recorded {
+                Ok(receipt) => match expired_after_recording(&mut tx, row.deadline_ms).await {
+                    Ok(false) => Ok(receipt),
+                    Ok(true) => Err(MessageError::AnnouncementExpired),
+                    Err(error) => Err(error.into()),
+                },
+                error => error,
+            };
+            close_submission(&mut tx, id, recorded.is_err()).await?;
             Ok(recorded)
         }
         .await;
@@ -507,6 +485,7 @@ impl Storage {
 async fn write(
     tx: &mut LedgerWriteTx,
     scope: AnnouncementScope<'_>,
+    owner: &str,
     id: &str,
     mut intent: Intent,
     body: &[u8],
@@ -516,15 +495,10 @@ async fn write(
     if now >= deadline {
         return Err(MessageError::AnnouncementExpired);
     }
-    let text = std::str::from_utf8(body).map_err(|_| MessageError::Encoding)?;
-    MessageBodyError::validate(text)?;
-    if write_secrets::contains_secret(text) {
-        return Err(MessageError::Secret);
-    }
-    let owner = owner(&mut tx.0, &intent.sender).await?;
+    validate_message_body(body)?;
     let mut seats = Vec::new();
     for pinned in &intent.recipients {
-        let seat = coordinator(&mut tx.0, &pinned.endpoint.team, &owner)
+        let seat = coordinator(&mut tx.0, &pinned.endpoint.team, owner)
             .await?
             .ok_or(MessageError::DestinationChanged)?;
         if &seat.0 != pinned {
@@ -547,11 +521,14 @@ async fn write(
         return Err(MessageError::Conflict);
     }
     for _ in 1..seats.len() {
-        let child = unused_id(&mut tx.0).await?;
+        let child = new_command_id()?;
         if child == id || intent.children.contains(&child) {
             return Err(MessageError::Conflict);
         }
         intent.children.push(child);
+    }
+    if !intent.children.is_empty() {
+        check_new_ids(&mut tx.0, &intent.children).await?;
     }
     let encoded = encode(&intent)?;
     let mut notice_slots = message_notices::NoticeSlots::load(tx, now).await?;
@@ -599,24 +576,11 @@ async fn write(
             causation_id: (index != 0).then(|| message_id(id)),
             event: RunEvent { run, transition },
         };
-        require_active(
+        record_message(
             tx,
-            super::super::transition_fields(&event.event.transition).0,
-            SCHEMA_VERSION,
-        )
-        .await?;
-        charge_body(
-            tx,
-            &endpoint,
-            i64::try_from(body.len()).map_err(|_| MessageError::Storage)?,
-        )
-        .await?;
-        let sequence = append(tx.connection(), &event, event_actor.as_ref(), None, None).await?;
-        record_command_range(tx.connection(), command, &event.event.run, &[sequence]).await?;
-        insert_message(
-            tx,
+            &event,
+            event_actor.as_ref(),
             MessageRecord {
-                sequence,
                 command,
                 now,
                 sender,
@@ -643,8 +607,5 @@ async fn write(
         });
     }
     scope.confirm(&intent.sender)?;
-    if database_time_ms(tx).await? >= deadline {
-        return Err(MessageError::AnnouncementExpired);
-    }
     Ok(AnnouncementReceipt { recipients })
 }
