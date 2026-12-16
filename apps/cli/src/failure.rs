@@ -107,8 +107,12 @@ pub enum Failure {
     Service(ServiceFailure),
     TaskWaitTimeout {
         command: String,
+        open: Option<(Option<bool>, String)>,
     },
     TaskWaitInterrupted,
+    OpenTaskWaitCoordinator,
+    OpenTaskWaitCursor,
+    OpenTaskWaitUnsupported,
     TaskWaitReportsRead {
         error: ClientError,
         command: String,
@@ -401,6 +405,13 @@ impl FailureReport<'_> {
 }
 
 impl Failure {
+    pub fn task_wait_timeout(command: String) -> Self {
+        Self::TaskWaitTimeout {
+            command,
+            open: None,
+        }
+    }
+
     /// Keep explicit Operator authority in recovery commands for Team operations.
     pub fn for_operator(mut self) -> Self {
         match &mut self {
@@ -663,7 +674,19 @@ impl Failure {
             Self::TaskWaitContext { .. }
             | Self::SelectedActor { .. }
             | Self::SelectedMember { .. } => unreachable!(),
-            Self::TaskWaitTimeout { command } => ("task_wait_timeout", true, command.as_str(), 7),
+            Self::OpenTaskWaitCoordinator => {
+                ("team_actor_required", false, "azami task wait --help", 6)
+            }
+            Self::OpenTaskWaitCursor => ("invalid_arguments", false, "azami task wait --help", 2),
+            Self::OpenTaskWaitUnsupported => (
+                "client_protocol_incompatible",
+                false,
+                "azami task wait --help",
+                13,
+            ),
+            Self::TaskWaitTimeout { command, .. } => {
+                ("task_wait_timeout", true, command.as_str(), 7)
+            }
             Self::TaskWaitInterrupted => {
                 ("task_wait_interrupted", true, "azami task wait --help", 130)
             }
@@ -1134,6 +1157,10 @@ impl Failure {
             },
             retry_safe,
             next_commands: match self {
+                Self::TaskWaitTimeout {
+                    open: Some((_, list)),
+                    ..
+                } => vec![next_command, list],
                 Self::Message(_) if next_command.is_empty() => Vec::new(),
                 Self::WorkerEnrollmentInterrupted | Self::WorkerEnrollmentOutcomeUnknown => {
                     vec![next_command, "azami worker recover --help"]
@@ -1236,6 +1263,18 @@ impl Failure {
             return member_binding_guidance(stage).1.to_owned();
         }
         match self {
+            Self::TaskWaitTimeout {
+                open: Some((has_open, _)),
+                ..
+            } => match has_open {
+                Some(false) => "cli-task-wait-timeout-empty",
+                Some(true) => "cli-task-wait-timeout-open",
+                None => "cli-task-wait-timeout-unchecked",
+            }
+            .to_owned(),
+            Self::OpenTaskWaitCoordinator => "cli-task-wait-coordinator".to_owned(),
+            Self::OpenTaskWaitCursor => "cli-task-wait-invalid-cursor".to_owned(),
+            Self::OpenTaskWaitUnsupported => "cli-task-wait-unsupported".to_owned(),
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
             Self::MessageLookupWithWriteInput => "cli-message-lookup-with-write-input".to_owned(),
             Self::InvalidTeamSelector { .. } => "cli-error-invalid-team-selector".to_owned(),

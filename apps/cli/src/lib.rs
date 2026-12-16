@@ -993,6 +993,7 @@ mod tests {
 
     #[test]
     fn task_wait_allows_selector_omission_and_rejects_invalid_timeout() {
+        assert!(Cli::try_parse_from(["azami", "task", "wait", "--team", "run:x"]).is_ok());
         assert!(
             Cli::try_parse_from([
                 "azami",
@@ -1006,7 +1007,6 @@ mod tests {
             .is_ok()
         );
         for args in [
-            vec!["azami", "task", "wait"],
             vec![
                 "azami",
                 "task",

@@ -687,6 +687,75 @@ impl RunLifecycle {
         Ok(pages)
     }
 
+    /// Select the first eligible Report and recheck its authority before reading the body.
+    /// # Errors
+    /// Returns a typed read failure when the Team or coordinator seat cannot be verified.
+    pub async fn read_open_task_wait(
+        &self,
+        principal: &RunPrincipal,
+        id: &RunId,
+        after: i64,
+        progress: bool,
+        scope: MemberReadScope<'_>,
+    ) -> Result<(bool, Option<(TaskId, TaskReportEntry, i64)>), ReadRunError> {
+        loop {
+            let (run, events) = self
+                .read_projection(principal, id, RunIntent::CloseTask, Some(scope))
+                .await?;
+            if !run.has_open_tasks() {
+                return Ok((false, None));
+            }
+            let Some(index) = events.iter().position(|row| {
+                row.sequence > after
+                    && matches!(&row.entry.event.transition, RunTransition::RecordReport { task, report }
+                        if (progress || report.kind == azami_formation::ReportKind::Result)
+                            && run.task(task).is_some_and(|state| !state.is_closed()))
+            }) else {
+                return Ok((true, None));
+            };
+            let mut prefix = events.into_iter().take(index + 1).rev();
+            let (task, mut entry) =
+                report_entry(prefix.next().expect("selected Report")).expect("selected Report");
+            let predecessor = prefix
+                .find_map(|row| match &row.entry.event.transition {
+                    RunTransition::RecordReport { task: previous, .. } if previous == &task => {
+                        Some(row.sequence)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(0);
+            let bodies = self
+                .storage
+                .read_member_entry_report_bodies(id, &[entry.sequence], scope, |current| {
+                    principal
+                        .authorize(current, RunIntent::CloseTask)
+                        .and_then(|_| {
+                            principal.authorize(current, RunIntent::ReadReports { task: &task })
+                        })
+                        .map_err(|_| LedgerError::RunActorRequired)?;
+                    if current.task(&task).is_some_and(|state| !state.is_closed()) {
+                        Ok(())
+                    } else {
+                        Err(LedgerError::TaskClosure(
+                            azami_formation::TransitionError::TaskClosed,
+                        ))
+                    }
+                })
+                .await;
+            match bodies {
+                Ok(mut bodies) => {
+                    entry.body = bodies.remove(&entry.sequence);
+                    return Ok((true, Some((task, entry, predecessor))));
+                }
+                Err(LedgerError::TaskClosure(azami_formation::TransitionError::TaskClosed)) => {}
+                Err(LedgerError::RunActorRequired) => {
+                    return Err(LoadRunError::from(crate::RunAuthorizationError::Denied).into());
+                }
+                Err(error) => return Err(LoadRunError::from(error).into()),
+            }
+        }
+    }
+
     async fn read_projection(
         &self,
         principal: &RunPrincipal,

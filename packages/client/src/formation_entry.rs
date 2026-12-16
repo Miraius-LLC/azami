@@ -7,6 +7,7 @@ use azami_protocol::{
         OpenPreparedReportReader, execute_formation_entry_request::Command,
         execute_formation_entry_response::Result as WireResult,
     },
+    formation_entry::Route,
 };
 
 use super::*;
@@ -15,10 +16,11 @@ pub use azami_protocol::formation_entry::{
 };
 
 pub use azami_protocol::azami::v1::{
-    ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, FormationEntryActor,
-    PrepareFormationEntryRequest, PrepareFormationEntryResponse, ReadWaitReportBatch,
-    WaitReportBatch, WaitReportRejection, WaitReportVisit, WaitReportVisitResult,
-    execute_formation_entry_request, execute_formation_entry_response, wait_report_visit_result,
+    ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, FormationEntryActor, OpenTaskWait,
+    PrepareFormationEntryRequest, PrepareFormationEntryResponse, ReadOpenTaskWait,
+    ReadWaitReportBatch, WaitReportBatch, WaitReportRejection, WaitReportVisit,
+    WaitReportVisitResult, execute_formation_entry_request, execute_formation_entry_response,
+    wait_report_visit_result,
 };
 
 tokio::task_local! {
@@ -58,6 +60,12 @@ pub struct PreparedFormationEntry {
     response_failed: Arc<AtomicBool>,
     pub scope: PrepareFormationEntryResponse,
     deadline: Instant,
+}
+
+/// Initial wait outcome. Only continuing waits carry a reader.
+pub enum ReportWaitStart {
+    Match(Box<OpenTaskWait>),
+    Reader(Box<PreparedReportReader>, Option<bool>),
 }
 
 /// Reusable only for report pages in this wait's prepared scope.
@@ -145,6 +153,13 @@ impl Client {
                 {
                     return Ok(None);
                 }
+                return Err(ClientError::ProtocolIncompatible);
+            }
+            Err(error)
+                if request.route.to_i32() == i32::from(Route::TaskWaitOpen as u8)
+                    && error.code == ErrorCode::InvalidArgument
+                    && error.message.as_deref() == Some("Invalid Formation command scope") =>
+            {
                 return Err(ClientError::ProtocolIncompatible);
             }
             Err(error) if error.message.as_deref() == Some("formation_outcome_unknown") => {
@@ -259,14 +274,15 @@ impl PreparedFormationEntry {
         }
     }
 
-    /// Exchange a wait preparation for its scoped page reader.
+    /// Open a reader and optionally return its first all-open snapshot.
     ///
     /// # Errors
-    /// Returns a read or compatibility failure if the issuer cannot open the reader.
-    pub async fn open_report_reader(
+    /// Returns typed authority, read or transport failures.
+    pub async fn start_report_reader(
         self,
         expected_placement: Option<&str>,
-    ) -> Result<PreparedReportReader, ClientError> {
+        open_wait: Option<ReadOpenTaskWait>,
+    ) -> Result<ReportWaitStart, ClientError> {
         let [actor] = self.scope.actors.as_slice() else {
             return Err(ClientError::ProtocolIncompatible);
         };
@@ -279,15 +295,22 @@ impl PreparedFormationEntry {
         let placement_event_id = actor.placement_event_id.clone();
         // Count from before the open RPC so transit time cannot extend the lifetime.
         let started = Instant::now();
-        let (headers, result) = self
-            .send(
-                Command::from(OpenPreparedReportReader::default()),
-                &mut None,
-            )
-            .await?;
-        if !matches!(result, WireResult::ReportReader(_)) {
-            return Err(ClientError::ProtocolIncompatible);
-        }
+        let read_open = open_wait.is_some();
+        let command = open_wait.map_or_else(
+            || Command::from(OpenPreparedReportReader::default()),
+            Command::from,
+        );
+        let (headers, result) = self.send(command).await?;
+        let first = match result {
+            WireResult::OpenWait(first) if read_open => {
+                if first.report.as_option().is_some() {
+                    return Ok(ReportWaitStart::Match(first));
+                }
+                Some(first.has_open_tasks)
+            }
+            WireResult::ReportReader(_) if !read_open => None,
+            _ => return Err(ClientError::ProtocolIncompatible),
+        };
         let reader = protected_header(&headers, FORMATION_REPORT_READER_HEADER)?;
         let expires_at = headers
             .get(FORMATION_REPORT_READER_TTL_HEADER)
@@ -301,16 +324,19 @@ impl PreparedFormationEntry {
                     .ok_or(ClientError::ProtocolIncompatible)
             })
             .transpose()?;
-        Ok(PreparedReportReader {
-            owner: self.owner,
-            client: self.client,
-            bearer: self.bearer,
-            reader,
-            issuer: self.issuer,
-            response_failed: self.response_failed,
-            placement_event_id,
-            expires_at,
-        })
+        Ok(ReportWaitStart::Reader(
+            Box::new(PreparedReportReader {
+                owner: self.owner,
+                client: self.client,
+                bearer: self.bearer,
+                reader,
+                issuer: self.issuer,
+                response_failed: self.response_failed,
+                placement_event_id,
+                expires_at,
+            }),
+            first,
+        ))
     }
 
     async fn send(
@@ -422,38 +448,38 @@ impl PreparedReportReader {
         }
     }
 
-    /// Read one bounded batch under the already pinned report authority.
-    ///
+    /// Read a wait command under the pinned Report authority.
     /// # Errors
-    /// Returns request-wide transport, authority or protocol errors.
-    pub async fn read_batch(
+    /// Returns request-wide transport, authority or protocol failures.
+    pub async fn read_wait(
         &self,
-        request: azami_protocol::azami::v1::ReadWaitReportBatch,
-    ) -> Result<azami_protocol::azami::v1::WaitReportBatch, ClientError> {
-        let deadline = deadline_after(self.owner.unary_budget)?;
-        self.read_batch_until(request, deadline).await
-    }
-
-    /// Read one batch within the original wait deadline and unary budget.
-    ///
-    /// # Errors
-    /// Returns request-wide transport, authority or protocol errors.
-    pub async fn read_batch_until(
-        &self,
-        mut request: ReadWaitReportBatch,
+        mut command: Command,
         deadline: Instant,
-    ) -> Result<WaitReportBatch, ClientError> {
-        let hold = Duration::from_millis(request.hold_ms.into());
+    ) -> Result<WireResult, ClientError> {
+        let hold_ms = match &mut command {
+            Command::ReadWaitBatch(request) => &mut request.hold_ms,
+            Command::ReadOpenWait(request) => &mut request.hold_ms,
+            Command::ReadTask(_) => {
+                return self
+                    .read_command(
+                        command,
+                        deadline.min(deadline_after(self.owner.unary_budget)?),
+                    )
+                    .await;
+            }
+            _ => return Err(ClientError::ProtocolIncompatible),
+        };
+        let hold = Duration::from_millis((*hold_ms).into());
         if hold + Duration::from_millis(100) > self.owner.unary_budget {
-            request.hold_ms = 0;
+            *hold_ms = 0;
         }
         // The invocation deadline cancels the last read. Shortening its hold
         // would cause another snapshot just before the same deadline.
-        let deadline = deadline.min(deadline_after(self.owner.unary_budget)?);
-        match self.read_command(Command::from(request), deadline).await? {
-            WireResult::WaitBatch(batch) => Ok(*batch),
-            _ => Err(ClientError::ProtocolIncompatible),
-        }
+        self.read_command(
+            command,
+            deadline.min(deadline_after(self.owner.unary_budget)?),
+        )
+        .await
     }
 
     async fn read_command(
@@ -802,16 +828,19 @@ mod tests {
         assert!(matches!(
             prepare()
                 .await
-                .open_report_reader(Some("placement-before-return"))
+                .start_report_reader(Some("placement-before-return"), None)
                 .await,
             Err(ClientError::MemberCredentialRejected)
         ));
         assert_eq!(executions.load(Ordering::Relaxed), 0);
-        let reader = prepare()
+        let ReportWaitStart::Reader(reader, None) = prepare()
             .await
-            .open_report_reader(Some("placement-after-return"))
+            .start_report_reader(Some("placement-after-return"), None)
             .await
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("explicit wait did not open a reader");
+        };
         assert_eq!(reader.placement_event_id(), "placement-after-return");
 
         let attempted = prepare()

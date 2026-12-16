@@ -1824,6 +1824,7 @@ pub enum FormationEntryRoute {
     FORMATION_ENTRY_ROUTE_TASK_CANCEL = 14i32,
     FORMATION_ENTRY_ROUTE_TEAM_RENAME = 15i32,
     FORMATION_ENTRY_ROUTE_TEAM_CLOSE = 16i32,
+    FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN = 17i32,
 }
 impl FormationEntryRoute {
     ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -1877,6 +1878,9 @@ impl FormationEntryRoute {
     ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_TEAM_CLOSE`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const TeamClose: Self = Self::FORMATION_ENTRY_ROUTE_TEAM_CLOSE;
+    ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const TaskWaitOpen: Self = Self::FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN;
 }
 impl ::core::default::Default for FormationEntryRoute {
     fn default() -> Self {
@@ -1913,6 +1917,9 @@ impl ::buffa::Enumeration for FormationEntryRoute {
                 ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TEAM_RENAME)
             }
             16i32 => ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TEAM_CLOSE),
+            17i32 => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -1954,6 +1961,9 @@ impl ::buffa::Enumeration for FormationEntryRoute {
                 "FORMATION_ENTRY_ROUTE_TEAM_RENAME"
             }
             Self::FORMATION_ENTRY_ROUTE_TEAM_CLOSE => "FORMATION_ENTRY_ROUTE_TEAM_CLOSE",
+            Self::FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN => {
+                "FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN"
+            }
         }
     }
     fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -2009,6 +2019,9 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             "FORMATION_ENTRY_ROUTE_TEAM_CLOSE" => {
                 ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TEAM_CLOSE)
             }
+            "FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN" => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -2031,6 +2044,7 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             Self::FORMATION_ENTRY_ROUTE_TASK_CANCEL,
             Self::FORMATION_ENTRY_ROUTE_TEAM_RENAME,
             Self::FORMATION_ENTRY_ROUTE_TEAM_CLOSE,
+            Self::FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN,
         ]
     }
 }
@@ -23315,6 +23329,16 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                         += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                             + inner as u64;
                 }
+                __buffa::oneof::execute_formation_entry_request::Command::ReadOpenWait(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
             }
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -23472,6 +23496,16 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                 ) => {
                     ::buffa::types::put_len_delimited_header(
                         15u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_request::Command::ReadOpenWait(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        17u32,
                         u64::from(__cache.consume_next()),
                         buf,
                     );
@@ -23822,6 +23856,28 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                     );
                 }
             }
+            17u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_request::Command::ReadOpenWait(
+                        ref mut existing,
+                    ),
+                ) = self.command
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.command = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_request::Command::ReadOpenWait(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -24074,6 +24130,306 @@ impl ::buffa::Message for ReadWaitReportBatch {
 }
 impl ::buffa::ExtensionSet for ReadWaitReportBatch {
     const PROTO_FQN: &'static str = "azami.v1.ReadWaitReportBatch";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct ReadOpenTaskWait {
+    /// Field 1: `after`
+    pub after: i64,
+    /// Field 2: `progress`
+    pub progress: bool,
+    /// Field 3: `hold_ms`
+    pub hold_ms: u32,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ReadOpenTaskWait {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ReadOpenTaskWait")
+            .field("after", &self.after)
+            .field("progress", &self.progress)
+            .field("hold_ms", &self.hold_ms)
+            .finish()
+    }
+}
+impl ReadOpenTaskWait {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReadOpenTaskWait";
+}
+::buffa::impl_default_instance!(ReadOpenTaskWait);
+impl ::buffa::MessageName for ReadOpenTaskWait {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "ReadOpenTaskWait";
+    const FULL_NAME: &'static str = "azami.v1.ReadOpenTaskWait";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReadOpenTaskWait";
+}
+impl ::buffa::Message for ReadOpenTaskWait {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if self.after != 0i64 {
+            size += 1u64 + ::buffa::types::int64_encoded_len(self.after) as u64;
+        }
+        if self.progress {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        if self.hold_ms != 0u32 {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(self.hold_ms) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if self.after != 0i64 {
+            ::buffa::types::put_int64_field(1u32, self.after, buf);
+        }
+        if self.progress {
+            ::buffa::types::put_bool_field(2u32, self.progress, buf);
+        }
+        if self.hold_ms != 0u32 {
+            ::buffa::types::put_uint32_field(3u32, self.hold_ms, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.after = ::buffa::types::decode_int64(buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.progress = ::buffa::types::decode_bool(buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.hold_ms = ::buffa::types::decode_uint32(buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.after = 0i64;
+        self.progress = false;
+        self.hold_ms = 0u32;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ReadOpenTaskWait {
+    const PROTO_FQN: &'static str = "azami.v1.ReadOpenTaskWait";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct OpenTaskWait {
+    /// Field 1: `report`
+    pub report: ::buffa::MessageField<
+        AssignmentReport,
+        ::buffa::Inline<AssignmentReport>,
+    >,
+    /// Field 2: `previous_sequence`
+    pub previous_sequence: u64,
+    /// Field 3: `has_open_tasks`
+    pub has_open_tasks: bool,
+    /// Field 4: `held`
+    pub held: bool,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for OpenTaskWait {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("OpenTaskWait")
+            .field("report", &self.report)
+            .field("previous_sequence", &self.previous_sequence)
+            .field("has_open_tasks", &self.has_open_tasks)
+            .field("held", &self.held)
+            .finish()
+    }
+}
+impl OpenTaskWait {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.OpenTaskWait";
+}
+::buffa::impl_default_instance!(OpenTaskWait);
+impl ::buffa::MessageName for OpenTaskWait {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "OpenTaskWait";
+    const FULL_NAME: &'static str = "azami.v1.OpenTaskWait";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.OpenTaskWait";
+}
+impl ::buffa::Message for OpenTaskWait {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if self.report.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.report.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if self.previous_sequence != 0u64 {
+            size
+                += 1u64
+                    + ::buffa::types::uint64_encoded_len(self.previous_sequence) as u64;
+        }
+        if self.has_open_tasks {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        if self.held {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if self.report.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                1u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.report.write_to(__cache, buf);
+        }
+        if self.previous_sequence != 0u64 {
+            ::buffa::types::put_uint64_field(2u32, self.previous_sequence, buf);
+        }
+        if self.has_open_tasks {
+            ::buffa::types::put_bool_field(3u32, self.has_open_tasks, buf);
+        }
+        if self.held {
+            ::buffa::types::put_bool_field(4u32, self.held, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.report.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.previous_sequence = ::buffa::types::decode_uint64(buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.has_open_tasks = ::buffa::types::decode_bool(buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.held = ::buffa::types::decode_bool(buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.report = ::buffa::MessageField::none();
+        self.previous_sequence = 0u64;
+        self.has_open_tasks = false;
+        self.held = false;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for OpenTaskWait {
+    const PROTO_FQN: &'static str = "azami.v1.OpenTaskWait";
     fn unknown_fields(&self) -> &::buffa::UnknownFields {
         &self.__buffa_unknown_fields
     }
@@ -24906,6 +25262,16 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                         += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                             + inner as u64;
                 }
+                __buffa::oneof::execute_formation_entry_response::Result::OpenWait(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
             }
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -25049,6 +25415,16 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                 ) => {
                     ::buffa::types::put_len_delimited_header(
                         14u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_response::Result::OpenWait(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        17u32,
                         u64::from(__cache.consume_next()),
                         buf,
                     );
@@ -25372,6 +25748,28 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                     ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
                     self.result = ::core::option::Option::Some(
                         __buffa::oneof::execute_formation_entry_response::Result::ClosedTeam(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            17u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_response::Result::OpenWait(
+                        ref mut existing,
+                    ),
+                ) = self.result
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.result = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_response::Result::OpenWait(
                             ::buffa::alloc::boxed::Box::new(val),
                         ),
                     );
@@ -67861,6 +68259,37 @@ pub mod __buffa {
                             );
                         }
                     }
+                    17u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ReadOpenWait(
+                                ref mut existing,
+                            ),
+                        ) = view.command
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.command = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ReadOpenWait(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::ReadOpenTaskWaitView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -68024,6 +68453,15 @@ pub mod __buffa {
                                         v,
                                     ) => {
                                         super::super::__buffa::oneof::execute_formation_entry_request::Command::CloseTeam(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ReadOpenWait(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_request::Command::ReadOpenWait(
                                             ::buffa::alloc::boxed::Box::new(
                                                 v.to_owned_from_source(__buffa_src)?,
                                             ),
@@ -68200,6 +68638,16 @@ pub mod __buffa {
                                 += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                                     + inner as u64;
                         }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ReadOpenWait(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
                     }
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -68360,6 +68808,16 @@ pub mod __buffa {
                         ) => {
                             ::buffa::types::put_len_delimited_header(
                                 15u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ReadOpenWait(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                17u32,
                                 u64::from(__cache.consume_next()),
                                 buf,
                             );
@@ -69048,6 +69506,624 @@ pub mod __buffa {
         impl ::buffa::HasMessageView for super::super::ReadWaitReportBatch {
             type View<'a> = ReadWaitReportBatchView<'a>;
             type ViewHandle = ReadWaitReportBatchOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct ReadOpenTaskWaitView<'a> {
+            /// Field 1: `after`
+            pub after: i64,
+            /// Field 2: `progress`
+            pub progress: bool,
+            /// Field 3: `hold_ms`
+            pub hold_ms: u32,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for ReadOpenTaskWaitView<'a> {
+            type Owned = super::super::ReadOpenTaskWait;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.after = ::buffa::types::decode_int64(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.progress = ::buffa::types::decode_bool(&mut cur)?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.hold_ms = ::buffa::types::decode_uint32(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::ReadOpenTaskWait,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::ReadOpenTaskWait,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::ReadOpenTaskWait {
+                    after: self.after,
+                    progress: self.progress,
+                    hold_ms: self.hold_ms,
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for ReadOpenTaskWaitView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if self.after != 0i64 {
+                    size += 1u64 + ::buffa::types::int64_encoded_len(self.after) as u64;
+                }
+                if self.progress {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
+                if self.hold_ms != 0u32 {
+                    size
+                        += 1u64
+                            + ::buffa::types::uint32_encoded_len(self.hold_ms) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if self.after != 0i64 {
+                    ::buffa::types::put_int64_field(1u32, self.after, buf);
+                }
+                if self.progress {
+                    ::buffa::types::put_bool_field(2u32, self.progress, buf);
+                }
+                if self.hold_ms != 0u32 {
+                    ::buffa::types::put_uint32_field(3u32, self.hold_ms, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for ReadOpenTaskWaitView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "ReadOpenTaskWait";
+            const FULL_NAME: &'static str = "azami.v1.ReadOpenTaskWait";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReadOpenTaskWait";
+        }
+        ::buffa::impl_default_view_instance!(ReadOpenTaskWaitView);
+        ::buffa::impl_view_reborrow!(ReadOpenTaskWaitView);
+        /** Self-contained, `'static` owned view of a `ReadOpenTaskWait` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`ReadOpenTaskWaitView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`ReadOpenTaskWaitView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct ReadOpenTaskWaitOwnedView(
+            ::buffa::OwnedView<ReadOpenTaskWaitView<'static>>,
+        );
+        impl ReadOpenTaskWaitOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReadOpenTaskWaitOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReadOpenTaskWaitOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::ReadOpenTaskWait,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReadOpenTaskWaitOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`ReadOpenTaskWaitView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &ReadOpenTaskWaitView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::ReadOpenTaskWait {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `after`
+            #[must_use]
+            pub fn after(&self) -> i64 {
+                self.0.reborrow().after
+            }
+            /// Field 2: `progress`
+            #[must_use]
+            pub fn progress(&self) -> bool {
+                self.0.reborrow().progress
+            }
+            /// Field 3: `hold_ms`
+            #[must_use]
+            pub fn hold_ms(&self) -> u32 {
+                self.0.reborrow().hold_ms
+            }
+        }
+        impl ::core::convert::From<::buffa::OwnedView<ReadOpenTaskWaitView<'static>>>
+        for ReadOpenTaskWaitOwnedView {
+            fn from(inner: ::buffa::OwnedView<ReadOpenTaskWaitView<'static>>) -> Self {
+                ReadOpenTaskWaitOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<ReadOpenTaskWaitOwnedView>
+        for ::buffa::OwnedView<ReadOpenTaskWaitView<'static>> {
+            fn from(wrapper: ReadOpenTaskWaitOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<::buffa::OwnedView<ReadOpenTaskWaitView<'static>>>
+        for ReadOpenTaskWaitOwnedView {
+            fn as_ref(&self) -> &::buffa::OwnedView<ReadOpenTaskWaitView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::ReadOpenTaskWait {
+            type View<'a> = ReadOpenTaskWaitView<'a>;
+            type ViewHandle = ReadOpenTaskWaitOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct OpenTaskWaitView<'a> {
+            /// Field 1: `report`
+            pub report: ::buffa::MessageFieldView<
+                super::super::__buffa::view::AssignmentReportView<'a>,
+            >,
+            /// Field 2: `previous_sequence`
+            pub previous_sequence: u64,
+            /// Field 3: `has_open_tasks`
+            pub has_open_tasks: bool,
+            /// Field 4: `held`
+            pub held: bool,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for OpenTaskWaitView<'a> {
+            type Owned = super::super::OpenTaskWait;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.report.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.report = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::AssignmentReportView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.previous_sequence = ::buffa::types::decode_uint64(
+                            &mut cur,
+                        )?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.has_open_tasks = ::buffa::types::decode_bool(&mut cur)?;
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.held = ::buffa::types::decode_bool(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::OpenTaskWait,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::OpenTaskWait,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::OpenTaskWait {
+                    report: match self.report.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::AssignmentReport,
+                                ::buffa::Inline<super::super::AssignmentReport>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
+                    previous_sequence: self.previous_sequence,
+                    has_open_tasks: self.has_open_tasks,
+                    held: self.held,
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for OpenTaskWaitView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if self.report.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.report.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
+                if self.previous_sequence != 0u64 {
+                    size
+                        += 1u64
+                            + ::buffa::types::uint64_encoded_len(self.previous_sequence)
+                                as u64;
+                }
+                if self.has_open_tasks {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
+                if self.held {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                __cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if self.report.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        1u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.report.write_to(__cache, buf);
+                }
+                if self.previous_sequence != 0u64 {
+                    ::buffa::types::put_uint64_field(2u32, self.previous_sequence, buf);
+                }
+                if self.has_open_tasks {
+                    ::buffa::types::put_bool_field(3u32, self.has_open_tasks, buf);
+                }
+                if self.held {
+                    ::buffa::types::put_bool_field(4u32, self.held, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for OpenTaskWaitView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "OpenTaskWait";
+            const FULL_NAME: &'static str = "azami.v1.OpenTaskWait";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.OpenTaskWait";
+        }
+        ::buffa::impl_default_view_instance!(OpenTaskWaitView);
+        ::buffa::impl_view_reborrow!(OpenTaskWaitView);
+        /** Self-contained, `'static` owned view of a `OpenTaskWait` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`OpenTaskWaitView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`OpenTaskWaitView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct OpenTaskWaitOwnedView(::buffa::OwnedView<OpenTaskWaitView<'static>>);
+        impl OpenTaskWaitOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    OpenTaskWaitOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    OpenTaskWaitOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::OpenTaskWait,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    OpenTaskWaitOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`OpenTaskWaitView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &OpenTaskWaitView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::OpenTaskWait {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `report`
+            #[must_use]
+            pub fn report(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::AssignmentReportView<'_>,
+            > {
+                &self.0.reborrow().report
+            }
+            /// Field 2: `previous_sequence`
+            #[must_use]
+            pub fn previous_sequence(&self) -> u64 {
+                self.0.reborrow().previous_sequence
+            }
+            /// Field 3: `has_open_tasks`
+            #[must_use]
+            pub fn has_open_tasks(&self) -> bool {
+                self.0.reborrow().has_open_tasks
+            }
+            /// Field 4: `held`
+            #[must_use]
+            pub fn held(&self) -> bool {
+                self.0.reborrow().held
+            }
+        }
+        impl ::core::convert::From<::buffa::OwnedView<OpenTaskWaitView<'static>>>
+        for OpenTaskWaitOwnedView {
+            fn from(inner: ::buffa::OwnedView<OpenTaskWaitView<'static>>) -> Self {
+                OpenTaskWaitOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<OpenTaskWaitOwnedView>
+        for ::buffa::OwnedView<OpenTaskWaitView<'static>> {
+            fn from(wrapper: OpenTaskWaitOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<::buffa::OwnedView<OpenTaskWaitView<'static>>>
+        for OpenTaskWaitOwnedView {
+            fn as_ref(&self) -> &::buffa::OwnedView<OpenTaskWaitView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::OpenTaskWait {
+            type View<'a> = OpenTaskWaitView<'a>;
+            type ViewHandle = OpenTaskWaitOwnedView;
         }
         #[derive(Clone, Debug, Default)]
         pub struct WaitReportVisitView<'a> {
@@ -70988,6 +72064,37 @@ pub mod __buffa {
                             );
                         }
                     }
+                    17u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_response::Result::OpenWait(
+                                ref mut existing,
+                            ),
+                        ) = view.result
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.result = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_response::Result::OpenWait(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::OpenTaskWaitView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -71142,6 +72249,15 @@ pub mod __buffa {
                                         v,
                                     ) => {
                                         super::super::__buffa::oneof::execute_formation_entry_response::Result::ClosedTeam(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_response::Result::OpenWait(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_response::Result::OpenWait(
                                             ::buffa::alloc::boxed::Box::new(
                                                 v.to_owned_from_source(__buffa_src)?,
                                             ),
@@ -71308,6 +72424,16 @@ pub mod __buffa {
                                 += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                                     + inner as u64;
                         }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::OpenWait(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
                     }
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -71458,6 +72584,16 @@ pub mod __buffa {
                         ) => {
                             ::buffa::types::put_len_delimited_header(
                                 14u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::OpenWait(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                17u32,
                                 u64::from(__cache.consume_next()),
                                 buf,
                             );
@@ -71886,6 +73022,13 @@ pub mod __buffa {
                             >,
                         >,
                     ),
+                    ReadOpenWait(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::ReadOpenTaskWaitView<
+                                'a,
+                            >,
+                        >,
+                    ),
                 }
             }
             pub mod wait_report_visit_result {
@@ -72006,6 +73149,13 @@ pub mod __buffa {
                     ClosedTeam(
                         ::buffa::alloc::boxed::Box<
                             super::super::super::super::__buffa::view::EndRunResponseView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                    OpenWait(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::OpenTaskWaitView<
                                 'a,
                             >,
                         >,
@@ -72365,6 +73515,9 @@ pub mod __buffa {
                 CloseTeam(
                     ::buffa::alloc::boxed::Box<super::super::super::EndRunRequest>,
                 ),
+                ReadOpenWait(
+                    ::buffa::alloc::boxed::Box<super::super::super::ReadOpenTaskWait>,
+                ),
             }
             impl ::buffa::Oneof for Command {}
             impl From<super::super::super::CreateAssignmentRequest> for Command {
@@ -72532,6 +73685,17 @@ pub mod __buffa {
                     Self::Some(Command::from(v))
                 }
             }
+            impl From<super::super::super::ReadOpenTaskWait> for Command {
+                fn from(v: super::super::super::ReadOpenTaskWait) -> Self {
+                    Self::ReadOpenWait(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::ReadOpenTaskWait>
+            for ::core::option::Option<Command> {
+                fn from(v: super::super::super::ReadOpenTaskWait) -> Self {
+                    Self::Some(Command::from(v))
+                }
+            }
         }
         pub mod wait_report_visit_result {
             #[allow(unused_imports)]
@@ -72623,6 +73787,7 @@ pub mod __buffa {
                 ClosedTeam(
                     ::buffa::alloc::boxed::Box<super::super::super::EndRunResponse>,
                 ),
+                OpenWait(::buffa::alloc::boxed::Box<super::super::super::OpenTaskWait>),
             }
             impl ::buffa::Oneof for Result {}
             impl From<super::super::super::CreateAssignmentResponse> for Result {
@@ -72776,6 +73941,17 @@ pub mod __buffa {
             impl From<super::super::super::EndRunResponse>
             for ::core::option::Option<Result> {
                 fn from(v: super::super::super::EndRunResponse) -> Self {
+                    Self::Some(Result::from(v))
+                }
+            }
+            impl From<super::super::super::OpenTaskWait> for Result {
+                fn from(v: super::super::super::OpenTaskWait) -> Self {
+                    Self::OpenWait(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::OpenTaskWait>
+            for ::core::option::Option<Result> {
+                fn from(v: super::super::super::OpenTaskWait) -> Self {
                     Self::Some(Result::from(v))
                 }
             }
@@ -73298,6 +74474,14 @@ pub use self::__buffa::view::OpenPreparedReportReaderOwnedView;
 pub use self::__buffa::view::ReadWaitReportBatchView;
 #[doc(inline)]
 pub use self::__buffa::view::ReadWaitReportBatchOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ReadOpenTaskWaitView;
+#[doc(inline)]
+pub use self::__buffa::view::ReadOpenTaskWaitOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::OpenTaskWaitView;
+#[doc(inline)]
+pub use self::__buffa::view::OpenTaskWaitOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::WaitReportVisitView;
 #[doc(inline)]
