@@ -49,6 +49,7 @@
   - [Cross-team discovery and contact: source research](research/cross-team-discovery.md)
   - [Deferred Delivery investigation](research/deferred-delivery.md)
   - [Codex Delivery timing research](research/delivery-timing.md)
+  - [Seating a fresh Codex pane](research/codex-fresh-seat.md)
   - [Herdr picker and seated pane labels](research/herdr-picker-and-labels.md)
   - [Historical seats and command retry](research/historical-seat-retry.md)
   - [Phase 1 acceptance evidence inventory](research/phase1-acceptance.md)

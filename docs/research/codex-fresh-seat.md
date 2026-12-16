@@ -23,6 +23,13 @@ App Server probe uses that server's native queue for the first turn.
 Successful queue responses and turn-start evidence were observed. Model
 completion was outside the fixture.
 
+A separate Codex CLI 0.178.0 check ran two isolated terminal launches
+against an unavailable loopback model endpoint. Before exit, the blank
+launch had zero `SessionStart` events, zero `UserPromptSubmit` events and
+zero rollouts. The launch with a positional fixture prompt had one event
+of each kind, in that order, and one rollout. Both hooks carried a session
+ID. This recheck did not run Herdr or Azami.
+
 Herdr's Codex integration already installs a `SessionStart` hook. At
 first turn it calls `pane.report_agent_session` with the pane and the
 Codex ID. [Codex hooks](https://learn.chatgpt.com/docs/hooks#sessionstart)
@@ -45,6 +52,13 @@ Delivery checks the live binding again before queuing the exact native
 ID ([`delivery.rs`](../../apps/worker/src/delivery.rs), lines 1597–1654).
 An internal UUID on disk supplies neither a verified pane binding nor
 an addressable standalone queue.
+
+An enrolled Team creator previously received only vacant panes with a
+binding revision. The filtering hid pending panes from label resolution
+and made an initial seat look like an invalid label. Pending observations
+can pass the same enrollment and vacancy filters for diagnosis without
+supplying a binding revision. The CLI identifies the blocked Role and
+pane and asks the person using the pane to complete the first turn.
 
 ## Smallest safe change
 

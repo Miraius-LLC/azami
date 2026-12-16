@@ -4210,22 +4210,23 @@ mod worker_connection {
             .await
             .unwrap();
         let _delivery = worker.subscribe_deliveries().await.unwrap();
-        let report_panes = |sequence, verification_session: &'static str| {
+        let report_panes = |sequence, verification_session: Option<&'static str>| {
             let worker = &worker;
             async move {
                 let panes = [
-                    ("lead-pane", "lead desk", "lead-session"),
+                    ("lead-pane", "lead desk", Some("lead-session")),
                     ("verify-pane", "verify desk", verification_session),
                 ]
                 .into_iter()
                 .map(|(pane, label, session)| ObservedPane {
                     pane_id: pane.into(),
                     label: Some(label.into()),
-                    session: ObservedSession {
-                        session_id: format!(r#"["fixture","claude","{session}"]"#),
-                        ..Default::default()
-                    }
-                    .into(),
+                    session: session
+                        .map(|session| ObservedSession {
+                            session_id: format!(r#"["fixture","claude","{session}"]"#),
+                            ..Default::default()
+                        })
+                        .into(),
                     ..Default::default()
                 })
                 .collect();
@@ -4241,7 +4242,7 @@ mod worker_connection {
                     .unwrap();
             }
         };
-        report_panes(1, "verify-session").await;
+        report_panes(1, popup.is_some().then_some("verify-session")).await;
 
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
@@ -4291,7 +4292,7 @@ mod worker_connection {
             match scenario {
                 picker::Scenario::Create(language) => {
                     picker::exercise(&fixture, &socket, &operator, language, &prompts, || async {
-                        report_panes(2, "replacement-session").await;
+                        report_panes(2, Some("replacement-session")).await;
                     })
                     .await;
                 }
@@ -4303,7 +4304,7 @@ mod worker_connection {
             server.abort();
             return;
         }
-        let invoke = |prefix: &[&str], name: &str, id: &str, as_operator: bool| {
+        let invoke = |prefix: &[&str], name: &str, id: &str, as_operator: bool, extra: &[&str]| {
             let mut command = fixture.directory.azami();
             command
                 .env_remove("AZAMI_SERVER_URL")
@@ -4321,7 +4322,8 @@ mod worker_connection {
                     "lead=lead-member@lead desk",
                     "--command-id",
                     id,
-                ]);
+                ])
+                .args(extra);
             if as_operator {
                 command
                     .arg("--operator")
@@ -4330,7 +4332,34 @@ mod worker_connection {
             tokio::task::spawn_blocking(move || command.output().unwrap())
         };
 
-        let denied = invoke(&["--json"], "enrolled-team", "enrolled-start", true)
+        let pending = invoke(
+            &["--json"],
+            "pending-team",
+            "pending-initial-seat",
+            false,
+            &["--seat", "verify=verify-member@verify desk"],
+        )
+        .await
+        .unwrap();
+        assert_eq!(pending.status.code(), Some(5), "{pending:?}");
+        let error: serde_json::Value = serde_json::from_slice(&pending.stderr).unwrap();
+        assert_eq!(error["code"], "seat_identity_pending");
+        assert_eq!(error["recovery_action"], "interact_with_agent");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("Role “verify”") && message.contains("pane “verify desk”"));
+        assert!(message.contains("Ask the person using that pane"));
+        assert!(!message.contains("lead desk"));
+        let absent = operator
+            .read_run_status(azami_client::ReadRunStatusRequest {
+                run_id: azami_client::start_run_id("pending-initial-seat"),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(absent.code(), "run_not_found");
+        report_panes(2, Some("verify-session")).await;
+
+        let denied = invoke(&["--json"], "enrolled-team", "enrolled-start", true, &[])
             .await
             .unwrap();
         assert_eq!(denied.status.code(), Some(78), "{denied:?}");
@@ -4342,7 +4371,7 @@ mod worker_connection {
         );
         assert!(!next.contains(OPERATOR));
         sql.start("enrolled team create");
-        let created = invoke(&["--json"], "enrolled-team", "enrolled-start", false)
+        let created = invoke(&["--json"], "enrolled-team", "enrolled-start", false, &[])
             .await
             .unwrap();
         assert!(created.status.success(), "{created:?}");
@@ -4360,7 +4389,7 @@ mod worker_connection {
                 creation.entry.successful_exchanges() + creation.body.successful_exchanges(),
             );
         }
-        let replay = invoke(&["--json"], "enrolled-team", "enrolled-start", false)
+        let replay = invoke(&["--json"], "enrolled-team", "enrolled-start", false, &[])
             .await
             .unwrap();
         assert!(replay.status.success(), "{replay:?}");
@@ -4380,6 +4409,7 @@ mod worker_connection {
                 "enrolled-team",
                 "enrolled-start",
                 false,
+                &[],
             )
             .await
             .unwrap();
@@ -4447,6 +4477,7 @@ mod worker_connection {
             "enrolled-follow-on",
             "enrolled-follow-on",
             false,
+            &[],
         )
         .await
         .unwrap();

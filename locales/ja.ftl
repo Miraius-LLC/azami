@@ -329,6 +329,7 @@ cli-error-ledger-event-kind-unavailable = サーバーはこの種類の Event �
 cli-error-seating-plan-stale = 配席案を更新し、確認してから再送してください。
 cli-error-seat-binding-changed = ペインの紐付けが変わりました。配席案を更新して確認してください。
 cli-error-seat-identity-pending = エージェントのセッションがまだ報告されていません。対象のエージェントが起動していなければ、そのペインで起動してください。そこで一度やり取りを終えてから、配席を更新してください。
+cli-error-selected-seat-identity-pending = 「{ $label }」のセッションがまだ報告されていないため、Role「{ $role }」に着席できません。その窓の利用者に、必要ならエージェントを起動し、最初のやり取りを終えてもらってください。その後、同じ Azami コマンドをもう一度実行してください。
 cli-error-target-session-ineligible = 有効なセッションがある対象を選び、配席案を確認してください。
 cli-error-role-occupant-changed = Role に配席された Member が変わりました。配席案を更新して確認してください。
 cli-error-seating-plan-conflict = 配席の変更が互いに競合しています。配席案を修正して確認してください。
