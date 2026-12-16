@@ -134,6 +134,22 @@ There was no additional matching input, admission, or Receipt. The
 native trial exited successfully and its fixture processes stopped.
 The synthetic unexpired-proof regression was not rerun.
 
+Repeated the full trial on `c5e3fbcf` with a new private configuration,
+Server, Worker, and Ledger. Both fresh requests with the same Command
+ID succeeded. The Ledger recorded one reservation and one Transfer,
+81 ms after the proxy saw Herdr acknowledge the successor startup.
+Herdr still reported the old UUID, and the successor was the original
+launcher's foreground child in the same terminal. The successor's
+ordinary Execute succeeded. Its Task produced one matching input, one
+admission, and one correlated Receipt.
+
+After the original UUID resumed, Execute with the saved proof was
+rejected about six seconds after issuance. A new Prepare returned
+`member_pane_unseated`, and another admission for the settled original
+Delivery returned `assignment_already_closed`. The input, admission,
+and Receipt counts for the original Task remained one each. The trial
+exited successfully, and the disposable processes stopped.
+
 ## Isolated native trial
 
 Used Claude Code 2.1.348, Herdr 0.9.5, a disposable Azami Server
