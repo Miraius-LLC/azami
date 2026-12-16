@@ -365,7 +365,7 @@ pub(super) async fn plan<'a>(
         && !pending.is_empty()
         && bound > deadline.saturating_duration_since(Instant::now())
     {
-        return Err(MigrationFailure::RequiresMigration);
+        return Err(MigrationFailure::StartupBudgetInsufficient);
     }
 
     let metadata_write = if initialize.is_some() {

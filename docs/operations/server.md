@@ -79,8 +79,9 @@ The Server allows up to 10 seconds for the database connection and
 startup migrations together, including lock waits. PostgreSQL applies
 the remaining time to lock and statement timeouts. SQLite applies it
 to busy waits. An unsuccessful migration rolls back its changes. When
-the migration window expires, startup logs `ledger_migration_timeout`
-and stays unready. Check database availability and contention before
+the migration window expires or an otherwise permitted migration cannot
+fit in the remaining time, startup logs `ledger_migration_timeout` and
+stays unready. Check database availability and contention before
 retrying startup. For rollback, use the approved Ledger for that build and
 follow the [cutover recovery procedure](upgrade-v0-0-3.md#roll-back-deliberately).
 When startup or explicit migration reports

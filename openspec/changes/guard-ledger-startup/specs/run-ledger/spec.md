@@ -19,3 +19,10 @@ recovery.
 - **WHEN** a destination contains unrecognized data or its Ledger history is mismatched or newer
 - **THEN** the Server refuses before applying migrations
 - **AND** the diagnostic distinguishes the reason and gives case-specific recovery guidance
+
+#### Scenario: Startup runs short of migration time
+
+- **WHEN** startup cannot acquire a required lock within the budget, or the remaining budget cannot accommodate an otherwise permitted migration plan
+- **THEN** the Server reports `ledger_migration_timeout` with exit status 1 and stays unready
+- **AND** the diagnostic explains the time budget and advises retrying with the original settings after any competing operations finish
+- **AND** the original command is offered as retry-safe when it can be represented safely
