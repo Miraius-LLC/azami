@@ -19,6 +19,9 @@ pub enum MemberCommand {
     Move(crate::member_commands::Move),
     /// Restore a Member's seat after its agent session changes.
     Rebind(RebindArgs),
+    /// Open a new Claude Code conversation after the person exits the old one.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Restart(RestartArgs),
     /// Discover all active seats for the current local pane.
     #[command(name = "show")]
     Current(ShowArgs),
@@ -62,6 +65,27 @@ pub fn rebind_message(language: Language, suffix: &str) -> String {
     product_message(language, &key)
         .or_else(|| product_message(Language::English, &key))
         .unwrap_or(key)
+}
+
+#[derive(Args)]
+pub struct RestartArgs {
+    /// The current Member whose terminal the coordinator wants to restart.
+    #[arg(required = true)]
+    pub member: String,
+    /// Select the Team by name or immutable ID.
+    #[arg(long)]
+    pub team: Option<String>,
+    /// Open a fresh conversation and seat a new Member in the same Role.
+    /// Without a verified Worker observation, only local launch is available.
+    #[arg(
+        long,
+        required_unless_present = "command_id",
+        conflicts_with = "command_id"
+    )]
+    pub fresh: bool,
+    /// Inspect an existing request without starting another conversation.
+    #[arg(long, requires = "team")]
+    pub command_id: Option<String>,
 }
 
 #[derive(Args)]

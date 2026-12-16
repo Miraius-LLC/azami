@@ -84,6 +84,52 @@ service WorkerService {
   // Read only the active seats on the authenticated Node, without a generation.
   rpc InspectWorkerEnrollment(InspectWorkerEnrollmentRequest) returns (InspectWorkerEnrollmentResponse);
 
+  // Tie local parent evidence to the lifetime of its Worker relay.
+  rpc WatchManagedClaude(ReportManagedClaudeRequest) returns (stream ManagedRestartStatus);
+
+  // Report startup or exit from an enrolled Node. This cannot mint a seat
+  // without the independent current observation and a coordinator request.
+  rpc ReportManagedClaude(ReportManagedClaudeRequest) returns (ManagedRestartStatus);
+}
+
+message RequestManagedRestartRequest {
+  string team_id = 1;
+  string member_id = 2;
+  string command_id = 3;
+  bool fresh = 4;
+}
+
+enum ManagedClaudePhase {
+  MANAGED_CLAUDE_PHASE_UNSPECIFIED = 0;
+  MANAGED_CLAUDE_PHASE_RUNNING = 1;
+  MANAGED_CLAUDE_PHASE_EXITED = 2;
+  MANAGED_CLAUDE_PHASE_STARTED = 3;
+  MANAGED_CLAUDE_PHASE_NO_START = 4;
+  MANAGED_CLAUDE_PHASE_UNSEATED = 5;
+}
+
+message ReportManagedClaudeRequest {
+  string pane_id = 1;
+  string parent_id = 2;
+  string session_id = 3;
+  ManagedClaudePhase phase = 4;
+  // Set only for the proved replacement of a previously claimed child.
+  string command_id = 5;
+  string exited_session_id = 6;
+  // Existing provider identity, independently observed by the enrolled Worker.
+  string binding_session_id = 7;
+  string parent_connection = 8;
+}
+
+message ManagedRestartStatus {
+  string command_id = 1;
+  string team_id = 2;
+  string member_id = 3;
+  string phase = 4;
+  string successor_session_id = 5;
+  string successor_member_id = 6;
+  string role_id = 7;
+  string parent_connection = 8;
 }
 
 message TeamMessageRequest {
@@ -1465,6 +1511,7 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN = 17;
   FORMATION_ENTRY_ROUTE_MEMBER_REBIND_PREVIEW = 18;
   FORMATION_ENTRY_ROUTE_MEMBER_REBIND = 19;
+  FORMATION_ENTRY_ROUTE_MEMBER_RESTART = 20;
 }
 
 message PrepareFormationEntryRequest {
@@ -1522,6 +1569,7 @@ message ExecuteFormationEntryRequest {
     ReadOpenTaskWait read_open_wait = 17;
     PreviewMemberRebind preview_member_rebind = 18;
     RebindMember rebind_member = 19;
+    RequestManagedRestartRequest restart_member = 20;
   }
 }
 
@@ -1638,5 +1686,6 @@ message ExecuteFormationEntryResponse {
     OpenTaskWait open_wait = 17;
     MemberRebindPreview member_rebind_preview = 18;
     MemberRebindResult member_rebound = 19;
+    ManagedRestartStatus managed_restart = 20;
   }
 }

@@ -18,3 +18,15 @@ placement = "popup"
 width = "80%"
 height = "75%"
 command = ["azami", "herdr-picker-popup"]
+
+[[actions]]
+id = "open-claude"
+title = "Open managed Claude Code"
+contexts = ["workspace", "pane"]
+command = ["sh", "open-claude.sh"]
+
+[[panes]]
+id = "claude"
+title = "Claude Code"
+placement = "split"
+command = ["azami", "agent", "run", "claude"]

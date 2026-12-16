@@ -44,6 +44,9 @@ impl OperatorRead {
 pub enum Failure {
     Message(crate::team_messages::MessageFailure),
     MessageLookupWithWriteInput,
+    AgentLaunch {
+        diagnostic: String,
+    },
     TeamNameInvalid {
         subcommand: &'static str,
     },
@@ -783,6 +786,7 @@ impl Failure {
                 formation_write_help(subcommand),
                 5,
             ),
+            Self::AgentLaunch { .. } => ("agent_launch_failed", false, "azami agent run --help", 1),
             Self::InvalidConfiguration { .. } | Self::MissingFormationServerOrigin => {
                 ("invalid_configuration", false, "azami config explain", 78)
             }
@@ -1587,7 +1591,9 @@ impl Failure {
             .or_else(|| product_message(Language::English, &key))
             .unwrap_or_else(|| format!("Command failed ({code})."));
         match self {
-            Self::InvalidConfiguration { diagnostic } => format!("{message} {diagnostic}"),
+            Self::InvalidConfiguration { diagnostic } | Self::AgentLaunch { diagnostic } => {
+                format!("{message} {diagnostic}")
+            }
             Self::ReportRetry { .. } => {
                 let key = "cli-error-report-retry-stdin";
                 match product_message(language, key)
@@ -1639,6 +1645,7 @@ fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
         "member-add" => "azami member add --help",
         "member-rebind" => "azami member rebind --help",
+        "member-restart" => "azami member restart --help",
         "start" => "azami team create --help",
         "rename" => "azami team rename --help",
         "abandon-input" => "azami team abandon-input --help",

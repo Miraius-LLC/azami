@@ -23,10 +23,9 @@ pub use run_reads::{
 use std::sync::Arc;
 
 use azami_formation::{
-    ReplayError, Run, RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor,
-    SeatingChange,
+    ReplayError, Run, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
 };
-use azami_storage::{LedgerActor, LedgerCommandResult, LedgerError, NewLedgerEvent, Storage};
+use azami_storage::{LedgerCommandResult, LedgerError, Storage};
 use thiserror::Error;
 
 /// Failure to reconstruct the committed state of a Run.
@@ -45,15 +44,7 @@ pub struct RunLifecycle {
     storage: Arc<Storage>,
 }
 
-/// Command metadata supplied by the server after authenticating the caller
-/// and authorizing access to the repository.
-/// The actor is derived from that authenticated identity.
-pub struct SeatingCommand<'a> {
-    pub run: &'a RunId,
-    pub command_id: &'a str,
-    pub occurred_at: i64,
-    pub actor: &'a SeatingActor,
-}
+pub use azami_storage::SeatingCommand;
 
 /// A current Worker observation and its opaque binding revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,7 +107,7 @@ impl RunLifecycle {
             source_run: initial.source_run,
             seats: initial.seats.len(),
         };
-        let entries = Self::seating_entries(
+        let entries = azami_storage::seating_entries(
             command,
             header,
             initial.seats.into_iter().map(RunTransition::ChangeSeat),
@@ -438,7 +429,7 @@ impl RunLifecycle {
         intent_digest: Option<[u8; 32]>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        let entries = Self::seating_entries(command, header, changes);
+        let entries = azami_storage::seating_entries(command, header, changes);
         self.storage
             .append_seating_command_with_intent(
                 &entries,
@@ -448,33 +439,6 @@ impl RunLifecycle {
                 binding_is_current,
             )
             .await
-    }
-
-    fn seating_entries(
-        command: &SeatingCommand<'_>,
-        header: RunTransition,
-        changes: impl IntoIterator<Item = RunTransition>,
-    ) -> Vec<NewLedgerEvent> {
-        std::iter::once(header)
-            .chain(changes)
-            .enumerate()
-            .map(|(index, transition)| NewLedgerEvent {
-                event_id: format!("seating:{}:{index}", command.command_id),
-                occurred_at: command.occurred_at,
-                source_at: None,
-                actor: LedgerActor::default(),
-                node_id: match command.actor {
-                    SeatingActor::EnrolledWorker { node_id } => Some(node_id.clone()),
-                    _ => None,
-                },
-                command_id: Some(command.command_id.to_owned()),
-                causation_id: None,
-                event: RunEvent {
-                    run: command.run.clone(),
-                    transition,
-                },
-            })
-            .collect()
     }
 
     /// Loads a Run only for a caller allowed to perform the requested operation.

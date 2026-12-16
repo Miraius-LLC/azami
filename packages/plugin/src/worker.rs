@@ -115,6 +115,15 @@ pub trait WorkerHost: Send + Sync {
         self.native_sessions()
     }
 
+    /// Verify that a known native agent process is still foreground in the target.
+    fn is_foreground_process<'a>(
+        &'a self,
+        _target: &'a TargetId,
+        _pid: u32,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(false)))
+    }
+
     /// Compare a prompt hook's session with local evidence, without opening a delivery route.
     fn receipt_session_match<'a>(
         &'a self,
@@ -209,6 +218,14 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         target: &'a TargetId,
     ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
         (**self).native_sessions_at(target)
+    }
+
+    fn is_foreground_process<'a>(
+        &'a self,
+        target: &'a TargetId,
+        pid: u32,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        (**self).is_foreground_process(target, pid)
     }
 
     fn receipt_session_match<'a>(

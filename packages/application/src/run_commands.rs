@@ -681,7 +681,7 @@ impl RunLifecycle {
             entries: changes.len(),
         })
         .chain(changes.iter().cloned().map(RunTransition::ChangeSeat));
-        let entries = Self::seating_entries(
+        let entries = azami_storage::seating_entries(
             &SeatingCommand {
                 run: command.run,
                 command_id: command.command_id,

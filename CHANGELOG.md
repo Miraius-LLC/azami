@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- **Restart managed Claude Code after exit**: A seated coordinator can start one fresh conversation in the same terminal and seat a new Member in the original Role after the Worker verifies it.
 - **Recover Delivery after a brief observation gap**: Keep verified pane observations when a refresh reaches its deadline. A bound Message notice can wait for its destination observation to return within the original admission deadline.
 - **Resume Delivery after a Worker retirement pause**: An offered Task or bound Message notice can be delivered after the same Worker generation resumes.
 

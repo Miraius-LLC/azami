@@ -60,7 +60,20 @@ UUID using the launch-scoped Claude `SessionStart` report with source
 `startup`. Tie the report to that child using a one-use private exchange.
 Missing, late, or different evidence leaves the replacement unseated.
 Launch evidence proves startup only. It cannot make a Member credential
-or authorize native input.
+or authorize native input. The launcher sends lifecycle evidence to the
+enrolled Worker's same-user local socket. The Worker pins the peer PID
+and kernel process generation. It checks that the reported launch is
+still a direct child of that peer and that the host identifies that
+process as foreground for the same observed native identity. An exit
+report must refer to the recorded child generation after it has ended.
+The Worker binds this local connection to a Server stream and retains the
+verified launch across a Server reconnect. Closing the local connection
+drops the stream. A cancelled frame exchange closes the local socket.
+If the Worker itself is replaced, the parent leaves managed waiting and
+directs the coordinator to inspect the original Command ID.
+The writer checks the live stream before claim and Transfer. A disconnect
+observed before the final check prevents the change. A response lost after
+that check leaves an outcome to inspect by the original Command ID.
 
 Before transfer, the enrolled Worker must independently observe the
 replacement as the current, eligible target using the ordinary host
@@ -116,13 +129,20 @@ seats after machine reboot. A successful restart places a new Member in
 the same Role through existing Transfer with an empty Task handover.
 
 Allocate the Command ID before the first network request and expose it
-even when a reply is lost. Persist one Server reservation with that ID,
+even when a reply is lost. Use shared Prepare and Execute for reservation
+and result inspection, and bind the command to the caller's current
+placement. A fresh reservation is a write. A lost reply requires
+read-only inspection of the original Command ID. Recheck the prepared
+observation and consume its proof after inserting the tentative record,
+before committing the writer transaction. Persist one Server reservation with that ID,
 pinning Team, coordinator placement, target placement, Worker, parent,
 exited launch and successor UUID. The reservation, claim, invalidation,
 and seating commit use the same writer fence as Task and Delivery
 admission. No write or late RPC can recreate a retired reservation.
-Enforce uniqueness for the old placement Event, parent and exited launch
-under this same fence, in addition to Command ID identity. A competing
+Enforce one active reservation for the old placement Event under the
+writer fence. An expired, unclaimed reservation can close when live
+evidence supports a fresh request. A claim permanently consumes
+permission to spawn from that parent and exited launch. A competing
 request with a different ID must lose before persisting an independent
 reservation or hold. One exited launch can authorize at most one spawn.
 The parent consumes at most one live authorization for its exact exited

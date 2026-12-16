@@ -16,13 +16,27 @@ pub(super) fn command(language: Language) -> Command {
 
 const OBJECTS: &[(&str, &[&str])] = &[
     ("team", &["create", "show", "list", "close", "rename"]),
-    ("member", &["show", "list", "add", "delete", "move"]),
+    (
+        "member",
+        &[
+            "show",
+            "list",
+            "add",
+            "delete",
+            "move",
+            "rebind",
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            "restart",
+        ],
+    ),
     (
         "task",
         &["create", "list", "write", "read", "wait", "close", "cancel"],
     ),
     ("message", &["write", "read"]),
     ("pane", &["list"]),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    ("agent", &["run"]),
     ("skills", &["show"]),
 ];
 
@@ -34,6 +48,8 @@ pub(super) fn topic_parser() -> clap::builder::PossibleValuesParser {
         PossibleValue::new("task"),
         PossibleValue::new("message"),
         PossibleValue::new("pane"),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        PossibleValue::new("agent"),
         PossibleValue::new("skills"),
         PossibleValue::new("server"),
         PossibleValue::new("worker"),
@@ -53,6 +69,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (Some("team" | "member" | "task" | "message"), _) => {
             format!("cli-command-{}-{name}", parent.unwrap())
         }
+        (Some("agent"), "run") => "cli-command-agent-run".to_owned(),
         (Some("skills"), _) => format!("cli-command-skills-{name}"),
         (None, "azami") => "cli-about".to_owned(),
         (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
@@ -235,6 +252,9 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             _ if id == "page_size" && parent == Some("message") => "message-page-size",
             _ if id == "command_id" && parent == Some("message") && name == "write" => {
                 "message-command-id"
+            }
+            _ if id == "command_id" && parent == Some("member") && name == "restart" => {
+                "restart-command-id"
             }
             _ if id == "after" && parent == Some("task") && name == "list" => "task-list-after",
             _ if id == "all" && parent == Some("task") && name == "list" => "task-list-all",

@@ -33,6 +33,7 @@ impl RequestedEntry {
                 | Route::TeamRename
                 | Route::TeamClose
                 | Route::MemberRebind
+                | Route::MemberRestart
         )
     }
 
@@ -87,7 +88,8 @@ impl RequestedEntry {
             | Route::TaskCancel
             | Route::TeamRename
             | Route::TeamClose
-            | Route::TaskWaitOpen => true,
+            | Route::TaskWaitOpen
+            | Route::MemberRestart => true,
         }
     }
 }
@@ -108,6 +110,7 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             | Route::TaskClose
             | Route::TaskCancel
             | Route::MemberRebind
+            | Route::MemberRestart
             | Route::MemberRebindPreview => request.target_ids.len() == 1,
             Route::TaskRead | Route::TaskWrite => request.target_ids.len() <= 1,
             Route::TaskWait => !request.target_ids.is_empty(),
@@ -872,7 +875,8 @@ fn operation_authorized(
         | Route::TaskClose
         | Route::TaskCancel
         | Route::TeamRename
-        | Route::TeamClose => true,
+        | Route::TeamClose
+        | Route::MemberRestart => true,
     }
 }
 
@@ -1361,6 +1365,21 @@ impl WorkerTransport {
                     )
                     .await?;
                 Ok(WireResult::MemberRebound(Box::new(result)))
+            }
+            WireCommand::RestartMember(request) => {
+                pending.check_write(
+                    &request.team_id,
+                    &request.command_id,
+                    Some(&request.member_id),
+                    Intent::MemberRestart {
+                        member: &request.member_id,
+                        fresh: request.fresh,
+                    },
+                )?;
+                let response = self
+                    .request_managed_restart(pending, placement, token, *request)
+                    .await?;
+                Ok(WireResult::ManagedRestart(Box::new(response)))
             }
             WireCommand::RenameTeam(request) => {
                 pending.check_write(

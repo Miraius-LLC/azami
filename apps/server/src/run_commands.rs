@@ -1472,7 +1472,7 @@ fn seating_ledger_error(
     ledger_error(error)
 }
 
-fn ledger_error(error: LedgerError) -> ConnectError {
+pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
     match error {
         LedgerError::InvalidCommand
         | LedgerError::TeamNameUnchanged
@@ -1526,6 +1526,10 @@ fn ledger_error(error: LedgerError) -> ConnectError {
         | LedgerError::DeliveryTransition(_)
         | LedgerError::RunEnded
         | LedgerError::RunHasOpenTasks
+        | LedgerError::ManagedRestartPending
+        | LedgerError::ManagedChildRunning
+        | LedgerError::ManagedParentUnavailable
+        | LedgerError::ManagedRestartWorkUnresolved
         | LedgerError::EventKindUnavailable
         | LedgerError::SeatBindingChanged
         | LedgerError::TargetSessionIneligible => ConnectError::failed_precondition(error.code()),

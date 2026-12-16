@@ -1715,3 +1715,27 @@ pub(super) async fn rebind_member(
             .map_err(|error| Failure::OutputFailed(error).for_operator())
     }
 }
+
+pub(super) async fn prepare_managed_restart(
+    selector: &MemberArgs,
+    member: &str,
+    command: &str,
+    fresh: bool,
+    binding: &mut Option<MemberConnectionBinding>,
+) -> Result<(MemberArgs, PreparedFormationEntry), Failure> {
+    let proof = prepare(
+        selector,
+        Intent::MemberRestart { member, fresh },
+        Some(command),
+        false,
+        binding,
+        deadline()?,
+    )
+    .await
+    .and_then(|proof| proof.ok_or_else(incompatible))
+    .map_err(|error| Failure::SelectedActor {
+        mode: "member",
+        error: Box::new(error),
+    })?;
+    Ok((actor(&proof)?, proof))
+}

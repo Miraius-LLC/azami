@@ -38,11 +38,17 @@ use azami_server::{
 use secrecy::{ExposeSecret as _, SecretString};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod managed_claude;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_worker;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker_service;
 
 fn main() -> ExitCode {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Some(code) = managed_claude::internal_invocation() {
+        return code;
+    }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if managed_worker::probe_invocation() {
         return ExitCode::SUCCESS;
@@ -965,6 +971,10 @@ async fn run_command(
         Command::Member(azami_cli::member_current::MemberCommand::Rebind(_)) => {
             Err(Failure::InvalidArguments)
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Command::Member(azami_cli::member_current::MemberCommand::Restart(args)) => {
+            managed_claude::request_restart(args, &mut binding, output, json, language).await
+        }
         Command::Task(TaskCommand::Wait(args)) => {
             run_task_wait(
                 args,
@@ -1223,6 +1233,14 @@ async fn run_command(
         Command::Worker { config, action } => {
             run_worker(config.as_deref(), action, json, language, worker_output).await
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Command::Agent {
+            action: azami_cli::AgentCommand::Run { .. },
+        } => managed_claude::run()
+            .await
+            .map_err(|error| Failure::AgentLaunch {
+                diagnostic: error.to_string(),
+            }),
         Command::Help { .. } => Err(Failure::InvalidArguments),
         Command::Hooks {
             action: azami_cli::HooksCommand::Install,
@@ -2068,28 +2086,7 @@ async fn observe_member_connection(
             MemberBindingFailure::ObservationMissing,
         ))
     };
-    let unavailable = || {
-        Failure::MemberConnection(ClientError::MemberBinding(
-            MemberBindingFailure::ObservationUnavailable,
-        ))
-    };
-    let provider = if settings.worker_provider_socket.is_none() {
-        let socket = azami_worker::hook_receipts::socket_path()
-            .and_then(|path| azami_worker::hook_receipts::active_provider_socket(&path))
-            .map_err(|_| unavailable())?;
-        socket.map(azami_plugin_herdr::HerdrWorkerProvider::new)
-    } else {
-        None
-    }
-    .unwrap_or_default();
-    let host = provider
-        .host(
-            settings
-                .worker_provider_socket
-                .as_ref()
-                .map(|socket| socket.value.as_path()),
-        )
-        .map_err(|_| unavailable())?;
+    let host = member_host(settings)?;
     let deadline = member_phase_deadline(settings)?;
     let pane = &configuration.pane;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2108,7 +2105,11 @@ async fn observe_member_connection(
     let session = tokio::time::timeout_at(deadline, observation)
         .await
         .map_err(|_| Failure::MemberPreparationTimedOut)?
-        .map_err(|_| unavailable())?
+        .map_err(|_| {
+            Failure::MemberConnection(ClientError::MemberBinding(
+                MemberBindingFailure::ObservationUnavailable,
+            ))
+        })?
         .ok_or_else(no_observation)?;
     if let Some(caller) = &configuration.claude_session
         && !caller.to_str().is_some_and(|caller| {
@@ -2130,6 +2131,34 @@ async fn observe_member_connection(
         session: session.clone(),
     };
     Ok((host, binding))
+}
+
+#[cfg(unix)]
+fn member_host(
+    settings: &ResolvedSettings<'_>,
+) -> Result<azami_plugin_herdr::HerdrWorkerHost, Failure> {
+    let unavailable = || {
+        Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationUnavailable,
+        ))
+    };
+    let provider = if settings.worker_provider_socket.is_none() {
+        let socket = azami_worker::hook_receipts::socket_path()
+            .and_then(|path| azami_worker::hook_receipts::active_provider_socket(&path))
+            .map_err(|_| unavailable())?;
+        socket.map(azami_plugin_herdr::HerdrWorkerProvider::new)
+    } else {
+        None
+    }
+    .unwrap_or_default();
+    provider
+        .host(
+            settings
+                .worker_provider_socket
+                .as_ref()
+                .map(|socket| socket.value.as_path()),
+        )
+        .map_err(|_| unavailable())
 }
 
 #[cfg(not(unix))]
@@ -2440,6 +2469,10 @@ async fn run_worker(
                     std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());
                 (listener, deadline)
             };
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let _managed_claude_relay = host
+                .clone()
+                .and_then(|host| managed_claude::worker_relay(&receipt_socket, &client, host));
             #[cfg(unix)]
             let receipt_store = {
                 let data_home = std::env::var_os("XDG_DATA_HOME");
