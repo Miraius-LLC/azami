@@ -2,9 +2,11 @@
 
 ## Decision
 
-Keep managed Claude seating, Member authority and Delivery disabled for
-Claude Code 2.1.348. The parent and startup proof worked in a disposable
-terminal. The available local messaging socket identified a current
+Keep the dedicated managed Member authority and Delivery path disabled
+for Claude Code 2.1.348. The separate after-exit proposal uses ordinary
+seating and Delivery only after the existing provider verifies the current
+binding. The parent and startup proof worked in a disposable terminal.
+The available local messaging socket identified a current
 UUID in the tested cases. It did not fence a retired attachment when
 Claude returned to that UUID. The probe found no supported runtime
 operation that would hold the same attachment through an Azami commit.

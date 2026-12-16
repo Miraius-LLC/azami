@@ -3,41 +3,43 @@
 ## Why
 
 A coordinator needs to reuse a Member's terminal for fresh work after the
-person using it has exited Claude Code. The window can stay open, but the
-new conversation needs a new verified placement before it receives work.
+person has exited Claude Code. The terminal remains open and the new
+conversation takes the same Role through ordinary seating.
 
 ## What Changes
 
-- Add an opt-in Azami parent for interactive Claude Code. It waits for
-  the child to exit, starts a fresh child in the same terminal when
-  requested, and verifies the startup report against the chosen session ID.
-- Add `azami member restart MEMBER --fresh` for the verified coordinator
-  of the selected Team. Start only after the user exits the existing child.
-  Place the verified replacement in the same Role through the existing
-  seating rules.
-- Resolve managed Members, native Delivery, and Receipts through their
-  enrolled Worker using the same launch proof with or without a Herdr
-  observation. Herdr can open a split or tab and show the parent's status.
-- Defer remote stop of a live child, automatic restart or adoption,
-  Codex, and compact. Verify interactive behavior per terminal host
-  before advertising support.
+- Add an opt-in Azami parent for interactive Claude Code. It observes
+  exit of its own child and starts one fresh child after an explicit
+  request. Verify the new process and chosen Claude session ID together.
+- Add `azami member restart MEMBER --fresh` for the current coordinator.
+  Use the existing Transfer with a new Member, an empty Task handover,
+  and the existing checks for open Tasks and unresolved input.
+- Require current seating and route evidence from a normal Worker
+  provider before giving the new child a seat. Herdr can open the
+  terminal and show its status. A host without equivalent current
+  observations supports only the local launcher.
+- Keep ordinary Member Execute, Delivery and Receipt behavior. Retire
+  the old placement and keep its input history separate from the new
+  Member's Delivery. Inspect uncertain outcomes by the original
+  Command ID and existing Receipt evidence.
 
 ## Capabilities
 
 ### New Capabilities
 
 - `managed-agent-sessions`: Owned Claude Code launch, after-exit fresh
-  restart, explicit seat replacement, and recovery at lifecycle boundaries.
+  restart, ordinary seat replacement, and recovery at lifecycle boundaries.
 
 ### Modified Capabilities
 
-- `member-identity`: Resolve managed instances and give context-specific
-  diagnostics without silently switching authority or providers.
+None.
 
 ## Impact
 
-The Azami launcher and enrolled Worker own local process evidence and control.
-The Server uses existing seat authority, placement and Delivery protections.
-The Herdr plugin remains a terminal-host adapter. Document any necessary
-protocol changes alongside generated bindings. The proposal keeps the existing
-Team, Role, Task and Delivery records and reuses the Role transfer Event.
+The launcher owns local process evidence and control. The Server reuses
+Role Transfer and the current authority and Delivery paths. The opt-in
+launcher requires no separate provider, service, or terminal input proxy.
+The dedicated managed authority that would strictly order live clear
+or resume with enqueue and Execute remains disabled on Claude Code
+2.1.348. Remote stop, automatic restart, transcript resume automation,
+Codex management, and compact are deferred.
