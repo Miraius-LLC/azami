@@ -1642,6 +1642,11 @@ fn member_binding_guidance(
             "cli-member-binding-changed",
             "azami member show",
         ),
+        Stage::CallerSessionMismatch => (
+            Reason::MemberCallerSessionMismatch,
+            "cli-member-caller-session-mismatch",
+            "azami member show",
+        ),
         Stage::PreparationExpired => (
             Reason::MemberPreparationExpired,
             "cli-member-preparation-expired",

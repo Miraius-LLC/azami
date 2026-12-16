@@ -54,7 +54,7 @@ async fn prepare_entry(
     let settings = configuration.resolve()?;
     let (_, selected) = tokio::time::timeout_at(
         deadline,
-        configured_member_binding(&configuration.pane, &settings, binding),
+        configured_member_binding(&configuration, &settings, binding),
     )
     .await
     .map_err(|_| Failure::MemberPreparationTimedOut)??;
@@ -130,7 +130,7 @@ async fn prepare_entry(
         let recheck = async {
             let (_, current) = tokio::time::timeout_at(
                 deadline,
-                observe_member_connection(&configuration.pane, &configuration.resolve()?),
+                observe_member_connection(&configuration, &configuration.resolve()?),
             )
             .await
             .map_err(|_| Failure::MemberPreparationTimedOut)??;

@@ -186,6 +186,7 @@ pub enum MemberBindingFailure {
     ObservationMissing,
     ObservationUnavailable,
     BindingChanged,
+    CallerSessionMismatch,
     PreparationExpired,
     PreparationTimedOut,
     ExchangeTimedOut,
