@@ -1,0 +1,121 @@
+# Agent exit and fresh restart without pane input
+
+This follows the command-entry research at `cd9575f2`. The requested order is
+exit, clear, then compact. This trial used macOS, Herdr 0.9.5, Claude Code
+2.1.348, and Codex 0.178.0. The Herdr server, socket, home, shell, and workspace
+were disposable. Outbound access was blocked, and neither agent ran a model
+turn. A private fixture FIFO let the pane's shell launch a whitelisted
+command as its foreground child. No keys, text, or prompt were sent to a pane.
+
+## What worked
+
+| Trial | Observed result |
+| --- | --- |
+| Stop and restart Claude Code | Herdr process-info identified a foreground Claude process and the underlying shell. A single SIGTERM to the verified child returned the pane to that shell. Relaunch kept the pane and terminal IDs. The installed Claude `SessionStart` hook reported the fresh UUID supplied with `--session-id` before the first turn. Two fresh starts reported different UUIDs. |
+| Clear a Claude conversation by restart | A synthetic two-entry transcript resumed into a pane and displayed its old exchange. After SIGTERM and a fresh launch in the same pane, the startup hook reported a different UUID, the old exchange was absent from the new screen, and only the old transcript existed on disk. |
+| Stop and restart Codex | SIGTERM to the verified foreground child returned the pane to the original shell. A fresh process showed the blank composer and a different session ID in the native status line. The pane and terminal IDs stayed the same. Both launches began fresh, so this checks ID rotation and startup, with no populated Codex conversation in the fixture. |
+| Obtain Codex identity before the first turn | The status line showed a new UUID while Herdr lacked an automatic session report and Codex had no rollout file. Calling `pane report-agent-session` with the screen-read UUID populated Herdr's metadata. That confirmed what the API stores, with no proof of process ownership or native delivery readiness. The [fresh-seat trial](codex-fresh-seat.md) separately observed that the native queue rejects a fresh UUID without a rollout. |
+| Close a pane containing Claude | `pane close` removed the pane and terminal. A new split had different IDs, so closing a pane cannot preserve the same pane binding. |
+
+[Herdr's CLI reference](https://acrogenesis.com/herdr/docs/cli-reference/) exposes
+`pane process-info`, `pane close`, and `agent start`. The installed
+`herdr --skill` describes `agent start` as submitting a shell command in the
+pane. The implementation encodes a shell submission and writes it to the PTY
+(Herdr `src/app/agents.rs:197–224`). The trial therefore used the fixture
+launcher instead. A shipping launcher that starts an agent in the existing
+pane without sending PTY input remains a prerequisite. Process-info is useful
+for observing PID, foreground group, and shell PID. Its response did not
+include a process creation token or a conditional stop handle.
+[Herdr Socket API](https://acrogenesis.com/herdr/docs/socket-api/)
+
+A fresh interactive launch without resume gives a new conversation. The
+working directory, terminal scrollback, and saved transcripts remain. Agent
+startup settings and project instructions can still load.
+[Claude Code sessions](https://code.claude.com/docs/en/how-claude-code-works)
+
+## What would prove the new seat
+
+Claude Code documents `--session-id` for startup and `SessionStart` for
+reporting the session. A launcher can select a fresh UUID and validate a
+startup report associated with the process it started. A plain Herdr
+session report is a caller-provided observation. Require a report tied to
+the launch instance, with the expected provider, pane, terminal, process
+identity, and UUID. Seat binding and ability to receive a native delivery
+are separate checks.
+[Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference),
+[Claude Code hooks](https://code.claude.com/docs/en/hooks#sessionstart),
+[Herdr agent integration](https://acrogenesis.com/herdr/docs/agents/)
+
+Codex 0.178.0 exposed a generated ID in its UI before the first turn but
+provided no tested, trusted pre-turn report to Herdr. There is no equivalent
+fresh-session UUID flag in the installed CLI. `codex resume ID` selects an
+existing session. App Server's `thread/start` creates a thread of its own.
+Before an App Server operation can target an existing pane, it needs a
+conditional link to that pane's current TUI attachment. The paused design at
+`644c7b11` (`openspec/changes/own-codex-pane-sessions`) records that the old
+thread still accepted enqueue after `/clear`. Finding or creating a thread ID
+does not establish that link.
+[Codex CLI reference](https://learn.chatgpt.com/docs/cli/reference#codex-resume),
+[Codex App Server](https://developers.openai.com/codex/app-server)
+
+Current `member move` changes a role with the original Node, pane, and
+session binding still matching (`apps/cli/src/formation.rs:2748–2791`).
+It cannot adopt the new session after a restart. Keep the role and require
+an explicit coordinator action to replace the session binding. Compare the
+old placement event and binding at commit, recheck coordinator and Worker
+authority, and match a fresh observation to the owned launch and its new
+session. A matching label, pane ID, or old PID alone permits adoption of an
+unrelated occupant. Azami already observes foreground processes and checks
+macOS process generation for native routing
+(`plugins/herdr/src/observation.rs:285–313`,
+`plugins/herdr/src/worker.rs:392–466`); those observations do not reserve
+a process against replacement.
+
+## When stopping is safe
+
+Herdr's status is insufficient for deciding to stop. In the fixture it
+reported idle during Codex's hook trust prompt. A launched Codex with a
+blank composer also appeared as unknown until a report was supplied. The
+tested API exposes no authoritative draft flag from either agent. Reading
+the rendered screen can expose drafts and cannot reliably establish that
+the input is empty.
+
+Require an affirmative provider or owner signal for both idle and
+draft-empty, with a guard that prevents a draft or turn from starting
+between the check and stop. Signal only the owned process generation, and
+observe its exit before launching another. Independently checking process
+identity and then sending a PID signal still leaves a race. The controlled
+fixture did not exercise this race. An unmanaged pane with unknown draft
+state should stay running. No safe unattended path for that pane was
+demonstrated for either provider.
+
+## Smallest candidate
+
+A coordinator explicitly specifies the Member. A stop-only action such as
+`azami member stop MEMBER` could stop an owned idle process, leaving the
+pane's shell, if a standalone exit is required. A single
+`azami member restart MEMBER --fresh` could cover exit plus clear and
+explicit reseating. Require `--fresh` for that first version so the
+context reset is deliberate. Leave resume and compact for separate work.
+
+Check ownership, draft and idle state, active Tasks, and unresolved
+delivery before stopping. Hold delivery to that placement during the
+operation. Restart only after observing exit. Rebind only after verified
+startup, with a new placement event and authority checked again. Never
+reuse old receipts or silently follow the next process in the pane. For a
+lost response, check the existing operation by ID before acting again.
+If startup or identity proof fails after exit, leave delivery paused and
+report which step occurred. The smallest Codex scope would stop at
+verified process exit pending a trusted pre-turn identity signal for
+reseating. Claude has the pre-turn identity building block, with the
+launcher and idle/draft interlock still needed.
+
+Suggested refusals:
+
+- “The Member is working. The agent was left running. Finish the current task before restarting.”
+- “Draft status is unavailable. The agent was left running. Use the pane directly when the input is clear.”
+- “This pane has no supported launcher. The agent was left running. Restart it from the pane.”
+- “The old agent exited, but the new session could not be verified. Delivery is paused. Check the pane and seat the intended session explicitly.”
+
+The disposable processes and Herdr server were stopped after the trial.
+No Azami product code or tests were changed.
