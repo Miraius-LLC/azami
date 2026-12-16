@@ -2,62 +2,130 @@
 
 ## Context
 
-`member move` changes the Role while preserving a verified binding.
+`member move` changes the Role while preserving its verified binding.
 Role transfer installs a different Member and can hand over Tasks. The
-current CLI cannot replace only the session binding. A Delivery
-captures its original destination and retains it for Receipt evidence
-(`domain/formation/src/run.rs:968–1016`).
+current CLI cannot replace only the session binding. A Delivery captures
+its original destination for Receipt evidence. Existing automatic
+recovery links attempts for one Message and only retries the same
+destination (`domain/formation/src/run/recovery.rs:39–199`).
 
 ## Goals and boundaries
 
-Recover after local clear, exit and relaunch, or machine reboot without
-canceling or recreating Tasks. Preserve authorization to the Member ID
-only while its current placement is verified. This change neither
-launches nor stops a process. It does not grant a former coordinator
-authority when their own seat is also gone.
+Recover after local clear, exit and relaunch, or machine reboot while
+preserving the Member, Role and work. The current coordinator confirms
+the replacement. Process control and recovering the coordinator's own
+lost seat are outside this change. Operator credentials confer no
+authority for this command.
 
-## Decisions
+## Confirm a specific old and new placement
 
-Use `azami member rebind MEMBER TARGET [--team TEAM]`. `MEMBER` is the
-existing ID. `TARGET` is the exact replacement reference from the
-existing pane listing, containing the Node, target and binding revision.
-Show the old placement and the replacement window label for recognition.
-Require a fresh, complete Worker observation verifying that the old
-binding has gone or changed and that the selected binding is current.
-A display-label match does not select a session. If reboot changed the
-pane ID, the coordinator explicitly selects the replacement window on
-the same enrolled Node. A Worker disconnect cannot prove absence.
-Keep the target pending if the provider cannot yet verify its session,
-including a blank Codex window that has not reported a usable identity.
+Use `azami member rebind MEMBER TARGET [--team TEAM]`. The coordinator's
+existing picker read displays the Team, Member, Role, old placement,
+and the candidate Node, target, optional label and short session
+identifier. It supplies an opaque `TARGET` reference for the confirmed
+tuple: immutable Team ID, Member ID, old placement Event, and exact
+replacement Node, TargetId, session and binding revision. Display which
+Member identity the new session will receive, including access to that
+Member's unexpired private Messages. The read displays no Message body.
+The coordinator passes the reference explicitly as the confirmation.
+A shortened display identifier, label, or pane ID alone cannot substitute
+for it. Keep the existing Member-facing `pane list` projection narrow:
+it does not disclose binding revisions or mint references.
+(`apps/server/src/run_commands.rs:489–504,659–680`.)
 
-Use the existing seating writer fence to verify the current coordinator,
-active Team, Node enrollment, exact old placement Event and exact new
-binding, and to ensure the target is not occupied in the Team. Write one
-versioned placement change for the same Member and Role with a new
-placement Event. Earlier placement tokens and proof cannot act as the
-Member. Record the Command ID and replay the outcome for the authorized
-caller. Keep the old and new IDs and binding revisions pinned through
-commit. Do not change the meaning of `member move`, Role transfer, or
-previous Event versions.
+Require current complete observation on the same enrolled Node. A
+snapshot proving the old target absent, or showing a different verified
+session at the old target, can establish loss of the old binding. A
+present target with missing session identity, stale or incomplete
+snapshot, disconnect, or pending session is unknown and cannot
+establish absence. The coordinator can explicitly select a new target
+when reboot changes the target ID. The provider contract remains
+`WorkerHost`'s opaque `TargetId` and session observation. A provider
+does not have to supply a label. The first end-to-end host can be Herdr.
+(`packages/plugin/src/worker.rs:55–65,138–156`.)
 
-In the same transaction, fence old offers before classifying each open
-Task. Do not move an existing Delivery to another session. A Task keeps
-its assignee, ID, reports and status.
+## Hold the final observation through COMMIT
 
-| Prior evidence in the current assignment | Recovery |
+Bind the confirmation to the submitted Member and selected Team. Under
+the existing Ledger writer, verify that the Team is active, the caller
+still holds the current coordinator placement, the Node registration
+is active in the same transaction, and the Member's current placement
+Event is the one confirmed. Check that the target can be seated under
+the existing vacancy rules. A fresh request with changed observations
+needs a new picker read and confirmation. Do not take a new old Event,
+reinterpret a label, or replace an expected binding revision in place.
+
+Use the enrolled-create lock order. Enter the Ledger writer, then
+acquire the shared create-observation guard for the final live check
+of both bindings, completeness, Worker connection generation and
+replacement binding revision. Keep that guard alive through COMMIT
+or rollback. Updating the observation projection or replacing its
+connection uses the exclusive side. Avoid terminal or remote I/O
+while holding it. Validate enrollment in the writer even if the
+in-memory projection still shows the revoked Worker.
+(`apps/server/src/run_commands.rs:301–329,1134–1149`,
+`packages/storage/src/ledger.rs:1017–1060`.)
+
+Record a versioned placement change for the same Member and Role.
+Record the confirmed binding revision for audit and bind command proofs
+to the committed placement Event and current Worker observation.
+Teach placement Event lookup about the new transition. Member reads,
+writes, and private Message reads check the current placement and
+binding. Use the new Event and freshly verified revision instead of
+the native session value alone. In an A→B→A sequence, returning to A
+cannot restore its earlier authority. An explicit rebind to a currently
+verified A creates a new Event and accepts only proof for that placement.
+Record the Command ID with the exact tuple and return a committed
+result only after checking current caller authority. Never resubmit
+the mutation on inspection. Keep the same authorized Message sender
+and recipient endpoint and expiry rules after rebind.
+(`packages/storage/src/ledger/member_entry.rs:255–267,387–400`,
+`packages/storage/src/ledger/messages.rs:1253–1281`.)
+
+## Cross to a new destination within the existing Delivery lineage
+
+Keep the Task ID, assignee, generation, reports and status. Use the
+existing Message root and the current Delivery head. Only the explicit
+rebind transition may register one successor with a changed destination.
+Reuse the existing predecessor/successor, Message, Task generation,
+and recovery proof checks. Bind the new edge to the confirmed placement
+Event. It cannot create a second root or retry a historical head. The
+usual readiness check and same-destination continuation still apply
+to the resulting head, including a successor deferred for capacity.
+
+In the seat replacement transaction, close new input for the old
+offers and classify the current lineage before linking any successor.
+Use the same writer fence for old input admission, cancellation and
+successor registration. Closing an old offer to new input is distinct
+from marking its outcome deferred; existing admitted input can still
+carry unresolved evidence. Before the successor can take input,
+recheck the lineage and all prior attempts, the exact current
+placement, open Task and generation, and any Report that arrived
+since registration. A previous attempt that already obtained admission
+cannot coexist with a replacement unless there is definitive
+non-submission for that exact admission.
+
+| Prior outcome evidence | Disposition at rebind |
 | --- | --- |
-| Every old offer was fenced without admission, or every admitted attempt has definitive non-submission. No accepted input or progress/result is recorded. | Register one new Delivery ID for that Task and placement. Dispatch through the existing native route after readiness. |
-| A Receipt proves input was received or started, or the Member already reported work. | Make the Task available in `azami task list` without sending the original input again. The Member can inspect reports and continue. |
-| An attempt may have sent input or was explicitly abandoned. | Keep it in the original history. Show the Task and previous Delivery with its unresolved or abandoned state. Reconcile unresolved input through the existing evidence and Operator workflow. Do not automatically send it again. |
+| One unambiguous lineage, with recorded definitive non-submission tied to each original admission being replaced, no Receipt, and no progress or result for the assignment | Link one new Delivery ID for the same Message and Task to the confirmed placement. Dispatch only after native readiness and the input checks. Same-ID replay returns the same successor. |
+| Old offer fenced before admission, no admission or no reliable lineage, or only `binding_changed` or expiry is known | Close old offers to new input. Keep the Task in `azami task list` for inspection and continuation. Do not create a new Delivery root or successor on this evidence. |
+| SessionMismatch, accepted input, unresolved outcome, abandonment, or a Member Report | Keep prior work and Delivery evidence attached to the original attempt. Show the Task with its prior state, and direct unresolved input to the existing Receipt and Operator workflow. Do not resend. |
 
-A `binding_changed` diagnosis, missing Receipt, expiry, or abandonment
-alone does not prove non-submission. A previously admitted attempt may
-still produce a late Receipt. Record it only on the original Delivery;
-it cannot mark the replacement received or restore old authority.
-Exclude canceled Tasks and cancellation or Message notices. Order a
-concurrent cancellation or old admission under the same writer fence.
-A replay returns the same placement and replacement Delivery IDs.
+For an unresolved admitted attempt, accept genuine late Receipt evidence
+only for its original Delivery. Require the existing enrolled Worker
+connection checks and the original admission, session and correlation.
+A Worker reconnect does not make an otherwise genuine old Receipt
+ineligible, or relax these checks. If evidence contradicts a recorded
+definitive non-submission, retain the existing rejection and diagnosis.
+A late Receipt cannot acknowledge a successor, reopen old input, or
+authorize any resend. Leave cancellation and private Message notices
+outside the replacement-registration path.
+(`domain/formation/src/run.rs:1153–1167,1328–1360`,
+`apps/server/src/workers.rs:1404–1444`.)
 
-Rollout uses versioned Ledger admission. No migration rewrites earlier
-placements, Tasks or pending Delivery. The fresh-launch design can ship
-independently without this general recovery command.
+## Rollout
+
+Use versioned Ledger reader admission for the placement and cross-binding
+lineage changes. Preserve the meaning of earlier Events and retained
+Delivery evidence. Do not rewrite older histories or add another queue.
+The managed fresh-launch proposal remains independent.
