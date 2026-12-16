@@ -424,16 +424,12 @@ impl WorkerConnections {
         Some(nodes.get(node)?.projection.is_current())
     }
 
-    pub(super) fn confirm_message_notice_binding(
+    pub(super) fn confirm_input_binding(
         &self,
         destination: &SeatBinding,
         generation: &str,
     ) -> Result<(), LedgerError> {
-        self.recovery_binding(destination, generation)
-            .map(|_| ())
-            .ok_or(LedgerError::DeliveryTransition(
-                azami_formation::TransitionError::InvalidDeliveryDestination,
-            ))
+        self.input_binding(destination, generation).map(|_| ())
     }
 
     fn recovery_binding(
@@ -441,23 +437,44 @@ impl WorkerConnections {
         destination: &SeatBinding,
         generation: &str,
     ) -> Option<BindingRevision> {
+        self.input_binding(destination, generation).ok()
+    }
+
+    fn input_binding(
+        &self,
+        destination: &SeatBinding,
+        generation: &str,
+    ) -> Result<BindingRevision, LedgerError> {
+        let changed = || {
+            LedgerError::DeliveryTransition(
+                azami_formation::TransitionError::InvalidDeliveryDestination,
+            )
+        };
         let mut nodes = self.nodes();
-        let connection = current(&mut nodes, &destination.node_id, generation).ok()?;
-        if connection
+        let connection = current(&mut nodes, &destination.node_id, generation)
+            .map_err(|_| LedgerError::WorkerDeliveryConnectionExpired)?;
+        let paused = connection
             .retirement
             .as_ref()
-            .is_some_and(|pause| pause.active(Instant::now()))
-        {
-            return None;
+            .is_some_and(|pause| pause.active(Instant::now()));
+        let projection = &nodes
+            .get(&destination.node_id)
+            .ok_or_else(changed)?
+            .projection;
+        if projection.input_observation_pending(&destination.pane_id) {
+            return Err(LedgerError::DeliveryObservationUnavailable);
         }
-        let projection = &nodes.get(&destination.node_id)?.projection;
-        projection
-            .current_binding_revision(
+        let revision = projection
+            .current_input_binding_revision(
                 &destination.node_id,
                 &destination.pane_id,
                 &destination.session_id,
             )
-            .cloned()
+            .ok_or_else(changed)?;
+        if paused {
+            return Err(LedgerError::DeliveryWorkerMaintenance);
+        }
+        Ok(revision.clone())
     }
 
     #[cfg(test)]
@@ -521,12 +538,15 @@ impl WorkerConnections {
         {
             return Err(DeliveryDeferralReason::WorkerUnavailable);
         }
-        if !node.projection.is_current() {
+        if node
+            .projection
+            .input_observation_pending(&destination.pane_id)
+        {
             return Err(DeliveryDeferralReason::ObservationUnavailable);
         }
         let revision = node
             .projection
-            .current_binding_revision(
+            .current_input_binding_revision(
                 &destination.node_id,
                 &destination.pane_id,
                 &destination.session_id,
@@ -583,9 +603,12 @@ impl WorkerConnections {
                 // The reserved generation disappeared. Leave the committed offer pending.
                 return TaskOfferDispatch::WorkerConnectionEnded;
             };
-            if !node.projection.is_current() {
+            if node
+                .projection
+                .input_observation_pending(&destination.pane_id)
+            {
                 DeliveryDeferralReason::ObservationUnavailable
-            } else if node.projection.current_binding_revision(
+            } else if node.projection.current_input_binding_revision(
                 &destination.node_id,
                 &destination.pane_id,
                 &destination.session_id,
@@ -761,9 +784,9 @@ impl WorkerConnections {
                     }
                     .into(),
                     freshness: freshness.into(),
-                    binding_revision: (current && observation.session.is_some())
+                    binding_revision: (current && observation.can_seat_or_deliver())
                         .then(|| pane.revision.opaque_token()),
-                    seating_issue: (current && observation.session.is_none())
+                    seating_issue: (current && !observation.can_seat_or_deliver())
                         .then(identity_pending_issue)
                         .into(),
                     ..Default::default()
@@ -790,13 +813,13 @@ impl WorkerConnections {
                 PaneView::Current(_) if !node.has_live_connection(now) => {
                     return Err(SeatingBindingRejection::ObservationStale);
                 }
-                PaneView::Current(pane) if pane.observation.session.is_none() => {
+                PaneView::Current(pane) if !pane.observation.can_seat_or_deliver() => {
                     return Err(SeatingBindingRejection::IdentityPending);
                 }
                 PaneView::Current(_)
                     if node
                         .projection
-                        .current_binding_revision(
+                        .current_input_binding_revision(
                             &binding.node_id,
                             &binding.pane_id,
                             &binding.session_id,
@@ -1084,6 +1107,7 @@ fn projectable_pane(pane: ObservedPane) -> PaneObservation {
                 session_id: session.session_id,
                 agent_runtime_id: session.agent_runtime_id,
                 activity: session.activity,
+                continuity_only: session.continuity_only,
             }),
     }
 }
@@ -1405,6 +1429,78 @@ mod tests {
     use futures_util::StreamExt as _;
 
     #[test]
+    fn continuity_preserves_existing_access_and_rejects_a_previous_picker_reference() {
+        let connections = WorkerConnections::new(Duration::from_secs(30));
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        connections.connect("node", "generation", WorkerResources::default(), vec![]);
+        let observe = |sequence, continuity_only| {
+            connections
+                .nodes()
+                .get_mut("node")
+                .unwrap()
+                .projection
+                .report(
+                    "node",
+                    "generation",
+                    sequence,
+                    ObservationReport::Snapshot(vec![PaneObservation {
+                        pane_id: binding.pane_id.clone(),
+                        label: None,
+                        session: Some(SessionObservation {
+                            session_id: binding.session_id.clone(),
+                            agent_runtime_id: None,
+                            activity: None,
+                            continuity_only,
+                        }),
+                    }]),
+                )
+        };
+        assert_eq!(observe(1, false), ReportOutcome::Accepted);
+        let revision = connections.picker_observations()[0]
+            .binding_revision
+            .clone()
+            .unwrap();
+        let selection = [(binding.clone(), revision.clone())];
+        assert_eq!(connections.check_seating_bindings(&selection), Ok(()));
+        assert!(
+            connections
+                .confirm_input_binding(&binding, "generation")
+                .is_ok()
+        );
+
+        assert_eq!(observe(2, true), ReportOutcome::Accepted);
+        let accepted = connections.with_active_projection("node", |_, projection| {
+            projection
+                .current_binding_revision("node", "pane", "session")
+                .map(BindingRevision::opaque_token)
+        });
+        assert_eq!(accepted.flatten(), Some(revision));
+        assert!(
+            connections.picker_observations()[0]
+                .binding_revision
+                .is_none()
+        );
+        assert_eq!(
+            connections.check_seating_bindings(&selection),
+            Err(SeatingBindingRejection::IdentityPending)
+        );
+        assert!(
+            connections
+                .recovery_binding(&binding, "generation")
+                .is_none()
+        );
+        assert!(
+            connections
+                .confirm_input_binding(&binding, "generation")
+                .is_err()
+        );
+    }
+
+    #[test]
     fn no_binding_revision_is_returned_after_the_worker_lease_expires() {
         use azami_formation::SeatBinding;
 
@@ -1422,6 +1518,7 @@ mod tests {
             pane_id: binding.pane_id.clone(),
             label: None,
             session: Some(SessionObservation {
+                continuity_only: false,
                 session_id: binding.session_id.clone(),
                 agent_runtime_id: None,
                 activity: None,
@@ -1611,6 +1708,7 @@ mod tests {
                     pane_id: destination.pane_id.clone(),
                     label: None,
                     session: Some(SessionObservation {
+                        continuity_only: false,
                         session_id: destination.session_id.clone(),
                         agent_runtime_id: None,
                         activity: None,
@@ -1947,6 +2045,7 @@ mod member_status_tests {
                     pane_id: "pane".into(),
                     label: Some("Review".into()),
                     session: Some(SessionObservation {
+                        continuity_only: false,
                         session_id: "session".into(),
                         agent_runtime_id: None,
                         activity: None,

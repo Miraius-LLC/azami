@@ -487,6 +487,7 @@ fn worker_peer(
         ENROLLMENT_CAPABILITY.to_owned(),
         WORKER_CONNECTION_CAPABILITY.to_owned(),
         WORKER_OBSERVATIONS_CAPABILITY.to_owned(),
+        azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY.to_owned(),
         PICKER_VIEW_CAPABILITY.to_owned(),
         azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY.to_owned(),
         azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY.to_owned(),
@@ -1116,16 +1117,14 @@ impl WorkerService for WorkerTransport {
                 },
                 timing,
                 Some((origin, &digest)),
-                |notice_destination| {
+                |destination| {
                     self.connections
                         .confirm_input_subscription(&node, &request.connection_generation)?;
-                    if let Some(destination) = notice_destination {
-                        self.connections.confirm_message_notice_binding(
-                            destination,
-                            &request.connection_generation,
-                        )?;
-                    }
-                    Ok(())
+                    let destination = destination.ok_or(LedgerError::DeliveryTransition(
+                        azami_formation::TransitionError::InvalidDeliveryDestination,
+                    ))?;
+                    self.connections
+                        .confirm_input_binding(destination, &request.connection_generation)
                 },
             )
             .await;
@@ -1225,7 +1224,14 @@ impl WorkerService for WorkerTransport {
             ));
         }
         use azami_protocol::azami::v1::DeliveryDeferralReason as WireReason;
+        use azami_protocol::azami::v1::DeliveryWaitingDetail as Detail;
         let reason = match request.reason.as_known() {
+            Some(WireReason::WorkerUnavailable)
+                if request.waiting_detail.as_known() == Some(Detail::WorkerMaintenance)
+                    && request.notice_retry_attempt == 0 =>
+            {
+                DeliveryDeferralReason::WorkerMaintenance
+            }
             Some(WireReason::NoEligibleNativeRoute) => {
                 DeliveryDeferralReason::NoEligibleNativeRoute
             }
@@ -1286,7 +1292,6 @@ impl WorkerService for WorkerTransport {
         };
         // Details report earlier route selection only. An older server ignores
         // the additive field and records the same base reason.
-        use azami_protocol::azami::v1::DeliveryWaitingDetail as Detail;
         let reason = if reason == DeliveryDeferralReason::NoEligibleNativeRoute
             && non_submission.is_none()
         {
@@ -1488,6 +1493,8 @@ fn delivery_receipt_error(error: DeliveryReceiptError) -> ConnectError {
             LedgerError::CommandConflict => ConnectError::already_exists(error.code()),
             LedgerError::DeliveryTransition(_)
             | LedgerError::EventKindUnavailable
+            | LedgerError::DeliveryObservationUnavailable
+            | LedgerError::DeliveryWorkerMaintenance
             | LedgerError::WorkerDeliveryConnectionExpired => {
                 ConnectError::failed_precondition(error.code())
             }

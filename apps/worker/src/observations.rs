@@ -38,6 +38,12 @@ impl WorkerObservations {
         self.panes.get(target)
     }
 
+    pub(crate) fn continuity_only(&self, target: &TargetId) -> bool {
+        self.updates
+            .as_ref()
+            .is_ok_and(|updates| updates.continuity_only(target))
+    }
+
     /// Apply and return the next ordered change. After continuity is lost,
     /// start a new subscription to obtain another snapshot.
     pub async fn next_change(&mut self) -> Result<ObservationChange, ContinuityLost> {
@@ -81,8 +87,11 @@ pub async fn verify_local_binding(
     if target.0.is_empty() || expected_session.0.is_empty() {
         return Ok(false);
     }
-    let ObservationSubscription { initial, .. } = host.observe().await?;
-    Ok(observed_member_session(&initial.panes, target) == Some(expected_session))
+    Ok(host
+        .member_binding_at(target, Some(expected_session))
+        .await?
+        .as_ref()
+        == Some(expected_session))
 }
 
 /// Select a unique usable session from the local provider snapshot.
@@ -100,11 +109,11 @@ pub(crate) async fn check_local_member_binding(
     target: &TargetId,
     expected: &SessionId,
 ) -> Result<(), ClientError> {
-    let observation = host
-        .observe()
+    let session = host
+        .member_binding_at(target, Some(expected))
         .await
         .map_err(|_| ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable))?;
-    match observed_member_session(&observation.initial.panes, target) {
+    match session.as_ref() {
         Some(session) if session == expected => Ok(()),
         Some(_) => Err(ClientError::MemberBinding(
             MemberBindingFailure::BindingChanged,

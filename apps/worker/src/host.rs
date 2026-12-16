@@ -250,11 +250,17 @@ impl ObservationReports {
                         .map_err(|_| ContinuityLost::Disconnected)?,
                 );
             }
+            let observations = observations.as_ref().ok_or(ContinuityLost::Gap)?;
             let mut panes: Vec<_> = observations
-                .as_ref()
-                .and_then(WorkerObservations::current_panes)
+                .current_panes()
                 .ok_or(ContinuityLost::Gap)?
-                .map(|pane| observed_pane(pane, &self.catalog))
+                .map(|pane| {
+                    observed_pane(
+                        pane,
+                        &self.catalog,
+                        observations.continuity_only(&pane.target),
+                    )
+                })
                 .collect();
             panes.sort_unstable_by(|a, b| a.pane_id.cmp(&b.pane_id));
             self.snapshot = None;
@@ -263,7 +269,11 @@ impl ObservationReports {
             let observations = self.observations.as_mut().ok_or(ContinuityLost::Gap)?;
             match observations.next_change().await {
                 Ok(ObservationChange::PaneUpdated(pane)) => {
-                    ObservationPayload::PaneUpdated(observed_pane(&pane, &self.catalog))
+                    ObservationPayload::PaneUpdated(observed_pane(
+                        &pane,
+                        &self.catalog,
+                        observations.continuity_only(&pane.target),
+                    ))
                 }
                 Ok(ObservationChange::PaneRemoved(target)) => {
                     ObservationPayload::PaneRemoved(target.0)
@@ -287,7 +297,11 @@ impl ObservationReports {
     }
 }
 
-fn observed_pane(pane: &PaneObservation, catalog: &AgentCatalog) -> ObservedPane {
+fn observed_pane(
+    pane: &PaneObservation,
+    catalog: &AgentCatalog,
+    continuity_only: bool,
+) -> ObservedPane {
     let session = pane.session.as_ref().map(|session| ObservedSession {
         session_id: session.id.0.clone(),
         agent_runtime_id: session
@@ -296,6 +310,7 @@ fn observed_pane(pane: &PaneObservation, catalog: &AgentCatalog) -> ObservedPane
             .and_then(|alias| catalog.resolve_herdr_alias(alias))
             .map(|definition| definition.id.as_str().to_owned()),
         activity: session.activity.clone(),
+        continuity_only,
         ..ObservedSession::default()
     });
     ObservedPane {

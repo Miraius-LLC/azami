@@ -9,6 +9,7 @@ pub struct SessionObservation {
     pub session_id: String,
     pub agent_runtime_id: Option<String>,
     pub activity: Option<String>,
+    pub continuity_only: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -19,6 +20,12 @@ pub struct PaneObservation {
 }
 
 impl PaneObservation {
+    pub(crate) fn can_seat_or_deliver(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| !session.continuity_only)
+    }
+
     fn session_id(&self) -> Option<&str> {
         self.session
             .as_ref()
@@ -166,6 +173,12 @@ impl ObservationProjection {
         self.current
     }
 
+    pub(crate) fn input_observation_pending(&self, pane_id: &str) -> bool {
+        !self.current
+            || matches!(self.pane(pane_id), PaneView::Current(pane)
+            if !pane.observation.can_seat_or_deliver())
+    }
+
     /// Resolve a fresh binding for the expected Node, pane and session.
     pub(crate) fn current_binding_revision(
         &self,
@@ -182,6 +195,21 @@ impl ObservationProjection {
             }
             _ => None,
         }
+    }
+
+    pub(crate) fn current_input_binding_revision(
+        &self,
+        node_id: &str,
+        pane_id: &str,
+        session_id: &str,
+    ) -> Option<&BindingRevision> {
+        let PaneView::Current(pane) = self.pane(pane_id) else {
+            return None;
+        };
+        pane.observation
+            .can_seat_or_deliver()
+            .then(|| self.current_binding_revision(node_id, pane_id, session_id))
+            .flatten()
     }
 
     /// Apply an ordered report. The caller obtains the Node from authentication.
@@ -333,6 +361,7 @@ mod tests {
             pane_id: PANE.into(),
             label: None,
             session: Some(SessionObservation {
+                continuity_only: false,
                 session_id: session_id.into(),
                 agent_runtime_id: None,
                 activity: None,
