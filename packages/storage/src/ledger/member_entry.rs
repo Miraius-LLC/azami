@@ -262,6 +262,7 @@ pub(super) fn placement_event_id<'a>(
                 SeatingChange::Add { member, .. } | SeatingChange::Reseat { member, .. },
             ) => member,
             RunTransition::ChangeSeat(SeatingChange::Transfer { successor, .. }) => successor,
+            RunTransition::MemberRebound { member, .. } => member,
             _ => return None,
         };
         (placed == member).then_some(row.entry.event_id.as_str())
@@ -484,6 +485,13 @@ impl Storage {
 /// A committed command whose author has a current eligible seat.
 pub enum RecordedMemberCommand {
     Create(azami_formation::Task),
+    Rebind {
+        member: MemberId,
+        previous_placement: String,
+        destination: SeatBinding,
+        binding_revision: String,
+        outcome: Box<super::rebind::RebindOutcome>,
+    },
     Report {
         report_id: azami_formation::ReportId,
         task: TaskId,
@@ -609,6 +617,27 @@ async fn committed_member_command(
                 report_id: report.id.clone(),
                 kind: report.kind,
                 body_sha256,
+            }
+        }
+        RunTransition::MemberRebound {
+            member,
+            previous_placement,
+            coordinator_placement,
+            destination,
+            binding_revision,
+        } if coordinator_placement == &placement.event_id
+            && role == &projection.start_facts().definition.coordinator =>
+        {
+            RecordedMemberCommand::Rebind {
+                member: member.clone(),
+                previous_placement: previous_placement.clone(),
+                destination: destination.clone(),
+                binding_revision: binding_revision.clone(),
+                outcome: Box::new(super::rebind::rebind_outcome(
+                    &rows,
+                    index,
+                    range.last_sequence,
+                )?),
             }
         }
         _ => return Ok(None),

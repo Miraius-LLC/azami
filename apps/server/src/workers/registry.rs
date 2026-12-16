@@ -40,7 +40,7 @@ use super::{delivery_receipt_error, now_ms};
 
 /// Keeps the active generation and its observation view together for each Node.
 pub struct WorkerConnections {
-    pub(crate) create_observations: tokio::sync::RwLock<()>,
+    pub(crate) create_observations: Arc<tokio::sync::RwLock<()>>,
     nodes: Mutex<HashMap<String, Node>>,
     report_wakes: Mutex<HashMap<String, broadcast::Sender<String>>>,
     pub(super) report_wait_slots: tokio::sync::Semaphore,
@@ -114,7 +114,7 @@ impl Node {
     fn has_live_connection(&self, now: Instant) -> bool {
         self.connection
             .as_ref()
-            .is_some_and(|connection| *connection.deadline.borrow() > now)
+            .is_some_and(|connection| connection.is_live(now))
     }
 }
 
@@ -131,6 +131,7 @@ impl RetirementPause {
 }
 
 struct Connection {
+    subscription_dropped: bool,
     generation: String,
     deadline: watch::Sender<Instant>,
     observations_changed: watch::Sender<()>,
@@ -138,6 +139,12 @@ struct Connection {
     capabilities: Vec<String>,
     deliveries: Option<mpsc::Sender<Delivery>>,
     retirement: Option<RetirementPause>,
+}
+
+impl Connection {
+    fn is_live(&self, now: Instant) -> bool {
+        !self.subscription_dropped && *self.deadline.borrow() > now
+    }
 }
 
 fn require_retirement_capability(connection: &Connection) -> Result<(), ConnectError> {
@@ -163,7 +170,7 @@ fn require_retirement_capability(connection: &Connection) -> Result<(), ConnectE
 impl WorkerConnections {
     pub(crate) fn new(lease_timeout: Duration) -> Self {
         Self {
-            create_observations: tokio::sync::RwLock::new(()),
+            create_observations: Arc::default(),
             nodes: Mutex::default(),
             report_wakes: Mutex::default(),
             report_wait_slots: tokio::sync::Semaphore::new(64),
@@ -218,6 +225,7 @@ impl WorkerConnections {
         });
         node.projection.reconnect(generation);
         node.connection = Some(Connection {
+            subscription_dropped: false,
             generation: generation.to_owned(),
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
             observations_changed: watch::Sender::new(()),
@@ -658,7 +666,8 @@ impl WorkerConnections {
         let nodes = self.nodes();
         let node = nodes.get(node_id)?;
         let connection = node.connection.as_ref()?;
-        (*connection.deadline.borrow() > Instant::now())
+        connection
+            .is_live(Instant::now())
             .then(|| read(&connection.generation, &node.projection))
     }
 
@@ -799,6 +808,35 @@ impl WorkerConnections {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn check_rebind(
+        &self,
+        old: &SeatBinding,
+        new: &SeatBinding,
+        revision: &str,
+    ) -> Result<(), LedgerError> {
+        let eligible = old.node_id == new.node_id
+            && self.with_active_projection(&old.node_id, |_, projection| {
+                let old_is_gone = match projection.pane(&old.pane_id) {
+                    PaneView::Unavailable => projection.is_current(),
+                    PaneView::Current(pane) => pane
+                        .observation
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.session_id != old.session_id),
+                    PaneView::Stale(_) => false,
+                };
+                old_is_gone
+                    && projection
+                        .current_binding_revision(&new.node_id, &new.pane_id, &new.session_id)
+                        .is_some_and(|current| current.opaque_token() == revision)
+            }) == Some(true);
+        if eligible {
+            Ok(())
+        } else {
+            Err(LedgerError::TargetSessionIneligible)
+        }
     }
 
     fn note_input_admission(&self, delivery: &DeliveryId, now: Instant) {
@@ -1003,6 +1041,17 @@ impl WorkerConnections {
         })
     }
 
+    fn invalidate_subscription(&self, node_id: &str, generation: &str) {
+        let mut nodes = self.nodes();
+        if let Some(connection) = nodes
+            .get_mut(node_id)
+            .and_then(|node| node.connection.as_mut())
+            && connection.generation == generation
+        {
+            connection.subscription_dropped = true;
+        }
+    }
+
     pub(crate) fn disconnect(&self, node_id: &str, generation: &str) {
         if let Some(node) = self.nodes().get_mut(node_id)
             && node
@@ -1048,7 +1097,7 @@ fn current<'a>(
         || ConnectError::failed_precondition(LedgerError::WorkerDeliveryConnectionExpired.code());
     let node = nodes.get_mut(node_id).ok_or_else(fenced)?;
     let connection = node.connection.as_ref().ok_or_else(fenced)?;
-    if connection.generation != generation {
+    if connection.generation != generation || connection.subscription_dropped {
         return Err(fenced());
     }
     if *connection.deadline.borrow() <= Instant::now() {
@@ -1332,6 +1381,9 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
+        // Publish ineligibility even if guarded observation cleanup has to wait.
+        self.owner
+            .invalidate_subscription(&self.node_id, &self.generation);
         if let Ok(_guard) = self.owner.create_observations.try_write() {
             self.owner.disconnect(&self.node_id, &self.generation);
         } else {
@@ -1404,6 +1456,94 @@ mod tests {
             Some(ObservationFreshness::Stale)
         );
         assert_eq!(retained[0].binding_revision, None);
+    }
+
+    #[tokio::test]
+    async fn dropped_subscription_invalidates_observations_before_guarded_cleanup() {
+        let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "target".into(),
+            session_id: "session".into(),
+        };
+        let publish = |generation: &str| {
+            connections.connect("node", generation, WorkerResources::default(), vec![]);
+            connections
+                .nodes()
+                .get_mut("node")
+                .unwrap()
+                .projection
+                .report(
+                    "node",
+                    generation,
+                    1,
+                    ObservationReport::Snapshot(vec![PaneObservation {
+                        pane_id: binding.pane_id.clone(),
+                        label: None,
+                        session: Some(SessionObservation {
+                            session_id: binding.session_id.clone(),
+                            agent_runtime_id: None,
+                            activity: None,
+                        }),
+                    }]),
+                );
+            connections.picker_observations()[0]
+                .binding_revision
+                .clone()
+                .unwrap()
+        };
+
+        let revision = publish("first");
+        let subscription = connections.subscribe("node", "first").unwrap();
+        let guard = connections.create_observations.read().await;
+        let targets = [(binding.clone(), revision)];
+        let old = SeatBinding {
+            pane_id: "old-target".into(),
+            session_id: "old-session".into(),
+            ..binding.clone()
+        };
+        let check_rebind = || connections.check_rebind(&old, &binding, &targets[0].1);
+        assert_eq!(connections.check_seating_bindings(&targets), Ok(()));
+        assert!(check_rebind().is_ok());
+        for (sequence, report) in [
+            (
+                2,
+                ObservationReport::PaneUpdated(PaneObservation {
+                    pane_id: old.pane_id.clone(),
+                    label: None,
+                    session: None,
+                }),
+            ),
+            (3, ObservationReport::PaneRemoved(old.pane_id.clone())),
+        ] {
+            connections
+                .nodes()
+                .get_mut("node")
+                .unwrap()
+                .projection
+                .report("node", "first", sequence, report);
+            assert_eq!(check_rebind().is_ok(), sequence == 3);
+        }
+        drop(subscription);
+        assert!(connections.nodes()["node"].projection.is_current());
+        assert!(matches!(
+            check_rebind(),
+            Err(LedgerError::TargetSessionIneligible)
+        ));
+        assert_eq!(
+            connections.check_seating_bindings(&targets),
+            Err(SeatingBindingRejection::ObservationStale)
+        );
+        drop(guard);
+
+        let revision = {
+            let _guard = connections.create_observations.write().await;
+            publish("replacement")
+        };
+        assert_eq!(
+            connections.check_seating_bindings(&[(binding, revision)]),
+            Ok(())
+        );
     }
 
     #[tokio::test]

@@ -243,6 +243,57 @@ impl Run {
         self.seat_bindings.get(member)
     }
 
+    pub(super) fn rebind_member(
+        &mut self,
+        member: &MemberId,
+        destination: &SeatBinding,
+    ) -> Result<(), TransitionError> {
+        let old = self
+            .seat_bindings
+            .get(member)
+            .ok_or(TransitionError::MemberNotSeated)?;
+        if self.is_ended()
+            || old.node_id != destination.node_id
+            || old == destination
+            || destination.pane_id.is_empty()
+            || destination.session_id.is_empty()
+            || !self.rebind_target_is_vacant(member, destination)
+        {
+            return Err(TransitionError::InvalidDeliveryDestination);
+        }
+        for state in self.deliveries.values_mut().filter(|state| {
+            &state.destination == old
+                && state.task.as_ref().is_some_and(|id| {
+                    self.tasks.get(id).is_some_and(|task| {
+                        &task.task.member == member && task.generation == state.task_generation
+                    })
+                })
+        }) {
+            state.retired = true;
+        }
+        for (delivery, recipient) in &self.message_notices {
+            if recipient == member
+                && let Some(state) = self.deliveries.get_mut(delivery)
+                && &state.destination == old
+            {
+                state.retired = true;
+            }
+        }
+        self.seat_bindings
+            .insert(member.clone(), destination.clone());
+        Ok(())
+    }
+
+    /// A replacement can reuse its old target, or a target free in this Team.
+    pub fn rebind_target_is_vacant(&self, member: &MemberId, destination: &SeatBinding) -> bool {
+        !self.seat_bindings.iter().any(|(occupant, binding)| {
+            occupant != member
+                && (binding.session() == destination.session()
+                    || (binding.node_id == destination.node_id
+                        && binding.pane_id == destination.pane_id))
+        })
+    }
+
     /// Validate against one base and apply the final seating atomically.
     ///
     /// The caller supplies already-authorized, current observations. On
@@ -415,7 +466,7 @@ impl Run {
     }
 
     /// Return the currently assigned open Task identifiers in stable order.
-    fn open_tasks_for(&self, member: &MemberId) -> Vec<&TaskId> {
+    pub fn open_tasks_for(&self, member: &MemberId) -> Vec<&TaskId> {
         let mut ids: Vec<_> = self
             .tasks
             .iter()

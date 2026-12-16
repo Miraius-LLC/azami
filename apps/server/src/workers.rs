@@ -1,6 +1,7 @@
 //! Authentication and RPC transport for enrolled Workers.
 
 mod formation_entry;
+mod rebind;
 mod registry;
 mod team_messages;
 
@@ -501,6 +502,7 @@ fn worker_peer(
     }
     if delivery_receipts_supported {
         capabilities.push(WORKER_DELIVERY_RECEIPTS_CAPABILITY.to_owned());
+        capabilities.push(azami_protocol::WORKER_LATE_RECEIPTS_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_INPUT_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_REOFFER_CAPABILITY.to_owned());
@@ -1390,10 +1392,12 @@ impl WorkerService for WorkerTransport {
                 DeliveryReceiptEvidence::PaneHandoff
             }
             (Some(ReceiptStage::TurnStarted), Some(ReceiptSource::AgentHook), Some(hook)) => {
-                DeliveryReceiptEvidence::AgentHook(hook_evidence(
-                    hook.session_id,
-                    &hook.token_digest,
-                )?)
+                let evidence = hook_evidence(hook.session_id, &hook.token_digest)?;
+                if request.require_input_admission {
+                    DeliveryReceiptEvidence::LateAgentHook(evidence)
+                } else {
+                    DeliveryReceiptEvidence::AgentHook(evidence)
+                }
             }
             _ => {
                 return Err(ConnectError::invalid_argument(
@@ -1404,7 +1408,7 @@ impl WorkerService for WorkerTransport {
         self.connections.require_receipt_connection(
             &node,
             generation,
-            matches!(evidence, DeliveryReceiptEvidence::AgentHook(_)),
+            !matches!(evidence, DeliveryReceiptEvidence::PaneHandoff),
         )?;
         let source_at = receipt
             .source_at

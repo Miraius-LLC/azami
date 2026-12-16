@@ -23,6 +23,7 @@ use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_
 mod cancellation;
 pub use cancellation::CancellationOffer;
 mod enrolled_seats;
+pub(super) mod rebind;
 use enrolled_seats::occupied_panes;
 pub use message_notices::MessageNoticeOffer;
 mod recovery;
@@ -542,6 +543,28 @@ impl Storage {
         credential: Option<WorkerCredential<'_>>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_worker_delivery_evidence_checked(
+            entry,
+            generation,
+            credential,
+            false,
+            confirm_connection,
+        )
+        .await
+    }
+
+    /// Record evidence, optionally requiring an unresolved original admission for a new receipt.
+    ///
+    /// # Errors
+    /// Returns an error for invalid evidence, credentials, or a failed ledger write.
+    pub async fn append_worker_delivery_evidence_checked(
+        &self,
+        entry: &NewLedgerEvent,
+        generation: Option<&str>,
+        credential: Option<WorkerCredential<'_>>,
+        require_input_admission: bool,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         if !matches!(
             entry.event.transition,
             RunTransition::BindDeliverySession { .. } | RunTransition::RecordDeliveryReceipt { .. }
@@ -554,6 +577,7 @@ impl Storage {
             CommandWrite::WorkerEvidence {
                 generation,
                 credential,
+                require_input_admission,
             },
             confirm_connection,
         )
@@ -1017,7 +1041,7 @@ impl Storage {
                     if !targets.insert((binding.node_id.clone(), binding.pane_id.clone()))
                         || !crate::workers::active_enrolled_node(
                             transaction.connection(),
-                            origin,
+                            Some(origin),
                             &binding.node_id,
                         )
                         .await?
@@ -1088,7 +1112,7 @@ impl Storage {
                 } else {
                     let active = crate::workers::active_enrolled_node(
                         transaction.connection(),
-                        origin,
+                        Some(origin),
                         node,
                     )
                     .await?;
@@ -1514,13 +1538,7 @@ impl Storage {
             let history = read_run_events_through(transaction.connection(), &run, i64::MAX).await?;
             let confirm_admission = || {
                 if let Some(id) = admission_event_id
-                    && !history.iter().any(|row| {
-                        row.entry.event_id == id
-                            && row.entry.node_id.as_deref() == Some(node)
-                            && matches!(&row.entry.event.transition,
-                                RunTransition::AdmitDeliveryInput { delivery: admitted, admission }
-                                if admitted == delivery && admission.generation == generation)
-                    })
+                    && !exact_delivery_admission(&history, delivery, node, generation, id)
                 {
                     return Err(LedgerError::DeliveryTransition(
                         TransitionError::InvalidReceiptEvidence,
@@ -1784,7 +1802,7 @@ impl Storage {
 
             const RUNS: &str = "SELECT DISTINCT changed.run_id
                 FROM azami_ledger_events AS changed
-                WHERE changed.node_id = $1 AND changed.event_type IN ($2, $3, 'delivery_successor_registered')
+                WHERE changed.node_id = $1 AND changed.event_type IN ($2, $3, 'delivery_successor_registered', 'delivery_rebound_registered')
                 AND changed.sequence > $4
                 AND NOT EXISTS (
                     SELECT 1 FROM azami_ledger_events AS ended
@@ -1833,11 +1851,8 @@ impl Storage {
                             let delivery = match &event.transition {
                                 RunTransition::RegisterDelivery { delivery, .. }
                                 | RunTransition::RegisterDeliverySuccessor { delivery, .. }
-                                | RunTransition::ReserveFencedDeliveryOffer {
-                                    delivery,
-                                    previous_generation: Some(_),
-                                    ..
-                                } => delivery,
+                                | RunTransition::RegisterReboundDelivery { delivery, .. }
+                                | RunTransition::ReserveFencedDeliveryOffer { delivery, .. } => delivery,
                                 _ => return None,
                             };
                             // Every matching Event uses the same final projection.
@@ -1996,13 +2011,29 @@ impl Storage {
     }
 }
 
+fn exact_delivery_admission(
+    rows: &[LedgerEvent],
+    delivery: &DeliveryId,
+    node: &str,
+    generation: &str,
+    id: &str,
+) -> bool {
+    rows.iter().any(|row| {
+        row.entry.event_id == id
+            && row.entry.node_id.as_deref() == Some(node)
+            && matches!(&row.entry.event.transition,
+                RunTransition::AdmitDeliveryInput { delivery: admitted, admission }
+                    if admitted == delivery && admission.generation == generation)
+    })
+}
+
 async fn delivery_run_for_node(
     connection: LedgerConnection<'_>,
     delivery: &DeliveryId,
     node_id: &str,
 ) -> Result<Option<RunId>, LedgerError> {
     const DESTINATION_RUN: &str = "SELECT run_id FROM azami_ledger_events
-        WHERE event_id = $1 AND (event_type = $2 OR event_type = 'delivery_successor_registered' OR event_type = 'cancellation_notice_registered' OR event_type = 'message_notice_registered') AND node_id = $3";
+        WHERE event_id = $1 AND (event_type = $2 OR event_type = 'delivery_successor_registered' OR event_type = 'delivery_rebound_registered' OR event_type = 'cancellation_notice_registered' OR event_type IN ('message_notice_registered', 'message_notice_rebound')) AND node_id = $3";
     let kind = GatedEventKind::DeliveryRegistered.name();
     match connection {
         LedgerConnection::Sqlite(connection) => {
@@ -2045,6 +2076,12 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskI
         RunTransition::RegisterDeliverySuccessor { .. } => {
             (GatedEventKind::DeliverySuccessorRegistered.name(), None)
         }
+        RunTransition::RebindMessageNotice { .. } => {
+            (GatedEventKind::MessageNoticeRebound.name(), None)
+        }
+        RunTransition::RegisterReboundDelivery { .. } => {
+            (GatedEventKind::DeliveryReboundRegistered.name(), None)
+        }
         RunTransition::RecordDeliveryRecovery { .. } => {
             (GatedEventKind::DeliveryRecoveryObserved.name(), None)
         }
@@ -2057,6 +2094,7 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskI
             (GatedEventKind::RunStartedWithCommunication.name(), None)
         }
         RunTransition::TeamRenamed { .. } => (GatedEventKind::TeamRenamed.name(), None),
+        RunTransition::MemberRebound { .. } => (GatedEventKind::MemberRebound.name(), None),
         RunTransition::RolesAdded { .. } => (GatedEventKind::RunRolesAdded.name(), None),
         RunTransition::SeatingPlanApplied { .. } => {
             (GatedEventKind::SeatingPlanApplied.name(), None)
@@ -2134,6 +2172,7 @@ fn requires_lifecycle_actor(transition: &RunTransition) -> bool {
             transition,
             RunTransition::End
                 | RunTransition::TeamRenamed { .. }
+                | RunTransition::MemberRebound { .. }
                 | RunTransition::AbandonDeliveryInput { .. }
                 | RunTransition::CancelTask { .. }
                 | RunTransition::RegisterCancellationNotice { .. }
@@ -2169,6 +2208,16 @@ fn delivery_envelope_matches(
         RunTransition::RegisterDeliverySuccessor { delivery, .. } => {
             event_id == delivery.0 && node_id.is_some()
         }
+        RunTransition::RegisterReboundDelivery {
+            delivery,
+            destination,
+            ..
+        }
+        | RunTransition::RebindMessageNotice {
+            delivery,
+            destination,
+            ..
+        } => event_id == delivery.0 && node_id == Some(destination.node_id.as_str()),
         RunTransition::RecordDeliveryRecovery { .. } => node_id.is_some(),
         RunTransition::RecordDeliveryReceipt { receipt, .. } => {
             receipt.event_id == event_id
@@ -2422,6 +2471,8 @@ async fn append(
         RunTransition::RecordOperatorMessage { .. } => Ok("{}".to_owned()),
         RunTransition::RetryMessageNotice { .. } => message_notices::encode_retry(transition),
         RunTransition::RegisterDeliverySuccessor { .. }
+        | RunTransition::RegisterReboundDelivery { .. }
+        | RunTransition::RebindMessageNotice { .. }
         | RunTransition::RecordDeliveryRecovery { .. } => recovery::encode(transition),
         RunTransition::DeferDelivery {
             delivery,
@@ -2575,6 +2626,7 @@ enum CommandWrite<'a> {
     WorkerEvidence {
         generation: Option<&'a str>,
         credential: Option<WorkerCredential<'a>>,
+        require_input_admission: bool,
     },
     Seating(SeatingPreconditions<'a>),
     BoundMember {
@@ -2864,22 +2916,31 @@ async fn append_command_with_admission(
         } else {
             completion
         };
-        let status = match (&outcome, &completion) {
-            (Ok((_, true)), Ok(())) => MemberWriteOutcome::Replayed,
-            (Ok((_, false)), Ok(())) => MemberWriteOutcome::Committed,
-            (Err(_), Ok(())) => MemberWriteOutcome::RolledBack,
-            (Ok(_), Err(_)) => MemberWriteOutcome::CommitUnknown,
-            (Err(_), Err(_)) => MemberWriteOutcome::RollbackUnconfirmed,
-        };
+        let (result, status) = prepared_completion(outcome, completion);
         (admission.record_outcome)(status);
-        if status == MemberWriteOutcome::CommitUnknown {
-            return Err(LedgerError::CommitUnknown);
-        }
-        completion?;
-        outcome.map(|(result, _)| result)
+        result
     } else {
         transaction.finish(outcome.map(|(result, _)| result)).await
     }
+}
+
+fn prepared_completion<T>(
+    outcome: Result<(T, bool), LedgerError>,
+    completion: Result<(), LedgerError>,
+) -> (Result<T, LedgerError>, MemberWriteOutcome) {
+    let status = match (&outcome, &completion) {
+        (Ok((_, true)), Ok(())) => MemberWriteOutcome::Replayed,
+        (Ok((_, false)), Ok(())) => MemberWriteOutcome::Committed,
+        (Err(_), Ok(())) => MemberWriteOutcome::RolledBack,
+        (Ok(_), Err(_)) => MemberWriteOutcome::CommitUnknown,
+        (Err(_), Err(_)) => MemberWriteOutcome::RollbackUnconfirmed,
+    };
+    let result = if status == MemberWriteOutcome::CommitUnknown {
+        Err(LedgerError::CommitUnknown)
+    } else {
+        completion.and(outcome.map(|(result, _)| result))
+    };
+    (result, status)
 }
 
 async fn append_in_transaction(
@@ -3401,7 +3462,22 @@ async fn project_command(
                 | RunTransition::DeferDelivery { .. }
         )
     {
-        return apply_delivery_event(replay_delivery_projection(&history)?, &first.event);
+        let projection = replay_delivery_projection(&history)?;
+        if matches!(
+            &write,
+            CommandWrite::WorkerEvidence {
+                require_input_admission: true,
+                ..
+            }
+        ) && !matches!(&first.event.transition,
+                RunTransition::RecordDeliveryReceipt { delivery, hook_evidence: Some(_), .. }
+                    if projection.has_unresolved_delivery_input(delivery))
+        {
+            return Err(LedgerError::DeliveryTransition(
+                TransitionError::InvalidReceiptEvidence,
+            ));
+        }
+        return apply_delivery_event(projection, &first.event);
     }
     match write {
         CommandWrite::BoundMember {
@@ -3999,7 +4075,10 @@ impl EventRow {
             cancellation::decode(&self.transition)
         } else if matches!(
             self.event_type.as_str(),
-            "delivery_successor_registered" | "delivery_recovery_observed"
+            "delivery_successor_registered"
+                | "delivery_recovery_observed"
+                | "delivery_rebound_registered"
+                | "message_notice_rebound"
         ) {
             recovery::decode(&self.transition)
         } else {

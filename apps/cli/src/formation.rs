@@ -3569,7 +3569,7 @@ fn nonblank_reason(value: &str) -> Result<String, &'static str> {
     Ok(value.to_owned())
 }
 
-fn new_command_id(operation: &str) -> String {
+pub(crate) fn new_command_id(operation: &str) -> String {
     let generator = RandomState::new();
     format!(
         "{operation}-{:016x}{:016x}",

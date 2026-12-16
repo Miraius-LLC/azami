@@ -1412,3 +1412,306 @@ pub(super) fn write_prepared_scoped_read(
         stdout.write_all(&terminal).map_err(Failure::OutputFailed)
     }
 }
+
+pub(super) async fn rebind_member(
+    args: &azami_cli::member_current::RebindArgs,
+    binding: &mut Option<MemberConnectionBinding>,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    use azami_cli::member_current::rebind_message;
+    use azami_client::formation_entry::{PreviewMemberRebind, RebindMember};
+
+    let selector = MemberArgs {
+        run: args.team.clone().unwrap_or_default(),
+        as_member: String::new(),
+    };
+    let command_id = args.command_id();
+    let lookup = args.operator && args.target.is_none() && command_id.is_some();
+    let intent = match (args.target.as_deref(), lookup) {
+        (Some(target), _) => Intent::MemberRebind {
+            member: &args.member,
+            target,
+        },
+        (None, true) => Intent::MemberRebind {
+            member: &args.member,
+            target: "",
+        },
+        (None, false) => Intent::MemberRebindPreview {
+            member: &args.member,
+        },
+    };
+    if ((args.operator || args.reconcile)
+        && !selector
+            .run
+            .strip_prefix("run:")
+            .is_some_and(|id| !id.is_empty()))
+        || (!args.operator && args.target.is_none() && command_id.is_some())
+        || args.member.trim().is_empty()
+        || args
+            .team
+            .as_ref()
+            .is_some_and(|team| team.trim().is_empty())
+        || args
+            .target
+            .as_ref()
+            .is_some_and(|target| target.trim().is_empty())
+        || command_id
+            .as_ref()
+            .is_some_and(|id| id.trim().is_empty() || id.chars().any(char::is_control))
+    {
+        return Err(Failure::InvalidArguments);
+    }
+    let (prepared, selected) = if args.operator {
+        let client = super::configured_operator_client().map_err(Failure::for_operator)?;
+        let deadline = client
+            .formation_entry_deadline()
+            .map_err(|error| Failure::OperatorConnection(error).for_operator())?;
+        let proof = client
+            .prepare_formation_entry_until_with_candidates(
+                azami_client::formation_entry::PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: selector.run.clone(),
+                    target_ids: vec![args.member.clone()],
+                    command_id: command_id.clone().unwrap_or_default(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    reconcile_only: lookup,
+                    ..Default::default()
+                },
+                deadline,
+                |_| {},
+            )
+            .await
+            .map_err(|error| Failure::OperatorConnection(error).for_operator())?
+            .ok_or_else(|| incompatible().for_operator())?;
+        (proof, selector)
+    } else {
+        let proof = prepare(
+            &selector,
+            intent,
+            command_id.as_deref(),
+            args.reconcile,
+            binding,
+            deadline()?,
+        )
+        .await
+        .map_err(|error| {
+            use azami_client::MemberBindingFailure;
+            match error {
+                Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch)
+                | Failure::MemberConnection(ClientError::MemberBinding(
+                    MemberBindingFailure::NoPaneContext
+                    | MemberBindingFailure::CallerSessionMismatch
+                    | MemberBindingFailure::BindingChanged,
+                )) => Failure::CoordinatorRecoveryNeedsOwner(Box::new(error)),
+                other => other,
+            }
+        })?
+        .ok_or_else(incompatible)?;
+        let selected = actor(&proof)?;
+        (proof, selected)
+    };
+    let request = match (args.target.as_ref(), command_id.as_ref()) {
+        (target, Some(id)) => WireCommand::from(RebindMember {
+            team_id: selected.run.clone(),
+            member_id: args.member.clone(),
+            target: target.cloned().unwrap_or_default(),
+            command_id: id.clone(),
+            ..Default::default()
+        }),
+        _ => WireCommand::from(PreviewMemberRebind {
+            team_id: selected.run.clone(),
+            member_id: args.member.clone(),
+            ..Default::default()
+        }),
+    };
+    let team = azami_cli::quote_shell_word(&selected.run);
+    let operator = if args.operator { " --operator" } else { "" };
+    let member = azami_cli::quote_shell_word(&args.member);
+    let candidate_command = |target: &str| {
+        format!(
+            "azami member rebind {member} {} --team {team}",
+            azami_cli::quote_shell_word(target),
+        )
+    };
+    let preview = format!("azami member rebind {member} --team {team}");
+    let response = prepared.execute(request).await.map_err(|error| {
+        let inspect = if matches!(
+            error.code(),
+            "target_session_ineligible" | "seat_binding_changed"
+        ) {
+            preview
+        } else if args.operator
+            && !lookup
+            && let Some(id) = &command_id
+        {
+            format!(
+                "{} --command-id {}",
+                preview,
+                azami_cli::quote_shell_word(id)
+            )
+        } else if !args.operator
+            && let (Some(target), Some(id)) = (&args.target, &command_id)
+        {
+            format!(
+                "{} --command-id {} --reconcile",
+                candidate_command(target),
+                azami_cli::quote_shell_word(id)
+            )
+        } else {
+            azami_cli::team_inspection_command(&selected.run, false)
+        };
+        let failure = Failure::RunWrite {
+            error,
+            subcommand: "member-rebind",
+            command_id: command_id.clone(),
+            inspect_command: Some(inspect),
+        };
+        if args.operator {
+            failure.for_operator()
+        } else {
+            failure.for_member(&selected)
+        }
+    })?;
+    let mut output = Vec::new();
+    let mut line = |text: String| writeln!(&mut output, "{text}").map_err(Failure::OutputFailed);
+    let seat_value = |seat: &azami_client::PickerSeat| {
+        serde_json::json!({
+            "member_id": seat.member_id, "role_id": seat.role_id,
+            "node_id": seat.node_id, "target_id": seat.pane_id, "short_session_id": seat.session_id,
+        })
+    };
+    let seat_text = |seat: &azami_client::PickerSeat| {
+        format!(
+            "{} ({}) {} / {} [{}]",
+            seat.member_id.escape_debug(),
+            seat.role_id.escape_debug(),
+            seat.node_id.escape_debug(),
+            seat.pane_id.escape_debug(),
+            seat.session_id.escape_debug(),
+        )
+    };
+    match response {
+        WireResult::MemberRebindPreview(result) => {
+            let seat = result.previous.as_option().ok_or_else(incompatible)?;
+            let guidance = rebind_message(
+                language,
+                if args.operator {
+                    "owner-preview"
+                } else {
+                    "preview"
+                },
+            );
+            let no_candidates = rebind_message(
+                language,
+                if args.operator {
+                    "owner-no-candidates"
+                } else {
+                    "no-candidates"
+                },
+            );
+            if json {
+                let candidates: Vec<_> = result.candidates.iter().map(|candidate| serde_json::json!({
+                    "node_id": candidate.node_id, "target_id": candidate.target_id, "label": candidate.label,
+                    "short_session_id": candidate.short_session_id, "target": candidate.target,
+                    "next_command": format!("{}{operator}", candidate_command(&candidate.target)),
+                })).collect();
+                azami_cli::write_json(&mut output, &serde_json::json!({"result":{
+                    "team_id": selected.run, "previous": seat_value(seat), "candidates": candidates,
+                    "guidance": if candidates.is_empty() { &no_candidates } else { &guidance },
+                }})).map_err(Failure::OutputFailed)?;
+            } else {
+                line(seat_text(seat))?;
+                line(if result.candidates.is_empty() {
+                    no_candidates
+                } else {
+                    guidance
+                })?;
+                for candidate in result.candidates {
+                    line(format!(
+                        "{} / {} {} [{}]",
+                        candidate.node_id.escape_debug(),
+                        candidate.target_id.escape_debug(),
+                        candidate.label.as_deref().unwrap_or("").escape_debug(),
+                        candidate.short_session_id.escape_debug()
+                    ))?;
+                    line(format!(
+                        "  {}{operator}",
+                        candidate_command(&candidate.target)
+                    ))?;
+                }
+            }
+        }
+        WireResult::MemberRebound(result) => {
+            let seat = result.restored.as_option().ok_or_else(incompatible)?;
+            let next = format!("azami task list --team {team}");
+            let guidance = rebind_message(language, "continue");
+            let messages = format!("azami message read --team {team}");
+            let inspect = azami_cli::team_inspection_command(&selected.run, args.operator);
+            let registrations = &result.registered_deliveries;
+            let mut next_commands = vec![&next];
+            if args.operator {
+                next_commands.push(&messages);
+            }
+            if !registrations.is_empty() {
+                next_commands.push(&inspect);
+            };
+            if json {
+                azami_cli::write_json(&mut output, &serde_json::json!({"result":{
+                    "team_id": selected.run, "command_id": command_id, "restored": seat_value(seat),
+                    "unsent_task_ids": result.unsent_task_ids,
+                    "registered_deliveries": registrations.iter().map(|row| serde_json::json!({
+                        "task_id": row.task_id, "delivery_id": row.delivery_id, "state": "input_unconfirmed_at_registration",
+                    })).collect::<Vec<_>>(), "next_commands": next_commands, "guidance": guidance,
+                }})).map_err(Failure::OutputFailed)?;
+            } else {
+                line(format!(
+                    "{} {}",
+                    rebind_message(language, "restored"),
+                    seat_text(seat)
+                ))?;
+                if !result.unsent_task_ids.is_empty() {
+                    line(rebind_message(language, "unsent"))?;
+                    for task in result.unsent_task_ids {
+                        line(format!("  {}", task.escape_debug()))?;
+                    }
+                }
+                if !registrations.is_empty() {
+                    line(rebind_message(language, "registered"))?;
+                    for row in registrations {
+                        line(format!(
+                            "  {} / {}",
+                            row.task_id.escape_debug(),
+                            row.delivery_id.escape_debug()
+                        ))?;
+                    }
+                    line(format!("  {inspect}"))?;
+                }
+                line(guidance)?;
+                line(format!("  {next}"))?;
+                if args.operator {
+                    line(rebind_message(language, "messages"))?;
+                    line(format!("  {messages}"))?;
+                }
+            }
+        }
+        _ if args.operator => return Err(incompatible().for_operator()),
+        _ => return Err(incompatible().for_member(&selected)),
+    }
+    if !args.operator {
+        return publish_single_member_result(io::stdout().lock(), &output, &selected, None, json);
+    }
+    let mut stdout = io::stdout().lock();
+    if json {
+        let mut payload: serde_json::Value = serde_json::from_slice(&output)
+            .map_err(|error| Failure::OutputFailed(io::Error::other(error)).for_operator())?;
+        payload["actor"] = serde_json::json!({"mode": "operator", "team_id": selected.run});
+        write_json(&mut stdout, &payload)
+            .map_err(|error| Failure::OutputFailed(error).for_operator())
+    } else {
+        writeln!(stdout, "Operator | Team: {}", selected.run.escape_debug())
+            .and_then(|()| stdout.write_all(&output))
+            .map_err(|error| Failure::OutputFailed(error).for_operator())
+    }
+}

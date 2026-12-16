@@ -20,6 +20,7 @@ connectrpc = { version = "0.10", default-features = false, features = ["axum"] }
 futures-util = "0.3"
 getrandom = "0.4"
 hex.workspace = true
+hmac = "0.13.0"
 prometheus-client.workspace = true
 reqwest.workspace = true
 secrecy.workspace = true

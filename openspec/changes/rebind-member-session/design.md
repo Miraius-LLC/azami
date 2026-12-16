@@ -14,13 +14,16 @@ destination (`domain/formation/src/run/recovery.rs:39–199`).
 Recover after local clear, exit and relaunch, or machine reboot while
 preserving the Member, Role and work. The current coordinator confirms
 the replacement. Process control and recovering the coordinator's own
-lost seat are outside this change. Operator credentials confer no
-authority for this command.
+lost seat are outside this change. Ordinary Member rebind uses
+coordinator authority. The
+[separate coordinator recovery change](../recover-coordinator-seat/design.md)
+defines a narrow owning-Operator intent for a stale coordinator.
 
 ## Confirm a specific old and new placement
 
 Use `azami member rebind MEMBER TARGET [--team TEAM]`. The coordinator's
-existing picker read displays the Team, Member, Role, old placement,
+read-only `azami member rebind MEMBER [--team TEAM]` preview uses the
+existing picker observations. It displays the Team, Member, Role, old placement,
 and the candidate Node, target, optional label and short session
 identifier. It supplies an opaque `TARGET` reference for the confirmed
 tuple: immutable Team ID, Member ID, old placement Event, and exact
@@ -28,6 +31,9 @@ replacement Node, TargetId, session and binding revision. Display which
 Member identity the new session will receive, including access to that
 Member's unexpired private Messages. The read displays no Message body.
 The coordinator passes the reference explicitly as the confirmation.
+After a lost reply, `--reconcile` uses the immutable Team ID, original
+confirmed TARGET and original Command ID. It checks the current coordinator
+and returns the original result without appending any Events.
 A shortened display identifier, label, or pane ID alone cannot substitute
 for it. Keep the existing Member-facing `pane list` projection narrow:
 it does not disclose binding revisions or mint references.
@@ -58,8 +64,9 @@ reinterpret a label, or replace an expected binding revision in place.
 Use the enrolled-create lock order. Enter the Ledger writer, then
 acquire the shared create-observation guard for the final live check
 of both bindings, completeness, Worker connection generation and
-replacement binding revision. Keep that guard alive through COMMIT
-or rollback. Updating the observation projection or replacing its
+replacement binding revision. Once the final check has run, a detached
+completion owns both the guard and the transaction through COMMIT or
+rollback, including when the request disconnects. Updating the observation projection or replacing its
 connection uses the exclusive side. Avoid terminal or remote I/O
 while holding it. Validate enrollment in the writer even if the
 in-memory projection still shows the revoked Worker.
@@ -101,8 +108,8 @@ rebind transition may register one successor with a changed destination.
 Reuse the existing predecessor/successor, Message, Task generation,
 and recovery proof checks. Bind the new edge to the confirmed placement
 Event. It cannot create a second root or retry a historical head. The
-usual readiness check and same-destination continuation still apply
-to the resulting head, including a successor deferred for capacity.
+usual readiness check reserves the rebound head's first offer. A real
+deferral on that placement uses ordinary same-destination continuation.
 
 In the seat replacement transaction, close new input for the old
 offers and classify the current lineage before linking any successor.
@@ -138,7 +145,26 @@ For an unresolved admitted attempt, accept genuine late Receipt evidence
 only for its original Delivery. Require the existing enrolled Worker
 connection checks and the original admission, session and correlation.
 A Worker reconnect does not make an otherwise genuine old Receipt
-ineligible, or relax these checks. If evidence contradicts a recorded
+ineligible, or relax these checks. A duplicate still in the durable Worker
+queue can be acknowledged from that queue. For new intake following a
+successful observation with no matching session, retain the evidence with
+a requirement for Server-side admission verification. Forward it only on
+a connection advertising that verification. An ambiguous or unavailable
+observation still fails intake. In the first rollout, a managed Worker host
+probes the delivery child's local protocol and checks the same version in
+its greeting. A v1 host or child continues to handle ordinary Receipts.
+The host forwards admission-required Receipts only to a v2 child, and
+leaves them queued while a v1 child runs. The managed host bounds ordinary
+and admission-required intake separately. A full admission-required queue
+does not prevent ordinary intake or replacement with a v2 child. Older
+hosts leave the separate late Receipt spool in place on rollback. A
+compatible host can forward those Receipts after restart using the original
+Command ID. Ordinary and admission-required files can hold distinct
+evidence for the same Command ID, including evidence received while a v1
+child runs. Coalesce only matching evidence. Settle distinct Receipts
+independently and preserve both rejection records if the Server rejects
+both. Retire the v1 control shape only after the v2 rollout is complete.
+If evidence contradicts a recorded
 definitive non-submission, retain the existing rejection and diagnosis.
 A late Receipt cannot acknowledge a successor, reopen old input, or
 authorize any resend. Leave cancellation and private Message notices
@@ -153,7 +179,9 @@ not appear as pending input in `azami task list`. While an old
 admission remains unresolved, retain the existing Receipt inspection
 and Operator guidance. The Task stays available in the Member's list.
 The rebind result reports the restored seat and, for each Task that
-was not resent, says so and points to `azami task list` to read it.
+was not resent, says so and points to `azami task list` to read it. It also
+reports each newly registered successor ID as input unconfirmed at
+registration and points to `azami team show` for its current status.
 Report a registered successor through the existing Delivery status.
 Keep retirement separate from any claim of delivery or receipt, and
 reuse the existing projection without adding another status mechanism.

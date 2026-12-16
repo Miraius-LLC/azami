@@ -21,13 +21,14 @@ macro_rules! query_worker_connection {
 
 pub(super) async fn active_enrolled_node(
     connection: LedgerConnection<'_>,
-    origin: &str,
+    origin: Option<&str>,
     node: &str,
 ) -> Result<bool, LedgerError> {
     let registered = query_worker_connection!(connection, |connection| {
         sqlx::query_scalar::<_, String>(
             "SELECT node_id FROM azami_worker_registrations
-             WHERE origin = $1 AND node_id = $2 AND worker_digest IS NOT NULL AND NOT revoked",
+             WHERE ($1 IS NULL OR origin = $1) AND node_id = $2
+               AND worker_digest IS NOT NULL AND NOT revoked",
         )
         .bind(origin)
         .bind(node)
