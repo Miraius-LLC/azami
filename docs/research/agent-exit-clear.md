@@ -105,6 +105,83 @@ fixture did not exercise this race. An unmanaged pane with unknown draft
 state should stay running. No safe unattended path for that pane was
 demonstrated for either provider.
 
+## Control surfaces for a running session
+
+| External surface | Interrupt, exit, clear, or compact | Session identity and saved state | Safe from outside the pane? |
+| --- | --- | --- | --- |
+| POSIX `SIGINT` | A documented turn interrupt for headless Claude. In one idle interactive trial per provider, both Claude Code 2.1.348 and Codex 0.178.0 exited. Interruption of an active TUI turn was not tested. | The signal itself selects no session and requests no clear or compaction. Draft recovery and transcript flush were not established. | Only for an owned process when its exit is an acceptable result. A terminal shortcut and an OS signal are different paths. [Claude headless signal contract](https://code.claude.com/docs/en/headless#stop-a-run-with-sigterm) |
+| POSIX `SIGTERM`, `SIGHUP` | TERM exited both interactive children in the restart trials. HUP exited both idle children in a separate trial. Neither performs clear or compaction by itself. | The old saved Claude fixture transcript survived TERM, and a fresh launch chose a new ID. In-progress writes and unsent draft recovery were not tested. Headless Claude documents that TERM leaves an unfinished turn with no result. | Use an owned child and a stop guard. HUP had no demonstrated benefit over TERM. A successful signal call is separate from observing process exit. [Claude headless signal contract](https://code.claude.com/docs/en/headless#stop-a-run-with-sigterm) |
+| Claude Code lifecycle hooks | `SessionStart`, `SessionEnd`, `Stop`, and compaction hooks observe lifecycle events. Some hooks can veto ongoing actions. They supply no external interrupt, exit, clear, or compact request. | Hooks report the native session ID and event reason where supported. A completed turn leaves room for an unsent draft. | Useful as evidence when tied to an owned launch. They do not supply draft state or stop admission. [Claude Code hooks](https://code.claude.com/docs/en/hooks) |
+| Claude Code Remote Control | An authenticated UI can continue or steer an enabled local session. A supported machine endpoint for these four operations or for draft state was not established. | The UI shares the local conversation. A signed-out disposable test could not start Remote Control. | No unattended Azami path established. [Remote Control](https://code.claude.com/docs/en/remote-control) |
+| Owned Claude SDK or stream-JSON process | SDK interrupt and close apply to its own process. The earlier loopback fixture also ran `/clear` and `/compact` on its owned print-mode stream. | Clear created a new ID; compact kept the ID. Resuming a transcript in another process gave no control over the already-running TUI. | Applicable to a future SDK-owned session with its own input and authority. Existing TUI seat control is outside that contract. [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode), [headless signal contract](https://code.claude.com/docs/en/headless#stop-a-run-with-sigterm) |
+| Codex App Server | `turn/interrupt` cancels the named turn. `thread/compact/start` compacts a loaded thread. `thread/start` creates a new thread without switching an existing TUI. None exits that TUI. | Interrupt and compact target the same thread. Observe a terminal turn result and, for compact, the compaction item. | Only when the endpoint and target thread are bound to the current TUI attachment. A stale thread can survive clear. [Codex App Server](https://learn.chatgpt.com/docs/app-server) |
+| Claude messaging socket and Codex native queue | Earlier loopback trials delivered slash strings as ordinary turns. No lifecycle operation was observed. | Delivery targeted the original session. Text acceptance proves nothing about drafts, termination, or compaction. | Continue using these routes for text and exclude them from lifecycle control. |
+
+The signal trials used a verified fixture child in its own Herdr pane,
+with no pane input. The additional INT and HUP trials used one idle
+instance per signal and provider. A first attempt to confirm Claude
+startup through its Herdr session report timed out, and no signal was
+sent in that attempt. The repeat confirmed the idle Claude screen
+before signaling. Active turns, unsent drafts, and shutdown durability
+were outside these trials.
+
+## A Herdr-only path
+
+Herdr 0.9.5 can directly launch a manifest command with
+`plugin pane open` in a new split or tab. Its `--target-pane` parameter
+selects where to put a split. It does not replace the process in that
+pane. The manifest command receives a new ordinary PTY-backed pane.
+A plugin action also spawns a manifest command directly, separately from
+the pane's PTY. Actions can request an operation from a local owner.
+They do not reserve input to another pane or become the parent of its
+agent. Azami's current plugin opens a picker and has no agent-owning
+entrypoint (`plugins/herdr/popup/herdr-plugin.toml:8–20`).
+[Herdr plugins](https://herdr.dev/tui/docs/plugins/),
+[Herdr CLI reference](https://herdr.dev/tui/docs/cli-reference/)
+
+In an isolated split, a temporary manifest started a shell supervisor
+directly. It launched a real Claude Code child before any turn. A
+`release-agent` call left the exact child running. After separately
+sending TERM and observing exit, an off-pane plugin action signaled
+the supervisor through a fixture file. The supervisor started Claude
+with a different `--session-id` in the same pane and terminal. No PTY
+input was sent. Herdr still showed the old session ID from a manual
+report after the replacement started. The new process and argv were
+visible in process-info. Automatic hook registration of the new ID and
+Azami reseating were not demonstrated in the plugin split. The fixture
+and sandbox server were stopped.
+
+The scope can be limited to new, explicitly managed Member panes:
+
+1. **Launch.** Add an ordinary plugin pane running an Azami-owned
+   supervisor and a fixed provider launch recipe. Let the supervisor
+   launch the agent with that pane's PTY and wait for the owned child.
+   Use a local control channel for typed stop and fresh-start requests.
+   Keep the supervisor alive between children. Current `agent start`
+   sends input, and `pane close` destroys the pane. Neither is needed
+   for this managed path.
+2. **Stop admission.** Fence Azami delivery for the old placement.
+   Require the provider to be idle and an empty composer to be
+   guaranteed before stopping. One path is an intentionally read-only
+   managed pane where user input has been excluded from the start and
+   the supervisor can serialize native turns with stopping. For a pane
+   accepting human input, a provider or Herdr interlock must check empty
+   input and prevent new input during the stop. The plugin APIs tested
+   here supply no such interlock. Refuse the operation until the chosen
+   mode provides that guarantee. A single user action clicking an
+   existing pane does not establish either condition.
+3. **Reseat.** Have the coordinator explicitly select the Member. Bind
+   the new native startup report to the supervisor's launch instance
+   and compare the old placement when creating the replacement seat.
+   Use `pane process-info` as an observation, `release-agent` for
+   Herdr lifecycle authority, and `pane report-agent-session` to
+   publish verified metadata. Those calls confer neither process
+   ownership nor Azami seating authority. For Claude, use the selected
+   UUID and a startup report tied to the launch. For Codex, wait for
+   trusted native proof, with pre-turn proof still open. Resume
+   delivery only when the new binding is independently verified.
+   [Herdr Socket API](https://herdr.dev/tui/docs/socket-api/)
+
 ## Smallest candidate
 
 A coordinator explicitly specifies the Member. A stop-only action such as
