@@ -42,8 +42,10 @@ pub(crate) const CHILD_TOKEN: &str = "AZAMI_MANAGED_WORKER_CHILD_TOKEN";
 const CHILD_SOCKET: &str = "AZAMI_MANAGED_WORKER_CHILD_SOCKET";
 const CHILD_ADMISSION_STATUS: &str = "AZAMI_MANAGED_WORKER_ADMISSION_STATUS";
 const CHILD_REPLACEMENT: &str = "AZAMI_MANAGED_WORKER_REPLACEMENT";
+const CHILD_PROTOCOL: &str = "AZAMI_MANAGED_WORKER_CHILD_PROTOCOL";
 // The installer and activation record retain their existing format.
 const HOST_VERSION: u32 = 1;
+const LEGACY_CHILD_VERSION: u32 = 1;
 const CHILD_VERSION: u32 = 2;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
@@ -52,9 +54,21 @@ pub(crate) fn probe_invocation() -> bool {
     if !args.next().is_some_and(|arg| arg == PROBE) || args.next().is_some() {
         return false;
     }
-    println!("azami-managed-worker:{CHILD_VERSION}");
+    if let Ok(version) = child_version(std::env::var_os(CHILD_PROTOCOL).as_deref()) {
+        println!("azami-managed-worker:{version}");
+    }
     true
 }
+fn child_version(requested: Option<&std::ffi::OsStr>) -> Result<u32, Error> {
+    match requested {
+        // A v1 host clears the environment and never sets this variable.
+        None => Ok(LEGACY_CHILD_VERSION),
+        Some(value) if value == "1" => Ok(LEGACY_CHILD_VERSION),
+        Some(value) if value == "2" => Ok(CHILD_VERSION),
+        _ => Err(Error::ChildProtocolMismatch),
+    }
+}
+
 const FRAME_LIMIT: usize = 32 * 1024;
 const START_BUDGET: Duration = Duration::from_secs(12);
 const DRAIN_BUDGET: Duration = Duration::from_secs(26);
@@ -651,6 +665,7 @@ pub(crate) struct HostPlan {
 
 struct DeliveryChild {
     process: Child,
+    protocol_version: u32,
     // The selected executable can be replaced by its package manager. The
     // verified copy pins the exact content for the life of this child.
     _image: tempfile::TempDir,
@@ -664,6 +679,7 @@ struct DeliveryChild {
 }
 
 struct PinnedImage {
+    protocol_version: u32,
     directory: tempfile::TempDir,
     executable: PathBuf,
 }
@@ -680,6 +696,7 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     probe
         .arg(PROBE)
         .env_clear()
+        .env(CHILD_PROTOCOL, CHILD_VERSION.to_string())
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -693,10 +710,14 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     })
     .await
     .map_err(|_| Error::Timeout)??;
-    if !passed.success() || output != format!("azami-managed-worker:{CHILD_VERSION}\n").as_bytes() {
-        return Err(Error::ChildProtocolMismatch);
-    }
+    let protocol_version = [CHILD_VERSION, LEGACY_CHILD_VERSION]
+        .into_iter()
+        .find(|version| {
+            passed.success() && output == format!("azami-managed-worker:{version}\n").as_bytes()
+        })
+        .ok_or(Error::ChildProtocolMismatch)?;
     Ok(PinnedImage {
+        protocol_version,
         directory,
         executable,
     })
@@ -717,6 +738,7 @@ async fn spawn_child(
         .envs(&plan.environment)
         .current_dir(&plan.working_directory)
         .env(CHILD_TOKEN, &token)
+        .env(CHILD_PROTOCOL, image.protocol_version.to_string())
         .env(CHILD_SOCKET, &control.path)
         .env(CHILD_ADMISSION_STATUS, "1")
         .env(CHILD_REPLACEMENT, if replacing { "1" } else { "0" })
@@ -728,7 +750,10 @@ async fn spawn_child(
     let greeting = timeout(START_BUDGET, async {
         let mut stream = control.accept().await?;
         let hello: Hello = recv(&mut stream).await?;
-        if hello.version != CHILD_VERSION || hello.token != token || hello.fingerprint != selected {
+        if hello.version != image.protocol_version
+            || hello.token != token
+            || hello.fingerprint != selected
+        {
             return Err(Error::Protocol);
         }
         Ok(stream)
@@ -749,6 +774,7 @@ async fn spawn_child(
     let observed = admission.clone();
     Ok(DeliveryChild {
         process,
+        protocol_version: image.protocol_version,
         _image: image.directory,
         link: Link::new_filtered(stream, move |message| {
             if let FromChild::Admission { progress } = message {
@@ -891,7 +917,9 @@ async fn forward_one(
     let Some(identity) = child.identity.as_ref() else {
         return Ok(false);
     };
-    let Some(claim) = receipts.claim(identity)? else {
+    let Some(claim) =
+        receipts.claim_compatible(identity, child.protocol_version == CHILD_VERSION)?
+    else {
         return Ok(false);
     };
     let generation = identity.generation.clone();
@@ -1556,6 +1584,7 @@ pub(crate) async fn run_child(
         azami_client::Delivery,
     ) -> Result<(), ClientError>,
 ) -> Result<(), Error> {
+    let version = child_version(std::env::var_os(CHILD_PROTOCOL).as_deref())?;
     let path = std::env::var_os(CHILD_SOCKET).ok_or(Error::Protocol)?;
     let mut stream = UnixStream::connect(path).await?;
     if !same_user(&stream) {
@@ -1564,7 +1593,7 @@ pub(crate) async fn run_child(
     send(
         &mut stream,
         &Hello {
-            version: CHILD_VERSION,
+            version,
             token,
             fingerprint: fingerprint(&std::env::current_exe()?)?,
         },
@@ -1611,6 +1640,7 @@ pub(crate) async fn run_child(
             retire,
             client.origin().to_string(),
             progress,
+            version,
             std::env::var_os(CHILD_REPLACEMENT).as_deref() == Some("1".as_ref()),
         )
         .await
@@ -1627,6 +1657,7 @@ async fn child_bridge(
     retirements: mpsc::Sender<Retirement>,
     origin: String,
     mut progress: Option<watch::Receiver<AdmissionProgress>>,
+    version: u32,
     replacing: bool,
 ) -> Result<(), Error> {
     let mut worker: Option<azami_client::ConnectedWorker> = None;
@@ -1680,7 +1711,9 @@ async fn child_bridge(
                 Some(ToChild::Receipt { attempt, generation, receipt }) => {
                     let request = receipt.into_request();
                     let command = request.command_id.clone();
-                    let settlement = if let Some(connection) = worker.as_ref().filter(|c| c.generation() == generation) {
+                    let settlement = if request.require_input_admission && version != CHILD_VERSION {
+                        ReceiptSettlement::Retained
+                    } else if let Some(connection) = worker.as_ref().filter(|c| c.generation() == generation) {
                         ReceiptSettlement::from_submission(connection.record_delivery_receipt(request).await.map(|_| ()))
                     } else {
                         ReceiptSettlement::Retained

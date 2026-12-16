@@ -1080,6 +1080,23 @@ impl azami_plugin::ObservationUpdates for ReplacementFixtureUpdates {
 }
 
 #[cfg(unix)]
+#[test]
+fn managed_worker_probe_advertises_v1_to_an_old_host() {
+    for (requested, expected) in [(None, "1"), (Some("2"), "2")] {
+        let mut probe = std::process::Command::new(receipt_server_binary());
+        probe.arg("__azami-managed-worker-protocol").env_clear();
+        if let Some(version) = requested {
+            probe.env("AZAMI_MANAGED_WORKER_CHILD_PROTOCOL", version);
+        }
+        let output = probe.output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            output.stdout,
+            format!("azami-managed-worker:{expected}\n").into_bytes()
+        );
+    }
+}
+
 fn receipt_server_binary() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_azami"))
 }
