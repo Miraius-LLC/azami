@@ -1034,3 +1034,6 @@ cli-service-managed-restart-no_start = 親プロセスが Claude Code を起動�
 cli-error-managed-child-running = この Member の端末で Claude Code が動いています。作業を保存するか終えてから Claude Code を終了し、再起動を頼んでください。
 cli-error-managed-parent-unavailable = 管理対象の端末が終了後に待機していることを確認できません。端末と azami worker status を確認してください。
 cli-error-managed-restart-work-unresolved = この席に未完了の仕事か結果不明の配送入力があります。Team を確認し、仕事か配送を解決してから再起動してください。
+cli-details-agent = 対象と権限: agent run は今の端末で Claude Code を起動します。Team の席は不要です。
+cli-command-member-restart = 利用者が Claude Code を終了した後、新しい会話を開きます。
+cli-option-restart-command-id = 選んだ Team の元の依頼を照会します。新しい会話は起動しません。

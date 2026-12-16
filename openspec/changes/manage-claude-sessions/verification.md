@@ -20,14 +20,22 @@ integration supply its observations.
 3. Used `member show` in the successor seat to exercise ordinary
    Prepare and Execute. A new Task produced one native user prompt
    in the fixture transcripts and one correlated `turn_started` Receipt.
+   In a repeated trial, a loopback proxy let the real Server commit
+   the Receipt and truncated its reply. The Operator read that same
+   Receipt through `team show`. The fixture Worker exited on the
+   truncated reply. Restarting it left the prompt and Receipt counts
+   at one.
 4. Manually resumed the original UUID. The old proof was refused
    about five seconds after Prepare, a fresh Prepare for the old binding
    was refused, and another admission for the old Delivery was refused.
    The Ledger and transcripts still contained one admission, one Receipt,
    and one user prompt for each synthetic Task.
+5. Kept the launch-scoped startup hook and removed only the fixture's
+   Herdr session hook before a separate replacement. The new
+   conversation remained open in the terminal, the result reached
+   `unseated`, and the Ledger contained zero Transfers for that command.
 
 A separate real Claude terminal with the provider absent verified a
 startup report before any user turn, manual exit, and a waiting parent.
-The real native trial did not inject a lost Receipt response. The
-disposable ledger tests cover losing an observation before Transfer,
+The disposable ledger tests cover losing an observation before Transfer,
 reconciling the original reservation, and declining a second claim.

@@ -1034,3 +1034,6 @@ cli-service-managed-restart-no_start = The parent confirmed that Claude Code did
 cli-error-managed-child-running = Claude Code is still running in this Member's terminal. Save or finish your work, exit Claude Code, then request a fresh restart.
 cli-error-managed-parent-unavailable = Azami cannot verify that the managed terminal is waiting after exit. Inspect the terminal and check azami worker status.
 cli-error-managed-restart-work-unresolved = This seat has open work or unresolved Delivery input. Check the Team and settle the work or Delivery before restarting.
+cli-details-agent = Targets and authority: agent run starts Claude Code in your current terminal without requiring a Team seat.
+cli-command-member-restart = Open a new Claude Code conversation after the person exits the old one.
+cli-option-restart-command-id = Inspect the original request in the selected Team without starting another conversation.
