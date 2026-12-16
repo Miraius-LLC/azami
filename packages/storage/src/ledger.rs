@@ -543,6 +543,28 @@ impl Storage {
         credential: Option<WorkerCredential<'_>>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_worker_delivery_evidence_checked(
+            entry,
+            generation,
+            credential,
+            false,
+            confirm_connection,
+        )
+        .await
+    }
+
+    /// Record evidence, optionally requiring an unresolved original admission for a new receipt.
+    ///
+    /// # Errors
+    /// Returns an error for invalid evidence, credentials, or a failed ledger write.
+    pub async fn append_worker_delivery_evidence_checked(
+        &self,
+        entry: &NewLedgerEvent,
+        generation: Option<&str>,
+        credential: Option<WorkerCredential<'_>>,
+        require_input_admission: bool,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         if !matches!(
             entry.event.transition,
             RunTransition::BindDeliverySession { .. } | RunTransition::RecordDeliveryReceipt { .. }
@@ -555,6 +577,7 @@ impl Storage {
             CommandWrite::WorkerEvidence {
                 generation,
                 credential,
+                require_input_admission,
             },
             confirm_connection,
         )
@@ -1515,13 +1538,7 @@ impl Storage {
             let history = read_run_events_through(transaction.connection(), &run, i64::MAX).await?;
             let confirm_admission = || {
                 if let Some(id) = admission_event_id
-                    && !history.iter().any(|row| {
-                        row.entry.event_id == id
-                            && row.entry.node_id.as_deref() == Some(node)
-                            && matches!(&row.entry.event.transition,
-                                RunTransition::AdmitDeliveryInput { delivery: admitted, admission }
-                                if admitted == delivery && admission.generation == generation)
-                    })
+                    && !exact_delivery_admission(&history, delivery, node, generation, id)
                 {
                     return Err(LedgerError::DeliveryTransition(
                         TransitionError::InvalidReceiptEvidence,
@@ -1992,6 +2009,22 @@ impl Storage {
         .await;
         transaction.finish(result).await
     }
+}
+
+fn exact_delivery_admission(
+    rows: &[LedgerEvent],
+    delivery: &DeliveryId,
+    node: &str,
+    generation: &str,
+    id: &str,
+) -> bool {
+    rows.iter().any(|row| {
+        row.entry.event_id == id
+            && row.entry.node_id.as_deref() == Some(node)
+            && matches!(&row.entry.event.transition,
+                RunTransition::AdmitDeliveryInput { delivery: admitted, admission }
+                    if admitted == delivery && admission.generation == generation)
+    })
 }
 
 async fn delivery_run_for_node(
@@ -2593,6 +2626,7 @@ enum CommandWrite<'a> {
     WorkerEvidence {
         generation: Option<&'a str>,
         credential: Option<WorkerCredential<'a>>,
+        require_input_admission: bool,
     },
     Seating(SeatingPreconditions<'a>),
     BoundMember {
@@ -2882,22 +2916,31 @@ async fn append_command_with_admission(
         } else {
             completion
         };
-        let status = match (&outcome, &completion) {
-            (Ok((_, true)), Ok(())) => MemberWriteOutcome::Replayed,
-            (Ok((_, false)), Ok(())) => MemberWriteOutcome::Committed,
-            (Err(_), Ok(())) => MemberWriteOutcome::RolledBack,
-            (Ok(_), Err(_)) => MemberWriteOutcome::CommitUnknown,
-            (Err(_), Err(_)) => MemberWriteOutcome::RollbackUnconfirmed,
-        };
+        let (result, status) = prepared_completion(outcome, completion);
         (admission.record_outcome)(status);
-        if status == MemberWriteOutcome::CommitUnknown {
-            return Err(LedgerError::CommitUnknown);
-        }
-        completion?;
-        outcome.map(|(result, _)| result)
+        result
     } else {
         transaction.finish(outcome.map(|(result, _)| result)).await
     }
+}
+
+fn prepared_completion<T>(
+    outcome: Result<(T, bool), LedgerError>,
+    completion: Result<(), LedgerError>,
+) -> (Result<T, LedgerError>, MemberWriteOutcome) {
+    let status = match (&outcome, &completion) {
+        (Ok((_, true)), Ok(())) => MemberWriteOutcome::Replayed,
+        (Ok((_, false)), Ok(())) => MemberWriteOutcome::Committed,
+        (Err(_), Ok(())) => MemberWriteOutcome::RolledBack,
+        (Ok(_), Err(_)) => MemberWriteOutcome::CommitUnknown,
+        (Err(_), Err(_)) => MemberWriteOutcome::RollbackUnconfirmed,
+    };
+    let result = if status == MemberWriteOutcome::CommitUnknown {
+        Err(LedgerError::CommitUnknown)
+    } else {
+        completion.and(outcome.map(|(result, _)| result))
+    };
+    (result, status)
 }
 
 async fn append_in_transaction(
@@ -3419,7 +3462,22 @@ async fn project_command(
                 | RunTransition::DeferDelivery { .. }
         )
     {
-        return apply_delivery_event(replay_delivery_projection(&history)?, &first.event);
+        let projection = replay_delivery_projection(&history)?;
+        if matches!(
+            &write,
+            CommandWrite::WorkerEvidence {
+                require_input_admission: true,
+                ..
+            }
+        ) && !matches!(&first.event.transition,
+                RunTransition::RecordDeliveryReceipt { delivery, hook_evidence: Some(_), .. }
+                    if projection.has_unresolved_delivery_input(delivery))
+        {
+            return Err(LedgerError::DeliveryTransition(
+                TransitionError::InvalidReceiptEvidence,
+            ));
+        }
+        return apply_delivery_event(projection, &first.event);
     }
     match write {
         CommandWrite::BoundMember {

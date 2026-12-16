@@ -189,6 +189,21 @@ impl ReceiptHost {
             .receive_for_ack(budget)
             .await
             .map_err(ReceiptHostError::Listener)?;
+        let saved = self
+            .queue
+            .lock()
+            .expect("receipt host queue")
+            .pending
+            .iter()
+            .any(|item| {
+                item.request.command_id == request.command_id
+                    && item.request.receipt == request.receipt
+                    && item.request.hook_evidence == request.hook_evidence
+            });
+        if saved {
+            acknowledge_intake(&mut peer).await;
+            return Ok(());
+        }
         let request = validate_intake(provider, request, budget).await?;
         let delivery_id = receipt_delivery_id(&request).map(str::to_owned);
         self.save(request).inspect_err(|error| {

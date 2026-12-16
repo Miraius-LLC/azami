@@ -31,6 +31,9 @@ replacement Node, TargetId, session and binding revision. Display which
 Member identity the new session will receive, including access to that
 Member's unexpired private Messages. The read displays no Message body.
 The coordinator passes the reference explicitly as the confirmation.
+After a lost reply, `--reconcile` uses the immutable Team ID, original
+confirmed TARGET and original Command ID. It checks the current coordinator
+and returns the original result without appending any Events.
 A shortened display identifier, label, or pane ID alone cannot substitute
 for it. Keep the existing Member-facing `pane list` projection narrow:
 it does not disclose binding revisions or mint references.
@@ -61,8 +64,9 @@ reinterpret a label, or replace an expected binding revision in place.
 Use the enrolled-create lock order. Enter the Ledger writer, then
 acquire the shared create-observation guard for the final live check
 of both bindings, completeness, Worker connection generation and
-replacement binding revision. Keep that guard alive through COMMIT
-or rollback. Updating the observation projection or replacing its
+replacement binding revision. Once the final check has run, a detached
+completion owns both the guard and the transaction through COMMIT or
+rollback, including when the request disconnects. Updating the observation projection or replacing its
 connection uses the exclusive side. Avoid terminal or remote I/O
 while holding it. Validate enrollment in the writer even if the
 in-memory projection still shows the revoked Worker.
@@ -141,7 +145,12 @@ For an unresolved admitted attempt, accept genuine late Receipt evidence
 only for its original Delivery. Require the existing enrolled Worker
 connection checks and the original admission, session and correlation.
 A Worker reconnect does not make an otherwise genuine old Receipt
-ineligible, or relax these checks. If evidence contradicts a recorded
+ineligible, or relax these checks. A duplicate still in the durable Worker
+queue can be acknowledged from that queue. For new intake following a
+successful observation with no matching session, retain the evidence with
+a requirement for Server-side admission verification. Forward it only on
+a connection advertising that verification. An ambiguous or unavailable
+observation still fails intake. If evidence contradicts a recorded
 definitive non-submission, retain the existing rejection and diagnosis.
 A late Receipt cannot acknowledge a successor, reopen old input, or
 authorize any resend. Leave cancellation and private Message notices
@@ -156,7 +165,9 @@ not appear as pending input in `azami task list`. While an old
 admission remains unresolved, retain the existing Receipt inspection
 and Operator guidance. The Task stays available in the Member's list.
 The rebind result reports the restored seat and, for each Task that
-was not resent, says so and points to `azami task list` to read it.
+was not resent, says so and points to `azami task list` to read it. It also
+reports each newly registered successor ID as input unconfirmed at
+registration and points to `azami team show` for its current status.
 Report a registered successor through the existing Delivery status.
 Keep retirement separate from any claim of delivery or receipt, and
 reuse the existing projection without adding another status mechanism.

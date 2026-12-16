@@ -1029,7 +1029,12 @@ async fn forward_receipts(
         };
         #[cfg(unix)]
         let command_id = request.command_id.clone();
+        let late = request.require_input_admission;
         let outcome = submit(request).await;
+        if late && outcome == Err(ClientError::ProtocolIncompatible) {
+            receipts.pending.lock().expect("hook Receipt queue")[index].defer(Instant::now());
+            continue;
+        }
         let rejected = match classify_receipt_submission(outcome)? {
             ReceiptSubmission::Retry => {
                 receipts.pending.lock().expect("hook Receipt queue")[index].defer(Instant::now());

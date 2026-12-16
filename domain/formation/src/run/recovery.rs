@@ -99,7 +99,7 @@ impl Run {
     }
 
     fn exact_rebind_head(&self, delivery: &DeliveryId) -> Option<(&DeliveryState, &TaskState)> {
-        let (state, task) = self.recovery_intent(delivery)?;
+        let state = self.deliveries.get(delivery)?;
         if state.successor.is_some()
             || self.is_cancellation_delivery(delivery)
             || self.delivery_recovery_proof(delivery)
@@ -107,6 +107,7 @@ impl Run {
         {
             return None;
         }
+        let (state, task) = self.recovery_intent(delivery)?;
         let mut predecessor = state.predecessor.as_ref();
         while let Some(id) = predecessor {
             self.delivery_recovery_proof(id)?;
@@ -119,15 +120,18 @@ impl Run {
     pub fn rebind_delivery_heads(&self, member: &MemberId) -> Vec<DeliveryId> {
         let mut heads: Vec<_> = self
             .deliveries
-            .keys()
-            .filter(|id| {
-                self.exact_rebind_head(id).is_some_and(|(state, task)| {
-                    !state.retired
-                        && &task.task.member == member
-                        && self.seat_binding(member) == Some(&state.destination)
-                })
+            .iter()
+            .filter(|(id, state)| {
+                !state.retired
+                    && self.seat_binding(member) == Some(&state.destination)
+                    && state
+                        .task
+                        .as_ref()
+                        .and_then(|task| self.task(task))
+                        .is_some_and(|task| &task.task.member == member)
+                    && self.exact_rebind_head(id).is_some()
             })
-            .cloned()
+            .map(|(id, _)| id.clone())
             .collect();
         heads.sort_unstable_by(|left, right| left.0.cmp(&right.0));
         heads
