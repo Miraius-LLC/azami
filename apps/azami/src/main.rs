@@ -578,6 +578,10 @@ async fn run_with_context(
     let mut binding = None;
     let mut report_input = None;
     #[cfg(unix)]
+    if formation_entry::dispatch_team_mutation(&command, &mut binding, json, language).await? {
+        return Ok(());
+    }
+    #[cfg(unix)]
     if formation_entry::dispatch_single_task(
         &mut command,
         &mut binding,

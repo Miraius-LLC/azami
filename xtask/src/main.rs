@@ -277,10 +277,6 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     ),
     ("azami-storage", POSTGRES_PREFLIGHT),
     (
-        "azami-storage",
-        "ledger::report_content::tests::measure_report_decoders",
-    ),
-    (
         "azami::cli_smoke",
         "worker_connection::worker_connect_latency",
     ),

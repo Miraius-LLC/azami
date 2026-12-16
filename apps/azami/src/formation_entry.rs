@@ -116,8 +116,8 @@ async fn prepare_entry(
                 _ => Failure::MemberConnection(error),
             }
         })?;
-    if prepared.is_some() {
-        if let (Some(message), Some(proof)) = (message, &prepared) {
+    if let Some(proof) = &prepared {
+        if let Some(message) = message {
             let id = &proof.scope.message_command_id;
             if id.is_empty()
                 || id.chars().any(char::is_control)
@@ -127,13 +127,23 @@ async fn prepare_entry(
             }
             *message.accepted = Some((self::actor(proof)?, id.clone()));
         }
-        let (_, current) = tokio::time::timeout_at(
-            deadline,
-            observe_member_connection(&configuration.pane, &configuration.resolve()?),
-        )
-        .await
-        .map_err(|_| Failure::MemberPreparationTimedOut)??;
-        verify_selected_binding(Some(&selected), &current)?;
+        let recheck = async {
+            let (_, current) = tokio::time::timeout_at(
+                deadline,
+                observe_member_connection(&configuration.pane, &configuration.resolve()?),
+            )
+            .await
+            .map_err(|_| Failure::MemberPreparationTimedOut)??;
+            verify_selected_binding(Some(&selected), &current)
+        };
+        if let Err(error) = recheck.await {
+            return Err(match intent {
+                Intent::TeamRename { .. } | Intent::TeamClose => {
+                    error.for_member(&self::actor(proof)?)
+                }
+                _ => error,
+            });
+        }
     }
     Ok(prepared)
 }
@@ -441,6 +451,141 @@ fn report_outcome_unknown(command_id: &str, team: &str) -> Failure {
     }
 }
 
+async fn complete_task(
+    selector: &MemberArgs,
+    intent: Intent<'_>,
+    id: &str,
+    subcommand: &'static str,
+    request: impl FnOnce(&MemberArgs) -> WireCommand,
+    binding: &mut Option<MemberConnectionBinding>,
+) -> Result<(MemberArgs, String, WireResult), Failure> {
+    let prepared = prepare(selector, intent, Some(id), false, binding, deadline()?)
+        .await
+        .map_err(|error| Failure::SelectedActor {
+            mode: "member",
+            error: Box::new(error),
+        })?
+        .ok_or_else(incompatible)?;
+    let selected = actor(&prepared)?;
+    let result = prepared
+        .execute_task_completion(request(&selected))
+        .await
+        .map_err(|error| {
+            azami_cli::task_completion_failure(
+                error,
+                subcommand,
+                id,
+                azami_cli::team_inspection_command(&selected.run, false),
+            )
+            .for_member(&selected)
+        })?;
+    Ok((selected, id.to_owned(), result))
+}
+
+pub(super) async fn dispatch_team_mutation(
+    command: &Command,
+    binding: &mut Option<MemberConnectionBinding>,
+    json: bool,
+    language: Language,
+) -> Result<bool, Failure> {
+    use azami_cli::RunSubcommand;
+
+    let Command::Run { action } = command else {
+        return Ok(false);
+    };
+    let Some(selector) = action.member_actor() else {
+        return Ok(false);
+    };
+    if action.unconfirmed_target().is_some() {
+        return Ok(false);
+    }
+    let (intent, id, request) = match action {
+        RunSubcommand::Rename {
+            name, command_id, ..
+        } => {
+            action.validate_proposed_name()?;
+            (
+                Intent::TeamRename { name },
+                command_id.clone(),
+                WireCommand::from(azami_client::RenameTeamRequest {
+                    team_id: selector.run.clone(),
+                    command_id: command_id.clone(),
+                    name: name.clone(),
+                    ..Default::default()
+                }),
+            )
+        }
+        RunSubcommand::End { command_id, .. } => {
+            let id = azami_cli::team_close_command_id(command_id.as_deref());
+            let request = azami_client::EndRunRequest {
+                run_id: selector.run.clone(),
+                command_id: id.clone(),
+                ..Default::default()
+            };
+            (Intent::TeamClose, id, request.into())
+        }
+        _ => return Ok(false),
+    };
+    let rename = matches!(intent, Intent::TeamRename { .. });
+    let prepared = prepare(&selector, intent, Some(&id), false, binding, deadline()?)
+        .await
+        .and_then(|prepared| prepared.ok_or_else(incompatible))
+        .map_err(|error| {
+            if matches!(error, Failure::SelectedMember { .. }) {
+                return error;
+            }
+            let error = match error.report().code {
+                "member_selection_no_match" if rename => Failure::TeamRenameAuthorityLost {
+                    inspect: azami_cli::team_inspection_command(&selector.run, true),
+                },
+                "member_selection_no_match" => Failure::ExplicitTeamSeatUnavailable {
+                    inspect: format!(
+                        "azami team show --operator --team {}",
+                        azami_cli::quote_shell_word(&selector.run)
+                    ),
+                },
+                _ => error,
+            };
+            Failure::SelectedActor {
+                mode: "member",
+                error: Box::new(error),
+            }
+        })?;
+    let selected = actor(&prepared)?;
+    let result = prepared.execute(request).await.map_err(|error| {
+        if rename {
+            azami_cli::team_rename_failure(error, &selected.run, &id, false)
+        } else {
+            azami_cli::team_close_failure(error, &selected.run, &id)
+        }
+        .for_member(&selected)
+    })?;
+    let mut output = Vec::new();
+    let recorded = match result {
+        WireResult::RenamedTeam(result) if rename => Some(azami_cli::write_team_rename_result(
+            &mut output,
+            *result,
+            id,
+            false,
+            json,
+            language,
+        )?),
+        WireResult::ClosedTeam(result) if !rename => {
+            azami_cli::write_run_end_result(&mut output, &result.run_id, &id, json, language)?;
+            None
+        }
+        _ => return Err(incompatible().for_member(&selected)),
+    };
+    publish_single_member_result(
+        io::stdout().lock(),
+        &output,
+        &selected,
+        recorded.as_ref(),
+        json,
+    )?;
+    Ok(true)
+}
+
 pub(super) async fn dispatch_single_task(
     command: &mut Command,
     binding: &mut Option<MemberConnectionBinding>,
@@ -450,6 +595,70 @@ pub(super) async fn dispatch_single_task(
 ) -> Result<bool, Failure> {
     let mut output = Vec::new();
     let (selected, recorded) = match command {
+        Command::Task(TaskCommand::Close(args)) => {
+            let request = args.prepare_request();
+            let (selected, id, result) = complete_task(
+                &args.actor,
+                Intent::TaskClose {
+                    task: &request.assignment_id,
+                },
+                &request.command_id,
+                "close",
+                |selected| {
+                    let mut request = request.clone();
+                    request.run_id.clone_from(&selected.run);
+                    WireCommand::from(request)
+                },
+                binding,
+            )
+            .await?;
+            let WireResult::ClosedTask(result) = result else {
+                return Err(incompatible());
+            };
+            let recorded = azami_cli::CloseArgs::write_result(
+                &mut output,
+                *result,
+                id,
+                azami_cli::team_inspection_command(&selected.run, false),
+                json,
+                language,
+            )
+            .map_err(|error| error.for_member(&selected))?;
+            (selected, Some(recorded))
+        }
+        Command::Task(TaskCommand::Cancel(args)) if args.member_actor().is_some() => {
+            let selector = args.member_actor().ok_or(Failure::InvalidArguments)?;
+            let request = args.prepare_request();
+            let (selected, id, result) = complete_task(
+                &selector,
+                Intent::TaskCancel {
+                    task: &request.assignment_id,
+                    reason: &request.reason,
+                },
+                &request.command_id,
+                "cancel",
+                |selected| {
+                    let mut request = request.clone();
+                    request.run_id.clone_from(&selected.run);
+                    WireCommand::from(request)
+                },
+                binding,
+            )
+            .await?;
+            let WireResult::CanceledTask(result) = result else {
+                return Err(incompatible());
+            };
+            let recorded = azami_cli::CancelArgs::write_result(
+                &mut output,
+                *result,
+                id,
+                azami_cli::team_inspection_command(&selected.run, false),
+                json,
+                language,
+            )
+            .map_err(|error| error.for_member(&selected))?;
+            (selected, Some(recorded))
+        }
         Command::Task(TaskCommand::Create(args)) => {
             let deadline = deadline()?;
             let reconcile_only = args.has_explicit_command_id() && args.actor.run.is_empty();
@@ -711,7 +920,7 @@ pub(super) async fn dispatch_single_task(
         }
         _ => return Ok(false),
     };
-    publish_single_task_result(
+    publish_single_member_result(
         io::stdout().lock(),
         &output,
         &selected,
@@ -721,7 +930,7 @@ pub(super) async fn dispatch_single_task(
     Ok(true)
 }
 
-fn publish_single_task_result(
+fn publish_single_member_result(
     mut stdout: impl Write,
     output: &[u8],
     selected: &MemberArgs,
@@ -812,7 +1021,7 @@ fn shared_task_writes_keep_inspection_context_when_stdout_fails() {
             ),
         ] {
             let failure =
-                publish_single_task_result(ClosedOutput, &output, &actor, Some(&recorded), json)
+                publish_single_member_result(ClosedOutput, &output, &actor, Some(&recorded), json)
                     .unwrap_err();
             let report = failure.report();
             assert_eq!(
