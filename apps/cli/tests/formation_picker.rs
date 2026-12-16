@@ -211,14 +211,24 @@ fn explains_a_pending_session_in_both_languages() {
     for (language, guidance) in [
         (
             Language::English,
-            "Start the intended agent in that pane if needed",
+            [
+                "Do not send input to this pane.",
+                "Ask a human to complete the first turn",
+                "then refresh seating.",
+            ],
         ),
         (
             Language::Japanese,
-            "対象のエージェントが起動していなければ、そのペインで起動",
+            [
+                "窓には入力を送らないでください。",
+                "人にその窓で初回のやり取りをしてもらって",
+                "配席を更新してください。",
+            ],
         ),
     ] {
         let text = PickerText::new(language).unwrap().render(&picker).unwrap();
-        assert!(text.contains(guidance));
+        for phrase in guidance {
+            assert!(text.contains(phrase), "missing {phrase:?} in {text:?}");
+        }
     }
 }
