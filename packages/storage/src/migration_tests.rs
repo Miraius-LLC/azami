@@ -223,14 +223,16 @@ macro_rules! additive_startup_cases {
             ..Migrator::DEFAULT
         };
         let startup = || Some(Instant::now() + Duration::from_secs(10));
+        let insufficient_budget = $run(
+            pool,
+            &old,
+            Some(Instant::now() + Duration::from_millis(500)),
+        )
+        .await
+        .expect_err("the migration cannot fit in the remaining startup time");
         assert_eq!(
-            $run(
-                pool,
-                &old,
-                Some(Instant::now() + Duration::from_millis(500))
-            )
-            .await,
-            Err(MigrationFailure::RequiresMigration),
+            insufficient_budget,
+            MigrationFailure::StartupBudgetInsufficient,
         );
         $run(pool, &old, startup()).await.unwrap();
         sqlx::query("CREATE TABLE azami_old (id BIGINT)")

@@ -669,6 +669,14 @@ mod tests {
             .connect_with(options.database("azami_additive_startup"))
             .await
             .unwrap();
+        // A competing SQLx migration holds this advisory lock until it finishes.
+        let mut blocker = pool.acquire().await.unwrap();
+        blocker.lock().await.unwrap();
+        let blocked = migrate(&pool, Some(Instant::now() + Duration::from_secs(1))).await;
+        blocker.unlock().await.unwrap();
+        drop(blocker);
+        assert_eq!(blocked, Err(MigrationFailure::StartupTimeout));
+
         crate::migration_tests::additive_startup_cases!(
             &pool,
             &MIGRATIONS,

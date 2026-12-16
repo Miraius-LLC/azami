@@ -2823,6 +2823,12 @@ mod config_environment_tests {
                 retry,
             ),
             (
+                MigrationFailure::StartupBudgetInsufficient,
+                "retry_after_contention",
+                true,
+                retry,
+            ),
+            (
                 MigrationFailure::IncompatibleGeneration,
                 "use_compatible_release",
                 false,
@@ -2867,6 +2873,19 @@ mod config_environment_tests {
             let english = failure.report();
             let japanese = failure.terminal_report(Language::Japanese);
             assert_ne!(english.message, japanese.message, "{}", kind.code());
+            match kind {
+                MigrationFailure::RequiresMigration => {
+                    assert!(english.message.contains("requires an explicit migration"));
+                    assert!(japanese.message.contains("明示的なマイグレーションが必要"));
+                }
+                MigrationFailure::StartupTimeout | MigrationFailure::StartupBudgetInsufficient => {
+                    assert!(english.message.contains("startup time budget"));
+                    assert!(english.message.contains("operations holding Ledger locks"));
+                    assert!(japanese.message.contains("起動時の制限時間"));
+                    assert!(japanese.message.contains("台帳をロックしている操作"));
+                }
+                _ => {}
+            }
             for report in [&english, &japanese] {
                 assert_eq!(report.log_code(), kind.code());
                 assert_eq!(report.code, kind.code());
@@ -2900,6 +2919,10 @@ mod config_environment_tests {
                 "azami server migrate --help",
             ),
             (MigrationFailure::StartupTimeout, "azami server --help"),
+            (
+                MigrationFailure::StartupBudgetInsufficient,
+                "azami server --help",
+            ),
         ] {
             let failure = classify_storage_failure(
                 &StorageError::Migrate(Backend::Postgres, kind),
