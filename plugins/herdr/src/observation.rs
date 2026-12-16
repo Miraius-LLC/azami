@@ -388,8 +388,16 @@ struct AgentSession {
 impl AgentSession {
     fn binding_id(&self) -> Option<SessionId> {
         (self.kind == "id" && !self.value.is_empty())
-            .then(|| SessionId(json!([self.source, self.agent, self.value]).to_string()))
+            .then(|| session_binding(&self.source, &self.agent, &self.value))
     }
+}
+
+fn session_binding(source: &str, agent: &str, session: &str) -> SessionId {
+    SessionId(json!([source, agent, session]).to_string())
+}
+
+pub(crate) fn matches_claude_session(binding: &SessionId, session: &str) -> bool {
+    !session.is_empty() && *binding == session_binding("herdr:claude", "claude", session)
 }
 
 impl Pane {

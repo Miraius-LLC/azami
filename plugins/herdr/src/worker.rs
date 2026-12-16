@@ -81,6 +81,11 @@ pub struct HerdrWorkerHost {
 }
 
 impl HerdrWorkerHost {
+    /// Compare a Claude Code caller session with a Herdr observation binding.
+    pub fn matches_claude_session(binding: &azami_plugin::SessionId, session: &str) -> bool {
+        crate::observation::matches_claude_session(binding, session)
+    }
+
     /// Offer a setup prompt using this host's captured socket.
     ///
     /// # Errors

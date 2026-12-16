@@ -941,7 +941,7 @@ const WRITE: &[&str] = &[
 const READ: &[&str] = &["task", "read", "--team", TEAM, "--task", "task:matrix-task"];
 
 fn start_fake_herdr(socket: &Path) -> tokio::task::JoinHandle<()> {
-    start_fake_herdr_with_gate(socket, None)
+    start_fake_herdr_with_gate(socket, None, "fixture")
 }
 
 struct CredentialGate {
@@ -953,6 +953,7 @@ struct CredentialGate {
 fn start_fake_herdr_with_gate(
     socket: &Path,
     gate: Option<CredentialGate>,
+    session_source: &'static str,
 ) -> tokio::task::JoinHandle<()> {
     let listener = UnixListener::bind(socket).unwrap();
     let gate = Arc::new(Mutex::new(gate));
@@ -984,9 +985,9 @@ fn start_fake_herdr_with_gate(
                             pause.resume.await.unwrap();
                         }
                         serde_json::json!({"type":"session_snapshot","snapshot":{"panes":[
-                            {"pane_id":PANE,"agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"fixture-session"}},
-                            {"pane_id":REVIEW_PANE,"agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}},
-                            {"pane_id":SUCCESSOR_PANE,"agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"successor-session"}}
+                            {"pane_id":PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"fixture-session"}},
+                            {"pane_id":REVIEW_PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"review-session"}},
+                            {"pane_id":SUCCESSOR_PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"successor-session"}}
                         ]}})
                     }
                     _ => return, // No native session is attached to the fake panes.
@@ -1001,6 +1002,41 @@ fn start_fake_herdr_with_gate(
             });
         }
     })
+}
+
+#[tokio::test]
+async fn claude_session_mismatch_rejects_reads_and_writes_before_server_calls() {
+    let binary = Path::new(CURRENT);
+    let fixture = Fixture::start_with_database(binary, false, None, true).await;
+    let herdr = start_fake_herdr_with_gate(&fixture.socket, None, "herdr:claude");
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take_requests();
+    for args in [
+        &["member", "show", "--team", TEAM][..],
+        &["task", "list", "--team", TEAM],
+        CREATE,
+    ] {
+        let output = fixture_command(fixture.directory.path(), binary)
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env("HERDR_PANE_ID", PANE)
+            .env("CLAUDE_CODE_SESSION_ID", "other-session")
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+            .args(["--lang", "en", "--json"])
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.code(), Some(15), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(
+            error["diagnostic"]["reason"],
+            "member_caller_session_mismatch"
+        );
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("other-session"));
+        assert_eq!(trace.take_requests(), (0, 0), "{args:?}");
+    }
+    herdr.abort();
 }
 
 async fn register_worker(fixture: &Fixture, operator: &Client) {
@@ -1157,6 +1193,7 @@ async fn rejected_member_exchange_reprepares_only_the_original_seat() {
                 reached,
                 resume: released,
             }),
+            "fixture",
         );
         let cli = fixture_command(fixture.directory.path(), binary)
             .env_remove(azami_config::CLIENT_TOKEN_ENV)

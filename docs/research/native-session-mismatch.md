@@ -148,3 +148,30 @@ through its authorized integration and recheck the existing seat. If
 the intended conversation actually changed, use an explicit authorized
 seating operation before any new delivery decision. A registry-only or
 manually supplied ID must never silently replace the stored binding.
+
+## Caller session and inherited pane context
+
+A separate CLI incident concerned selecting the acting seat. Claude Code
+2.1.348 was run with a disposable home and a loopback mock API. In its
+initial session a Bash tool saw a `CLAUDE_CODE_SESSION_ID` matching the
+`SessionStart` hook. The Bash process had a Claude ancestor, but the
+process ancestry did not identify its conversation. The
+[Claude Code environment variable reference](https://code.claude.com/docs/en/env-vars)
+documents the Bash and PowerShell variable.
+
+In Herdr 0.9.5, two disposable panes had different session IDs registered.
+Running `claude --resume` for the first conversation from the second pane's
+shell produced a `SessionStart` event with the first conversation's ID and
+the second pane's inherited `HERDR_PANE_ID`. The probe recorded the hook
+without forwarding a session update to Herdr, so the second pane retained
+its earlier observation. This reproduced the disagreement with real
+processes. Whether the normal Herdr hook updates the observation in time
+in the reported environment was not tested. The resumed Bash environment
+was also not measured in this fixture.
+
+Before the fix, CLI Member binding resolved the selected pane's unique
+Herdr observation and used that session for the seat request without
+comparing a Claude caller session. The CLI now checks a supplied caller
+session against that same observation before asking the Server for Member
+authority. It neither searches for another seat on disagreement nor
+changes the trusted OS-user boundary.
