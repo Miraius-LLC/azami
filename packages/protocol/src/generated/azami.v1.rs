@@ -20901,14 +20901,12 @@ impl ::buffa::ExtensionSet for DiscoverMemberSeatsResponse {
 /// Deliberately separate from the coordinator's full picker projection.
 #[derive(Clone, PartialEq, Default)]
 pub struct ListMemberPanesRequest {
-    /// Field 1: `run_id`
-    pub run_id: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
 impl ::core::fmt::Debug for ListMemberPanesRequest {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        f.debug_struct("ListMemberPanesRequest").field("run_id", &self.run_id).finish()
+        f.debug_struct("ListMemberPanesRequest").finish()
     }
 }
 impl ListMemberPanesRequest {
@@ -20938,9 +20936,6 @@ impl ::buffa::Message for ListMemberPanesRequest {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         let mut size = 0u64;
-        if !self.run_id.is_empty() {
-            size += 1u64 + ::buffa::types::string_encoded_len(&self.run_id) as u64;
-        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -20951,9 +20946,6 @@ impl ::buffa::Message for ListMemberPanesRequest {
     ) {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
-        if !self.run_id.is_empty() {
-            ::buffa::types::put_string_field(1u32, &self.run_id, buf);
-        }
         self.__buffa_unknown_fields.write_to(buf);
     }
     fn merge_field(
@@ -20967,13 +20959,6 @@ impl ::buffa::Message for ListMemberPanesRequest {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         match tag.field_number() {
-            1u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                ::buffa::types::merge_string(&mut self.run_id, buf)?;
-            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -20982,7 +20967,6 @@ impl ::buffa::Message for ListMemberPanesRequest {
         ::core::result::Result::Ok(())
     }
     fn clear(&mut self) {
-        self.run_id.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -62853,8 +62837,6 @@ pub mod __buffa {
         /// Deliberately separate from the coordinator's full picker projection.
         #[derive(Clone, Debug, Default)]
         pub struct ListMemberPanesRequestView<'a> {
-            /// Field 1: `run_id`
-            pub run_id: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ListMemberPanesRequestView<'a> {
@@ -62893,13 +62875,6 @@ pub mod __buffa {
                 let view = self;
                 let mut cur = cur;
                 match tag.field_number() {
-                    1u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        )?;
-                        view.run_id = ::buffa::types::borrow_str(&mut cur)?;
-                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -62929,7 +62904,6 @@ pub mod __buffa {
                 use ::buffa::alloc::string::ToString as _;
                 let _ = __buffa_src;
                 ::core::result::Result::Ok(super::super::ListMemberPanesRequest {
-                    run_id: self.run_id.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -62944,11 +62918,6 @@ pub mod __buffa {
                 #[allow(unused_imports)]
                 use ::buffa::Enumeration as _;
                 let mut size = 0u64;
-                if !self.run_id.is_empty() {
-                    size
-                        += 1u64
-                            + ::buffa::types::string_encoded_len(&self.run_id) as u64;
-                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -62960,9 +62929,6 @@ pub mod __buffa {
             ) {
                 #[allow(unused_imports)]
                 use ::buffa::Enumeration as _;
-                if !self.run_id.is_empty() {
-                    ::buffa::types::put_string_field(1u32, &self.run_id, buf);
-                }
                 self.__buffa_unknown_fields.write_to(buf);
             }
         }
@@ -63057,11 +63023,6 @@ pub mod __buffa {
             #[must_use]
             pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
                 self.0.into_bytes()
-            }
-            /// Field 1: `run_id`
-            #[must_use]
-            pub fn run_id(&self) -> &'_ str {
-                self.0.reborrow().run_id
             }
         }
         impl ::core::convert::From<

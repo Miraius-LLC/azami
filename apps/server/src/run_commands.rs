@@ -1317,7 +1317,7 @@ fn run_epoch_ms(time: SystemTime) -> Result<i64, ConnectError> {
         .ok_or_else(|| ConnectError::internal("The server clock is unavailable"))
 }
 
-pub(crate) fn authorization_error(error: RunAuthorizationError) -> ConnectError {
+fn authorization_error(error: RunAuthorizationError) -> ConnectError {
     match error {
         RunAuthorizationError::Denied => {
             ConnectError::permission_denied("The caller cannot perform this Run operation")

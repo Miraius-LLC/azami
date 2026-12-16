@@ -1180,6 +1180,10 @@ impl WorkerTransport {
         token: &str,
         request: &azami_protocol::azami::v1::ListActiveTeamsRequest,
     ) -> Result<azami_protocol::azami::v1::ListActiveTeamsResponse, ConnectError> {
+        use crate::formation_reads::{read_error, team_directory_limit, team_directory_response};
+        use azami_application::{LoadRunError, ReadRunError};
+
+        let limit = self.finish_prepared_read(pending, token, team_directory_limit(request))?;
         let placement = pending
             .placements
             .first()
@@ -1207,17 +1211,17 @@ impl WorkerTransport {
                 },
             )
             .await
-            .map_err(preparation_storage_error);
+            .map_err(|error| read_error(ReadRunError::Load(LoadRunError::from(error))));
         let teams = self.finish_prepared_read(pending, token, teams)?;
-        let directory = azami_application::TeamDirectory::authorized(
+        let directory = azami_application::authorize_team_directory(
             &teams,
             &prepared_principal(pending, placement),
             request.machine_id.as_deref(),
         )
-        .map_err(crate::run_commands::authorization_error)?;
+        .map_err(|error| read_error(ReadRunError::Load(LoadRunError::from(error))))?;
         self.confirm_entry_live(pending)
             .map_err(|_| EntryError::Rejected.rpc_error())?;
-        crate::formation_reads::team_directory_response(directory, request)
+        team_directory_response(directory, request, limit)
     }
 
     async fn execute_prepared_read(
@@ -1309,9 +1313,7 @@ impl WorkerTransport {
                         .await?,
                 ))
             }
-            WireCommand::ListPanes(request)
-                if route == Route::PaneList && request.run_id.is_empty() =>
-            {
+            WireCommand::ListPanes(_) if route == Route::PaneList => {
                 pending.check_payload(Intent::PaneList)?;
                 self.consume_prepared_read(&pending, token).await?;
                 let panes = crate::run_commands::member_pane_inventory(&self.connections);

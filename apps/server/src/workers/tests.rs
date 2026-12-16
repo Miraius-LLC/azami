@@ -2163,6 +2163,12 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .await;
     assert_eq!(vacated.unwrap_err().code, member_binding_rejected().code);
 
+    let before_end_inventory = prepare_inventory(worker, "pane", "session")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
     let accepted = unary("FormationService/EndRun", coordinator)
         .body(end)
         .send()
@@ -2183,14 +2189,28 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             session_id: binding.session_id,
         })
     );
-    let ended_inventory = prepare_inventory(worker, "pane", "session")
+    let ended_inventory = unary("WorkerService/ExecuteFormationEntry", worker)
+        .header(
+            FORMATION_PREPARATION_HEADER,
+            before_end_inventory.headers()[FORMATION_PREPARATION_HEADER].clone(),
+        )
+        .body(
+            connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
+                command: Some(ListMemberPanesRequest::default().into()),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
         .send()
         .await
         .unwrap();
-    assert!(
-        ended_inventory.status().is_client_error(),
-        "{ended_inventory:?}"
-    );
+    assert_eq!(ended_inventory.status(), StatusCode::FORBIDDEN);
+    prepare_inventory(worker, "pane", "session")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
     let ended_start = unary(start_procedure, coordinator)
         .body(start_request(
             "ended-follow-on",
