@@ -214,7 +214,11 @@ service FormationService {
   rpc SubmitReport(SubmitReportRequest) returns (SubmitReportResponse);
 
   // Accept a result and close a non-code Assignment as the current coordinator.
+  // Keep the Member credential route through release N. Remove this RPC in N+1
+  // once all clients use ExecuteFormationEntry, per ADR 0003.
   rpc CloseAssignment(CloseAssignmentRequest) returns (CloseAssignmentResponse);
+  // Keep legacy Member credential acceptance through release N. Remove that
+  // authority in N+1 per ADR 0003. Explicit Operator cancellation remains.
   rpc CancelAssignment(CancelAssignmentRequest) returns (CancelAssignmentResponse);
 
   // Apply a confirmed batch of seating changes to an existing Run.
@@ -237,6 +241,7 @@ service FormationService {
 
   // Minimal deployment inventory for a verified active Member.
   // Requires formation.member-pane-list.
+  // Remove in the next release after the shared-entry CLI is deployed.
   rpc ListMemberPanes(ListMemberPanesRequest) returns (ListMemberPanesResponse);
 
   // Read visible pane observations and optional Run seating for a picker.
@@ -1425,8 +1430,11 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_TEAM_SHOW = 7;
   FORMATION_ENTRY_ROUTE_MESSAGE_READ = 8;
   FORMATION_ENTRY_ROUTE_MESSAGE_WRITE = 9;
-  FORMATION_ENTRY_ROUTE_TASK_CLOSE = 10;
-  FORMATION_ENTRY_ROUTE_TASK_CANCEL = 11;
+  FORMATION_ENTRY_ROUTE_TEAM_LIST = 10;
+  FORMATION_ENTRY_ROUTE_MEMBER_LIST = 11;
+  FORMATION_ENTRY_ROUTE_PANE_LIST = 12;
+  FORMATION_ENTRY_ROUTE_TASK_CLOSE = 13;
+  FORMATION_ENTRY_ROUTE_TASK_CANCEL = 14;
 }
 
 message PrepareFormationEntryRequest {
@@ -1474,8 +1482,10 @@ message ExecuteFormationEntryRequest {
     ReadWaitReportBatch read_wait_batch = 7;
     TeamMessageRequest read_message = 8;
     SubmitTeamMessage submit_message = 9;
-    CloseAssignmentRequest close_task = 10;
-    CancelAssignmentRequest cancel_task = 11;
+    ListActiveTeamsRequest list_teams = 10;
+    ListMemberPanesRequest list_panes = 11;
+    CloseAssignmentRequest close_task = 12;
+    CancelAssignmentRequest cancel_task = 13;
   }
 }
 
@@ -1534,7 +1544,9 @@ message ExecuteFormationEntryResponse {
     OpenPreparedReportReader report_reader = 6;
     WaitReportBatch wait_batch = 7;
     TeamMessageResponse message = 8;
-    CloseAssignmentResponse closed_task = 9;
-    CancelAssignmentResponse canceled_task = 10;
+    ListActiveTeamsResponse teams = 9;
+    ListMemberPanesResponse panes = 10;
+    CloseAssignmentResponse closed_task = 11;
+    CancelAssignmentResponse canceled_task = 12;
   }
 }

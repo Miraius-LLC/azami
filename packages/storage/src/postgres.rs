@@ -120,6 +120,8 @@ mod target_tests {
             "AZAMI_TEST_POSTGRES_REPORT_E2E_URL",
             "AZAMI_TEST_POSTGRES_STAGE_B_URL",
             "AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL",
+            "AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL",
+            "AZAMI_TEST_POSTGRES_SEATED_LIST_URL",
         ];
         let optional = OPTIONAL
             .iter()
