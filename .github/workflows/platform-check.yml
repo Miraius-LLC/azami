@@ -9,6 +9,8 @@ on:
       - '.config/release/check-native-keyring.sh'
       - 'packages/config/src/credentials.rs'
       - 'packages/config/tests/credentials.rs'
+      - 'packages/plugin/**'
+      - 'xtask/src/release_version.rs'
   workflow_dispatch:
     inputs:
       expected_commit:
