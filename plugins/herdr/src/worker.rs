@@ -111,6 +111,20 @@ impl WorkerHost for HerdrWorkerHost {
         Box::pin(crate::observation::native_sessions(&self.socket))
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn is_foreground_process<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+        pid: u32,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        Box::pin(async move {
+            let processes = crate::observation::foreground_processes(&self.socket, target)
+                .await
+                .map_err(|_| HostUnavailable)?;
+            Ok(pid != 0 && processes.iter().any(|process| process.pid == pid))
+        })
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn native_socket<'a>(
         &'a self,

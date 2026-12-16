@@ -152,9 +152,9 @@ impl Storage {
                 return Err(LedgerError::RunActorRequired);
             }
             let coordinator_placement = placement_event_id(&rows, coordinator).ok_or(LedgerError::InvalidEvent)?;
-            confirm_actor(coordinator_placement)?;
             if let Some(mut existing) = by_command(&mut tx, command).await? {
                 if existing.run_id != team.0 || existing.member_id != target.0 {
+                    confirm_actor(coordinator_placement)?;
                     return Ok(None);
                 }
                 if existing.phase == "reserved"
@@ -167,9 +167,11 @@ impl Storage {
                     // a late parent report arrives.
                     "closed".clone_into(&mut existing.phase);
                 }
+                confirm_actor(coordinator_placement)?;
                 return Ok(Some(existing));
             }
             let Some(intent) = intent else {
+                confirm_actor(coordinator_placement)?;
                 return Ok(None);
             };
             if recorded_range(tx.connection(), command).await?.is_some() || target == coordinator {
@@ -218,6 +220,7 @@ impl Storage {
             })
             .map_err(|_| LedgerError::Write)?
             .ok_or(LedgerError::CommandConflict)?;
+            confirm_actor(coordinator_placement)?;
             Ok(Some(saved))
         }
         .await;

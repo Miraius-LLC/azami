@@ -48,6 +48,13 @@ disposable Server with synthetic Claude observations. They verify that
 a surviving parent can claim after Server replacement and that losing
 a parent after a claim leaves the original outcome inspectable and the
 old seat removable. A separate fixture transfers the seat, restores
-the old observed UUID, and rejects its still-current-time proof. The
+the old observed UUID, and rejects its unexpired proof. The
 ledger contract checks expiration and re-reservation on both database
 adapters, and refuses another command after the replacement is claimed.
+
+Additional regression cases connect from a same-user process without
+ownership of the observed child, drop a committed reservation response,
+and cancel a local frame exchange on a deadline and on child exit. They
+verify that a second claim cannot authorize a spawn, a replaced Worker
+ends local waiting, and a failed final proof check rolls back the
+tentative reservation on both database adapters.
