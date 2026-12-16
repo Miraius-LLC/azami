@@ -106,12 +106,16 @@ impl Storage {
             if run.operator_id() != Some(owner) {
                 return Err(LedgerError::RunActorRequired);
             }
+            if !rows
+                .iter()
+                .any(|row| row.entry.command_id.as_deref() == Some(command_id))
+            {
+                return Err(LedgerError::CommitUnknown);
+            }
             let range = recorded_range(tx.connection(), command_id)
                 .await?
+                .filter(|range| range.run_id == team.0)
                 .ok_or(LedgerError::CommitUnknown)?;
-            if range.run_id != team.0 {
-                return Err(LedgerError::CommandConflict);
-            }
             recorded_rebind(
                 &rows,
                 &range,

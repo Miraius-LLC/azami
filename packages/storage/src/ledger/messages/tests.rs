@@ -1928,7 +1928,7 @@ async fn message_name_upgrade(storage: Storage, through: i64, naming: i64) {
 }
 
 async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
-    use crate::{MemberRebind, RebindAuthority};
+    use crate::{MemberRebind, RebindAuthority, ledger::append_worker_event_in_write};
     use azami_formation::{
         DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, DeliveryReceiptRecord,
         DeliveryReceiptSource, DeliveryReceiptStage,
@@ -1958,35 +1958,43 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             .await
             .unwrap()
     );
-    storage
-        .retry_message_notice(
-            &pending_id,
-            (node, "old-generation"),
-            1,
-            (ORIGIN, &member.digest),
-            || Ok(()),
-        )
-        .await
-        .unwrap();
-
     let team = lead.team();
     let evidence = DeliveryHookEvidence {
         session_id: lead.binding.session_id.clone(),
         token_digest: [19; 32],
     };
-    let fixture_event = |id: &str, transition| NewLedgerEvent {
+    let fixture_event = |id: &str, delivery: &DeliveryId, transition| NewLedgerEvent {
         event_id: id.into(),
         occurred_at: 5,
         source_at: None,
         actor: LedgerActor::default(),
         node_id: Some(lead.binding.node_id.clone()),
         command_id: Some(id.into()),
-        causation_id: Some(admitted_id.0.clone()),
+        causation_id: Some(delivery.0.clone()),
         event: RunEvent {
             run: team.clone(),
             transition,
         },
     };
+    // Seed an elapsed retry so the handoff preserves its schedule without
+    // waiting for a real database clock.
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    append_worker_event_in_write(
+        &mut tx,
+        &fixture_event(
+            "elapsed-notice-retry",
+            &pending_id,
+            RunTransition::RetryMessageNotice {
+                delivery: pending_id.clone(),
+                generation: "old-generation".into(),
+                attempt: 1,
+                retry_at_ms: 1,
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
     let admitted_offer = offers
         .iter()
         .find(|offer| offer.delivery == admitted_id)
@@ -2004,6 +2012,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     );
     let bind = fixture_event(
         &format!("worker-bind:{}:old-generation:1", admitted_id.0),
+        &admitted_id,
         RunTransition::BindDeliverySession {
             delivery: admitted_id.clone(),
             evidence: evidence.clone(),
@@ -2133,6 +2142,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     );
     let late = fixture_event(
         "late-original-notice-receipt",
+        &admitted_id,
         RunTransition::RecordDeliveryReceipt {
             delivery: admitted_id.clone(),
             receipt: DeliveryReceiptRecord {
@@ -2166,6 +2176,158 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     assert_eq!(current.delivery_receipts(&admitted_id).len(), 1);
     assert!(current.delivery_receipts(successor).is_empty());
 
+    let reserve_and_bind = async |id: &DeliveryId, generation: &str, binding: &SeatBinding| {
+        let offer = storage
+            .message_notice_candidates(node, generation)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|offer| &offer.delivery == id)
+            .unwrap();
+        assert_eq!(offer.message_id, pending.id);
+        assert_eq!(&offer.destination, binding);
+        assert!(
+            storage
+                .reserve_message_notice(&offer, generation, (ORIGIN, &member.digest), || Ok(()))
+                .await
+                .unwrap()
+        );
+        let bind = fixture_event(
+            &format!("worker-bind:{}:{generation}:{}", id.0, offer.attempt),
+            id,
+            RunTransition::BindDeliverySession {
+                delivery: id.clone(),
+                evidence: DeliveryHookEvidence {
+                    session_id: binding.session_id.clone(),
+                    token_digest: [23; 32],
+                },
+                native_session_id: Some(generation.into()),
+            },
+        );
+        storage
+            .append_worker_delivery_evidence_for_offer(&bind, Some(generation), || Ok(()))
+            .await
+            .unwrap();
+        bind.event_id
+    };
+    let middle_bind = reserve_and_bind(successor, "middle-generation", &destination).await;
+    let (_, current_event) = storage
+        .read_rebind_placement(&team, &RebindAuthority::Owner("owner"), recipient)
+        .await
+        .unwrap();
+    let final_destination = SeatBinding {
+        session_id: "final-session".into(),
+        ..destination.clone()
+    };
+    storage
+        .rebind_member(
+            MemberRebind {
+                previous_placement: &current_event,
+                destination: &final_destination,
+                binding_revision: "final-revision",
+                ..command("final-rebind")
+            },
+            RebindAuthority::Owner("owner"),
+            async |_| Ok(((), Ok(()))),
+        )
+        .await
+        .unwrap();
+    let rows = storage.read_run_events(&team).await.unwrap();
+    let final_id = rows
+        .iter()
+        .find_map(|row| match &row.entry.event.transition {
+            RunTransition::RebindMessageNotice {
+                delivery,
+                predecessor,
+                ..
+            } if predecessor == *successor => Some(delivery.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let final_bind = reserve_and_bind(&final_id, "final-generation", &final_destination).await;
+    let admit = async |id: &DeliveryId, generation: &str, session: &str, bind: &str| {
+        storage
+            .append_delivery_input_admission(
+                id,
+                node,
+                DeliveryInputBinding {
+                    generation,
+                    expected_session_id: session,
+                    bind_event_id: bind,
+                },
+                (1_000, 0),
+                || Ok(()),
+            )
+            .await
+    };
+    assert!(
+        admit(
+            successor,
+            "middle-generation",
+            &destination.session_id,
+            &middle_bind
+        )
+        .await
+        .is_err()
+    );
+    let admit_final = || {
+        admit(
+            &final_id,
+            "final-generation",
+            &final_destination.session_id,
+            &final_bind,
+        )
+    };
+    assert!(admit_final().await.unwrap().is_some());
+    assert!(admit_final().await.is_err());
+    let receipt_id = "final-notice-receipt";
+    let receipt = fixture_event(
+        receipt_id,
+        &final_id,
+        RunTransition::RecordDeliveryReceipt {
+            delivery: final_id.clone(),
+            receipt: DeliveryReceiptRecord {
+                event_id: receipt_id.into(),
+                occurred_at: 5,
+                source_at: None,
+                stage: DeliveryReceiptStage::TurnStarted,
+                source: DeliveryReceiptSource::AgentHook,
+                after_run_end: false,
+            },
+            hook_evidence: Some(DeliveryHookEvidence {
+                session_id: "final-generation".into(),
+                token_digest: [23; 32],
+            }),
+        },
+    );
+    storage
+        .append_worker_delivery_evidence_for_offer(&receipt, Some("final-generation"), || Ok(()))
+        .await
+        .unwrap();
+    let rows = storage.read_run_events(&team).await.unwrap();
+    let admissions: Vec<_> = rows
+        .iter()
+        .filter_map(|row| match &row.entry.event.transition {
+            RunTransition::AdmitDeliveryInput { delivery, .. }
+                if [&pending_id, *successor, &final_id].contains(&delivery) =>
+            {
+                Some(delivery.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(admissions, [final_id]);
+    let pending_command = pending.id.strip_prefix("message:").unwrap();
+    let MessageOutcome::Recorded(message) = storage
+        .lookup_message(member.scope(), pending_command)
+        .await
+        .unwrap()
+    else {
+        panic!("the original Message must retain the notice receipt");
+    };
+    assert_eq!(message.receipt.id, pending.id);
+    assert_eq!(message.notice, MessageNotice::State("turn_started"));
+
     storage.sweep_messages().await.unwrap();
     assert_eq!(
         storage
@@ -2182,6 +2344,15 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             .await,
         Err(LedgerError::RunActorRequired)
     ));
+    seed_team(storage, "run:private-rebind", "another-owner", node, 91).await;
+    for command_id in ["unrecorded-command", "run:private-rebind-start"] {
+        assert!(matches!(
+            storage
+                .recorded_owner_rebind(&team, recipient, "owner", command_id)
+                .await,
+            Err(LedgerError::CommitUnknown)
+        ));
+    }
     let (_, current_event) = storage
         .read_rebind_placement(&team, &RebindAuthority::Owner("owner"), recipient)
         .await

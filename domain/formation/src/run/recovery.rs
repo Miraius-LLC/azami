@@ -153,10 +153,11 @@ impl Run {
         self.link_delivery_successor(delivery, predecessor, &task, destination)
     }
 
-    /// Whether the next ready offer can use the registered rebind head directly.
+    /// Whether the next ready Task offer can use the registered rebind head directly.
     pub fn rebound_delivery_awaits_first_offer(&self, delivery: &DeliveryId) -> bool {
         self.deliveries.get(delivery).is_some_and(|state| {
-            state.offered_generation.is_none()
+            state.task.is_some()
+                && state.offered_generation.is_none()
                 && state.deferred.is_none()
                 && state.predecessor.as_ref().is_some_and(|id| {
                     self.deliveries
@@ -259,7 +260,9 @@ impl Run {
         if state.successor.is_some() {
             return Err(TransitionError::DeliveryOutcomeRecorded);
         }
-        if state.predecessor.is_none() {
+        // Notice predecessors are retired without admission when linked.
+        // Their current seat and input fence are checked by the notice path.
+        if state.predecessor.is_none() || self.is_message_notice(delivery) {
             return Ok(());
         }
         if !self.recovery_intent_eligible(delivery) {
