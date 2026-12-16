@@ -11,6 +11,49 @@ stop admission. In the meantime, let the user exit from Claude itself and
 use the same fresh-start path after the parent observes the exit. This
 gives a usable first slice without changing how the user types in Claude.
 
+## Terminal boundary
+
+Use an Azami-owned parent as the foundation, with an opt-in local entry
+such as `azami agent run claude`. On Unix, launching, signaling, waiting
+for a child, and starting a new session do not require a multiplexer API.
+Keeping interactive Claude in the same terminal does require a controlling
+TTY and correct foreground process-group handling. Prove the same
+foreground, resize, Ctrl-C, and exit behavior in Herdr, tmux, and a plain
+terminal before claiming support for all three. The recorded launch
+fixture only exercised Herdr. [Terminal foreground process groups](https://www.man7.org/linux/man-pages/man3/tcgetpgrp.3.html)
+
+The Herdr plugin can launch that same parent, then observe and display
+its pane. Split placement, picker integration, and Herdr's pane metadata
+are conveniences specific to that host. The parent and the launch-bound
+Claude hook supply the session identity in every terminal. Keep the
+Worker credential and explicit coordinator seat change. A tty name,
+Herdr pane ID, or provider UUID supplied by an unverified caller cannot
+take their place. [Herdr plugins](https://herdr.dev/tui/docs/plugins/)
+
+This separation is viable for local lifecycle control. It is incomplete
+for seating and delivery outside Herdr. The bundled Unix Worker currently
+constructs a Herdr provider (`apps/azami/src/main.rs:2322–2338`), and
+seated CLI resolution reads `HERDR_PANE_ID`
+(`apps/azami/src/main.rs:1908–1919`). A non-Herdr seated workflow also
+needs the existing Worker to resolve the managed instance, prove the
+caller's launch context, and route native delivery and receipts to the
+current session. Reuse the Worker and the existing Node/pane/session
+binding (`domain/formation/src/run/seating.rs:30–36`). An opaque ID for a
+managed terminal can fill the pane field if it is stable for that parent
+and never reused across parents. A fresh child changes the session field.
+Keep this seam small. A Herdr-first seating integration may qualify the
+feature sooner while the same parent remains usable locally in tmux or a
+plain terminal.
+
+Draft admission does not belong to either launcher or plugin. The
+tested Herdr API supplies neither an authoritative Claude composer
+state nor a stop interlock. A plain TTY likewise has no knowledge of
+text Claude has already consumed into its composer. A terminal input
+gate alone also misses native delivery and remote human input. Remote
+exit needs the provider or a genuinely exclusive owner to guarantee
+idle, draft-empty, and no new input together. Until then, use the
+observed local exit path in every interactive host.
+
 ## Evidence and alternatives
 
 - In the recorded Herdr 0.9.5 and Claude Code 2.1.348 fixture, SIGTERM stopped
@@ -44,7 +87,8 @@ gives a usable first slice without changing how the user types in Claude.
 
 ## Smallest scope
 
-Opt in when the plugin first opens a Claude pane. Keep one coordinator
+Opt in when the parent first launches Claude, whether invoked directly
+or by the Herdr plugin. Keep one coordinator
 action with an explicit target, for example the proposed
 `azami member restart <member> --fresh`. The team can follow the existing
 verified coordinator context. In the first slice the parent accepts it
