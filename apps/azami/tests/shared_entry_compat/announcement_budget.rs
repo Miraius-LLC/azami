@@ -72,7 +72,7 @@ pub(super) async fn measure(database: &str, log: &Path) {
     }
     let writer = storage.clone();
     let ordinary = tokio::spawn(async move {
-        for index in 256.. {
+        for index in 256..10_000 {
             append_task(&writer, TEAM, "leader", index).await;
             sleep(Duration::from_millis(10)).await;
         }
@@ -272,10 +272,10 @@ fn postgres_counts(entries: &str) -> (usize, Option<u64>, usize) {
         {
             *announcement = true;
         }
-        if query.ends_with("COMMIT") || query.ends_with("ROLLBACK") {
-            if let Some((start, true)) = acquired.remove(*backend) {
-                max_hold = Some(max_hold.unwrap_or(0).max(time - start));
-            }
+        if (query.ends_with("COMMIT") || query.ends_with("ROLLBACK"))
+            && let Some((start, true)) = acquired.remove(*backend)
+        {
+            max_hold = Some(max_hold.unwrap_or(0).max(time - start));
         }
     }
     assert!(

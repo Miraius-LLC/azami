@@ -1,0 +1,8 @@
+attempt	result	reason
+1	Stopped	The proxy tried to count response bytes on Worker setup connections.
+2	Stopped	Unary HTTP responses used chunked framing, which the initial proxy did not decode.
+3	Stopped	Typical samples completed. The fixture tried to start ended-Team examples without initial seats.
+4	Stopped	The revised maximum-audience fixture did not compile.
+5	Stopped	The maximum Operator warm-up reached 532 statements. The parser treated a partially observed background transaction as a failed announcement.
+6	Completed	The candidate grouped each ID's collision checks. Some maximum intervals still exceeded 512 when background SQL was counted.
+7	Completed	The candidate batched the child ID collision check. Every retained sample was within all three ceilings.
