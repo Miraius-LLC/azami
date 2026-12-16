@@ -960,6 +960,7 @@ pub(super) async fn wait_reader(
     Option<(
         MemberArgs,
         azami_client::formation_entry::PreparedReportReader,
+        Option<azami_client::formation_entry::OpenTaskWait>,
     )>,
     Failure,
 > {
@@ -983,6 +984,15 @@ pub(super) async fn wait_reader(
         return Ok(None);
     };
     let selected = actor(&prepared)?;
+    let first = if args.tasks.is_empty() && expected_placement.is_none() {
+        Some(azami_client::formation_entry::ReadOpenTaskWait {
+            after: args.open_wait_after(&selected)?,
+            progress: args.progress,
+            ..Default::default()
+        })
+    } else {
+        None
+    };
     if (!args.actor.run.is_empty()
         && !team_selector_is_name(&args.actor.run)
         && args.actor.run != selected.run)
@@ -1003,9 +1013,18 @@ pub(super) async fn wait_reader(
     let pinned = prepared.scope.actors.clone();
     let targets = prepared.scope.target_ids.clone();
     loop {
-        match prepared.open_report_reader(expected_placement).await {
-            Ok(reader) => return Ok(Some((selected, reader))),
+        match prepared
+            .start_report_reader(expected_placement, first.clone())
+            .await
+        {
+            Ok((reader, first)) => return Ok(Some((selected, reader, first))),
             Err(ClientError::FormationIssuerChanged | ClientError::Unavailable) => {}
+            Err(ClientError::DeadlineExceeded) if first.is_some() && deadline == wait_deadline => {
+                return Err(args.open_wait_timeout(None, false));
+            }
+            Err(error) if args.tasks.is_empty() && error.code() == "run_actor_required" => {
+                return Err(Failure::OpenTaskWaitCoordinator);
+            }
             Err(error) => return Err(Failure::MemberConnection(error)),
         }
         let next = prepare(&selected, intent, None, false, binding, deadline).await?;

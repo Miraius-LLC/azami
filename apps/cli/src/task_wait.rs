@@ -28,12 +28,25 @@ pub struct TaskWaitArgs {
 
 impl TaskWaitArgs {
     pub fn open_wait_command(&self, cursor: Option<&str>, json: bool) -> String {
+        self.wait_command(std::iter::empty(), cursor, json)
+    }
+
+    fn wait_command<'a>(
+        &self,
+        targets: impl Iterator<Item = &'a str>,
+        cursor: Option<&str>,
+        json: bool,
+    ) -> String {
         let mut command = if json {
             "azami --json task wait"
         } else {
             "azami task wait"
         }
         .to_owned();
+        for target in targets {
+            command.push(' ');
+            command.push_str(&quote_shell_word(target));
+        }
         if !self.actor.run.is_empty() {
             command.push_str(&format!(" --team={}", quote_shell_word(&self.actor.run)));
         }
@@ -65,11 +78,24 @@ impl TaskWaitArgs {
         }
     }
 
-    fn open_cursor(&self, sequence: i64) -> OpenCursor {
+    pub fn open_wait_failure(&self, error: Failure) -> Failure {
+        match &self.after {
+            Some(cursor) => Failure::TaskWaitContext {
+                error: Box::new(error),
+                observed_progress: Vec::new(),
+                rejected_task: None,
+                next_cursor: cursor.clone(),
+                resume: None,
+            },
+            None => error,
+        }
+    }
+
+    fn open_cursor(&self, actor: &MemberArgs, sequence: i64) -> OpenCursor {
         OpenCursor {
             version: 2,
-            team: self.actor.run.clone(),
-            member: self.actor.as_member.clone(),
+            team: actor.run.clone(),
+            member: actor.as_member.clone(),
             progress: self.progress,
             sequence,
         }
@@ -78,13 +104,15 @@ impl TaskWaitArgs {
     /// Decode the continuation scoped to the selected Team, Member and filter.
     /// # Errors
     /// Returns an argument diagnostic when the cursor has a different scope.
-    pub fn open_wait_after(&self) -> Result<i64, Failure> {
+    pub fn open_wait_after(&self, actor: &MemberArgs) -> Result<i64, Failure> {
         let Some(raw) = self.after.as_deref() else {
             return Ok(0);
         };
         serde_json::from_str::<OpenCursor>(raw)
             .ok()
-            .filter(|cursor| cursor.sequence >= 0 && *cursor == self.open_cursor(cursor.sequence))
+            .filter(|cursor| {
+                cursor.sequence >= 0 && *cursor == self.open_cursor(actor, cursor.sequence)
+            })
             .map(|cursor| cursor.sequence)
             .ok_or(Failure::OpenTaskWaitCursor)
     }
@@ -113,7 +141,7 @@ impl TaskWaitArgs {
             }
         };
         let sequence = i64::try_from(report.sequence).map_err(|_| Failure::InvalidArguments)?;
-        let cursor = serde_json::to_string(&self.open_cursor(sequence))
+        let cursor = serde_json::to_string(&self.open_cursor(&self.actor, sequence))
             .expect("cursor serialization is infallible");
         let matched = TaskProgress {
             task_id: report.assignment_id,
@@ -131,35 +159,24 @@ impl TaskWaitArgs {
                 quote_shell_word(&self.actor.run)
             )
         });
-        let commands: Vec<_> = close.iter().chain(std::iter::once(&next)).collect();
+        let actions = close
+            .iter()
+            .map(|command| ("cli-task-wait-review-and-close", command))
+            .chain(std::iter::once(("cli-task-wait-read-on", &next)));
         self.write_report(
-            &matched,
-            report.body.as_deref(),
-            &mut output,
-            json,
-            language,
-            || serde_json::json!({"next_cursor": cursor, "next_commands": commands}),
+            &matched, report.body.as_deref(), &mut output, json, language,
+            || serde_json::json!({
+                "next_cursor": cursor,
+                "next_commands": actions.clone().map(|(_, command)| command).collect::<Vec<_>>(),
+            }),
         )?;
-        if json {
-            return Ok(());
+        if !json {
+            for (label, command) in actions {
+                let label = crate::diagnostics::render(language, label, &[]);
+                writeln!(output, "{label}\n{command}").map_err(Failure::OutputFailed)?;
+            }
         }
-        if let Some(close) = close {
-            let message =
-                crate::diagnostics::render(language, "cli-task-wait-review-and-close", &[]);
-            writeln!(
-                output,
-                "{message}
-{close}"
-            )
-            .map_err(Failure::OutputFailed)?;
-        }
-        let message = crate::diagnostics::render(language, "cli-task-wait-read-on", &[]);
-        writeln!(
-            output,
-            "{message}
-{next}"
-        )
-        .map_err(Failure::OutputFailed)
+        Ok(())
     }
 
     fn write_report<T: Serialize>(
@@ -308,16 +325,16 @@ impl TaskWaitState {
         let cursor = match args.after.as_ref().filter(|_| !args.tasks.is_empty()) {
             Some(raw) if raw.len() <= 65536 => {
                 let cursor: Cursor =
-                    serde_json::from_str(raw).map_err(|_| Failure::InvalidArguments)?;
+                    serde_json::from_str(raw).map_err(|_| Failure::OpenTaskWaitCursor)?;
                 if cursor.version != 1
                     || cursor.run != args.actor.run
                     || cursor.member != args.actor.as_member
                 {
-                    return Err(Failure::InvalidArguments);
+                    return Err(Failure::OpenTaskWaitCursor);
                 }
                 cursor
             }
-            Some(_) => return Err(Failure::InvalidArguments),
+            Some(_) => return Err(Failure::OpenTaskWaitCursor),
             None => Cursor {
                 version: 1,
                 run: args.actor.run.clone(),
@@ -398,27 +415,17 @@ impl TaskWaitState {
     }
 
     fn wait_command(&self, excluded: Option<&str>, resume: bool) -> String {
-        format!(
-            "azami task wait {} --team={} --timeout={}{}{}",
+        let cursor =
+            (resume || self.args.progress || excluded.is_some() || self.args.after.is_some())
+                .then(|| self.cursor());
+        self.args.wait_command(
             self.args
                 .tasks
                 .iter()
-                .filter(|id| Some(id.as_str()) != excluded)
-                .map(|id| quote_shell_word(id))
-                .collect::<Vec<_>>()
-                .join(" "),
-            quote_shell_word(&self.args.actor.run),
-            self.args.timeout,
-            if self.args.progress {
-                " --progress"
-            } else {
-                ""
-            },
-            if resume || self.args.progress || excluded.is_some() || self.args.after.is_some() {
-                format!(" --after={}", quote_shell_word(&self.cursor()))
-            } else {
-                String::new()
-            }
+                .map(String::as_str)
+                .filter(|id| Some(*id) != excluded),
+            cursor.as_deref(),
+            false,
         )
     }
 
@@ -647,10 +654,10 @@ mod tests {
         assert_eq!(result["kind"], "progress");
         assert_eq!(result["next_commands"].as_array().unwrap().len(), 1);
         args.after = Some(result["next_cursor"].as_str().unwrap().to_owned());
-        assert_eq!(args.open_wait_after().unwrap(), 18);
+        assert_eq!(args.open_wait_after(&args.actor).unwrap(), 18);
         args.progress = false;
         assert!(matches!(
-            args.open_wait_after(),
+            args.open_wait_after(&args.actor),
             Err(Failure::OpenTaskWaitCursor)
         ));
     }
@@ -935,7 +942,7 @@ mod tests {
             args.after = Some(raw);
             assert!(matches!(
                 TaskWaitState::new(args),
-                Err(Failure::InvalidArguments)
+                Err(Failure::OpenTaskWaitCursor)
             ));
         }
     }
@@ -947,7 +954,7 @@ mod tests {
         args.actor.run = "run:other".into();
         assert!(matches!(
             TaskWaitState::new(args),
-            Err(Failure::InvalidArguments)
+            Err(Failure::OpenTaskWaitCursor)
         ));
         let failure = waiting.failure(Failure::TaskWaitTimeout {
             command: waiting.repeat_command(),

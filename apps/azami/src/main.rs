@@ -609,7 +609,7 @@ async fn run_with_context(
         let deadline = azami_client::formation_entry::invocation_deadline()
             .expect("the Task wait deadline was selected at entry");
         #[cfg(unix)]
-        let reader = {
+        let (reader, first) = {
             let preparation = task_wait_step(
                 deadline,
                 observe_server_response(formation_entry::wait_reader(
@@ -623,7 +623,9 @@ async fn run_with_context(
             )
             .await
             .map_err(|error| match error {
-                Failure::TaskWaitTimeout { .. } if args.tasks.is_empty() => {
+                Failure::TaskWaitTimeout { .. } | Failure::OpenTaskWaitTimeout { .. }
+                    if args.tasks.is_empty() =>
+                {
                     args.open_wait_timeout(None, json)
                 }
                 error => error,
@@ -631,17 +633,27 @@ async fn run_with_context(
             if preparation.is_none() && args.tasks.is_empty() {
                 return Err(Failure::OpenTaskWaitUnsupported);
             }
-            preparation.map(|(actor, reader)| {
-                args.actor = actor;
-                TaskWaitReader {
-                    reader: TaskWaitChannel::Prepared(reader),
-                    binding: binding.clone().expect("verified binding"),
+            match preparation {
+                Some((actor, reader, first)) => {
+                    args.actor = actor;
+                    (
+                        Some(TaskWaitReader {
+                            reader: TaskWaitChannel::Prepared(reader),
+                            binding: binding.clone().expect("verified binding"),
+                        }),
+                        first,
+                    )
                 }
-            })
+                None => (None, None),
+            }
         };
         #[cfg(not(unix))]
-        let reader = None;
-        Some(TaskWaitPreparation { deadline, reader })
+        let (reader, first) = (None, None);
+        Some(TaskWaitPreparation {
+            deadline,
+            reader,
+            first,
+        })
     } else {
         None
     };
@@ -3111,6 +3123,7 @@ mod formation_tests {
 struct TaskWaitPreparation {
     deadline: tokio::time::Instant,
     reader: Option<TaskWaitReader>,
+    first: Option<azami_client::formation_entry::OpenTaskWait>,
 }
 
 async fn run_task_wait(
@@ -3124,10 +3137,14 @@ async fn run_task_wait(
     let TaskWaitPreparation {
         deadline,
         reader: initial_reader,
+        first,
     } = preparation;
-    let mut state = azami_cli::task_wait::TaskWaitState::new(args)?;
     #[cfg(unix)]
-    let configuration = MemberConfiguration::capture().map_err(|error| state.failure(error))?;
+    let configuration = match MemberConfiguration::capture() {
+        Ok(configuration) => configuration,
+        Err(error) if args.tasks.is_empty() => return Err(error),
+        Err(error) => return Err(azami_cli::task_wait::TaskWaitState::new(args)?.failure(error)),
+    };
     #[cfg(unix)]
     let placement = initial_reader
         .as_ref()
@@ -3158,7 +3175,7 @@ async fn run_task_wait(
             async || {
                 #[cfg(unix)]
                 if let Some(expected) = placement.as_deref() {
-                    let (_, reader) =
+                    let (_, reader, _) =
                         formation_entry::wait_reader(args, &mut binding, Some(expected), deadline)
                             .await?
                             .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
@@ -3234,68 +3251,51 @@ async fn run_task_wait(
         )
         .await
     };
-    if state.args.tasks.is_empty() {
-        if batch_size == 1 {
-            return Err(Failure::OpenTaskWaitUnsupported);
+    if args.tasks.is_empty() {
+        let mut first = first.ok_or(Failure::OpenTaskWaitUnsupported)?;
+        if first.report.as_option().is_some() {
+            return args.write_open_match(first, output, json, language);
         }
-        let args = &state.args;
-        let after = args.open_wait_after()?;
+        let after = args.open_wait_after(&args.actor)?;
         let command = args.open_wait_command(args.after.as_deref(), json);
-        let mut has_open = None;
         let mut polling = TaskWaitPolling::new(1);
+        let request = ReadCommand::from(azami_client::formation_entry::ReadOpenTaskWait {
+            after,
+            progress: args.progress,
+            hold_ms: azami_client::formation_entry::WAIT_HOLD_MS,
+            ..Default::default()
+        });
         loop {
             let step = async {
-                let hold_ms = deadline
-                    .saturating_duration_since(tokio::time::Instant::now())
-                    .saturating_sub(std::time::Duration::from_millis(100))
-                    .as_millis()
-                    .min(u128::from(azami_client::formation_entry::WAIT_HOLD_MS));
-                let request = azami_client::formation_entry::ReadOpenTaskWait {
-                    after,
-                    progress: args.progress,
-                    hold_ms: u32::try_from(hold_ms).expect("bounded hold"),
-                    ..Default::default()
-                };
                 let ReadResult::OpenWait(reply) =
-                    read(ReadCommand::from(request), args, command.clone()).await?
+                    read(request.clone(), &args, command.clone()).await?
                 else {
-                    return Err(Failure::OpenTaskWaitUnsupported);
+                    return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
                 };
-                has_open = Some(reply.has_open_tasks);
-                if reply.report.as_option().is_some() {
-                    return Ok(Some(reply));
-                }
-                if !reply.held {
+                first = *reply;
+                if first.report.as_option().is_none() && !first.held {
                     tokio::time::sleep(polling.delay(false)).await;
                 }
-                Ok(None)
+                Ok(())
             };
             match task_wait_step(deadline, step, tokio::signal::ctrl_c(), command.clone()).await {
-                Ok(Some(reply)) => return args.write_open_match(*reply, output, json, language),
-                Ok(None) => {}
+                Ok(()) if first.report.as_option().is_some() => {
+                    return args.write_open_match(first, output, json, language);
+                }
+                Ok(()) => {}
                 Err(Failure::TaskWaitTimeout { .. }) => {
-                    return Err(args.open_wait_timeout(has_open, json));
+                    return Err(args.open_wait_timeout(Some(first.has_open_tasks), json));
                 }
                 Err(Failure::TaskWaitReportsRead { error, .. })
                     if error.code() == "run_actor_required" =>
                 {
                     return Err(Failure::OpenTaskWaitCoordinator);
                 }
-                Err(error) => {
-                    let Some(cursor) = args.after.clone() else {
-                        return Err(error);
-                    };
-                    return Err(Failure::TaskWaitContext {
-                        error: Box::new(error),
-                        observed_progress: Vec::new(),
-                        rejected_task: None,
-                        next_cursor: cursor,
-                        resume: None,
-                    });
-                }
+                Err(error) => return Err(args.open_wait_failure(error)),
             }
         }
     }
+    let mut state = azami_cli::task_wait::TaskWaitState::new(args)?;
     let matched = run_task_wait_batches(
         &mut state,
         batch_size,

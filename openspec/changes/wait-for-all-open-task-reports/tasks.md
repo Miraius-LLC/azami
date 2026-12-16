@@ -45,6 +45,16 @@
   explicit waits retain their fast path and drain budget. Preregister any
   timing trial and ship its result and generated index with the decision.
 
+### Review regression coverage
+
+The shared-entry tests assert the two-RPC initial match and reject a cursor
+from the other wait mode. They pause before the initial Execute, commit a
+Report without notifying the Server, and restart the Server during a targetless
+wait. A concurrent-ledger fixture commits close, cancellation, or coordinator
+replacement after the first snapshot and before the Report body read. It
+checks that the displaced seat cannot return the Report and that the new
+coordinator can read work issued under the previous seat.
+
 ## 3. Update help and instructions
 
 - [x] 3.1 Update `task wait --help` and its English and Japanese messages.
