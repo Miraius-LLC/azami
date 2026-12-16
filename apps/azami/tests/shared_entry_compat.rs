@@ -5162,19 +5162,6 @@ async fn managed_claude_native_peer_entry() {
     let Ok(session) = std::env::var("AZAMI_FIXTURE_NATIVE_SESSION") else {
         return;
     };
-    #[cfg(target_os = "linux")]
-    {
-        use rustix::process::{PTracer, getppid, set_ptracer};
-
-        // The test runner starts both the Worker and this peer. Yama scope 1
-        // otherwise hides the peer's environment and socket descriptors from
-        // its sibling. Allow only the test runner and its descendants.
-        if std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope")
-            .is_ok_and(|scope| scope.trim() == "1")
-        {
-            set_ptracer(PTracer::ProcessID(getppid().unwrap())).unwrap();
-        }
-    }
     let config = PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap());
     let pid = std::process::id();
     let socket = managed_fixture_socket_name(&config, pid);
