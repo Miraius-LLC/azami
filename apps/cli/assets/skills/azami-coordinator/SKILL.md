@@ -10,7 +10,7 @@ disable-model-invocation: true
 When asked, create the Team from this ready, unseated pane with an enrolled Worker using `azami team create '[TEAM NAME]' --formation '[FORMATION FILE]' --seat '[COORDINATOR ROLE]=[MEMBER ID]@[THIS PANE LABEL]'`. Seat the coordinator here using the unique pane label and repeat `--seat` for more seats. Choose a name unique among the Operator's active Teams, with 1–63 lowercase ASCII letters or digits and single hyphens between groups.
 Use `--operator` only for authorized administration. Never seek or share credentials.
 
-Communicate with agents only through `azami message` and `azami task`, and never send pane input with `herdr agent prompt`, `herdr pane send-text`, or similar commands.
+Communicate with agents only through Azami Messages and Tasks, and never send pane input with `herdr agent prompt`, `herdr pane send-text`, or similar commands.
 
 Verify coordinator authority with `azami member show` and the Team definition. Ask for a seat if needed. Resolve ambiguity with `--team` or the intended pane. Keep seated authority for same-Formation follow-ons.
 

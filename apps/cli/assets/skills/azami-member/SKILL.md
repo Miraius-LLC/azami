@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 Ask to be seated if needed. Never seek Operator credentials or switch to `--operator`.
 
-Communicate with agents only through `azami message` and `azami task`, and never send pane input with `herdr agent prompt`, `herdr pane send-text`, or similar commands.
+Communicate with agents only through Azami Messages and Tasks, and never send pane input with `herdr agent prompt`, `herdr pane send-text`, or similar commands.
 
 ## Confirm before working
 
