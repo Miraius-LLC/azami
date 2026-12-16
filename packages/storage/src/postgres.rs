@@ -108,13 +108,16 @@ fn validate_postgres_test_url(
 }
 
 #[cfg(test)]
+const FORMATION_MIGRATION_TEST_URL: &str = "AZAMI_TEST_POSTGRES_FORMATION_MIGRATION_URL";
+
+#[cfg(test)]
 mod target_tests {
-    use super::{test_postgres_url, validate_postgres_test_url};
+    use super::{FORMATION_MIGRATION_TEST_URL, test_postgres_url, validate_postgres_test_url};
 
     #[test]
     #[ignore = "preflight for cargo xtask check --postgres"]
     fn check_postgres_test_targets() -> Result<(), String> {
-        const REQUIRED: &str = "AZAMI_TEST_POSTGRES_URL";
+        const REQUIRED: &[&str] = &["AZAMI_TEST_POSTGRES_URL", FORMATION_MIGRATION_TEST_URL];
         const OPTIONAL: &[&str] = &[
             "AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL",
             "AZAMI_TEST_POSTGRES_REPORT_E2E_URL",
@@ -125,7 +128,7 @@ mod target_tests {
             .iter()
             .copied()
             .filter(|variable| std::env::var_os(variable).is_some());
-        for variable in std::iter::once(REQUIRED).chain(optional) {
+        for variable in REQUIRED.iter().copied().chain(optional) {
             test_postgres_url(variable)
                 .map_err(|error| format!("PostgreSQL test target {variable}: {error}"))?;
         }
@@ -485,23 +488,15 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_formation_schema_preserves_the_worker_registration_baseline() {
-        let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-            .expect("The PostgreSQL storage tests need a validated disposable database URL.");
+        // Separate schemas still share the database-wide migration and Ledger writer locks.
+        let url = super::test_postgres_url(FORMATION_MIGRATION_TEST_URL)
+            .expect("The Formation migration test needs its own disposable database URL.");
         let options: PgConnectOptions = url.parse().expect("Expected a PostgreSQL URL");
         let setup = super::connect(&url).await.unwrap();
-        // Separate schemas still share the database-wide migration and Ledger
-        // writer locks. Keep this startup-budget check off the shared CI database.
-        sqlx::query("CREATE DATABASE azami_formation_migration")
+        sqlx::raw_sql("CREATE SCHEMA azami_schema_fresh; CREATE SCHEMA azami_schema_upgrade")
             .execute(&setup)
             .await
             .unwrap();
-        let options = options.database("azami_formation_migration");
-        let mut schema_setup = PgConnection::connect_with(&options).await.unwrap();
-        sqlx::raw_sql("CREATE SCHEMA azami_schema_fresh; CREATE SCHEMA azami_schema_upgrade")
-            .execute(&mut schema_setup)
-            .await
-            .unwrap();
-        schema_setup.close().await.unwrap();
 
         let fresh = schema_pool(&options, "azami_schema_fresh").await;
         let upgrade = schema_pool(&options, "azami_schema_upgrade").await;
@@ -599,12 +594,6 @@ mod tests {
             migrate_with(&upgrade, &baseline, startup()).await,
             Err(MigrationFailure::IncompatibleGeneration)
         );
-        fresh.close().await;
-        upgrade.close().await;
-        sqlx::query("DROP DATABASE azami_formation_migration")
-            .execute(&setup)
-            .await
-            .unwrap();
     }
 
     #[tokio::test]
