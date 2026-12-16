@@ -127,6 +127,8 @@ mod target_tests {
             "AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL",
             "AZAMI_TEST_POSTGRES_SEATED_LIST_URL",
             "AZAMI_TEST_POSTGRES_OPEN_WAIT_URL",
+            "AZAMI_TEST_POSTGRES_ANNOUNCEMENT_URL",
+            "AZAMI_TEST_POSTGRES_ANNOUNCEMENT_NATIVE_URL",
         ];
         let optional = OPTIONAL
             .iter()
@@ -547,7 +549,7 @@ mod tests {
             .fetch_one(&upgrade)
             .await
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         for pool in [&fresh, &upgrade] {
             let history: Vec<(i64, Vec<u8>)> = sqlx::query_as(
                 "SELECT version, checksum FROM _sqlx_migrations

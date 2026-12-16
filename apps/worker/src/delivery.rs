@@ -1405,7 +1405,11 @@ pub mod native_input {
             );
             let header = catalog
                 .render(
-                    "worker-team-message",
+                    if message.announcement {
+                        "worker-team-announcement"
+                    } else {
+                        "worker-team-message"
+                    },
                     &[
                         ("run", MessageValue::Text(&run)),
                         ("member", MessageValue::Text(&member)),
@@ -1413,8 +1417,12 @@ pub mod native_input {
                     ],
                 )
                 .map_err(|_| ClientError::InvalidConfiguration)?;
-            let header = if message.source_team_id.is_empty() || message.source_member_id.is_empty()
-            {
+            let header = if message.operator_sender {
+                let sender = catalog
+                    .render("worker-team-message-operator", &[])
+                    .map_err(|_| ClientError::InvalidConfiguration)?;
+                format!("{sender}\n{header}")
+            } else if message.source_team_id.is_empty() || message.source_member_id.is_empty() {
                 header
             } else {
                 let source_team = display_id(&message.source_team_id);

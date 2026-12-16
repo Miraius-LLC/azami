@@ -186,17 +186,9 @@ pub(super) async fn send_message(
     let Ok(Some(proof)) = proof else {
         return Ok((actor, id, Err(Error::Unknown)));
     };
-    let submit = WireCommand::SubmitMessage(Box::new(SubmitTeamMessage {
-        command_id: id.clone(),
-        body,
-        ..Default::default()
-    }));
-    let result = match submit_message(proof, submit.clone()).await {
-        Err(error) if message_needs_lookup(error) => {
-            recover_message(&actor, &id, digest, submit, &mut binding, deadline).await
-        }
-        result => result,
-    };
+    let result = MessageSender::Member(&actor, &mut binding)
+        .send(proof, &id, digest, body, deadline)
+        .await;
     Ok((actor, id, result))
 }
 
@@ -218,66 +210,156 @@ async fn submit_message(
         .map_err(MessageCallError::from_shared)?
     {
         WireResult::Message(message) => match message.result {
-            Some(result @ MessageResult::Recorded(_)) => Ok(result),
+            Some(result @ (MessageResult::Recorded(_) | MessageResult::Announcement(_))) => {
+                Ok(result)
+            }
             _ => Err(MessageCallError::Unknown),
         },
         _ => Err(MessageCallError::Unknown),
     }
 }
 
-async fn recover_message(
-    actor: &MemberArgs,
-    id: &str,
-    digest: [u8; 32],
-    submit: WireCommand,
-    binding: &mut Option<MemberConnectionBinding>,
-    deadline: Instant,
-) -> Result<MessageResult, MessageCallError> {
-    use MessageCallError as Error;
-    let lookup = TeamMessageRequest {
-        action: Some(Action::Lookup(Box::new(LookupTeamMessage {
-            command_id: id.to_owned(),
-            ..Default::default()
-        }))),
-        ..Default::default()
-    };
-    let (_, outcome) = read_message_from(actor, &lookup, binding, deadline)
-        .await
-        .map_err(|_| Error::Unknown)?;
-    match outcome {
-        Ok(WireResult::Message(message)) => match message.result {
-            Some(result @ MessageResult::Recorded(_)) => return Ok(result),
-            Some(MessageResult::Pending(_)) => {}
-            _ => return Err(Error::Unknown),
-        },
-        _ => return Err(Error::Unknown),
-    }
-    let request = PrepareTeamMessage {
-        body_sha256: digest.to_vec(),
-        ..Default::default()
-    };
-    let proof = prepare_entry(
-        actor,
-        Intent::MessageWrite(digest),
-        Some(id),
-        false,
-        binding,
-        deadline,
-        Some(MessagePreparation {
-            request,
-            accepted: &mut None,
-        }),
-    )
-    .await
-    .map_err(|_| Error::Unknown)?
-    .ok_or(Error::Unknown)?;
-    submit_message(proof, submit).await.map_err(|error| {
-        if message_needs_lookup(error) {
-            Error::Unknown
-        } else {
-            error
+pub(super) enum MessageSender<'a> {
+    Member(&'a MemberArgs, &'a mut Option<MemberConnectionBinding>),
+    Operator(&'a Client),
+}
+
+impl MessageSender<'_> {
+    pub(super) async fn prepare_operator(
+        client: &Client,
+        intent: Intent<'_>,
+        command_id: Option<&str>,
+        message: Option<PrepareTeamMessage>,
+        deadline: Instant,
+    ) -> Result<PreparedFormationEntry, MessageCallError> {
+        let is_write = message.is_some();
+        let proof = client
+            .clone()
+            .prepare_formation_entry_until_with_candidates(
+                PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    command_id: command_id.unwrap_or_default().to_owned(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    operator_message: true,
+                    message_write: message.into(),
+                    ..Default::default()
+                },
+                deadline,
+                |_| {},
+            )
+            .await
+            .map_err(MessageCallError::from_shared)?
+            .ok_or(ClientError::ProtocolIncompatible)?;
+        let id = &proof.scope.message_command_id;
+        if is_write
+            && (id.is_empty()
+                || id.chars().any(char::is_control)
+                || command_id.is_some_and(|expected| expected != id))
+        {
+            return Err(ClientError::ProtocolIncompatible.into());
         }
-    })
+        Ok(proof)
+    }
+
+    pub(super) async fn lookup(
+        &mut self,
+        id: &str,
+        deadline: Instant,
+    ) -> Result<MessageResult, MessageCallError> {
+        let request = TeamMessageRequest {
+            action: Some(Action::Lookup(Box::new(LookupTeamMessage {
+                command_id: id.to_owned(),
+                ..Default::default()
+            }))),
+            ..Default::default()
+        };
+        let result = match self {
+            Self::Member(actor, binding) => read_message_from(actor, &request, binding, deadline)
+                .await
+                .and_then(|(_, outcome)| outcome)
+                .map_err(|_| MessageCallError::Unknown)?,
+            Self::Operator(client) => {
+                let proof = Self::prepare_operator(
+                    client,
+                    Intent::MessageRead(&request),
+                    None,
+                    None,
+                    deadline,
+                )
+                .await?;
+                proof
+                    .execute(WireCommand::ReadMessage(Box::new(request)))
+                    .await
+                    .map_err(MessageCallError::from_shared)?
+            }
+        };
+        match result {
+            WireResult::Message(message) => message.result.ok_or(MessageCallError::Unknown),
+            _ => Err(MessageCallError::Unknown),
+        }
+    }
+
+    pub(super) async fn send(
+        &mut self,
+        proof: PreparedFormationEntry,
+        id: &str,
+        digest: [u8; 32],
+        body: Vec<u8>,
+        deadline: Instant,
+    ) -> Result<MessageResult, MessageCallError> {
+        use MessageCallError as Error;
+        let submit = WireCommand::SubmitMessage(Box::new(SubmitTeamMessage {
+            command_id: id.into(),
+            body,
+            ..Default::default()
+        }));
+        match submit_message(proof, submit.clone()).await {
+            Err(error) if message_needs_lookup(error) => {}
+            result => return result,
+        }
+        match self.lookup(id, deadline).await {
+            Ok(result @ (MessageResult::Recorded(_) | MessageResult::Announcement(_))) => {
+                return Ok(result);
+            }
+            Ok(MessageResult::Pending(_)) => {}
+            _ => return Err(Error::Unknown),
+        }
+        let intent = Intent::MessageWrite(digest);
+        let request = PrepareTeamMessage {
+            body_sha256: digest.to_vec(),
+            ..Default::default()
+        };
+        let proof = match self {
+            Self::Member(actor, binding) => prepare_entry(
+                actor,
+                intent,
+                Some(id),
+                false,
+                binding,
+                deadline,
+                Some(MessagePreparation {
+                    request,
+                    accepted: &mut None,
+                }),
+            )
+            .await
+            .map_err(|_| Error::Unknown)?
+            .ok_or(Error::Unknown)?,
+            Self::Operator(client) => {
+                Self::prepare_operator(client, intent, Some(id), Some(request), deadline)
+                    .await
+                    .map_err(|_| Error::Unknown)?
+            }
+        };
+        submit_message(proof, submit).await.map_err(|error| {
+            if message_needs_lookup(error) {
+                Error::Unknown
+            } else {
+                error
+            }
+        })
+    }
 }
 
 pub(super) fn actor(prepared: &PreparedFormationEntry) -> Result<MemberArgs, Failure> {

@@ -90,6 +90,7 @@ const UNARY_RETRY_DELAY: Duration = Duration::from_millis(25);
 const MAX_UNARY_RETRY_DELAY: Duration = Duration::from_millis(500);
 
 /// The credential for the identity the caller intends to authenticate.
+#[derive(Clone)]
 pub enum Credential {
     Client(SecretString),
     Worker(SecretString),
@@ -598,6 +599,7 @@ impl ClientError {
 }
 
 /// Connection inputs supplied by the caller after configuration resolution.
+#[derive(Clone)]
 pub struct Client {
     origin: Uri,
     unary_budget: Duration,

@@ -89,9 +89,17 @@ impl Client {
         self,
         request: PrepareFormationEntryRequest,
     ) -> Result<Option<PreparedFormationEntry>, ClientError> {
-        let deadline = deadline_after(self.unary_budget)?;
+        let deadline = self.formation_entry_deadline()?;
         self.prepare_formation_entry_until_with_candidates(request, deadline, |_| {})
             .await
+    }
+
+    /// Capture the deadline shared by all phases of a Formation invocation.
+    ///
+    /// # Errors
+    /// Returns a configuration error if the deadline cannot be represented.
+    pub fn formation_entry_deadline(&self) -> Result<Instant, ClientError> {
+        deadline_after(self.unary_budget)
     }
 
     /// Prepare within the caller's deadline and pass authorized candidate IDs on ambiguity.

@@ -262,7 +262,7 @@ async fn contract(storage: Storage) {
             MessageEntryIntent::Fresh(MessageRoute::OwnCoordinator.into()),
             [0; 32],
             select,
-            |_, (), id| {
+            |_, (), id, _| {
                 abandoned = Some(id);
                 Err("proof could not be issued")
             },
@@ -375,6 +375,13 @@ async fn contract(storage: Storage) {
             .unwrap(),
         MessageOutcome::Unavailable
     );
+    assert_eq!(
+        storage
+            .lookup_operator_announcement("owner", &prepared.command_id)
+            .await
+            .unwrap(),
+        MessageOutcome::Unavailable
+    );
     let checks = AtomicUsize::new(0);
     let fail_after_insert = |_: &MessagePlacement| {
         if checks.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -435,6 +442,13 @@ async fn contract(storage: Storage) {
         ),
     );
     let first_write = first.unwrap();
+    assert_eq!(
+        storage
+            .lookup_operator_announcement("owner", &prepared.command_id)
+            .await
+            .unwrap(),
+        MessageOutcome::Unavailable
+    );
     assert_eq!(first_write.notice_state, "pending");
     assert_eq!(replay.unwrap(), first_write);
     let first = first_write.receipt.clone();
@@ -658,7 +672,7 @@ async fn contract(storage: Storage) {
                 MessageEntryIntent::Resume(expired.command_id.clone()),
                 Sha256::digest(b"Try after expiry").into(),
                 select,
-                |_, (), id| Ok(id),
+                |_, (), id, _| Ok(id),
             )
             .await,
         Err(MessageError::OutcomeUnavailable)
@@ -811,6 +825,258 @@ async fn contract(storage: Storage) {
             .is_none()
     );
     notice_scan_restores_each_team_once(&storage).await;
+    announcement_contract(&storage).await;
+}
+
+async fn announcement_contract(storage: &Storage) {
+    const OWNER: &str = "announcement-owner";
+    const BODY: &[u8] = b"Fixture announcement";
+    let digest = Sha256::digest(BODY).into();
+    let [first, _] = seed_team(storage, "run:announcement-a", OWNER, "node-a", 1).await;
+    worker(storage, "announcement-node", 4).await;
+    let [peer, _] = seed_team(storage, "run:announcement-b", OWNER, "announcement-node", 4).await;
+    let start = async || {
+        storage
+            .prepare_operator_announcement(OWNER, None, digest, usize::MAX, Ok::<_, MessageError>)
+            .await
+            .and_then(std::convert::identity)
+    };
+    let submit = async |id: &str| {
+        storage
+            .submit_announcement(AnnouncementScope::Operator(OWNER), id, BODY, || Ok(()))
+            .await
+    };
+    let id = start().await.unwrap();
+    let committed = submit(&id).await.unwrap();
+    assert_eq!(
+        committed
+            .recipients
+            .iter()
+            .map(|r| &r.endpoint.team)
+            .collect::<Vec<_>>(),
+        [&first.team(), &peer.team()]
+    );
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let child: String = query!(tx, |conn| sqlx::query_scalar(
+        "SELECT command_id FROM azami_messages WHERE source_operator = $1 AND announcement = 2"
+    )
+    .bind(OWNER)
+    .fetch_one(conn))
+    .unwrap();
+    execute!(tx, |conn| sqlx::query(
+        "UPDATE azami_messages SET expires_ms = 1 WHERE command_id = $1"
+    )
+    .bind(&id)
+    .execute(conn))
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    let peer_record = storage
+        .read_message(peer.scope(), &message_id(&child))
+        .await
+        .unwrap();
+    assert_eq!(peer_record.receipt.source, MessageAuthor::Operator);
+    assert_eq!(peer_record.body.as_deref(), Some("Fixture announcement"));
+    assert_eq!(submit(&child).await, Err(MessageError::OutcomeUnavailable));
+    assert_eq!(
+        storage
+            .prepare_operator_announcement(
+                OWNER,
+                Some(&child),
+                digest,
+                usize::MAX,
+                Ok::<_, MessageError>
+            )
+            .await,
+        Err(MessageError::OutcomeUnavailable)
+    );
+    assert_eq!(
+        storage
+            .lookup_operator_announcement(OWNER, &child)
+            .await
+            .unwrap(),
+        MessageOutcome::Unavailable
+    );
+    assert_eq!(
+        storage
+            .lookup_operator_announcement("other-operator", &id)
+            .await
+            .unwrap(),
+        MessageOutcome::Unavailable
+    );
+
+    let limited = start().await.unwrap();
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let saved: i64 = query!(tx, |conn| sqlx::query_scalar(
+        "SELECT bytes FROM azami_message_body_usage WHERE team = '' AND member = ''"
+    )
+    .fetch_one(conn))
+    .unwrap();
+    execute!(tx, |conn| sqlx::query(
+        "UPDATE azami_message_body_usage SET bytes = $1 WHERE team = '' AND member = ''"
+    )
+    .bind(1_073_741_824 - BODY.len() as i64)
+    .execute(conn))
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    assert_eq!(submit(&limited).await, Err(MessageError::Capacity));
+    assert_eq!(
+        submit(&limited).await,
+        Err(MessageError::OutcomeUnavailable)
+    );
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    assert!(recorded(&mut tx.0, &limited).await.unwrap().is_none());
+    assert!(preparation(&mut tx.0, &limited).await.unwrap().is_none());
+    execute!(tx, |conn| sqlx::query(
+        "UPDATE azami_message_body_usage SET bytes = $1 WHERE team = '' AND member = ''"
+    )
+    .bind(saved)
+    .execute(conn))
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+
+    let expired_during_submit = start().await.unwrap();
+    // Observe the write before expiring it, then discard the refusal as if
+    // the connection died after the writer committed the closure.
+    let reply = storage
+        .submit_announcement_with_expiry(
+            AnnouncementScope::Operator(OWNER),
+            &expired_during_submit,
+            BODY,
+            || Ok(()),
+            async |tx, _| {
+                assert!(
+                    recorded(&mut tx.0, &expired_during_submit)
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
+                Ok(true)
+            },
+        )
+        .await;
+    assert_eq!(reply, Err(MessageError::AnnouncementExpired));
+    drop(reply);
+    assert_eq!(
+        storage
+            .lookup_operator_announcement(OWNER, &expired_during_submit)
+            .await
+            .unwrap(),
+        MessageOutcome::Unavailable
+    );
+    assert_eq!(
+        submit(&expired_during_submit).await,
+        Err(MessageError::OutcomeUnavailable)
+    );
+    let mut tx = storage.begin_ledger_read().await.unwrap().0;
+    assert!(
+        recorded(&mut tx, &expired_during_submit)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        preparation(&mut tx, &expired_during_submit)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    tx.complete(true).await.unwrap();
+
+    let stale = start().await.unwrap();
+    storage
+        .append_run_end(
+            &NewLedgerEvent {
+                event_id: "announcement-end".into(),
+                occurred_at: 2,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: None,
+                command_id: Some("announcement-end".into()),
+                causation_id: None,
+                event: RunEvent {
+                    run: first.team(),
+                    transition: RunTransition::End,
+                },
+            },
+            &SeatingActor::Operator {
+                operator_id: OWNER.into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(submit(&stale).await, Err(MessageError::DestinationChanged));
+    assert_eq!(submit(&stale).await, Err(MessageError::OutcomeUnavailable));
+    let MessageOutcome::Announcement(current) = storage
+        .lookup_operator_announcement(OWNER, &id)
+        .await
+        .unwrap()
+    else {
+        panic!("original Operator can reconcile after the first recipient Team ended");
+    };
+    assert_eq!(
+        current
+            .recipients
+            .iter()
+            .map(|r| &r.endpoint)
+            .collect::<Vec<_>>(),
+        committed
+            .recipients
+            .iter()
+            .map(|r| &r.endpoint)
+            .collect::<Vec<_>>()
+    );
+
+    let expired = start().await.unwrap();
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(tx, |conn| sqlx::query(
+        "UPDATE azami_message_preparations SET deadline_ms = 1 WHERE command_id = $1"
+    )
+    .bind(&expired)
+    .execute(conn))
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    assert_eq!(
+        submit(&expired).await,
+        Err(MessageError::AnnouncementExpired)
+    );
+    assert_eq!(
+        submit(&expired).await,
+        Err(MessageError::OutcomeUnavailable)
+    );
+
+    for index in 0..32 {
+        let name = (index % 2 == 0).then(|| TeamName::parse(&format!("cohort-{index}")).unwrap());
+        seed_team_with_name(
+            storage,
+            &format!("run:cohort-{index:02}"),
+            OWNER,
+            "node-a",
+            1,
+            name,
+        )
+        .await;
+    }
+    assert_eq!(start().await, Err(MessageError::AudienceLimit));
+    for index in 32..64 {
+        seed_team(
+            storage,
+            &format!("run:cohort-{index:02}"),
+            OWNER,
+            "node-a",
+            1,
+        )
+        .await;
+    }
+    // The 65th candidate must be detected before a candidate's history is read.
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(tx, |conn| sqlx::query(
+        "UPDATE azami_ledger_events SET transition = '{}' WHERE event_id = 'run:cohort-00-lead'"
+    )
+    .execute(conn))
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    assert_eq!(start().await, Err(MessageError::AudienceLimit));
 }
 
 async fn same_team_members_exchange_messages(storage: &Storage) {
@@ -863,7 +1129,7 @@ async fn same_team_members_exchange_messages(storage: &Storage) {
         "Coordinator note",
     )
     .await;
-    assert_eq!(own.recipient, own.source);
+    assert_eq!(MessageAuthor::Member(own.recipient), own.source);
 }
 
 async fn swap(storage: &Storage, first: &Seat, second: &Seat, command: &str) -> [Seat; 2] {
@@ -1345,11 +1611,15 @@ async fn sweep_full_batch(storage: &Storage, lead: &Seat, route: MessageRoute) {
         insert_message(
             &mut tx,
             sequence,
-            &command,
-            1,
-            &intent,
-            &encode(&intent).unwrap(),
-            body,
+            MessageRecord {
+                command: &command,
+                now: 1,
+                sender: SenderColumns::member(&intent.source.endpoint),
+                recipient: &intent.recipient.endpoint,
+                encoded: &encode(&intent).unwrap(),
+                body,
+                announcement: 0,
+            },
         )
         .await
         .unwrap();
@@ -1631,7 +1901,10 @@ async fn message_name_upgrade(storage: Storage, through: i64, naming: i64) {
     let reply = send(
         &storage,
         &target,
-        MessageRoute::TeamCoordinator(incoming.receipt.source.team),
+        MessageRoute::TeamCoordinator(match incoming.receipt.source {
+            MessageAuthor::Member(source) => source.team,
+            MessageAuthor::Operator => panic!("expected the sending Member"),
+        }),
         "Reply to the retained Team by ID",
     )
     .await;

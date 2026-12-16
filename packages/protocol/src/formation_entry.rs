@@ -381,6 +381,42 @@ mod tests {
     }
 
     #[test]
+    fn announcement_extensions_keep_their_assigned_wire_tags() {
+        use crate::azami::v1::{
+            CoordinatorAnnouncementReceipt, Message, PrepareFormationEntryRequest,
+            PrepareTeamMessage, TeamMessageReceipt, TeamMessageResponse,
+            prepare_team_message::Destination, team_message_response::Result,
+        };
+
+        let destination = PrepareTeamMessage {
+            destination: Some(Destination::AllCoordinators(true)),
+            ..Default::default()
+        };
+        let reply = TeamMessageResponse {
+            result: Some(Result::from(CoordinatorAnnouncementReceipt::default())),
+            ..Default::default()
+        };
+        let receipt = TeamMessageReceipt {
+            operator_sender: true,
+            ..Default::default()
+        };
+        let notice = Message {
+            operator_sender: true,
+            announcement: true,
+            ..Default::default()
+        };
+        let preparation = PrepareFormationEntryRequest {
+            operator_message: true,
+            ..Default::default()
+        };
+        assert_eq!(destination.encode_to_vec(), [0x90, 0x01, 1]);
+        assert_eq!(reply.encode_to_vec(), [0x9a, 0x01, 0]);
+        assert_eq!(receipt.encode_to_vec(), [0xa0, 0x01, 1]);
+        assert_eq!(notice.encode_to_vec(), [0xa8, 0x01, 1, 0xb0, 0x01, 1]);
+        assert_eq!(preparation.encode_to_vec(), [0xb8, 0x01, 1]);
+    }
+
+    #[test]
     fn omitted_task_spellings_are_equivalent_but_a_pinned_target_is_separate() {
         let report = |task| Intent::TaskWrite {
             task,
