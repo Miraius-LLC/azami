@@ -138,18 +138,46 @@ impl WorkerTransport {
         Ok(response)
     }
 
-    fn managed_claude_revision(&self, binding: &SeatBinding) -> Option<(String, String)> {
+    fn managed_claude_revision(
+        &self,
+        binding: &SeatBinding,
+        require_full_observation: bool,
+    ) -> Option<(String, String)> {
         self.connections
             .with_active_projection(&binding.node_id, |generation, projection| {
                 let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
                     return None;
                 };
                 let session = pane.observation.session.as_ref()?;
+                let revision = if require_full_observation {
+                    projection.current_input_binding_revision(
+                        &binding.node_id,
+                        &binding.pane_id,
+                        &binding.session_id,
+                    )?
+                } else {
+                    &pane.revision
+                };
                 (session.session_id == binding.session_id
                     && session.agent_runtime_id.as_deref() == Some("claude-code"))
-                .then(|| (generation.to_owned(), pane.revision.opaque_token()))
+                .then(|| (generation.to_owned(), revision.opaque_token()))
             })
             .flatten()
+    }
+
+    async fn confirm_managed_replacement(
+        &self,
+        binding: &SeatBinding,
+        revision: &(String, String),
+        coordinator: &SeatBinding,
+        parent_live: impl FnOnce() -> bool,
+    ) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, LedgerError> {
+        let guard = self.connections.create_observations.read().await;
+        (parent_live()
+            && self.managed_claude_revision(binding, true).as_ref() == Some(revision)
+            && discovery_revision(&self.connections, coordinator).is_some())
+        .then_some(guard)
+        .ok_or(LedgerError::TargetSessionIneligible)
     }
 
     pub(super) async fn watch_managed_claude(
@@ -236,7 +264,7 @@ impl WorkerTransport {
         }
         match request.phase.as_known() {
             Some(ManagedClaudePhase::Running) => {
-                if self.managed_claude_revision(&binding).is_none() {
+                if self.managed_claude_revision(&binding, false).is_none() {
                     return Ok(phase("unobserved"));
                 }
                 let mut launches = self
@@ -327,7 +355,7 @@ impl WorkerTransport {
                 ))
             }
             Some(ManagedClaudePhase::Started) => {
-                let Some(revision) = self.managed_claude_revision(&binding) else {
+                let Some(revision) = self.managed_claude_revision(&binding, true) else {
                     return Ok(phase("unobserved"));
                 };
                 let original = ExitedLaunch {
@@ -343,13 +371,13 @@ impl WorkerTransport {
                         (&request.command_id, &original),
                         (&binding, &request.session_id),
                         |coordinator| async move {
-                            let guard = self.connections.create_observations.read().await;
-                            (parent_live()
-                                && self.managed_claude_revision(observed_binding).as_ref()
-                                    == Some(&revision)
-                                && discovery_revision(&self.connections, &coordinator).is_some())
-                            .then_some(guard)
-                            .ok_or(LedgerError::TargetSessionIneligible)
+                            self.confirm_managed_replacement(
+                                observed_binding,
+                                &revision,
+                                &coordinator,
+                                parent_live,
+                            )
+                            .await
                         },
                     )
                     .await
@@ -375,5 +403,225 @@ impl WorkerTransport {
             }
             _ => Err(ConnectError::invalid_argument("invalid_arguments")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use azami_application::{InitialSeating, SeatingCommand};
+    use azami_formation::{FormationDefinition, RoleId, RunStart, SeatingActor, SeatingChange};
+    use azami_protocol::azami::v1::{
+        ObservationSnapshot, ObservedPane, ObservedSession, report_observations_request,
+    };
+
+    use super::*;
+
+    #[tokio::test]
+    async fn managed_restart_rolls_back_when_the_replacement_observation_becomes_continuity_only() {
+        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        storage
+            .migrate(azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let origin = "http://127.0.0.1:8000";
+        let token = [2; 32];
+        storage
+            .create_worker_pairing("node", origin, &[1; 32], Duration::from_secs(60))
+            .await
+            .unwrap();
+        storage
+            .redeem_worker_pairing(origin, &[1; 32], &token)
+            .await
+            .unwrap();
+        let transport = WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: None,
+                worker: None,
+            },
+        );
+        transport.connections.connect(
+            "node",
+            "generation",
+            Default::default(),
+            vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+        let team = RunId("run:restart-observation".into());
+        let coordinator = MemberId("leader".into());
+        let member = MemberId("member".into());
+        let leader = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "lead".into(),
+            session_id: "lead-session".into(),
+        };
+        let old = SeatBinding {
+            pane_id: "member".into(),
+            session_id: "old-session".into(),
+            ..leader.clone()
+        };
+        let replacement = SeatBinding {
+            session_id: "replacement-session".into(),
+            ..old.clone()
+        };
+        let launch = ExitedLaunch {
+            parent: "parent".into(),
+            session: old.session_id.clone(),
+        };
+        transport.lifecycle.start_with_seating(
+            &SeatingCommand {
+                run: &team,
+                command_id: "start",
+                occurred_at: 1,
+                actor: &SeatingActor::Operator { operator_id: "operator".into() },
+            },
+            InitialSeating {
+                start: RunStart {
+                    definition: FormationDefinition::from_toml(
+                        "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'work'\n",
+                    ).unwrap(),
+                    definition_digest: "fixture".into(),
+                    azami_version: "0.0.3".into(),
+                    policy_version: "1".into(),
+                    enrolled_create: None,
+                },
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: vec![
+                    SeatingChange::Add { role: RoleId("lead".into()), member: coordinator.clone(), binding: leader.clone() },
+                    SeatingChange::Add { role: RoleId("work".into()), member: member.clone(), binding: old },
+                ],
+            },
+            |_| true,
+        ).await.unwrap();
+        let command = "restart";
+        let native_uuid = "20000000-0000-4000-8000-000000000001";
+        let worker = (origin, &token);
+        let actor = (&team, &coordinator, &leader, worker);
+        storage
+            .managed_restart_request(
+                command,
+                &member,
+                actor,
+                Some(RestartIntent {
+                    origin,
+                    successor_session: native_uuid,
+                    successor_member: "successor",
+                }),
+                |_| Ok(launch.clone()),
+                |_| Ok(()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            storage
+                .claim_managed_restart("node", worker, &launch, |_, _| async { Some(()) })
+                .await
+                .unwrap()
+                .unwrap()
+                .phase,
+            "claimed"
+        );
+        let publish = |sequence, continuity_only| {
+            let panes = [(&leader, false), (&replacement, continuity_only)].map(
+                |(binding, continuity_only)| ObservedPane {
+                    pane_id: binding.pane_id.clone(),
+                    session: ObservedSession {
+                        session_id: binding.session_id.clone(),
+                        agent_runtime_id: Some("claude-code".into()),
+                        continuity_only,
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                },
+            );
+            transport
+                .connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: "generation".into(),
+                        sequence,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes: panes.into(),
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        };
+        publish(1, false);
+        let revision = transport
+            .managed_claude_revision(&replacement, true)
+            .unwrap();
+        let before = storage.read_run_events(&team).await.unwrap();
+        let complete = async |downgrade| {
+            storage
+                .complete_managed_restart(
+                    "node",
+                    worker,
+                    (command, &launch),
+                    (&replacement, native_uuid),
+                    async |coordinator| {
+                        if downgrade {
+                            // The transaction has staged the Transfer. The observation
+                            // can change until the final read guard is acquired.
+                            publish(2, true);
+                            assert_eq!(
+                                transport
+                                    .managed_claude_revision(&replacement, false)
+                                    .as_ref(),
+                                Some(&revision)
+                            );
+                        }
+                        transport
+                            .confirm_managed_replacement(
+                                &replacement,
+                                &revision,
+                                &coordinator,
+                                || true,
+                            )
+                            .await
+                    },
+                )
+                .await
+        };
+        assert!(matches!(
+            complete(true).await,
+            Err(LedgerError::TargetSessionIneligible)
+        ));
+        assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
+        assert_eq!(
+            storage
+                .managed_restart_request(
+                    command,
+                    &member,
+                    actor,
+                    None,
+                    |_| Ok(launch.clone()),
+                    |_| Ok(())
+                )
+                .await
+                .unwrap()
+                .unwrap()
+                .phase,
+            "claimed"
+        );
+        publish(3, false);
+        let result = complete(false).await.unwrap();
+        assert_eq!(result.phase, "seated");
+        let current = transport.lifecycle.load_run(&team).await.unwrap().unwrap();
+        assert_eq!(
+            current.seat_binding(&MemberId(result.successor_id)),
+            Some(&replacement)
+        );
     }
 }

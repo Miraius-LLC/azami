@@ -852,7 +852,7 @@ impl WorkerConnections {
                 };
                 old_is_gone
                     && projection
-                        .current_binding_revision(&new.node_id, &new.pane_id, &new.session_id)
+                        .current_input_binding_revision(&new.node_id, &new.pane_id, &new.session_id)
                         .is_some_and(|current| current.opaque_token() == revision)
             }) == Some(true);
         if eligible {
