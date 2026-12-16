@@ -105,3 +105,41 @@ Operator authorization path.
 Repeat the same paired trace of the seated commands if preparation,
 authentication, or the HTTP transport changes. Check that successful
 candidate invocations still use one RPC-bearing connection and two RPCs.
+
+## Integration recheck
+
+Build the baseline checkout at `6e8eb417` with
+`cargo build --locked -p azami --bin azami` in a target directory
+separate from the candidate build. Copy its executable to the
+path in `AZAMI_TEST_TASK_COMPLETION_BASELINE` before building the integrated
+candidate. Supply two distinct, empty databases from a disposable
+PostgreSQL 19 instance. Use `AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL`
+for the candidate and `AZAMI_TEST_POSTGRES_TASK_COMPLETION_BASELINE_URL`
+for the baseline. Both databases must belong to the fixture user.
+For the SQLite-only comparison, omit the PostgreSQL variables and use
+`--run-ignored default` in place of `--run-ignored all`.
+
+```sh
+export AZAMI_TEST_TASK_COMPLETION_BASELINE=/absolute/path/to/baseline/azami
+export AZAMI_TEST_POSTGRES_DISPOSABLE=1
+export AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL="$candidate_database_url"
+export AZAMI_TEST_POSTGRES_TASK_COMPLETION_BASELINE_URL="$baseline_database_url"
+cargo nextest run --locked -p azami --test shared_entry_compat \
+  --run-ignored all -E 'test(/task_completion_uses_shared_entry$/)' --no-capture
+```
+
+Collect the `COMPLETION_SAMPLE,` rows and strip the prefix when writing the
+CSV. The fixture records SQLite legacy CLI compatibility separately from
+the same-version baseline and candidate comparisons.
+
+The integrated candidate includes the list entry routes through
+`9c3ef239`. The clean baseline executable reused its verified SHA-256
+from the first measurement. The integrated executable had SHA-256
+`1c24002813be9a37fcb05f46c0d518ce9955946a01f2fd167aa474f762c63010`. The 18
+sample rows matched the original CSV byte for byte. The counts therefore
+remain three connections and seven RPCs on the baseline and one
+connection and two RPCs on the integrated candidate. The preceding CLI
+completed both operations against the integrated SQLite Server. The same
+process test also checked that a missing seat preserves `actor.mode`, and
+the Server tests replayed an identical Execute proof after a successful
+write and after a refusal.

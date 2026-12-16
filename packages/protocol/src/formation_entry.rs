@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 use buffa::Message as _;
 
-use crate::azami::v1::{ReportKind, TeamMessageRequest};
+use crate::azami::v1::{ListActiveTeamsRequest, ReportKind, TeamMessageRequest};
 
 /// Routes admitted by shared entry v1. These numbers are part of the proof scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,10 +19,13 @@ pub enum Route {
     TeamShow = 7,
     MessageRead = 8,
     MessageWrite = 9,
-    TaskClose = 10,
-    TaskCancel = 11,
-    TeamRename = 12,
-    TeamClose = 13,
+    TeamList = 10,
+    MemberList = 11,
+    PaneList = 12,
+    TaskClose = 13,
+    TaskCancel = 14,
+    TeamRename = 15,
+    TeamClose = 16,
 }
 
 /// How the Server resolves the caller, independently of any target.
@@ -48,6 +51,9 @@ impl Route {
             Self::TeamShow,
             Self::MessageRead,
             Self::MessageWrite,
+            Self::TeamList,
+            Self::MemberList,
+            Self::PaneList,
             Self::TaskClose,
             Self::TaskCancel,
             Self::TeamRename,
@@ -68,7 +74,12 @@ impl Route {
             };
         }
         Some(match self {
-            Self::TaskList | Self::MemberShow | Self::TeamShow => Authority::OwnContexts,
+            Self::TaskList
+            | Self::MemberShow
+            | Self::TeamShow
+            | Self::TeamList
+            | Self::MemberList
+            | Self::PaneList => Authority::OwnContexts,
             Self::TaskWait => Authority::ReportReader,
             _ => Authority::SingleSeat,
         })
@@ -116,6 +127,9 @@ pub enum Intent<'a> {
     TeamShow,
     MessageRead(&'a TeamMessageRequest),
     MessageWrite([u8; 32]),
+    TeamList(&'a ListActiveTeamsRequest),
+    MemberList,
+    PaneList,
     TaskClose {
         task: &'a str,
     },
@@ -143,6 +157,9 @@ impl<'a> Intent<'a> {
             Self::TeamShow => Route::TeamShow,
             Self::MessageRead(_) => Route::MessageRead,
             Self::MessageWrite(_) => Route::MessageWrite,
+            Self::TeamList(_) => Route::TeamList,
+            Self::MemberList => Route::MemberList,
+            Self::PaneList => Route::PaneList,
             Self::TaskClose { .. } => Route::TaskClose,
             Self::TaskCancel { .. } => Route::TaskCancel,
             Self::TeamRename { .. } => Route::TeamRename,
@@ -204,6 +221,7 @@ impl<'a> Intent<'a> {
                     digest.update(0_u64.to_be_bytes());
                 }
             }
+            Self::TeamList(request) => hash_field(&mut digest, &request.encode_to_vec()),
             Self::MessageRead(request) => hash_field(&mut digest, &request.encode_to_vec()),
             Self::MessageWrite(body) => hash_field(&mut digest, &body),
             Self::TaskCancel { reason, .. } => hash_field(&mut digest, reason.as_bytes()),
@@ -273,11 +291,14 @@ mod tests {
         assert_eq!(intent.route().authority(true), None);
         assert_eq!(Route::from_code(1), Some(Route::TaskCreate));
         assert_eq!(Route::from_code(0), None);
-        assert_eq!(Route::from_code(10), Some(Route::TaskClose));
-        assert_eq!(Route::from_code(11), Some(Route::TaskCancel));
-        assert_eq!(Route::from_code(12), Some(Route::TeamRename));
-        assert_eq!(Route::from_code(13), Some(Route::TeamClose));
-        assert_eq!(Route::from_code(14), None);
+        assert_eq!(Route::from_code(10), Some(Route::TeamList));
+        assert_eq!(Route::from_code(11), Some(Route::MemberList));
+        assert_eq!(Route::from_code(12), Some(Route::PaneList));
+        assert_eq!(Route::from_code(13), Some(Route::TaskClose));
+        assert_eq!(Route::from_code(14), Some(Route::TaskCancel));
+        assert_eq!(Route::from_code(15), Some(Route::TeamRename));
+        assert_eq!(Route::from_code(16), Some(Route::TeamClose));
+        assert_eq!(Route::from_code(17), None);
         assert_eq!(Route::TeamShow.authority(true), Some(Authority::Operator));
         assert_eq!(
             Route::MemberShow.authority(false),
@@ -287,6 +308,58 @@ mod tests {
             Route::TaskWait.authority(false),
             Some(Authority::ReportReader)
         );
+    }
+
+    #[test]
+    fn list_and_completion_oneof_numbers_stay_distinct() {
+        use crate::azami::v1::{
+            CancelAssignmentRequest, CancelAssignmentResponse, CloseAssignmentRequest,
+            CloseAssignmentResponse, EndRunRequest, EndRunResponse, ExecuteFormationEntryRequest,
+            ExecuteFormationEntryResponse, FormationEntryRoute, ListActiveTeamsRequest,
+            ListActiveTeamsResponse, ListMemberPanesRequest, ListMemberPanesResponse,
+            RenameTeamRequest, RenameTeamResponse, execute_formation_entry_request::Command,
+            execute_formation_entry_response::Result,
+        };
+
+        for (number, route) in [
+            (10, FormationEntryRoute::TeamList),
+            (11, FormationEntryRoute::MemberList),
+            (12, FormationEntryRoute::PaneList),
+            (13, FormationEntryRoute::TaskClose),
+            (14, FormationEntryRoute::TaskCancel),
+            (15, FormationEntryRoute::TeamRename),
+            (16, FormationEntryRoute::TeamClose),
+        ] {
+            assert_eq!(route as i32, number);
+        }
+        for (number, command) in [
+            (10u8, Command::from(ListActiveTeamsRequest::default())),
+            (11, Command::from(ListMemberPanesRequest::default())),
+            (12, Command::from(CloseAssignmentRequest::default())),
+            (13, Command::from(CancelAssignmentRequest::default())),
+            (14, Command::from(RenameTeamRequest::default())),
+            (15, Command::from(EndRunRequest::default())),
+        ] {
+            let request = ExecuteFormationEntryRequest {
+                command: Some(command),
+                ..Default::default()
+            };
+            assert_eq!(request.encode_to_vec(), [(number << 3) | 2, 0]);
+        }
+        for (number, result) in [
+            (9u8, Result::from(ListActiveTeamsResponse::default())),
+            (10, Result::from(ListMemberPanesResponse::default())),
+            (11, Result::from(CloseAssignmentResponse::default())),
+            (12, Result::from(CancelAssignmentResponse::default())),
+            (13, Result::from(RenameTeamResponse::default())),
+            (14, Result::from(EndRunResponse::default())),
+        ] {
+            let response = ExecuteFormationEntryResponse {
+                result: Some(result),
+                ..Default::default()
+            };
+            assert_eq!(response.encode_to_vec(), [(number << 3) | 2, 0]);
+        }
     }
 
     #[test]

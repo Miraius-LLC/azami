@@ -19,6 +19,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-16 | cli | Qualify five-second Task wait holds | Adopted | The candidate passed the registered gates, received approval, and was integrated and deployed. | [Record](../cli/held-task-wait-qualification.md) |
+| 2026-12-16 | cli | Use shared Formation entry for seated lists | Adopted | All three seated lists used one connection and two RPCs instead of three and seven. Their JSON outputs agreed. | [Record](../cli/seated-list-entry.md#results) |
 | 2026-12-16 | cli | Count connections and RPCs for seated Task close and cancel | Adopted | Both commands went from three connections and seven RPCs to one connection and two RPCs on SQLite and PostgreSQL. | [Record](../cli/seated-task-completion-entry.md) |
 | 2026-12-16 | cli | Count connections and RPCs for seated Team rename and close | Adopted | Seated Team rename and close each fell from three connections and seven RPCs to one connection and two RPCs. | [Record](../cli/seated-team-mutation-entry.md) |
 | 2026-12-16 | storage | Remove the writer fence from Message reads | Adopted | All 48 contended reads finished before writer completion, up from zero. Access and body retention checks still pass. | [Record](../storage/message-read-snapshot.md#results) |
