@@ -66,6 +66,17 @@ in-memory projection still shows the revoked Worker.
 (`apps/server/src/run_commands.rs:301–329,1134–1149`,
 `packages/storage/src/ledger.rs:1017–1060`.)
 
+This depends on fixing disconnect visibility in that shared guard.
+`Subscription::drop` can currently defer registry cleanup when it
+cannot acquire the observation write lock. Publish the dropped
+connection generation as ineligible synchronously in the existing
+Worker registry before queuing cleanup. The final guarded check must
+consult that liveness even when the last lease has time left. A Drop
+that precedes the final check therefore wins even if cleanup has not
+started. Deferred cleanup remains generation-scoped and cannot mark a
+replacement connection ineligible. Rebind adds no separate lock.
+(`apps/server/src/workers/registry.rs:114–118,1333–1344`.)
+
 Record a versioned placement change for the same Member and Role.
 Record the confirmed binding revision for audit and bind command proofs
 to the committed placement Event and current Worker observation.
@@ -96,19 +107,31 @@ to the resulting head, including a successor deferred for capacity.
 In the seat replacement transaction, close new input for the old
 offers and classify the current lineage before linking any successor.
 Use the same writer fence for old input admission, cancellation and
-successor registration. Closing an old offer to new input is distinct
-from marking its outcome deferred; existing admitted input can still
-carry unresolved evidence. Before the successor can take input,
+successor registration. Derive retirement of affected offers from the
+committed placement change and replay it with their original placement
+identity. Ordinary recovery scans, reoffers and input admission must
+exclude retired candidates permanently, including an old deferred head
+with no admission when its target values match again after A→B→A.
+Current-placement heads still use the usual eligibility checks.
+Retirement applies to dispatch, not to reading ancestor evidence or
+receiving genuine old Receipts. It does not convert an unresolved
+admission into a deferral. Before the successor can take input,
 recheck the lineage and all prior attempts, the exact current
 placement, open Task and generation, and any Report that arrived
-since registration. A previous attempt that already obtained admission
-cannot coexist with a replacement unless there is definitive
-non-submission for that exact admission.
+since registration.
+
+Changing destination requires definitive non-submission recorded for
+the current head's exact confirmed admission Event ID. For the head's ancestors,
+keep the existing proof checks across the entire lineage. An ancestor
+that ended safely before admission can qualify as before-admission
+evidence, while an admitted ancestor must have definitive non-submission
+for its own admission. A safe ancestor cannot substitute for missing
+admission evidence on the head.
 
 | Prior outcome evidence | Disposition at rebind |
 | --- | --- |
-| One unambiguous lineage, with recorded definitive non-submission tied to each original admission being replaced, no Receipt, and no progress or result for the assignment | Link one new Delivery ID for the same Message and Task to the confirmed placement. Dispatch only after native readiness and the input checks. Same-ID replay returns the same successor. |
-| Old offer fenced before admission, no admission or no reliable lineage, or only `binding_changed` or expiry is known | Close old offers to new input. Keep the Task in `azami task list` for inspection and continuation. Do not create a new Delivery root or successor on this evidence. |
+| One unambiguous lineage, definitive non-submission for the head's exact admission, valid evidence for each ancestor, and no Receipt or progress/result for the assignment | Link one new Delivery ID for the same Message and Task to the confirmed placement. Dispatch only after native readiness and the input checks. Same-ID replay returns the same successor. |
+| Head fenced before admission, no head admission or no reliable lineage, or only `binding_changed` or expiry is known | Retire the old offer and keep the Task in `azami task list` for inspection and continuation. Do not create a new Delivery root or successor on this evidence. |
 | SessionMismatch, accepted input, unresolved outcome, abandonment, or a Member Report | Keep prior work and Delivery evidence attached to the original attempt. Show the Task with its prior state, and direct unresolved input to the existing Receipt and Operator workflow. Do not resend. |
 
 For an unresolved admitted attempt, accept genuine late Receipt evidence
@@ -122,6 +145,18 @@ authorize any resend. Leave cancellation and private Message notices
 outside the replacement-registration path.
 (`domain/formation/src/run.rs:1153–1167,1328–1360`,
 `apps/server/src/workers.rs:1404–1444`.)
+
+## Show which work can continue
+
+Use the existing Task and Delivery projection. A retired offer does
+not appear as pending input in `azami task list`. While an old
+admission remains unresolved, retain the existing Receipt inspection
+and Operator guidance. The Task stays available in the Member's list.
+The rebind result reports the restored seat and, for each Task that
+was not resent, says so and points to `azami task list` to read it.
+Report a registered successor through the existing Delivery status.
+Keep retirement separate from any claim of delivery or receipt, and
+reuse the existing projection without adding another status mechanism.
 
 ## Rollout
 
