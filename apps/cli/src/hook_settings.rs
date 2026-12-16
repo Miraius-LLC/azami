@@ -331,7 +331,33 @@ enum EditError {
 }
 
 fn edit(
+    settings: Value,
+    action: Action<'_>,
+    executable: Option<&Path>,
+    releases: &[ReleaseExecutable<'_>],
+) -> Result<SettingsEdit, EditError> {
+    let receipt = edit_event(
+        settings.clone(),
+        "UserPromptSubmit",
+        action,
+        executable,
+        releases,
+    )?;
+    let mut lifecycle = edit_event(
+        receipt.replacement.clone().unwrap_or(settings),
+        "SessionStart",
+        action,
+        executable,
+        releases,
+    )?;
+    lifecycle.replacement = lifecycle.replacement.or(receipt.replacement);
+    lifecycle.unverified_legacy |= receipt.unverified_legacy;
+    Ok(lifecycle)
+}
+
+fn edit_event(
     mut settings: Value,
+    event: &str,
     action: Action<'_>,
     executable: Option<&Path>,
     releases: &[ReleaseExecutable<'_>],
@@ -345,9 +371,9 @@ fn edit(
     };
     let hooks = hooks.as_object_mut().ok_or(InvalidSettings)?;
     if matches!(action, Action::Install(_)) {
-        hooks.entry("UserPromptSubmit").or_insert_with(|| json!([]));
+        hooks.entry(event).or_insert_with(|| json!([]));
     }
-    let Some(groups) = hooks.get_mut("UserPromptSubmit") else {
+    let Some(groups) = hooks.get_mut(event) else {
         return Ok(SettingsEdit::default());
     };
     let groups = groups.as_array_mut().ok_or(InvalidSettings)?;
@@ -451,7 +477,7 @@ fn edit(
             changed = true;
         }
         Action::Uninstall(_) if changed && groups.is_empty() => {
-            hooks.remove("UserPromptSubmit");
+            hooks.remove(event);
             if hooks.is_empty() {
                 settings_object.remove("hooks");
             }
@@ -579,6 +605,9 @@ fn legacy_hook_warning(language: Language, path: &Path) -> String {
         .unwrap_or_else(|| format!("Unverified legacy receipt hook kept in {path}."))
 }
 
+const CLAUDE: &str = "Claude Code settings.json";
+const CODEX: &str = "Codex hooks.json";
+
 fn prepare(
     path: &Path,
     provider: &'static str,
@@ -604,13 +633,23 @@ fn prepare(
         None if matches!(action, Action::Uninstall(_)) => return Ok(None),
         None => json!({}),
     };
-    let edit =
-        edit(settings, action, executable, RELEASE_EXECUTABLES).map_err(|error| match error {
-            EditError::Invalid(_) => failure(SettingsFailure::Structure),
-            EditError::OwnershipConflict => Failure::HookOwnershipConflict {
-                path: format!("{path:?}"),
-            },
-        })?;
+    let edit = if provider == CLAUDE {
+        edit(settings, action, executable, RELEASE_EXECUTABLES)
+    } else {
+        edit_event(
+            settings,
+            "UserPromptSubmit",
+            action,
+            executable,
+            RELEASE_EXECUTABLES,
+        )
+    }
+    .map_err(|error| match error {
+        EditError::Invalid(_) => failure(SettingsFailure::Structure),
+        EditError::OwnershipConflict => Failure::HookOwnershipConflict {
+            path: format!("{path:?}"),
+        },
+    })?;
     if edit.unverified_legacy {
         result.unverified_legacy.push(path.to_owned());
     }
@@ -716,8 +755,6 @@ fn apply_to_files(
     executable: Option<&Path>,
     mut publish: impl FnMut(&Path, &Change) -> Result<(), PublishError>,
 ) -> Result<HookSettingsResult, Failure> {
-    const CLAUDE: &str = "Claude Code settings.json";
-    const CODEX: &str = "Codex hooks.json";
     let mut result = HookSettingsResult::default();
     let claude_change = prepare(claude, CLAUDE, claude_action, executable, &mut result)?;
     let codex_change = prepare(codex, CODEX, codex_action, executable, &mut result)?;
@@ -873,7 +910,10 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert_eq!(installed.replacement, Some(settings(&[&command])));
+        let mut expected = settings(&[&command]);
+        expected["hooks"]["SessionStart"] =
+            json!([{"hooks": [{"type": "command", "command": command, "timeout": 1}]}]);
+        assert_eq!(installed.replacement, Some(expected));
 
         let mut commands = unrelated.to_vec();
         commands.push(&command);
@@ -949,7 +989,10 @@ mod tests {
                 &releases,
             )
             .unwrap();
-            assert_eq!(result.replacement, Some(settings(new_command)));
+            let mut expected = settings(new_command);
+            expected["hooks"]["SessionStart"] =
+                json!([{"hooks": [{"type": "command", "command": new_command, "timeout": 1}]}]);
+            assert_eq!(result.replacement, Some(expected));
         }
         let changed_route = routed.replace("123-hooks", "456-hooks");
         assert!(matches!(
@@ -1240,9 +1283,9 @@ exit 0
             persist,
         )
         .unwrap();
-        for path in [&claude, &codex] {
+        for (path, expected) in [(&claude, 2), (&codex, 1)] {
             let settings = std::fs::read_to_string(path).unwrap();
-            assert_eq!(settings.matches(&command).count(), 1);
+            assert_eq!(settings.matches(&command).count(), expected);
         }
         let failure = apply_to_files(
             &claude,

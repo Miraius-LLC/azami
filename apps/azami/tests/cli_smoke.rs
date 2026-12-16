@@ -4232,7 +4232,7 @@ mod worker_connection {
                     label: Some(label.into()),
                     session: session
                         .map(|session| ObservedSession {
-                            session_id: format!(r#"["fixture","claude","{session}"]"#),
+                            session_id: format!(r#"["fixture","codex","{session}"]"#),
                             ..Default::default()
                         })
                         .into(),
@@ -4287,7 +4287,7 @@ mod worker_connection {
                         r#"{"id":"observations","result":{"type":"subscription_started"}}"#
                     } else {
                         assert!(request.contains("session.snapshot"), "{request}");
-                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}}]}}}"#
+                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}}]}}}"#
                     };
                     stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
                     stream.get_mut().write_all(b"\n").await.unwrap();
@@ -5699,7 +5699,7 @@ mod worker_connection {
         const NATIVE_ID: &str = "e7393f7a-5df7-4984-a32e-5e805aa92377";
 
         fn session(name: &str) -> azami_plugin::SessionId {
-            azami_plugin::SessionId(format!(r#"["fixture","claude","{name}-session"]"#))
+            azami_plugin::SessionId(format!(r#"["fixture","codex","{name}-session"]"#))
         }
 
         fn identity() -> azami_plugin::worker::NativeSessionIdentity {
@@ -5726,6 +5726,7 @@ mod worker_connection {
                     target: azami_plugin::TargetId(format!("{name}-pane")),
                     label: Some(name.into()),
                     session: Some(azami_plugin::SessionObservation {
+                        continuity_only: false,
                         id: Self::session(name),
                         agent_label: Some("claude".into()),
                         activity: None,
@@ -5931,7 +5932,7 @@ mod worker_connection {
                     pane_id: format!("{name}-pane"),
                     label: Some(name.into()),
                     session: ObservedSession {
-                        session_id: format!(r#"["fixture","claude","{name}-session"]"#),
+                        session_id: format!(r#"["fixture","codex","{name}-session"]"#),
                         ..Default::default()
                     }
                     .into(),
@@ -6005,10 +6006,10 @@ mod worker_connection {
                             return;
                         }
                         if matches!(reply, Some(SnapshotReply::Replaced)) {
-                            stream.get_mut().write_all(b"{\"id\":\"snapshot\",\"result\":{\"type\":\"session_snapshot\",\"snapshot\":{\"panes\":[{\"pane_id\":\"lead-pane\",\"agent_session\":{\"source\":\"fixture\",\"agent\":\"claude\",\"kind\":\"id\",\"value\":\"replacement-session\"}}]}}}\n").await.unwrap();
+                            stream.get_mut().write_all(b"{\"id\":\"snapshot\",\"result\":{\"type\":\"session_snapshot\",\"snapshot\":{\"panes\":[{\"pane_id\":\"lead-pane\",\"agent_session\":{\"source\":\"fixture\",\"agent\":\"codex\",\"kind\":\"id\",\"value\":\"replacement-session\"}}]}}}\n").await.unwrap();
                             return;
                         }
-                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}},{"pane_id":"work-a-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-a-session"}},{"pane_id":"work-b-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-b-session"}},{"pane_id":"work-c-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-c-session"}},{"pane_id":"work-d-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-d-session"}}]}}}"#
+                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"review-session"}},{"pane_id":"work-a-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-a-session"}},{"pane_id":"work-b-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-b-session"}},{"pane_id":"work-c-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-c-session"}},{"pane_id":"work-d-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-d-session"}}]}}}"#
                     };
                     let response = if replacement_active.load(std::sync::atomic::Ordering::SeqCst) {
                         response.replace("lead-session", "replacement-session")
@@ -6317,6 +6318,26 @@ mod worker_connection {
             assert!(listed.status.success(), "{listed:?}");
             print_count();
             assert!(String::from_utf8_lossy(&listed.stdout).contains(target));
+            // Change only the observation. The recorded destination seat still
+            // belongs to the original session when the coordinator sends.
+            target_worker
+                .report_observations(
+                    2,
+                    WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: "work-a-pane".into(),
+                            session: ObservedSession {
+                                session_id: "fixture-remote-session".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    })),
+                )
+                .await
+                .unwrap();
             const PRIVATE_TEXT: &str = "Distinct private cross-Team Message text";
             start_count("message write by name");
             let sent = invoke_with_format(
@@ -6331,6 +6352,18 @@ mod worker_connection {
             print_count();
             let sent = String::from_utf8(sent.stdout).unwrap();
             assert!(sent.contains(recorded_label), "{sent}");
+            assert!(
+                sent.contains("azami team show --operator --team 'run:message-target'"),
+                "{sent}"
+            );
+            assert!(
+                sent.contains(if language_flag == "ja" {
+                    "保留中です"
+                } else {
+                    "Held because"
+                }),
+                "{sent}"
+            );
             assert!(!sent.contains(PRIVATE_TEXT), "{sent}");
             let lookup_line = sent.lines().last().unwrap();
             let sent_command = lookup_line
@@ -6340,6 +6373,48 @@ mod worker_connection {
                 .and_then(|command| command.strip_suffix("' </dev/null"))
                 .expect("successful send prints the sender's exact lookup command");
             println!("send ({language_flag}): {}", sent.trim());
+            let lookup_args = [
+                "message",
+                "write",
+                "--team",
+                run,
+                "--command-id",
+                sent_command,
+            ];
+            let notice_lookup = async || {
+                let held = invoke_seated("lead-pane", &lookup_args).await.unwrap();
+                assert!(held.status.success(), "{held:?}");
+                serde_json::from_slice::<serde_json::Value>(&held.stdout).unwrap()["result"].clone()
+            };
+            assert_eq!(notice_lookup().await["notice_state"], "binding_changed");
+            let unreported_session = || {
+                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                    panes: vec![ObservedPane {
+                        pane_id: "work-a-pane".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }))
+            };
+            // A sequence gap leaves the earlier mismatch visible only as stale evidence.
+            assert_eq!(
+                target_worker
+                    .report_observations(4, unreported_session())
+                    .await
+                    .unwrap(),
+                azami_client::WorkerObservationOutcome::SnapshotRequired
+            );
+            assert_eq!(
+                notice_lookup().await["notice_state"],
+                "observation_unavailable"
+            );
+            target_worker
+                .report_observations(5, unreported_session())
+                .await
+                .unwrap();
+            let held = notice_lookup().await;
+            assert_eq!(held["notice_state"], "observation_unavailable");
+            assert_eq!(held["notice_status"], "held");
             // The commit must be recoverable without a first reservation.
             heartbeat.finish().await;
             server.abort();
@@ -6371,6 +6446,8 @@ mod worker_connection {
             let catalog = azami_worker::native_input::runtime_catalog(language).unwrap();
             let (wired, mut observed) = tokio::sync::mpsc::channel(2);
             let (stop, stopping) = tokio::sync::oneshot::channel();
+            let allow_retry_input = tokio::sync::Semaphore::new(0);
+            let allow_retry = &allow_retry_input;
             let worker_task = Box::pin(async move {
                 Box::pin(azami_worker::run_connection_with_worker_and_receipts(
                     &recipient_client,
@@ -6380,10 +6457,10 @@ mod worker_connection {
                         let _ = stopping.await;
                     },
                     async |worker, gate, offer| {
-                        wired
-                            .send((worker.generation().to_owned(), offer.clone()))
-                            .await
-                            .unwrap();
+                        wired.send((worker.clone(), offer.clone())).await.unwrap();
+                        if offer.notice_attempt == 2 {
+                            allow_retry.acquire().await.unwrap().forget();
+                        }
                         azami_worker::native_input::handle_offer(
                             &host,
                             &catalog,
@@ -6399,18 +6476,20 @@ mod worker_connection {
                 .await
             });
             let exercise = Box::pin(async {
-                let (generation, first) = timeout(Duration::from_secs(8), observed.recv())
+                let (first_worker, first) = timeout(Duration::from_secs(8), observed.recv())
                     .await
                     .expect("durable first notice discovery")
                     .unwrap();
-                let (retry_generation, offer) = timeout(Duration::from_secs(8), observed.recv())
+                let (receiving_worker, offer) = timeout(Duration::from_secs(8), observed.recv())
                     .await
                     .expect("the temporary native socket failure should be retried")
                     .unwrap();
-                assert_eq!(generation, retry_generation);
+                assert_eq!(first_worker.generation(), receiving_worker.generation());
                 assert_eq!(first.delivery_id, offer.delivery_id);
                 assert_eq!(first.notice_attempt, 1);
                 assert_eq!(offer.notice_attempt, 2);
+                assert_eq!(notice_lookup().await["notice_state"], "pending");
+                allow_retry_input.add_permits(1);
                 assert_eq!(
                     offer.purpose.as_known(),
                     Some(azami_client::DeliveryPurpose::TeamMessage)
@@ -6502,6 +6581,7 @@ mod worker_connection {
                 let result: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
                 assert_eq!(result["result"]["message_id"], message.message_id);
                 assert_eq!(result["result"]["notice_state"], "input_unknown");
+                assert_eq!(result["result"]["notice_status"], "unknown");
                 assert_eq!(result["result"]["command_id"], command);
                 let storage = azami_storage::Storage::connect(&fixture.database_url)
                     .await
@@ -6515,6 +6595,52 @@ mod worker_connection {
                         .iter()
                         .all(|candidate| candidate.delivery.0 != offer.delivery_id)
                 );
+                let record_handoff = async |worker: &azami_client::ConnectedWorker, id: &str| {
+                    worker
+                        .record_delivery_receipt(RecordDeliveryReceiptRequest {
+                            command_id: format!("fixture-handoff:{id}"),
+                            receipt: DeliveryReceipt {
+                                delivery_id: id.into(),
+                                stage: ReceiptStage::Received.into(),
+                                source: ReceiptSource::Worker.into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        })
+                        .await
+                        .unwrap();
+                };
+                record_handoff(&receiving_worker, &offer.delivery_id).await;
+                assert_eq!(notice_lookup().await["notice_status"], "delivered");
+                receiving_worker
+                    .report_observations(
+                        2,
+                        WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                            panes: ["work-a", "work-b"]
+                                .into_iter()
+                                .map(|name| ObservedPane {
+                                    pane_id: format!("{name}-pane"),
+                                    label: Some(name.into()),
+                                    session: ObservedSession {
+                                        session_id: MessageFixtureHost::session(name).0,
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                    ..Default::default()
+                                })
+                                .collect(),
+                            ..Default::default()
+                        })),
+                    )
+                    .await
+                    .unwrap();
+                assert!(timeout(Duration::from_millis(1200), async {
+                    tokio::select! {
+                        _ = observed.recv() => panic!("a delivered notice was offered again"),
+                        _ = listener.accept() => panic!("a delivered notice was submitted again"),
+                    }
+                }).await.is_err());
                 const REPLY: &str = "Reply to the original Team";
                 let reply = invoke_with_format(
                     "work-a-pane",
@@ -6540,14 +6666,38 @@ mod worker_connection {
                     (&["message", "write", "--all", "--team", run][..], false, 1),
                     (&["message", "write", "--all", "--operator"][..], true, 2),
                 ] {
+                    if operator_sender {
+                        let mut source_panes = panes();
+                        let lead = source_panes
+                            .iter_mut()
+                            .find(|pane| pane.pane_id == "lead-pane")
+                            .unwrap();
+                        lead.session = ObservedSession {
+                            session_id: "fixture-remote-lead".into(),
+                            ..Default::default()
+                        }
+                        .into();
+                        sender_after_restart
+                            .report_observations(
+                                2,
+                                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                                    panes: source_panes,
+                                    ..Default::default()
+                                })),
+                            )
+                            .await
+                            .unwrap();
+                    }
                     let output = invoke("lead-pane", args, Some(ANNOUNCEMENT)).await.unwrap();
                     assert!(output.status.success(), "{output:?}");
+                    assert!(!String::from_utf8_lossy(&output.stdout).contains(ANNOUNCEMENT));
                     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
                     assert_eq!(result["result"]["recorded"], count);
-                    let (_, offer) = timeout(Duration::from_secs(8), observed.recv())
-                        .await
-                        .expect("announcement reaches target Worker")
-                        .unwrap();
+                    let (announcement_worker, offer) =
+                        timeout(Duration::from_secs(8), observed.recv())
+                            .await
+                            .expect("announcement reaches target Worker")
+                            .unwrap();
                     assert_eq!((&*offer.run_id, &*offer.member_id), (target, "target-lead"));
                     let message = offer.message.as_option().unwrap();
                     assert!(message.announcement && message.body.is_empty());
@@ -6581,6 +6731,65 @@ mod worker_connection {
                         mail["result"]["messages"][0]["source_mode"] == "operator",
                         operator_sender
                     );
+                    if operator_sender {
+                        let assert_mix = |result: &serde_json::Value, received| {
+                            let rows = result["recipients"].as_array().unwrap();
+                            assert_eq!(rows.len(), 2);
+                            let state = |team, code, status| {
+                                let row = rows.iter().find(|row| row["team_id"] == team).unwrap();
+                                assert_eq!(row["notice_state"], code);
+                                assert_eq!(row["notice_status"], status);
+                                assert!(row.get("notice_next").is_none());
+                            };
+                            state(run, "binding_changed", "held");
+                            if received {
+                                state(target, "received", "delivered");
+                            } else {
+                                state(target, "pending", "pending");
+                            }
+                            assert!(result["notice_next"].is_string());
+                        };
+                        assert_mix(&result["result"], false);
+                        record_handoff(&announcement_worker, &offer.delivery_id).await;
+                        let id = result["result"]["command_id"].as_str().unwrap();
+                        let verify = ["message", "write", "--operator", "--command-id", id];
+                        for (flags, held, delivered) in [
+                            (&["--json"][..], "", ""),
+                            (&["--lang", "en"][..], "Held: seat changed", "Handed off"),
+                            (&["--lang", "ja"][..], "保留（席と不一致）", "引き渡し済み"),
+                        ] {
+                            let checked = invoke_with_format("lead-pane", flags, &verify, None)
+                                .await
+                                .unwrap();
+                            assert!(checked.status.success(), "{checked:?}");
+                            let text = String::from_utf8(checked.stdout).unwrap();
+                            assert!(!text.contains(ANNOUNCEMENT), "{text}");
+                            if flags == ["--json"] {
+                                let checked: serde_json::Value =
+                                    serde_json::from_str(&text).unwrap();
+                                assert_mix(&checked["result"], true);
+                            } else {
+                                assert!(
+                                    text.contains(&format!("{run} / leader: {held}")),
+                                    "{text}"
+                                );
+                                assert!(
+                                    text.contains(&format!("{target} / target-lead: {delivered}")),
+                                    "{text}"
+                                );
+                            }
+                        }
+                        sender_after_restart
+                            .report_observations(
+                                3,
+                                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                                    panes: panes(),
+                                    ..Default::default()
+                                })),
+                            )
+                            .await
+                            .unwrap();
+                    }
                 }
                 stop.send(()).unwrap();
             });
@@ -6613,6 +6822,32 @@ mod worker_connection {
                 .collect();
             assert_eq!(reservations.len(), 4);
             assert!(reservations[1].entry.occurred_at >= retry_at);
+            let azami_formation::RunTransition::ReserveFencedDeliveryOffer { delivery, .. } =
+                &reservations[0].entry.event.transition
+            else {
+                unreachable!();
+            };
+            let writes = |matches: fn(
+                &azami_formation::RunTransition,
+                &azami_formation::DeliveryId,
+            ) -> bool| {
+                target_history
+                    .iter()
+                    .filter(|row| matches(&row.entry.event.transition, delivery))
+                    .count()
+            };
+            assert_eq!(
+                writes(
+                    |event, original| matches!(event, azami_formation::RunTransition::AdmitDeliveryInput { delivery, .. } if delivery == original)
+                ),
+                1
+            );
+            assert_eq!(
+                writes(
+                    |event, original| matches!(event, azami_formation::RunTransition::RecordDeliveryReceipt { delivery, .. } if delivery == original)
+                ),
+                1
+            );
             let count_events = async |team: &str, notice: bool| {
                 storage
                     .read_run_events(&azami_formation::RunId(team.into()))
@@ -7435,7 +7670,7 @@ mod worker_connection {
             let mut observed: Vec<ObservedPane> = panes();
             if replacement {
                 observed[0].session.as_option_mut().unwrap().session_id =
-                    r#"["fixture","claude","replacement-session"]"#.into();
+                    r#"["fixture","codex","replacement-session"]"#.into();
             }
             worker
                 .report_observations(
@@ -7636,7 +7871,7 @@ mod worker_connection {
             run_id: run.into(),
             member_id: "leader".into(),
             pane_id: "lead-pane".into(),
-            session_id: r#"["fixture","claude","lead-session"]"#.into(),
+            session_id: r#"["fixture","codex","lead-session"]"#.into(),
             ..Default::default()
         };
         let preparation = exchange
@@ -8999,7 +9234,7 @@ mod worker_connection {
         .await
         .unwrap();
         assert!(report.status.success(), "{report:?}");
-        let session = r#"["fixture","claude","review-session"]"#;
+        let session = r#"["fixture","codex","review-session"]"#;
         let bind = worker
             .bind_delivery_session(BindDeliverySessionRequest {
                 command_id: "bind-input-fixture".into(),
@@ -10666,6 +10901,8 @@ mod worker_connection {
                 r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"pane"}]}}}"#,
             )
             .await;
+            let (mut foreground, _) = listener.accept().await.unwrap();
+            reply(&mut foreground, "pane.process_info", r#"{"id":"process","result":{"type":"pane_process_info","process_info":{"pane_id":"pane","foreground_processes":[]}}}"#).await;
             subscription
         }
 
@@ -11475,12 +11712,15 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
     assert_eq!(summary.lines().count(), 2);
     let configured = paths.map(|path| std::fs::read_to_string(fixture.0.join(path)).unwrap());
     let token = "a".repeat(64);
-    for (file, provider_fields) in configured.iter().zip(["", r#","turn_id":"fixture-turn""#]) {
+    for (file, (provider_fields, hook_count)) in configured
+        .iter()
+        .zip([("", 2), (r#","turn_id":"fixture-turn""#, 1)])
+    {
         assert!(file.contains("other-hook"));
         assert!(file.contains("\"Stop\": []"));
         assert!(file.contains("\"custom\": true"));
         assert!(!file.contains("\"azami hook-receipt\""));
-        assert_eq!(file.matches(" hook-receipt ").count(), 1);
+        assert_eq!(file.matches(" hook-receipt ").count(), hook_count);
         assert!(file.contains(env!("CARGO_BIN_EXE_azami")));
         let command = installed_receipt_hook(file);
         let mut hook = Command::new("/bin/sh")

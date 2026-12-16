@@ -1604,7 +1604,7 @@ impl Storage {
             binding,
             (lease_ms, grace_ms),
             None,
-            |_| confirm_connection(),
+            |_, _| confirm_connection(),
         )
         .await
     }
@@ -1620,7 +1620,7 @@ impl Storage {
         binding: DeliveryInputBinding<'_>,
         (lease_ms, grace_ms): (i64, i64),
         credential: Option<WorkerCredential<'_>>,
-        confirm_connection: impl FnOnce(Option<&SeatBinding>) -> Result<(), LedgerError> + Send,
+        confirm_connection: impl FnOnce(Option<&SeatBinding>, bool) -> Result<(), LedgerError> + Send,
     ) -> Result<Option<String>, LedgerError> {
         let DeliveryInputBinding {
             generation,
@@ -1717,7 +1717,14 @@ impl Storage {
             }
             // The writer excludes closure until commit. Decide admission while
             // the connection is still current, after any awaited ledger work.
-            confirm_connection(projection.message_notice_destination(delivery))?;
+            confirm_connection(
+                if projection.is_message_notice(delivery) {
+                    projection.message_notice_destination(delivery)
+                } else {
+                    projection.delivery_destination(delivery)
+                },
+                projection.is_message_notice(delivery),
+            )?;
             Ok(Some(event_id))
         }
         .await;
@@ -5718,7 +5725,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
             },
             (60_000, 0),
             credential,
-            |_| Ok(()),
+            |_, _| Ok(()),
         )
     };
     let (left, right) = tokio::join!(admit(), admit());

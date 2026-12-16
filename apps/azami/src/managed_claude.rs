@@ -506,7 +506,7 @@ async fn relay_parent(
                             return Some(unobserved());
                         }
                         let target = azami_plugin::TargetId(request.pane_id.clone());
-                        let identity = timeout(Duration::from_millis(500), host.native_sessions()).await
+                        let identity = timeout(Duration::from_millis(500), host.native_sessions_at(&target)).await
                             .ok().and_then(Result::ok).and_then(|identities| {
                                 identities.into_iter().find(|identity| identity.target.0 == request.pane_id
                                     && identity.id == request.session_id && identity.agent_label == "claude")

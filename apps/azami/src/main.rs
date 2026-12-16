@@ -134,10 +134,22 @@ fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation) {
         return;
     };
     runtime.block_on(async {
-        let submission =
-            tokio::task::spawn_blocking(|| azami_cli::read_hook_submission(io::stdin().lock()));
-        if let Ok(Ok(Some(submission))) = timeout_at(deadline, submission).await
-            && let Err((delivery_id, failure)) = try_forward_until(
+        let event = tokio::task::spawn_blocking(|| azami_cli::read_hook_event(io::stdin().lock()));
+        let Ok(Ok(Some(event))) = timeout_at(deadline, event).await else {
+            return;
+        };
+        let submission = match event {
+            azami_cli::HookEvent::Prompt(submission) => submission,
+            azami_cli::HookEvent::ClaudeSessionStart { session_id, source } => {
+                if !installed_codex && let Ok(target) = std::env::var("HERDR_PANE_ID") {
+                    azami_worker::hook_receipts::forward_claude_session_start(
+                        &socket, target, session_id, source, deadline,
+                    ).await;
+                }
+                return;
+            }
+        };
+        if let Err((delivery_id, failure)) = try_forward_until(
                 &socket,
                 &submission.session_id,
                 &submission.prompt,
@@ -2081,20 +2093,32 @@ async fn observe_member_connection(
     };
     let host = member_host(settings)?;
     let deadline = member_phase_deadline(settings)?;
-    let observation = tokio::time::timeout_at(deadline, host.observe())
+    let pane = &configuration.pane;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let observation = host.member_session(
+        pane,
+        configuration
+            .claude_session
+            .as_deref()
+            .and_then(std::ffi::OsStr::to_str),
+    );
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let observation = async {
+        let observation = host.observe().await?;
+        Ok(azami_worker::observed_member_session(&observation.initial.panes, pane).cloned())
+    };
+    let session = tokio::time::timeout_at(deadline, observation)
         .await
         .map_err(|_| Failure::MemberPreparationTimedOut)?
         .map_err(|_| {
             Failure::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::ObservationUnavailable,
             ))
-        })?;
-    let pane = &configuration.pane;
-    let session = azami_worker::observed_member_session(&observation.initial.panes, pane)
+        })?
         .ok_or_else(no_observation)?;
     if let Some(caller) = &configuration.claude_session
         && !caller.to_str().is_some_and(|caller| {
-            azami_plugin_herdr::HerdrWorkerHost::matches_claude_session(session, caller)
+            azami_plugin_herdr::HerdrWorkerHost::matches_claude_session(&session, caller)
         })
     {
         return Err(Failure::MemberConnection(ClientError::MemberBinding(
@@ -2507,7 +2531,7 @@ async fn run_worker(
                 #[cfg(unix)]
                 loop {
                     let (request, peer) = hook_listener
-                        .receive_for_ack(hook_deadline)
+                        .receive_with_hints(hook_deadline, host.as_deref())
                         .await
                         .map_err(hook_accept_error)?;
                     if let Ok(request) = azami_worker::hook_receipts::validate_intake(

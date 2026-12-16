@@ -750,6 +750,7 @@ pub struct ConnectedWorker {
     node_id: String,
     generation: String,
     observations_supported: bool,
+    observation_continuity_supported: bool,
     receipts_supported: bool,
     delivery_input_supported: bool,
     delivery_offers_supported: bool,
@@ -1012,10 +1013,28 @@ impl ConnectedWorker {
     pub async fn report_observations(
         &self,
         sequence: u64,
-        report: WorkerObservationReport,
+        mut report: WorkerObservationReport,
     ) -> Result<WorkerObservationOutcome, ClientError> {
         if !self.supports_observations() {
             return Err(ClientError::ProtocolIncompatible);
+        }
+        if !self.observation_continuity_supported {
+            let omit_continuity = |pane: &mut ObservedPane| {
+                if pane
+                    .session
+                    .as_option()
+                    .is_some_and(|session| session.continuity_only)
+                {
+                    pane.session = None.into();
+                }
+            };
+            match &mut report {
+                WorkerObservationReport::Snapshot(snapshot) => {
+                    snapshot.panes.iter_mut().for_each(omit_continuity);
+                }
+                WorkerObservationReport::PaneUpdated(pane) => omit_continuity(pane),
+                _ => {}
+            }
         }
         let request = ReportObservationsRequest {
             connection_generation: self.generation.clone(),
@@ -1723,6 +1742,7 @@ impl Client {
             report,
             &[
                 WORKER_OBSERVATIONS_CAPABILITY,
+                azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY,
                 WORKER_DELIVERY_RECEIPTS_CAPABILITY,
             ],
         )
@@ -1738,6 +1758,7 @@ impl Client {
         let mut optional = vec![WORKER_DELIVERY_RECEIPTS_CAPABILITY];
         if report_observations {
             optional.push(WORKER_OBSERVATIONS_CAPABILITY);
+            optional.push(azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY);
         }
         if self.delivery_offers && suspend_aware_now().is_some() {
             optional.push(WORKER_DELIVERY_INPUT_CAPABILITY);
@@ -1781,6 +1802,9 @@ impl Client {
         Ok(ConnectedWorker {
             node_id: worker.node_id,
             generation: worker.generation,
+            observation_continuity_supported: response.peer.capabilities.iter().any(|capability| {
+                capability == azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY
+            }),
             observations_supported: optional_capabilities.contains(&WORKER_OBSERVATIONS_CAPABILITY)
                 && response
                     .peer

@@ -9146,6 +9146,10 @@ pub struct ObservedSession {
     ///
     /// Field 3: `activity`
     pub activity: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Evidence for an existing placement only. It admits no seating or input.
+    ///
+    /// Field 4: `continuity_only`
+    pub continuity_only: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -9155,6 +9159,7 @@ impl ::core::fmt::Debug for ObservedSession {
             .field("session_id", &self.session_id)
             .field("agent_runtime_id", &self.agent_runtime_id)
             .field("activity", &self.activity)
+            .field("continuity_only", &self.continuity_only)
             .finish()
     }
 }
@@ -9216,6 +9221,9 @@ impl ::buffa::Message for ObservedSession {
         if let Some(ref v) = self.activity {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.continuity_only {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -9234,6 +9242,9 @@ impl ::buffa::Message for ObservedSession {
         }
         if let Some(ref v) = self.activity {
             ::buffa::types::put_string_field(3u32, v, buf);
+        }
+        if self.continuity_only {
+            ::buffa::types::put_bool_field(4u32, self.continuity_only, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -9279,6 +9290,13 @@ impl ::buffa::Message for ObservedSession {
                     buf,
                 )?;
             }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.continuity_only = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -9290,6 +9308,7 @@ impl ::buffa::Message for ObservedSession {
         self.session_id.clear();
         self.agent_runtime_id = ::core::option::Option::None;
         self.activity = ::core::option::Option::None;
+        self.continuity_only = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -41178,6 +41197,10 @@ pub mod __buffa {
             ///
             /// Field 3: `activity`
             pub activity: ::core::option::Option<&'a str>,
+            /// Evidence for an existing placement only. It admits no seating or input.
+            ///
+            /// Field 4: `continuity_only`
+            pub continuity_only: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ObservedSessionView<'a> {
@@ -41239,6 +41262,13 @@ pub mod __buffa {
                         )?;
                         view.activity = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.continuity_only = ::buffa::types::decode_bool(&mut cur)?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -41271,6 +41301,7 @@ pub mod __buffa {
                     session_id: self.session_id.to_string(),
                     agent_runtime_id: self.agent_runtime_id.map(|s| s.to_string()),
                     activity: self.activity.map(|s| s.to_string()),
+                    continuity_only: self.continuity_only,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -41297,6 +41328,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.activity {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if self.continuity_only {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -41316,6 +41350,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.activity {
                     ::buffa::types::put_string_field(3u32, v, buf);
+                }
+                if self.continuity_only {
+                    ::buffa::types::put_bool_field(4u32, self.continuity_only, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -41433,6 +41470,13 @@ pub mod __buffa {
             #[must_use]
             pub fn activity(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().activity
+            }
+            /// Evidence for an existing placement only. It admits no seating or input.
+            ///
+            /// Field 4: `continuity_only`
+            #[must_use]
+            pub fn continuity_only(&self) -> bool {
+                self.0.reborrow().continuity_only
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ObservedSessionView<'static>>>

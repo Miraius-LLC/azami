@@ -232,6 +232,14 @@ pinned recipient, placement, authority and Node generation.
 - **THEN** no notice is submitted to another endpoint and the Message remains recorded
 - **AND** while the route is temporarily unavailable before binding, the Server backs off and offers the same Delivery again within its original deadline, even on the same Worker connection. An invalidated pinned endpoint suppresses the notice.
 
+#### Scenario: Show a held notice to its sender
+
+- **WHEN** a Message is recorded and its unadmitted notice is waiting for the pinned endpoint to be observed again
+- **THEN** both the write receipt and its read-only Command ID lookup report storage success and the notice status separately for each recipient in text and JSON
+- **AND** the receipt distinguishes a known binding mismatch, missing observation, and a pending retry from confirmed handoff, unknown input outcome, and terminal non-delivery
+- **AND** the CLI explains the hold and advises checking the recipient through another authorized channel or asking the recipient Team's Operator to inspect its seats
+- **AND** status reporting neither changes the pinned endpoint nor schedules a retry
+
 #### Scenario: Overflow the Worker notice slot before native input
 
 - **WHEN** a reserved notice exceeds the connected Worker’s pending notice slot before input starts
