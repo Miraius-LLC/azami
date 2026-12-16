@@ -3,8 +3,8 @@ date = "2026-12-16"
 topic = "cli"
 trial_kind = "diagnosis"
 title = "Count the Formation entry calls for a coordinator announcement"
-status = "In progress"
-reason = "The announcement adds a destination to the shared Message entry."
+status = "Adopted"
+reason = "Both authorities used one connection and two shared-entry RPCs on SQLite and PostgreSQL."
 revisit_when = "Run the same traced sends for both authorities on isolated ledgers and check for one connection and two RPCs per send."
 +++
 
@@ -33,15 +33,47 @@ preregistered by this request-count trial.
 
 ## Conditions
 
-Pending qualification.
+The candidate was `5362e29f` with a clean source checkout. The same debug
+CLI binary served all three roles. Its SHA-256 was
+`2f0091bf3e78e444df5098cf0728d6e2ecf69c22e75ece78a200723e8beea0d0`.
+The host ran macOS 27.3 on arm64 with 18 logical CPUs and Rust 1.100.1.
+The PostgreSQL fixture was a disposable PostgreSQL 19.0 database, and
+both ledgers and the synthetic pane fixture used loopback. The shared
+queue admitted the check. The approximate one-minute load when samples
+were collected was 23. There was concurrent workspace activity.
 
 ## Results
 
-Not measured.
+| Ledger | Authority | Samples | Connections | RPCs |
+| --- | --- | ---: | ---: | ---: |
+| SQLite | Coordinator | 1 | 1 | 2 |
+| SQLite | Operator | 1 | 1 | 2 |
+| PostgreSQL | Coordinator | 1 | 1 | 2 |
+| PostgreSQL | Operator | 1 | 1 | 2 |
+
+All four samples passed and recorded the expected audience. The trace
+contained Prepare followed by Execute, with zero per-recipient RPCs.
+There was no A/A or A/B comparison for this new destination. Time,
+SQL statements, writer hold, and response bytes were not measured.
+The request count is independent of this host for these traced cases
+under the observed connection conditions.
+
+The clean-check run containing the four samples stopped later in the
+PostgreSQL authentication diagnostic test because its disposable
+cluster initially used trust authentication. The four announcement
+samples completed before the stop. A rerun with password authentication
+passed all workspace checks and reproduced all four counts. The rerun
+executable SHA-256 was
+`187d21291221ee8b659ed2e36f8065592c67e4aa026ac587978b4aacbf0f4c2e`.
+
+[Raw count records](fixtures/coordinator-announcement-entry/counts.csv) ·
+[SHA-256](fixtures/coordinator-announcement-entry/SHA256SUMS)
 
 ## Decision
 
-In progress.
+Use the same shared entry for both authorities. The four samples meet
+the preregistered request-count criterion at
+`apps/azami/tests/shared_entry_compat.rs:1650`.
 
 ## Revisit conditions
 
