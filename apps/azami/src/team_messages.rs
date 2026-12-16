@@ -6,7 +6,7 @@ use azami_cli::team_messages::{
 };
 use azami_client::team_messages::{
     CoordinatorAnnouncementReceipt, LookupTeamMessage, MessageCallError, PrepareTeamMessage,
-    ReadTeamMessage, SubmitTeamMessage, TeamMessageRequest, prepare_team_message::Destination,
+    ReadTeamMessage, TeamMessageRequest, prepare_team_message::Destination,
     team_message_request::Action, team_message_response::Result as WireResult,
 };
 use azami_client::team_messages::{TeamMessagePage, TeamMessageReceipt};
@@ -208,113 +208,53 @@ async fn operator_message(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    use azami_client::formation_entry::{
-        Intent, PrepareFormationEntryRequest, execute_formation_entry_request::Command as Execute,
-        execute_formation_entry_response::Result as ResultEnvelope,
-    };
+    use azami_client::formation_entry::Intent;
+    use formation_entry::MessageSender;
     let client = configured_operator_client().map_err(Failure::for_operator)?;
-    let recovery = |id: &str| {
-        format!(
-            "azami message write --operator --command-id={} </dev/null",
-            quote_shell_word(id)
-        )
-    };
-    let prepare = |intent: Intent<'_>, id: &str, message: Option<PrepareTeamMessage>| {
-        let client = client.clone();
-        let request = PrepareFormationEntryRequest {
-            version: 1,
-            route: i32::from(intent.route() as u8).into(),
-            command_id: id.to_owned(),
-            payload_digest: intent.payload_digest().to_vec(),
-            operator_message: true,
-            message_write: message.into(),
-            ..Default::default()
-        };
-        async move {
-            client
-                .prepare_formation_entry(request)
-                .await?
-                .ok_or(ClientError::ProtocolIncompatible)
-                .map_err(MessageCallError::from_shared)
-        }
-    };
-    let lookup = async |id: &str| {
-        let request = TeamMessageRequest {
-            action: Some(Action::Lookup(Box::new(LookupTeamMessage {
-                command_id: id.to_owned(),
-                ..Default::default()
-            }))),
-            ..Default::default()
-        };
-        let proof = prepare(Intent::MessageRead(&request), "", None).await?;
-        match proof
-            .execute(Execute::ReadMessage(Box::new(request)))
-            .await
-            .map_err(MessageCallError::from_shared)?
-        {
-            ResultEnvelope::Message(message) => message.result.ok_or(MessageCallError::Unknown),
-            _ => Err(MessageCallError::Unknown),
-        }
-    };
+    let deadline = client
+        .formation_entry_deadline()
+        .map_err(|error| Failure::OperatorConnection(error).for_operator())?;
+    let mut sender = MessageSender::Operator(&client);
+    let lookup_only = command.is_some();
     let (id, outcome) = if let Some(id) = command {
-        let outcome = lookup(&id).await;
+        let outcome = sender.lookup(&id, deadline).await;
         (id, outcome)
     } else {
         let body = body.ok_or(Failure::InvalidArguments)?.into_bytes();
         let digest: [u8; 32] = Sha256::digest(&body).into();
-        let intent = Intent::MessageWrite(digest);
-        let proof = prepare(
-            intent,
-            "",
+        let proof = MessageSender::prepare_operator(
+            &client,
+            Intent::MessageWrite(digest),
+            None,
             Some(PrepareTeamMessage {
                 destination: Some(Destination::AllCoordinators(true)),
                 body_sha256: digest.to_vec(),
                 ..Default::default()
             }),
+            deadline,
         )
         .await
         .map_err(|error| {
             write_failure(error, "azami team list --operator", false, None).for_operator()
         })?;
         let id = proof.scope.message_command_id.clone();
-        if id.is_empty() {
-            return Err(formation_entry::incompatible());
-        }
-        let submit = Execute::SubmitMessage(Box::new(SubmitTeamMessage {
-            command_id: id.clone(),
-            body,
-            ..Default::default()
-        }));
-        let outcome = match formation_entry::submit_message(proof, submit.clone()).await {
-            Err(
-                MessageCallError::Unknown
-                | MessageCallError::Source
-                | MessageCallError::OutcomeUnavailable
-                | MessageCallError::Connection(_),
-            ) => match lookup(&id).await {
-                Ok(WireResult::Pending(_)) => match prepare(
-                    intent,
-                    &id,
-                    Some(PrepareTeamMessage {
-                        body_sha256: digest.to_vec(),
-                        ..Default::default()
-                    }),
-                )
-                .await
-                {
-                    Ok(proof) => formation_entry::submit_message(proof, submit).await,
-                    Err(_) => Err(MessageCallError::Unknown),
-                },
-                Ok(result @ WireResult::Announcement(_)) => Ok(result),
-                _ => Err(MessageCallError::Unknown),
-            },
-            outcome => outcome,
-        };
+        let outcome = sender.send(proof, &id, digest, body, deadline).await;
         (id, outcome)
+    };
+    let recovery = |id: &str| {
+        format!(
+            "azami message write --operator --command-id={} </dev/null",
+            quote_shell_word(id)
+        )
     };
     let next = recovery(&id);
     match outcome.map_err(|error| {
-        write_failure(error, "azami team list --operator", false, Some(&next)).for_operator()
+        if lookup_only {
+            lookup_failure(error, &next)
+        } else {
+            write_failure(error, "azami team list --operator", false, Some(&next))
+        }
+        .for_operator()
     })? {
         WireResult::Announcement(receipt) => {
             write_announcement(&receipt, json, language, &id, next)
@@ -411,6 +351,7 @@ fn write_failure(
 fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
     let next = match error {
         MessageCallError::Pending { .. }
+        | MessageCallError::Unknown
         | MessageCallError::Connection(
             ClientError::Unavailable
             | ClientError::DeadlineExceeded

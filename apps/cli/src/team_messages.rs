@@ -320,6 +320,8 @@ mod tests {
                 .to_string();
             assert!(help.contains("</dev/null"));
             assert!(help.contains("16 KiB"));
+            assert!(help.contains("azami message write --all < notice.txt"));
+            assert!(help.contains("--operator"));
             assert!(!help.contains("review-1"));
             assert!(help.contains("team_id"));
             assert!(help.contains("message write run:target --team run:source"));

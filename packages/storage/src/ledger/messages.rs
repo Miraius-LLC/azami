@@ -498,6 +498,85 @@ pub enum MessageEntryIntent {
     Resume(String),
 }
 
+fn new_command_id() -> Result<String, MessageError> {
+    let mut random = [0; 32];
+    getrandom::fill(&mut random).map_err(|_| MessageError::Storage)?;
+    Ok(format!("message-write-{}", hex::encode(random)))
+}
+
+async fn check_new_ids(tx: &mut LedgerTransaction, ids: &[String]) -> Result<(), MessageError> {
+    macro_rules! collision_sql {
+        ($ids:literal) => {
+            concat!(
+                "WITH proposed(id) AS (", $ids, ")
+                SELECT EXISTS (
+                    SELECT 1 FROM proposed
+                    WHERE EXISTS (SELECT 1 FROM azami_message_preparations WHERE command_id = proposed.id)
+                       OR EXISTS (SELECT 1 FROM azami_ledger_command_results WHERE command_id = proposed.id)
+                       OR EXISTS (SELECT 1 FROM azami_ledger_events WHERE command_id = proposed.id)
+                )"
+            )
+        };
+    }
+    let encoded = encode(&ids)?;
+    let collision: bool = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query_scalar(collision_sql!("SELECT value FROM json_each($1)"))
+                .bind(encoded)
+                .fetch_one(conn)
+                .await
+        }
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_scalar(collision_sql!(
+                "SELECT jsonb_array_elements_text($1::text::jsonb)"
+            ))
+            .bind(encoded)
+            .fetch_one(conn)
+            .await
+        }
+    }
+    .map_err(|_| MessageError::Storage)?;
+    if collision {
+        return Err(MessageError::Conflict);
+    }
+    Ok(())
+}
+
+async fn reserve_preparation(
+    tx: &mut LedgerWriteTx,
+    sender: SenderColumns<'_>,
+    announcement: i32,
+    intent: impl FnOnce(&str) -> Result<String, MessageError> + Send,
+) -> Result<(String, i64), MessageError> {
+    let full = query!(tx, |conn| sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM azami_message_preparations LIMIT 1 OFFSET 4095)
+        OR EXISTS (SELECT 1 FROM azami_message_preparations WHERE source_team = $1
+            AND source_member = $2 AND source_operator IS NOT DISTINCT FROM $3 LIMIT 1 OFFSET 63)"
+    )
+    .bind(sender.team)
+    .bind(sender.member)
+    .bind(sender.operator)
+    .fetch_one(conn))?;
+    if full {
+        return Err(MessageError::Capacity);
+    }
+    let id = new_command_id()?;
+    if announcement != 0 {
+        check_new_ids(&mut tx.0, std::slice::from_ref(&id)).await?;
+    }
+    let deadline = database_time_ms(tx).await? + PREPARE_MS;
+    let encoded = intent(&id)?;
+    execute!(tx, |conn| {
+        sqlx::query(
+        "INSERT INTO azami_message_preparations
+         (command_id, source_team, source_member, deadline_ms, intent, announcement, source_operator)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)"
+    ).bind(&id).bind(sender.team).bind(sender.member).bind(deadline).bind(encoded)
+        .bind(announcement).bind(sender.operator).execute(conn)
+    })?;
+    Ok((id, deadline))
+}
+
 async fn reserve_message(
     tx: &mut LedgerWriteTx,
     team: &Run,
@@ -534,36 +613,22 @@ async fn reserve_message(
         target.as_ref().map(|(team, rows)| (team, rows.as_slice())),
     )
     .await?;
-    let full = query!(tx, |conn| {
-        sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM azami_message_preparations LIMIT 1 OFFSET 4095)
-             OR EXISTS (SELECT 1 FROM azami_message_preparations WHERE source_team = $1 AND source_member = $2 LIMIT 1 OFFSET 63)"
-        ).bind(&actor.endpoint.team.0).bind(&actor.endpoint.member.0).fetch_one(conn)
-    })?;
-    if full {
-        return Err(MessageError::Capacity);
-    }
-    let mut random = [0_u8; 32];
-    getrandom::fill(&mut random).map_err(|_| MessageError::Storage)?;
-    let command_id = format!("message-write-{}", hex::encode(random));
-    let deadline_ms = database_time_ms(tx).await? + PREPARE_MS;
-    let intent = Intent {
-        source: actor.clone(),
-        recipient,
-        route,
-        name,
-        digest: intent_digest(&command_id, body_sha256),
-    };
-    let encoded = encode(&intent)?;
-    execute!(tx, |conn| {
-        sqlx::query("INSERT INTO azami_message_preparations (command_id, source_team, source_member, deadline_ms, intent) VALUES ($1, $2, $3, $4, $5)")
-            .bind(&command_id).bind(&intent.source.endpoint.team.0).bind(&intent.source.endpoint.member.0)
-            .bind(deadline_ms).bind(encoded).execute(conn)
-    })?;
+    let recipient_endpoint = recipient.endpoint.clone();
+    let (command_id, deadline_ms) =
+        reserve_preparation(tx, SenderColumns::member(&actor.endpoint), 0, |id| {
+            encode(&Intent {
+                source: actor.clone(),
+                recipient,
+                route,
+                name,
+                digest: intent_digest(id, body_sha256),
+            })
+        })
+        .await?;
     Ok(MessagePreparation {
         command_id,
         deadline_ms,
-        recipient: intent.recipient.endpoint,
+        recipient: recipient_endpoint,
     })
 }
 
@@ -772,17 +837,8 @@ impl Storage {
                 if recipient != intent.recipient {
                     return Err(MessageError::DestinationChanged);
                 }
-                if body.len() > azami_formation::message::MESSAGE_BODY_LIMIT {
-                    return Err(MessageBodyError::TooLarge.into());
-                }
-                let body = std::str::from_utf8(body).map_err(|_| MessageError::Encoding)?;
-                MessageBodyError::validate(body)?;
-                if write_secrets::contains_secret(body) {
-                    return Err(MessageError::Secret);
-                }
+                validate_message_body(body)?;
                 check_rate(&mut tx, &intent, now).await?;
-                charge_body(&mut tx, &intent.recipient.endpoint, body.len() as i64).await?;
-                require_active(&mut tx, EVENT_KIND, SCHEMA_VERSION).await?;
                 let event = NewLedgerEvent {
                     event_id: message_id(command),
                     occurred_at: now,
@@ -802,19 +858,17 @@ impl Storage {
                         },
                     },
                 };
-                let sequence = append(tx.connection(), &event, None, None, None).await?;
-                record_command_range(tx.connection(), command, &event.event.run, &[sequence])
-                    .await?;
-                insert_message(
+                record_message(
                     &mut tx,
+                    &event,
+                    None,
                     MessageRecord {
-                        sequence,
                         command,
                         now,
                         sender: SenderColumns::member(&intent.source.endpoint),
                         recipient: &intent.recipient.endpoint,
                         encoded: &prepared.intent,
-                        body: body.as_bytes(),
+                        body,
                         announcement: 0,
                     },
                 )
@@ -847,11 +901,7 @@ impl Storage {
                     | MessageError::Rate { .. }
                     | MessageError::Capacity),
                 ) => {
-                    message_savepoint(&mut tx, "ROLLBACK TO SAVEPOINT message_submission").await?;
-                    message_savepoint(&mut tx, "RELEASE SAVEPOINT message_submission").await?;
-                    remove_preparation(&mut tx, command)
-                        .await
-                        .map_err(|_| MessageError::CommitUnknown)?;
+                    close_submission(&mut tx, command, true).await?;
                     (scope.confirm_live)(&actor).map_err(|_| MessageError::CommitUnknown)?;
                     Ok(Err(error))
                 }
@@ -946,6 +996,24 @@ impl Storage {
         .await;
         finish(tx, result, false).await
     }
+}
+
+async fn close_submission(
+    tx: &mut LedgerWriteTx,
+    id: &str,
+    rollback: bool,
+) -> Result<(), MessageError> {
+    if rollback {
+        message_savepoint(tx, "ROLLBACK TO SAVEPOINT message_submission")
+            .await
+            .map_err(|_| MessageError::CommitUnknown)?;
+    }
+    message_savepoint(tx, "RELEASE SAVEPOINT message_submission")
+        .await
+        .map_err(|_| MessageError::CommitUnknown)?;
+    remove_preparation(tx, id)
+        .await
+        .map_err(|_| MessageError::CommitUnknown)
 }
 
 async fn message_savepoint(tx: &mut LedgerWriteTx, sql: &'static str) -> Result<(), MessageError> {
@@ -1049,8 +1117,48 @@ async fn charge_body(
     Ok(())
 }
 
+fn validate_message_body(body: &[u8]) -> Result<(), MessageError> {
+    if body.len() > azami_formation::message::MESSAGE_BODY_LIMIT {
+        return Err(MessageBodyError::TooLarge.into());
+    }
+    let text = std::str::from_utf8(body).map_err(|_| MessageError::Encoding)?;
+    MessageBodyError::validate(text)?;
+    if write_secrets::contains_secret(text) {
+        return Err(MessageError::Secret);
+    }
+    Ok(())
+}
+
+async fn record_message(
+    tx: &mut LedgerWriteTx,
+    event: &NewLedgerEvent,
+    actor: Option<&azami_formation::SeatingActor>,
+    record: MessageRecord<'_>,
+) -> Result<(), MessageError> {
+    charge_body(
+        tx,
+        record.recipient,
+        i64::try_from(record.body.len()).map_err(|_| MessageError::Storage)?,
+    )
+    .await?;
+    require_active(
+        tx,
+        super::transition_fields(&event.event.transition).0,
+        SCHEMA_VERSION,
+    )
+    .await?;
+    let sequence = append(tx.connection(), event, actor, None, None).await?;
+    record_command_range(
+        tx.connection(),
+        record.command,
+        &event.event.run,
+        &[sequence],
+    )
+    .await?;
+    insert_message(tx, sequence, record).await
+}
+
 struct MessageRecord<'a> {
-    sequence: i64,
     command: &'a str,
     now: i64,
     sender: SenderColumns<'a>,
@@ -1062,10 +1170,10 @@ struct MessageRecord<'a> {
 
 async fn insert_message(
     tx: &mut LedgerWriteTx,
+    sequence: i64,
     record: MessageRecord<'_>,
 ) -> Result<(), MessageError> {
     let MessageRecord {
-        sequence,
         command,
         now,
         sender,

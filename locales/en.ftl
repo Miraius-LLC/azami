@@ -798,6 +798,7 @@ cli-example-message-write =
     Pass the recipient Team name or ID as the positional argument. --team selects your own source Team.
     Send: cat message.txt | azami message write target --team source
     Use a Team ID for a saved address or a Team named coordinator or member: cat message.txt | azami message write run:target --team run:source
+    All coordinators except yourself: azami message write --all < notice.txt (add --operator to include every coordinator).
     Any seated Member can send to another seated Member on the same active Team: cat reply.txt | azami message write member --team run:source --member MEMBER_ID
     Use azami member list --team run:source to find recipient IDs, or use the sender ID shown by azami message read for a reply.
     Check a previous write: azami message write --team run:source --command-id COMMAND </dev/null
@@ -992,6 +993,6 @@ cli-message-announcement-individual = Send to individual Teams after checking th
 worker-team-message-operator = From Operator
 worker-team-announcement = Announcement for { $member } on { $run }.
     { $command }
-cli-message-audience-empty = No Messages recorded. No other eligible coordinator is available.
+cli-message-audience-empty = No Messages recorded. No eligible coordinator is available.
 cli-message-announcement-expired = No Messages recorded. The preparation expired and was closed. Check the audience before writing again.
 cli-message-announcement-response-too-large = No Messages recorded. The receipt exceeds the connection limit. { $advice }

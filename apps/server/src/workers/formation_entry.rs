@@ -683,30 +683,41 @@ impl WorkerTransport {
                 .map_err(EntryError::rpc_error)?;
             (proof, preparations.issuer.clone())
         };
-        let mut header = HeaderValue::from_str(proof.expose_secret())
-            .map_err(|_| EntryError::Unavailable.rpc_error())?;
-        header.set_sensitive(true);
-        let mut response = Response::new(PrepareFormationEntryResponse {
-            version: 1,
-            actors,
-            target_ids: scope.targets.clone(),
-            capabilities: if scope.route == Route::TaskWait {
-                vec![
-                    FORMATION_ENTRY_CAPABILITY.to_owned(),
-                    azami_protocol::formation_entry::WAIT_BATCH_CAPABILITY.to_owned(),
-                ]
-            } else {
-                vec![FORMATION_ENTRY_CAPABILITY.to_owned()]
+        preparation_response(
+            proof,
+            issuer,
+            PrepareFormationEntryResponse {
+                actors,
+                target_ids: scope.targets,
+                capabilities: if scope.route == Route::TaskWait {
+                    vec![azami_protocol::formation_entry::WAIT_BATCH_CAPABILITY.to_owned()]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
             },
-            ..Default::default()
-        })
-        .with_header(FORMATION_PREPARATION_HEADER, header)
-        .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        if let Some(issuer) = issuer {
-            response = response.with_header(FORMATION_ISSUER_HEADER, issuer);
-        }
-        Ok(response)
+        )
     }
+}
+
+fn preparation_response(
+    proof: SecretString,
+    issuer: Option<HeaderValue>,
+    mut body: PrepareFormationEntryResponse,
+) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
+    let mut proof = HeaderValue::from_str(proof.expose_secret())
+        .map_err(|_| EntryError::Unavailable.rpc_error())?;
+    proof.set_sensitive(true);
+    body.version = 1;
+    body.capabilities
+        .insert(0, FORMATION_ENTRY_CAPABILITY.to_owned());
+    let mut response = Response::new(body)
+        .with_header(FORMATION_PREPARATION_HEADER, proof)
+        .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Some(issuer) = issuer {
+        response = response.with_header(FORMATION_ISSUER_HEADER, issuer);
+    }
+    Ok(response)
 }
 
 fn resolve_entry_targets(
@@ -874,21 +885,14 @@ impl WorkerTransport {
                     self.lifetimes.member_credential(),
                 )
                 .map_err(EntryError::rpc_error)?;
-            let mut proof = HeaderValue::from_str(proof.expose_secret())
-                .map_err(|_| EntryError::Unavailable.rpc_error())?;
-            proof.set_sensitive(true);
-            let mut response = Response::new(PrepareFormationEntryResponse {
-                version: 1,
-                capabilities: vec![FORMATION_ENTRY_CAPABILITY.to_owned()],
-                message_command_id: command_id.unwrap_or_default(),
-                ..Default::default()
-            })
-            .with_header(FORMATION_PREPARATION_HEADER, proof)
-            .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            if let Some(issuer) = &registry.issuer {
-                response = response.with_header(FORMATION_ISSUER_HEADER, issuer.clone());
-            }
-            Ok(response)
+            preparation_response(
+                proof,
+                registry.issuer.clone(),
+                PrepareFormationEntryResponse {
+                    message_command_id: command_id.unwrap_or_default(),
+                    ..Default::default()
+                },
+            )
         };
         let Some(message) = request.message_write.into_option() else {
             return issue(None);

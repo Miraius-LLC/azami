@@ -537,6 +537,8 @@ struct RpcTrace {
     paths: Arc<Mutex<Vec<&'static str>>>,
     requests: Arc<Mutex<Vec<(usize, &'static str)>>>,
     execute_pause: Arc<Mutex<Option<ExecutePause>>>,
+    response_sizes: Arc<Mutex<Vec<usize>>>,
+    measure_responses: Arc<std::sync::atomic::AtomicBool>,
     refusal: Arc<Mutex<VecDeque<RefusalInjection>>>,
     listener: tokio::task::JoinHandle<()>,
 }
@@ -558,6 +560,10 @@ impl RpcTrace {
         let pause = Arc::clone(&execute_pause);
         let refusal = Arc::new(Mutex::new(VecDeque::<RefusalInjection>::new()));
         let refused = Arc::clone(&refusal);
+        let response_sizes = Arc::new(Mutex::new(Vec::new()));
+        let measure_responses = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let measure = Arc::clone(&measure_responses);
+        let sizes = Arc::clone(&response_sizes);
         let listener = tokio::spawn(async move {
             let mut connection = 0;
             while let Ok((front, _)) = socket.accept().await {
@@ -566,6 +572,9 @@ impl RpcTrace {
                 let accepted = Arc::clone(&accepted);
                 let pause = Arc::clone(&pause);
                 let refused = Arc::clone(&refused);
+                let sizes = measure
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .then(|| Arc::clone(&sizes));
                 tokio::spawn(async move {
                     let Ok(upstream) = TcpStream::connect(backend).await else {
                         return;
@@ -639,7 +648,15 @@ impl RpcTrace {
                         }
                     };
                     let receive = async {
-                        let forward = tokio::io::copy(&mut server_read, &mut front_write);
+                        let forward = async {
+                            if let Some(sizes) = sizes {
+                                forward_responses(&mut server_read, &mut front_write, &sizes).await
+                            } else {
+                                tokio::io::copy(&mut server_read, &mut front_write)
+                                    .await
+                                    .map(|_| ())
+                            }
+                        };
                         let refusal = tokio::select! {
                             Ok(fault) = response => Some(fault),
                             result = forward => { result?; None }
@@ -682,6 +699,8 @@ impl RpcTrace {
             paths,
             requests,
             execute_pause,
+            response_sizes,
+            measure_responses,
             refusal,
             listener,
         }
@@ -756,6 +775,71 @@ impl RpcTrace {
             repeat,
             skip,
         });
+    }
+}
+
+// Count actual unary response body bytes, excluding HTTP framing.
+async fn forward_responses(
+    reader: &mut tokio::net::tcp::OwnedReadHalf,
+    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+    sizes: &Mutex<Vec<usize>>,
+) -> std::io::Result<()> {
+    let mut reader = BufReader::new(reader);
+    let mut line = String::new();
+    loop {
+        let mut length = None;
+        let mut chunked = false;
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).await? == 0 {
+                return Ok(());
+            }
+            writer.write_all(line.as_bytes()).await?;
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((field, value)) = line.split_once(':') {
+                if field.eq_ignore_ascii_case("content-length") {
+                    length = Some(value.trim().parse::<usize>().unwrap());
+                }
+                if field.eq_ignore_ascii_case("transfer-encoding") {
+                    chunked = value.trim().eq_ignore_ascii_case("chunked");
+                }
+            }
+        }
+        let bytes = if chunked {
+            let mut total = 0;
+            loop {
+                line.clear();
+                reader.read_line(&mut line).await?;
+                let bytes = usize::from_str_radix(line.trim().split(';').next().unwrap(), 16)
+                    .expect("chunk length");
+                writer.write_all(line.as_bytes()).await?;
+                total += bytes;
+                if bytes == 0 {
+                    sizes.lock().unwrap().push(total);
+                    loop {
+                        line.clear();
+                        reader.read_line(&mut line).await?;
+                        writer.write_all(line.as_bytes()).await?;
+                        if line == "\r\n" || line.is_empty() {
+                            break;
+                        }
+                    }
+                    break;
+                }
+                let mut chunk = vec![0; bytes + 2];
+                reader.read_exact(&mut chunk).await?;
+                writer.write_all(&chunk).await?;
+            }
+            continue;
+        } else {
+            length.unwrap_or(0)
+        };
+        let mut body = vec![0; bytes];
+        reader.read_exact(&mut body).await?;
+        sizes.lock().unwrap().push(bytes);
+        writer.write_all(&body).await?;
     }
 }
 
@@ -1644,7 +1728,11 @@ async fn coordinator_announcements_use_shared_entry() {
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_coordinator_announcements_use_shared_entry() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ANNOUNCEMENT_URL").unwrap();
-    check_announcement_entry(Some(&url)).await;
+    if let Some(log) = std::env::var_os("AZAMI_TEST_ANNOUNCEMENT_PG_LOG") {
+        announcement_budget::measure(&url, Path::new(&log)).await;
+    } else {
+        check_announcement_entry(Some(&url)).await;
+    }
 }
 
 async fn check_announcement_entry(database: Option<&str>) {
@@ -1749,10 +1837,53 @@ async fn check_announcement_entry(database: Option<&str>) {
         .await;
         assert_eq!(value["result"]["messages"][0]["body"], TEXT);
     }
+    let args = ["message", "write", "--all", "--operator"];
+    for (fault, calls) in [
+        (RpcFault::Interrupted, 6),
+        (RpcFault::LostCommittedReply, 4),
+    ] {
+        trace.take();
+        trace.refuse_after(EXECUTE_ENTRY, fault, false, 0);
+        let (status, result) = fixture
+            .invoke_from(binary, PANE, &args, Some(TEXT), true)
+            .await;
+        assert!(status.success(), "{result}");
+        assert_eq!(result["result"]["recorded"], 2);
+        assert_eq!(trace.take().len(), calls, "{result}");
+    }
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::Interrupted, false, 0);
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::Interrupted, false, 1);
+    let (status, result) = fixture
+        .invoke_from(binary, PANE, &args, Some(TEXT), true)
+        .await;
+    assert!(!status.success(), "{result}");
+    assert_eq!(result["code"], "client_outcome_unknown");
+    let next = result["next_commands"][0].as_str().unwrap();
+    let id = next
+        .strip_prefix("azami message write --operator --command-id='")
+        .and_then(|command| command.strip_suffix("' </dev/null"))
+        .expect("the unknown outcome must preserve the original Command ID");
+    assert!(id.starts_with("message-write-"));
+    assert_eq!(trace.take().len(), 6, "{result}");
+    let (status, lookup) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["message", "write", "--operator", "--command-id", id],
+            None,
+            true,
+        )
+        .await;
+    assert!(!status.success(), "{lookup}");
+    assert_eq!(lookup["code"], "message_outcome_pending");
+
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
 }
+
+#[path = "shared_entry_compat/announcement_budget.rs"]
+mod announcement_budget;
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
