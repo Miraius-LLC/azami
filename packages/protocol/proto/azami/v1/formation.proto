@@ -1457,6 +1457,8 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_TEAM_RENAME = 15;
   FORMATION_ENTRY_ROUTE_TEAM_CLOSE = 16;
   FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN = 17;
+  FORMATION_ENTRY_ROUTE_MEMBER_REBIND_PREVIEW = 18;
+  FORMATION_ENTRY_ROUTE_MEMBER_REBIND = 19;
 }
 
 message PrepareFormationEntryRequest {
@@ -1512,7 +1514,39 @@ message ExecuteFormationEntryRequest {
     RenameTeamRequest rename_team = 14;
     EndRunRequest close_team = 15;
     ReadOpenTaskWait read_open_wait = 17;
+    PreviewMemberRebind preview_member_rebind = 18;
+    RebindMember rebind_member = 19;
   }
+}
+
+message PreviewMemberRebind {
+  string team_id = 1;
+  string member_id = 2;
+}
+
+message RebindMember {
+  string team_id = 1;
+  string member_id = 2;
+  string target = 3;
+  string command_id = 4;
+}
+
+message MemberRebindCandidate {
+  string node_id = 1;
+  string target_id = 2;
+  optional string label = 3;
+  string short_session_id = 4;
+  string target = 5;
+}
+
+message MemberRebindPreview {
+  PickerSeat previous = 1;
+  repeated MemberRebindCandidate candidates = 2;
+}
+
+message MemberRebindResult {
+  PickerSeat restored = 1;
+  repeated string unsent_task_ids = 2;
 }
 
 message OpenPreparedReportReader {}
@@ -1590,5 +1624,7 @@ message ExecuteFormationEntryResponse {
     RenameTeamResponse renamed_team = 13;
     EndRunResponse closed_team = 14;
     OpenTaskWait open_wait = 17;
+    MemberRebindPreview member_rebind_preview = 18;
+    MemberRebindResult member_rebound = 19;
   }
 }

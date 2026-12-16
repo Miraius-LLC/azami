@@ -1020,3 +1020,12 @@ worker-team-announcement = Announcement for { $member } on { $run }.
 cli-message-audience-empty = No Messages recorded. No eligible coordinator is available.
 cli-message-announcement-expired = No Messages recorded. The preparation expired and was closed. Check the audience before writing again.
 cli-message-announcement-response-too-large = No Messages recorded. The receipt exceeds the connection limit. { $advice }
+
+cli-command-member-rebind = Restore an existing Member's seat after its agent session changes.
+cli-member-rebind-preview = The replacement session will receive this Member's seat and access to its unexpired private Messages.
+cli-member-rebind-no-candidates = No verified replacement is available. Start the replacement session on the Member's Worker and run this preview again.
+cli-member-rebind-restored = Restored seat
+cli-member-rebind-unsent = Tasks whose input was kept without resending
+cli-member-rebind-continue = From the restored Member's seat, read its Tasks with
+cli-error-member-rebind-ineligible = The replacement could not be verified. The previous session may still be active, or the selected placement or observation changed. Preview the current candidates again.
+cli-error-member-rebind-unknown = The outcome of Command ID { $command } is unconfirmed. Inspect the Team's recorded seat before submitting another recovery.

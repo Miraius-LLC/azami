@@ -1020,3 +1020,12 @@ worker-team-announcement = { $run } の { $member } 宛てのお知らせです�
 cli-message-audience-empty = 記録は0件です。お知らせを受け取れる司令塔がいません。
 cli-message-announcement-expired = 記録は0件です。準備は期限切れで閉じました。書き直す前に宛先を確認してください。
 cli-message-announcement-response-too-large = 記録は0件です。結果が通信の上限を超えます。{ $advice }
+
+cli-command-member-rebind = エージェントの会話が変わった Member の席を立て直します。
+cli-member-rebind-preview = 新しい会話にこの Member の席と、有効期限内の非公開 Message を読む権限が移ります。
+cli-member-rebind-no-candidates = 確認済みの候補がありません。Member の Worker で新しい会話を始め、候補を表示し直してください。
+cli-member-rebind-restored = 立て直した席
+cli-member-rebind-unsent = 入力を送り直さなかった Task
+cli-member-rebind-continue = 立て直した Member の席から Task を確認してください
+cli-error-member-rebind-ineligible = 新しい席を確かめられませんでした。元の会話がまだ動いているか、選んだ席や観測が変わりました。現在の候補を表示し直してください。
+cli-error-member-rebind-unknown = Command ID { $command } の結果は未確認です。もう一度立て直す前に、Team に記録された席を確かめてください。

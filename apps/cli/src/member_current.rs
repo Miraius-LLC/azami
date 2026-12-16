@@ -17,12 +17,45 @@ pub enum MemberCommand {
     Delete(crate::member_commands::Delete),
     /// Move Members to destination Roles; unfinished Tasks prevent moving.
     Move(crate::member_commands::Move),
+    /// Restore a Member's seat after its agent session changes.
+    Rebind(RebindArgs),
     /// Discover all active seats for the current local pane.
     #[command(name = "show")]
     Current(ShowArgs),
     /// List authorized Member rows in the selected Team.
     #[command(alias = "ls")]
     List(ListArgs),
+}
+
+#[derive(Args)]
+pub struct RebindArgs {
+    /// Member whose seat should be restored.
+    pub member: String,
+    /// Exact reference from the preview. Omit it to show candidate replacements.
+    pub target: Option<String>,
+    /// Select the Team by name or immutable ID.
+    #[arg(long, value_name = "NAME-OR-ID")]
+    pub team: Option<String>,
+    /// Reuse the original Command ID while checking a previous submission.
+    #[arg(long, requires = "target")]
+    pub command_id: Option<String>,
+}
+
+impl RebindArgs {
+    pub fn command_id(&self) -> Option<String> {
+        self.target.as_ref().map(|_| {
+            self.command_id
+                .clone()
+                .unwrap_or_else(|| crate::formation::new_command_id("rebind"))
+        })
+    }
+}
+
+pub fn rebind_message(language: Language, suffix: &str) -> String {
+    let key = format!("cli-member-rebind-{suffix}");
+    product_message(language, &key)
+        .or_else(|| product_message(Language::English, &key))
+        .unwrap_or(key)
 }
 
 #[derive(Args)]

@@ -1079,6 +1079,8 @@ impl Failure {
                     | "target_seat_unavailable"
                     | "target_observation_stale"
                     | "target_selection_changed"
+                    | "target_session_ineligible"
+                    | "seat_binding_changed"
             ) =>
             {
                 client_classification(*error, None, |_| command)
@@ -1357,6 +1359,12 @@ impl Failure {
                 error: ClientError::RoleAdditionUnsupported,
                 ..
             } => "cli-error-client-role-addition-unsupported".to_owned(),
+            Self::RunWrite {
+                subcommand: "member-rebind",
+                ..
+            } if matches!(code, "target_session_ineligible" | "seat_binding_changed") => {
+                "cli-error-member-rebind-ineligible".to_owned()
+            }
             Self::WorkerCredentialStore => "cli-error-worker-credential-store".to_owned(),
             Self::WorkerEnrollmentMissing => "cli-error-worker-enrollment-missing".to_owned(),
             Self::WorkerSavedCredentialRejected => {
@@ -1406,6 +1414,18 @@ impl Failure {
                 ..
             } => Some((
                 "cli-error-team-rename-unknown",
+                vec![("command", MessageValue::Text(id))],
+            )),
+            Self::RunWrite {
+                error:
+                    ClientError::OutcomeUnknown
+                    | ClientError::DeadlineExceeded
+                    | ClientError::Unavailable,
+                subcommand: "member-rebind",
+                command_id: Some(id),
+                ..
+            } => Some((
+                "cli-error-member-rebind-unknown",
                 vec![("command", MessageValue::Text(id))],
             )),
 
@@ -1605,6 +1625,7 @@ fn task_code(code: &'static str) -> &'static str {
 fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
         "member-add" => "azami member add --help",
+        "member-rebind" => "azami member rebind --help",
         "start" => "azami team create --help",
         "rename" => "azami team rename --help",
         "abandon-input" => "azami team abandon-input --help",

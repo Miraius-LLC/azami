@@ -27,6 +27,8 @@ pub enum Route {
     TeamRename = 15,
     TeamClose = 16,
     TaskWaitOpen = 17,
+    MemberRebindPreview = 18,
+    MemberRebind = 19,
 }
 
 /// How the Server resolves the caller, independently of any target.
@@ -60,6 +62,8 @@ impl Route {
             Self::TeamRename,
             Self::TeamClose,
             Self::TaskWaitOpen,
+            Self::MemberRebindPreview,
+            Self::MemberRebind,
         ]
         .into_iter()
         .find(|route| *route as u8 == code)
@@ -144,6 +148,13 @@ pub enum Intent<'a> {
         name: &'a str,
     },
     TeamClose,
+    MemberRebindPreview {
+        member: &'a str,
+    },
+    MemberRebind {
+        member: &'a str,
+        target: &'a str,
+    },
 }
 
 impl<'a> Intent<'a> {
@@ -168,6 +179,8 @@ impl<'a> Intent<'a> {
             Self::TaskCancel { .. } => Route::TaskCancel,
             Self::TeamRename { .. } => Route::TeamRename,
             Self::TeamClose => Route::TeamClose,
+            Self::MemberRebindPreview { .. } => Route::MemberRebindPreview,
+            Self::MemberRebind { .. } => Route::MemberRebind,
         }
     }
 
@@ -176,6 +189,9 @@ impl<'a> Intent<'a> {
     pub fn targets(self) -> Targets<'a> {
         match self {
             Self::TaskCreate { recipient, .. } => Targets::Recipient(recipient),
+            Self::MemberRebindPreview { member } | Self::MemberRebind { member, .. } => {
+                Targets::Recipient(member)
+            }
             Self::TaskWrite { task, .. } | Self::TaskRead { task, .. } => {
                 Targets::Task(task.filter(|task| !task.is_empty()))
             }
@@ -230,6 +246,7 @@ impl<'a> Intent<'a> {
             Self::MessageWrite(body) => hash_field(&mut digest, &body),
             Self::TaskCancel { reason, .. } => hash_field(&mut digest, reason.as_bytes()),
             Self::TeamRename { name } => hash_field(&mut digest, name.as_bytes()),
+            Self::MemberRebind { target, .. } => hash_field(&mut digest, target.as_bytes()),
             _ => {}
         }
         digest.finalize().into()
@@ -304,7 +321,9 @@ mod tests {
         assert_eq!(Route::from_code(15), Some(Route::TeamRename));
         assert_eq!(Route::from_code(16), Some(Route::TeamClose));
         assert_eq!(Route::from_code(17), Some(Route::TaskWaitOpen));
-        assert_eq!(Route::from_code(18), None);
+        assert_eq!(Route::from_code(18), Some(Route::MemberRebindPreview));
+        assert_eq!(Route::from_code(19), Some(Route::MemberRebind));
+        assert_eq!(Route::from_code(20), None);
         assert_eq!(Route::TeamShow.authority(true), Some(Authority::Operator));
         assert_eq!(
             Route::MemberShow.authority(false),
@@ -322,8 +341,9 @@ mod tests {
             CancelAssignmentRequest, CancelAssignmentResponse, CloseAssignmentRequest,
             CloseAssignmentResponse, EndRunRequest, EndRunResponse, ExecuteFormationEntryRequest,
             ExecuteFormationEntryResponse, FormationEntryRoute, ListActiveTeamsRequest,
-            ListActiveTeamsResponse, ListMemberPanesRequest, ListMemberPanesResponse, OpenTaskWait,
-            ReadOpenTaskWait, RenameTeamRequest, RenameTeamResponse,
+            ListActiveTeamsResponse, ListMemberPanesRequest, ListMemberPanesResponse,
+            MemberRebindPreview, MemberRebindResult, OpenTaskWait, PreviewMemberRebind,
+            ReadOpenTaskWait, RebindMember, RenameTeamRequest, RenameTeamResponse,
             execute_formation_entry_request::Command, execute_formation_entry_response::Result,
         };
 
@@ -336,6 +356,8 @@ mod tests {
             (15, FormationEntryRoute::TeamRename),
             (16, FormationEntryRoute::TeamClose),
             (17, FormationEntryRoute::TaskWaitOpen),
+            (18, FormationEntryRoute::MemberRebindPreview),
+            (19, FormationEntryRoute::MemberRebind),
         ] {
             assert_eq!(route as i32, number);
         }
@@ -378,6 +400,35 @@ mod tests {
         // Tag 17 with wire type 2 uses a two-byte key and an empty payload.
         assert_eq!(request.encode_to_vec(), [0x8a, 0x01, 0]);
         assert_eq!(response.encode_to_vec(), [0x8a, 0x01, 0]);
+        for (tag, command, result) in [
+            (
+                0x92,
+                Command::from(PreviewMemberRebind::default()),
+                Result::from(MemberRebindPreview::default()),
+            ),
+            (
+                0x9a,
+                Command::from(RebindMember::default()),
+                Result::from(MemberRebindResult::default()),
+            ),
+        ] {
+            assert_eq!(
+                ExecuteFormationEntryRequest {
+                    command: Some(command),
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+                [tag, 0x01, 0]
+            );
+            assert_eq!(
+                ExecuteFormationEntryResponse {
+                    result: Some(result),
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+                [tag, 0x01, 0]
+            );
+        }
     }
 
     #[test]

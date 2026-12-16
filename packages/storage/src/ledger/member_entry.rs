@@ -262,6 +262,7 @@ pub(super) fn placement_event_id<'a>(
                 SeatingChange::Add { member, .. } | SeatingChange::Reseat { member, .. },
             ) => member,
             RunTransition::ChangeSeat(SeatingChange::Transfer { successor, .. }) => successor,
+            RunTransition::MemberRebound { member, .. } => member,
             _ => return None,
         };
         (placed == member).then_some(row.entry.event_id.as_str())

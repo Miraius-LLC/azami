@@ -1412,3 +1412,176 @@ pub(super) fn write_prepared_scoped_read(
         stdout.write_all(&terminal).map_err(Failure::OutputFailed)
     }
 }
+
+pub(super) async fn rebind_member(
+    args: &azami_cli::member_current::RebindArgs,
+    binding: &mut Option<MemberConnectionBinding>,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    use azami_cli::member_current::rebind_message;
+    use azami_client::formation_entry::{PreviewMemberRebind, RebindMember};
+
+    let selector = MemberArgs {
+        run: args.team.clone().unwrap_or_default(),
+        as_member: String::new(),
+    };
+    let command_id = args.command_id();
+    let intent = match args.target.as_deref() {
+        Some(target) => Intent::MemberRebind {
+            member: &args.member,
+            target,
+        },
+        None => Intent::MemberRebindPreview {
+            member: &args.member,
+        },
+    };
+    if args.member.trim().is_empty()
+        || args
+            .team
+            .as_ref()
+            .is_some_and(|team| team.trim().is_empty())
+        || args
+            .target
+            .as_ref()
+            .is_some_and(|target| target.trim().is_empty())
+        || command_id
+            .as_ref()
+            .is_some_and(|id| id.trim().is_empty() || id.chars().any(char::is_control))
+    {
+        return Err(Failure::InvalidArguments);
+    }
+    let prepared = prepare(
+        &selector,
+        intent,
+        command_id.as_deref(),
+        false,
+        binding,
+        deadline()?,
+    )
+    .await?
+    .ok_or_else(incompatible)?;
+    let selected = actor(&prepared)?;
+    let request = match (args.target.as_ref(), command_id.as_ref()) {
+        (Some(target), Some(id)) => WireCommand::from(RebindMember {
+            team_id: selected.run.clone(),
+            member_id: args.member.clone(),
+            target: target.clone(),
+            command_id: id.clone(),
+            ..Default::default()
+        }),
+        _ => WireCommand::from(PreviewMemberRebind {
+            team_id: selected.run.clone(),
+            member_id: args.member.clone(),
+            ..Default::default()
+        }),
+    };
+    let team = azami_cli::quote_shell_word(&selected.run);
+    let preview = format!(
+        "azami member rebind {} --team {team}",
+        azami_cli::quote_shell_word(&args.member)
+    );
+    let response = prepared.execute(request).await.map_err(|error| {
+        let inspect = if matches!(
+            error.code(),
+            "target_session_ineligible" | "seat_binding_changed"
+        ) {
+            preview
+        } else {
+            azami_cli::team_inspection_command(&selected.run, false)
+        };
+        Failure::RunWrite {
+            error,
+            subcommand: "member-rebind",
+            command_id: command_id.clone(),
+            inspect_command: Some(inspect),
+        }
+        .for_member(&selected)
+    })?;
+    let mut output = Vec::new();
+    let mut line = |text: String| writeln!(&mut output, "{text}").map_err(Failure::OutputFailed);
+    let seat_value = |seat: &azami_client::PickerSeat| {
+        serde_json::json!({
+            "member_id": seat.member_id, "role_id": seat.role_id,
+            "node_id": seat.node_id, "target_id": seat.pane_id, "short_session_id": seat.session_id,
+        })
+    };
+    match response {
+        WireResult::MemberRebindPreview(result) => {
+            let seat = result.previous.as_option().ok_or_else(incompatible)?;
+            let guidance = rebind_message(language, "preview");
+            let no_candidates = rebind_message(language, "no-candidates");
+            if json {
+                let candidates: Vec<_> = result.candidates.iter().map(|candidate| serde_json::json!({
+                    "node_id": candidate.node_id, "target_id": candidate.target_id, "label": candidate.label,
+                    "short_session_id": candidate.short_session_id, "target": candidate.target,
+                    "next_command": format!("azami member rebind {} {} --team {team}",
+                        azami_cli::quote_shell_word(&args.member), azami_cli::quote_shell_word(&candidate.target)),
+                })).collect();
+                azami_cli::write_json(&mut output, &serde_json::json!({"result":{
+                    "team_id": selected.run, "previous": seat_value(seat), "candidates": candidates,
+                    "guidance": if candidates.is_empty() { &no_candidates } else { &guidance },
+                }})).map_err(Failure::OutputFailed)?;
+            } else {
+                line(format!(
+                    "{} ({}) {} / {} [{}]",
+                    seat.member_id.escape_debug(),
+                    seat.role_id.escape_debug(),
+                    seat.node_id.escape_debug(),
+                    seat.pane_id.escape_debug(),
+                    seat.session_id.escape_debug()
+                ))?;
+                line(if result.candidates.is_empty() {
+                    no_candidates
+                } else {
+                    guidance
+                })?;
+                for candidate in result.candidates {
+                    line(format!(
+                        "{} / {} {} [{}]",
+                        candidate.node_id.escape_debug(),
+                        candidate.target_id.escape_debug(),
+                        candidate.label.as_deref().unwrap_or("").escape_debug(),
+                        candidate.short_session_id.escape_debug()
+                    ))?;
+                    line(format!(
+                        "  azami member rebind {} {} --team {team}",
+                        azami_cli::quote_shell_word(&args.member),
+                        azami_cli::quote_shell_word(&candidate.target)
+                    ))?;
+                }
+            }
+        }
+        WireResult::MemberRebound(result) => {
+            let seat = result.restored.as_option().ok_or_else(incompatible)?;
+            let next = format!("azami task list --team {team}");
+            let guidance = rebind_message(language, "continue");
+            if json {
+                azami_cli::write_json(&mut output, &serde_json::json!({"result":{
+                    "team_id": selected.run, "command_id": command_id, "restored": seat_value(seat),
+                    "unsent_task_ids": result.unsent_task_ids, "next_commands": [next], "guidance": guidance,
+                }})).map_err(Failure::OutputFailed)?;
+            } else {
+                line(format!(
+                    "{} {} ({}) {} / {} [{}]",
+                    rebind_message(language, "restored"),
+                    seat.member_id.escape_debug(),
+                    seat.role_id.escape_debug(),
+                    seat.node_id.escape_debug(),
+                    seat.pane_id.escape_debug(),
+                    seat.session_id.escape_debug()
+                ))?;
+                if !result.unsent_task_ids.is_empty() {
+                    line(rebind_message(language, "unsent"))?;
+                    for task in result.unsent_task_ids {
+                        line(format!("  {}", task.escape_debug()))?;
+                    }
+                }
+                line(guidance)?;
+                line(format!("  {next}"))?;
+            }
+        }
+        _ => return Err(incompatible().for_member(&selected)),
+    }
+    publish_single_member_result(io::stdout().lock(), &output, &selected, None, json)
+}

@@ -73,33 +73,86 @@ impl Run {
     }
 
     fn recovery_intent_eligible(&self, delivery: &DeliveryId) -> bool {
-        let Some(state) = self.deliveries.get(delivery) else {
-            return false;
-        };
-        let Some(task) = state
+        self.recovery_intent(delivery).is_some_and(|(state, task)| {
+            !state.retired && self.seat_bindings.get(&task.task.member) == Some(&state.destination)
+        })
+    }
+
+    fn recovery_intent(&self, delivery: &DeliveryId) -> Option<(&DeliveryState, &TaskState)> {
+        let state = self.deliveries.get(delivery)?;
+        let task = state
             .task
             .as_ref()
-            .and_then(|task| self.open_task(task).ok())
-        else {
-            return false;
-        };
-        if self.ended
-            || !task.reports.is_empty()
-            || task.generation != state.task_generation
-            || self.seat_bindings.get(&task.task.member) != Some(&state.destination)
-        {
-            return false;
+            .and_then(|task| self.open_task(task).ok())?;
+        if self.ended || !task.reports.is_empty() || task.generation != state.task_generation {
+            return None;
         }
-        let Some(root) = self.delivery_root(delivery) else {
-            return false;
-        };
+        let root = self.delivery_root(delivery)?;
         // Historical registrations have no Message lineage. Never guess that an
         // unrelated registration for the same Task was another safe attempt.
-        !self.deliveries.iter().any(|(id, other)| {
+        (!self.deliveries.iter().any(|(id, other)| {
             other.task == state.task
                 && other.task_generation == state.task_generation
                 && self.delivery_root(id) != Some(root)
-        })
+        }))
+        .then_some((state, task))
+    }
+
+    fn exact_rebind_head(&self, delivery: &DeliveryId) -> Option<(&DeliveryState, &TaskState)> {
+        let (state, task) = self.recovery_intent(delivery)?;
+        if state.successor.is_some()
+            || self.is_cancellation_delivery(delivery)
+            || self.delivery_recovery_proof(delivery)
+                != Some(DeliveryRecoveryProof::ConfirmedNonSubmission)
+        {
+            return None;
+        }
+        let mut predecessor = state.predecessor.as_ref();
+        while let Some(id) = predecessor {
+            self.delivery_recovery_proof(id)?;
+            predecessor = self.deliveries.get(id)?.predecessor.as_ref();
+        }
+        Some((state, task))
+    }
+
+    /// Return eligible heads for the original placement, before replacing it.
+    pub fn rebind_delivery_heads(&self, member: &MemberId) -> Vec<DeliveryId> {
+        let mut heads: Vec<_> = self
+            .deliveries
+            .keys()
+            .filter(|id| {
+                self.exact_rebind_head(id).is_some_and(|(state, task)| {
+                    !state.retired
+                        && &task.task.member == member
+                        && self.seat_binding(member) == Some(&state.destination)
+                })
+            })
+            .cloned()
+            .collect();
+        heads.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        heads
+    }
+
+    pub(super) fn register_rebound_delivery(
+        &mut self,
+        delivery: &DeliveryId,
+        predecessor: &DeliveryId,
+        destination: &SeatBinding,
+    ) -> Result<(), TransitionError> {
+        let (prior, task) = self
+            .exact_rebind_head(predecessor)
+            .ok_or(TransitionError::InvalidReceiptEvidence)?;
+        if !prior.retired || &prior.destination == destination {
+            return Err(TransitionError::InvalidDeliveryDestination);
+        }
+        let task = task.task.id.clone();
+        self.link_delivery_successor(delivery, predecessor, &task, destination)?;
+        // The ordinary scanner checks native readiness before reserving an offer.
+        self.defer_delivery(
+            delivery,
+            None,
+            DeliveryDeferralReason::ObservationUnavailable,
+        )
     }
 
     /// A deferred head that can be inspected without sending input.
@@ -160,7 +213,17 @@ impl Run {
             return Err(TransitionError::InvalidReceiptEvidence);
         }
         let task = prior.task.clone().ok_or(TransitionError::UnknownDelivery)?;
-        self.register_delivery(delivery, &task, &destination)?;
+        self.link_delivery_successor(delivery, predecessor, &task, &destination)
+    }
+
+    fn link_delivery_successor(
+        &mut self,
+        delivery: &DeliveryId,
+        predecessor: &DeliveryId,
+        task: &TaskId,
+        destination: &SeatBinding,
+    ) -> Result<(), TransitionError> {
+        self.register_delivery(delivery, task, destination)?;
         self.deliveries
             .get_mut(delivery)
             .expect("registered Delivery")
@@ -221,7 +284,9 @@ impl Run {
         for (root, original) in &self.deliveries {
             if self.is_cancellation_delivery(root)
                 || original.predecessor.is_some()
-                || (original.deferred.is_none() && original.successor.is_none())
+                || (original.deferred.is_none()
+                    && original.successor.is_none()
+                    && !(original.retired && original.input_unresolved()))
             {
                 continue;
             }
@@ -435,6 +500,142 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn rebind_keeps_work_and_does_not_revive_a_retired_head() {
+        let (mut run, delivery) = fixture();
+        let member = MemberId("lead".into());
+        let original = run.seat_binding(&member).unwrap().clone();
+        let replacement = SeatBinding {
+            session_id: "replacement".into(),
+            ..original.clone()
+        };
+        apply(
+            &mut run,
+            RunTransition::DeferDelivery {
+                delivery: delivery.clone(),
+                generation: Some("generation".into()),
+                reason: DeliveryDeferralReason::WorkerUnavailable,
+            },
+        )
+        .unwrap();
+        assert_eq!(run.delivery_recovery_target(&delivery), Some(&original));
+
+        for (placement, destination) in
+            [("original", replacement), ("replacement", original.clone())]
+        {
+            apply(
+                &mut run,
+                RunTransition::MemberRebound {
+                    member: member.clone(),
+                    previous_placement: placement.into(),
+                    coordinator_placement: "coordinator".into(),
+                    destination,
+                    binding_revision: "verified".into(),
+                },
+            )
+            .unwrap();
+            assert!(run.delivery_recovery_target(&delivery).is_none());
+            let task = run.task(&TaskId("task".into())).unwrap();
+            assert_eq!(task.task().member, member);
+            assert!(!task.is_closed());
+        }
+        assert_eq!(run.seat_binding(&member), Some(&original));
+        assert_eq!(run.delivery_destination(&delivery), Some(&original));
+        assert_eq!(
+            run.delivery_recovery_proof(&delivery),
+            Some(DeliveryRecoveryProof::BeforeAdmission)
+        );
+    }
+
+    #[test]
+    fn rebound_delivery_uses_only_definitive_head_evidence_and_keeps_late_receipts_separate() {
+        for confirmed in [false, true] {
+            let (mut run, original) = fixture();
+            let member = MemberId("lead".into());
+            let destination = SeatBinding {
+                session_id: "replacement".into(),
+                ..run.seat_binding(&member).unwrap().clone()
+            };
+            admit(&mut run, &original);
+            if confirmed {
+                apply(
+                    &mut run,
+                    RunTransition::ConfirmDeliveryNoInput {
+                        delivery: original.clone(),
+                        generation: "generation".into(),
+                        admission_event_id: Some("admission".into()),
+                        details: DeliveryNonSubmission {
+                            reason: DeliveryNonSubmissionReason::DeadlineExpired,
+                            route: DeliveryNativeRoute::SessionQueue,
+                        },
+                    },
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                run.rebind_delivery_heads(&member).contains(&original),
+                confirmed
+            );
+            apply(
+                &mut run,
+                RunTransition::MemberRebound {
+                    member,
+                    previous_placement: "old".into(),
+                    coordinator_placement: "coordinator".into(),
+                    destination: destination.clone(),
+                    binding_revision: "checked".into(),
+                },
+            )
+            .unwrap();
+            assert!(!run.delivery_is_pending(&original));
+            if !confirmed {
+                assert_eq!(
+                    run.delivery_recovery_summaries()[0].reason_code,
+                    "input_outcome_unknown"
+                );
+            }
+            let rebound = DeliveryId("delivery:rebound".into());
+            assert_eq!(
+                apply(
+                    &mut run,
+                    RunTransition::RegisterReboundDelivery {
+                        delivery: rebound.clone(),
+                        predecessor: original.clone(),
+                        destination: destination.clone(),
+                    }
+                )
+                .is_ok(),
+                confirmed
+            );
+            let receipt = |digest| RunTransition::RecordDeliveryReceipt {
+                delivery: original.clone(),
+                receipt: DeliveryReceiptRecord {
+                    event_id: "receipt".into(),
+                    occurred_at: 3,
+                    source_at: None,
+                    stage: DeliveryReceiptStage::TurnStarted,
+                    source: DeliveryReceiptSource::AgentHook,
+                    after_run_end: false,
+                },
+                hook_evidence: Some(DeliveryHookEvidence {
+                    session_id: "native".into(),
+                    token_digest: [digest; 32],
+                }),
+            };
+            assert!(apply(&mut run, receipt(8)).is_err());
+            assert_eq!(apply(&mut run, receipt(7)).is_ok(), !confirmed);
+            assert_eq!(
+                run.delivery_receipts(&original).len(),
+                usize::from(!confirmed)
+            );
+            assert!(run.delivery_receipts(&rebound).is_empty());
+            if confirmed {
+                assert_eq!(run.delivery_root(&rebound), Some(&original));
+                assert_eq!(run.delivery_recovery_target(&rebound), Some(&destination));
+            }
+        }
     }
 
     #[test]

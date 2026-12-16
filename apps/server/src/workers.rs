@@ -1,6 +1,7 @@
 //! Authentication and RPC transport for enrolled Workers.
 
 mod formation_entry;
+mod rebind;
 mod registry;
 mod team_messages;
 
