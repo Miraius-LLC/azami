@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- **Reduce database work for private Messages**: Seated `message read` and `message write` use the shared command entry and skip redundant credential and seat lookups.
+- **Read Team-scoped views from one snapshot**: `team show`, `task list`, and `member show` reuse the Team history when you select a Team explicitly.
+
 - **Recover Message sends during server replacement**: Retry before dispatch and use the original Command ID to confirm an uncertain send.
 
 - **Keep long Task waits open**: Renew the report reader for the same seat and continue from its current position when the reader lifetime ends.
