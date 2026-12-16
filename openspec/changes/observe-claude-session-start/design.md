@@ -44,8 +44,10 @@ the selected target for their local check.
 Take one absolute deadline before starting the snapshot, on both the
 initial subscription and later refreshes. Publish the stable snapshot
 with the evidence obtained by that deadline. Start the next refresh with
-the first known pane skipped or interrupted by the shared budget. A pane
-that reached its own per-pane limit has used its turn.
+the first known pane skipped or interrupted by the shared budget. Give an
+interrupted pane one retry at the front, then advance if that check also
+runs out of time. A pane that reaches its own per-pane limit has used its
+turn.
 
 ### Preserve a matching seat during a socket outage
 
@@ -88,9 +90,11 @@ blocks new reservations and input. If an already offered Task Delivery
 reaches BeginInput during the pause, the Worker records the existing
 maintenance deferral. After release, normal recovery can resume on the
 same generation using the current binding and original Delivery evidence.
-A private Message notice that receives a definitive observation refusal
-after Bind retries BeginInput with the same Bind and within the original
-deadline. Its pre-bind reoffer path does not reopen this reservation.
+A private Message notice that receives a definitive observation or
+retirement-pause refusal after Bind retries BeginInput with the same Bind
+and within the original deadline. Closing the local input gate for drain
+wakes the retry wait. A sealed generation refuses admission through the
+existing subscription check.
 Cancellation notices use their existing generation-scoped reoffer.
 
 Receipt intake uses the local peer and its Claude registration or the

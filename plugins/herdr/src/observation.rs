@@ -37,9 +37,16 @@ struct ClaudeEvidence {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone)]
+struct KnownPaneStart {
+    pane_id: String,
+    retry_interrupted: bool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Default)]
 struct ClaudeReconciliation {
-    known_cursor: Option<String>,
+    known_cursor: Option<KnownPaneStart>,
     discovery_cursor: Option<String>,
     evidence: BTreeMap<String, ClaudeEvidence>,
     provider_sessions: BTreeMap<String, Option<SessionId>>,
@@ -265,8 +272,9 @@ impl ClaudeReconciliation {
         });
         // Resume after a budget cutoff. On a fresh pass, check changed provider
         // facts first. Unchecked panes lose their input evidence in either order.
-        if let Some(cursor) = self.known_cursor.take() {
-            let first = known.partition_point(|id| **id < cursor);
+        let resume = self.known_cursor.take();
+        if let Some(start) = &resume {
+            let first = known.partition_point(|id| **id < start.pane_id);
             known.rotate_left(first);
         } else {
             known.sort_by_key(|id| self.provider_sessions.get(*id) == provider_sessions.get(*id));
@@ -290,11 +298,17 @@ impl ClaudeReconciliation {
         let known = known.into_iter().map(|id| (id, known_deadline, false));
         let discover = discover.map(|id| (id, deadline, true));
         for (id, deadline, discovering) in known.chain(discover) {
+            let retry_interrupted = resume
+                .as_ref()
+                .is_some_and(|start| start.retry_interrupted && start.pane_id == *id);
             if Instant::now() >= deadline {
                 if discovering {
                     break;
                 }
-                self.known_cursor.get_or_insert_with(|| id.clone());
+                self.known_cursor.get_or_insert_with(|| KnownPaneStart {
+                    pane_id: id.clone(),
+                    retry_interrupted,
+                });
                 continue;
             }
             if discovering {
@@ -309,8 +323,11 @@ impl ClaudeReconciliation {
             let evidence =
                 tokio::time::timeout_at(deadline.min(pane_deadline), resolve(socket, pane, prior))
                     .await;
-            if !discovering && evidence.is_err() && deadline < pane_deadline {
-                self.known_cursor = Some(id.clone());
+            if !discovering && !retry_interrupted && evidence.is_err() && deadline < pane_deadline {
+                self.known_cursor = Some(KnownPaneStart {
+                    pane_id: id.clone(),
+                    retry_interrupted: true,
+                });
             }
             let evidence = evidence.ok().flatten();
             if let Some(evidence) = evidence
@@ -1404,6 +1421,38 @@ mod tests {
                 )
                 .await;
             assert!(refreshed[expected].session.is_some());
+            previous = refreshed;
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(start_paused = true)]
+    async fn a_pane_interrupted_twice_yields_to_the_next_pane() {
+        let raw = claude_panes(2);
+        let mut previous = Panes::new();
+        let mut state = ClaudeReconciliation::default();
+        for fast_is_seen in [false, false, true] {
+            let mut refreshed = raw.clone();
+            state
+                .reconcile(
+                    Path::new("unused"),
+                    &mut refreshed,
+                    &previous,
+                    Instant::now() + Duration::from_millis(100),
+                    |_, pane, _| {
+                        let delay = if pane.target.0 == "pane-0" { 150 } else { 10 };
+                        Box::pin(async move {
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                            Some(ClaudeEvidence {
+                                process: (1, std::num::NonZeroU64::MIN),
+                                continuity_only: false,
+                            })
+                        })
+                    },
+                )
+                .await;
+            assert!(refreshed["pane-0"].session.is_none());
+            assert_eq!(refreshed["pane-1"].session.is_some(), fast_is_seen);
             previous = refreshed;
         }
     }

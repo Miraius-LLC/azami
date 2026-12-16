@@ -6577,8 +6577,9 @@ mod worker_connection {
                 assert_eq!(first.notice_attempt, 1);
                 assert_eq!(offer.notice_attempt, 2);
                 assert_eq!(notice_lookup().await["notice_state"], "pending");
-                let paused =
-                    proxy.hold_next("POST /azami.v1.WorkerService/BeginDeliveryInput ".into());
+                let hold_admission =
+                    || proxy.hold_next("POST /azami.v1.WorkerService/BeginDeliveryInput ".into());
+                let paused = hold_admission();
                 allow_retry_input.add_permits(1);
                 timeout(Duration::from_secs(5), paused.arrived)
                     .await
@@ -6616,7 +6617,44 @@ mod worker_connection {
                     )
                     .await
                     .unwrap();
+                use azami_client::WorkerRetirementAction;
+                let maintenance = hold_admission();
                 paused.return_response.send(()).unwrap();
+                timeout(Duration::from_secs(5), maintenance.arrived)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                receiving_worker
+                    .retire_delivery_generation("notice-retirement", WorkerRetirementAction::Pause)
+                    .await
+                    .unwrap();
+                maintenance.forward.send(()).unwrap();
+                let refused = timeout(Duration::from_secs(5), maintenance.responded)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(refused.starts_with("HTTP/1.1 400 "), "{refused}");
+
+                let resumed = hold_admission();
+                maintenance.return_response.send(()).unwrap();
+                timeout(Duration::from_secs(5), resumed.arrived)
+                    .await
+                    .expect("the bound notice should retry the maintenance refusal")
+                    .unwrap();
+                receiving_worker
+                    .retire_delivery_generation(
+                        "notice-retirement",
+                        WorkerRetirementAction::Release,
+                    )
+                    .await
+                    .unwrap();
+                resumed.forward.send(()).unwrap();
+                let accepted = timeout(Duration::from_secs(5), resumed.responded)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(accepted.starts_with("HTTP/1.1 200 "), "{accepted}");
+                resumed.return_response.send(()).unwrap();
                 assert_eq!(
                     offer.purpose.as_known(),
                     Some(azami_client::DeliveryPurpose::TeamMessage)

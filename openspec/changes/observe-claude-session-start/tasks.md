@@ -15,6 +15,7 @@
 - [x] 2.4 In the same foreground generation, switch A to B and back to A. Verify independent evidence restores A without any lifecycle hints.
 - [x] 2.5 Verify that a shared snapshot and reconciliation deadline preserves completed evidence and that known panes skipped by the deadline get a turn.
 - [x] 2.6 Verify that interruption of the final known pane by the shared deadline gives it the first turn on the next refresh.
+- [x] 2.7 Verify that an interrupted pane yields to the next pane when the next refresh also runs out of time during its check.
 
 ## 3. Verify delivery recovery before declaring it available
 
@@ -26,3 +27,4 @@
 - [x] 3.6 Verify that a transient observation loss at BeginInput defers without admission and recovers on the same generation. Preserve the retirement reservation and input fences.
 - [x] 3.7 Verify that a real offer deferred at BeginInput for retirement maintenance recovers once after release on the same Worker generation.
 - [x] 3.8 Drop a Message notice's observation after Bind, restore it after the definitive refusal, and verify one admission, input and Receipt on the same Worker generation.
+- [x] 3.9 Verify that a bound Message notice waits through a definitive retirement-pause refusal and resumes after release with one input and Receipt, and that closing the input gate stops an outstanding retry wait.

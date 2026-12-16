@@ -200,6 +200,7 @@ pub struct DeliveryInputGate {
     delivery_id: String,
     connection_generation: String,
     open: AtomicBool,
+    closed: tokio::sync::Notify,
     admission_started: AtomicBool,
 }
 
@@ -209,12 +210,14 @@ impl DeliveryInputGate {
             delivery_id: offer.delivery_id.clone(),
             connection_generation: connection_generation.to_owned(),
             open: AtomicBool::new(offer.action.as_known() == Some(DeliveryAction::HandOff)),
+            closed: tokio::sync::Notify::new(),
             admission_started: AtomicBool::new(false),
         }
     }
 
     pub(crate) fn close(&self) {
         self.open.store(false, Ordering::Release);
+        self.closed.notify_one();
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -1154,18 +1157,20 @@ pub mod native_input {
             };
             let mut retry_delay = Duration::from_millis(100);
             let result = loop {
+                if !gate.is_open() {
+                    break None;
+                }
                 let result = until(deadline, begin()).await;
                 if !matches!(result, Some(Err(error))
-                    if offer.notice_attempt != 0 && error.code() == "delivery_observation_unavailable")
-                {
+                if offer.notice_attempt != 0 && matches!(
+                    error.code(),
+                    "delivery_observation_unavailable" | "delivery_worker_maintenance"
+                )) {
                     break result;
                 }
-                // This refusal rolls back admission. The notice cannot unbind
-                // for reoffer, so keep the same bind and deadline.
-                if until(deadline, tokio::time::sleep(retry_delay))
-                    .await
-                    .is_none()
-                {
+                // Both refusals roll back admission. Keep the notice's bind
+                // and stop waiting if the Worker starts draining.
+                if !wait_for_admission_retry(gate, deadline, retry_delay).await {
                     break None;
                 }
                 retry_delay = (retry_delay * 2).min(Duration::from_millis(500));
@@ -1567,6 +1572,18 @@ pub mod native_input {
             return None;
         }
         timeout_at(deadline.into(), operation).await.ok()
+    }
+
+    async fn wait_for_admission_retry(
+        gate: &DeliveryInputGate,
+        deadline: Instant,
+        delay: Duration,
+    ) -> bool {
+        tokio::select! {
+            biased;
+            () = gate.closed.notified() => false,
+            elapsed = until(deadline, tokio::time::sleep(delay)) => elapsed.is_some(),
+        }
     }
 
     async fn codex_executable(
@@ -2106,6 +2123,26 @@ pub mod native_input {
 
         use super::*;
         use crate::delivery::tests::{append_fixture_field, connect_fixture_worker};
+
+        #[tokio::test(start_paused = true)]
+        async fn closing_the_input_gate_interrupts_admission_backoff() {
+            let gate = DeliveryInputGate::for_offer(&offer(), "generation");
+            let started = tokio::time::Instant::now();
+            let wait = wait_for_admission_retry(
+                &gate,
+                Instant::now() + Duration::from_secs(10),
+                Duration::from_millis(500),
+            );
+            tokio::pin!(wait);
+            tokio::select! {
+                biased;
+                _ = &mut wait => panic!("the retry should still be waiting"),
+                () = std::future::ready(()) => {}
+            }
+            gate.close();
+            assert!(!wait.await);
+            assert_eq!(tokio::time::Instant::now(), started);
+        }
 
         #[test]
         fn admission_diagnostics_preserve_the_stage_and_uncertainty() {
