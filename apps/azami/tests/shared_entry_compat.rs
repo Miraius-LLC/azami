@@ -1027,6 +1027,15 @@ async fn start_worker(
     binary: &Path,
     operator: &Client,
 ) -> (Child, Vec<SeatAdd>) {
+    start_worker_after(fixture, binary, operator, None).await
+}
+
+async fn start_worker_after(
+    fixture: &Fixture,
+    binary: &Path,
+    operator: &Client,
+    previous: Option<&azami_client::PickerPaneObservation>,
+) -> (Child, Vec<SeatAdd>) {
     let mut worker = fixture_command(fixture.directory.path(), binary)
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
@@ -1054,6 +1063,12 @@ async fn start_worker(
             ] {
                 if let Some(view) = view.panes.iter().find(|view| view.pane.pane_id == pane)
                     && let Some(revision) = &view.binding_revision
+                    && previous.is_none_or(|old| {
+                        pane != old.pane.pane_id
+                            || (view.node_id == old.node_id
+                                && view.pane.session.session_id == old.pane.session.session_id
+                                && old.binding_revision.as_ref() != Some(revision))
+                    })
                 {
                     seats.push(SeatAdd {
                         role_id: role.into(),
@@ -1077,7 +1092,7 @@ async fn start_worker(
         }
     })
     .await
-    .expect("real Worker published both fake panes");
+    .expect("real Worker published both fake panes with the required current revisions");
     (worker, seats)
 }
 
@@ -3602,7 +3617,13 @@ async fn check_wait_replacement(all_open: bool) {
             None,
         )
         .await;
-        reply["result"]["next_cursor"].as_str().map(str::to_owned)
+        Some(
+            reply["result"]["next_cursor"]
+                .as_str()
+                .filter(|cursor| !cursor.is_empty())
+                .expect("all-open wait returned a continuation cursor")
+                .to_owned(),
+        )
     } else {
         None
     };
@@ -3642,8 +3663,20 @@ async fn check_wait_replacement(all_open: bool) {
             .unwrap();
         // Keep the issued Reader in the same Server, but replace its Worker
         // generation before the first continuation reaches the Server.
+        let previous = operator
+            .read_picker_view(azami_client::ReadPickerViewRequest::default())
+            .await
+            .unwrap()
+            .panes
+            .into_iter()
+            .find(|pane| {
+                pane.pane.pane_id == PANE
+                    && pane.pane.session.session_id == SESSION
+                    && pane.binding_revision.is_some()
+            })
+            .expect("coordinator has a current binding before Worker shutdown");
         stop(&mut worker).await;
-        (worker, _) = start_worker(&fixture, binary, &operator).await;
+        (worker, _) = start_worker_after(&fixture, binary, &operator, Some(&previous)).await;
         trace.take();
         release_held.send(()).unwrap();
         tokio::select! {
