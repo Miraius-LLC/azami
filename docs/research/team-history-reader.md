@@ -27,7 +27,7 @@ The [full replay](../../domain/formation/src/run.rs#L673) and [Storage seating e
 
 ## Three read contracts
 
-The names below are API sketches. `TeamState` would be a Storage result around the existing domain `Run`, with only the exact ledger tip and placement IDs required by current callers. It can be private until another crate needs it. Keep the existing `Storage`, transactions, `RunPrincipal` and public typed operations. A generic repository trait or an extra service would add a layer between the same callers.
+The names below are API sketches. `TeamState` would be a Storage result around the existing Formation Team aggregate, with only the exact ledger tip and placement IDs required by current callers. It can be private until another crate needs it. Keep the existing `Storage`, transactions, `RunPrincipal` and public typed operations. A generic repository trait or an extra service would add a layer between the same callers.
 
 | Contract | Sketch and owner | Meaning |
 |---|---|---|
@@ -58,7 +58,7 @@ This relies on an immutable committed prefix, plus the existing Postgres advisor
 
 The existing credential continuation is a reference for acquiring the suffix, with one important correction: it uses `Run::apply` for an allowlist containing `CloseTask`. A stored close can replay using a prior Result after a handover clears `current_result`. Live apply can reject the same Event. Delivery input also has replay-only behavior. Shared continuation must use stored-event semantics and carry the absolute Event position for seating and open-work generations. See [credential advance](../../packages/storage/src/ledger.rs#L4065), [close and input semantics](../../domain/formation/src/run.rs#L936), and [seating generations](../../domain/formation/src/run/seating.rs#L485).
 
-Share unchanged states by reference. Applying a small suffix by cloning the entire `Run` can still cost O(Tasks + deliveries + Reports + Receipts). A trial could cap retention at 8 Teams and an estimated 32 MiB, and skip oversized Teams. Those values are trial inputs. Measure peak RSS including concurrent readers holding evicted states and a writer making a copy. Keep the raw history and private bodies out of the cache. Avoid copy-on-write collections or per-object caches unless the simpler version measures well except for copying.
+Share unchanged states by reference. Applying a small suffix by cloning the entire Team aggregate can still cost O(Tasks + deliveries + Reports + Receipts). A trial could cap retention at 8 Teams and an estimated 32 MiB, and skip oversized Teams. Those values are trial inputs. Measure peak RSS including concurrent readers holding evicted states and a writer making a copy. Keep the raw history and private bodies out of the cache. Avoid copy-on-write collections or per-object caches unless the simpler version measures well except for copying.
 
 ### Reach of the common reader
 
