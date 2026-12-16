@@ -100,6 +100,7 @@ pub enum Failure {
         member: String,
         error: Box<Failure>,
     },
+    CoordinatorRecoveryNeedsOwner(Box<Failure>),
     SelectedActor {
         mode: &'static str,
         error: Box<Failure>,
@@ -557,6 +558,17 @@ impl Failure {
             );
             return report;
         }
+        if let Self::CoordinatorRecoveryNeedsOwner(error) = self {
+            let mut report = error.terminal_report(language);
+            report.message.push(' ');
+            report.message.push_str(&crate::diagnostics::render(
+                language,
+                "cli-error-coordinator-recovery-needs-owner",
+                &[],
+            ));
+            report.next_commands.push("azami member rebind --help");
+            return report;
+        }
         if let Self::SelectedActor { mode, error } = self {
             let mut report = error.terminal_report(language);
             report.actor = Some(serde_json::json!({"mode": mode}));
@@ -672,6 +684,7 @@ impl Failure {
                 ("member_selection_no_match", false, inspect.as_str(), 2)
             }
             Self::TaskWaitContext { .. }
+            | Self::CoordinatorRecoveryNeedsOwner(_)
             | Self::SelectedActor { .. }
             | Self::SelectedMember { .. } => unreachable!(),
             Self::OpenTaskWaitCoordinator => {

@@ -14,6 +14,45 @@ pub struct MemberRebind<'a> {
     pub occurred_at: i64,
 }
 
+pub enum RebindAuthority<'a> {
+    Coordinator {
+        placement: &'a MemberPlacement,
+        admission: Option<MemberWriteAdmission<'a>>,
+    },
+    Owner(&'a str),
+}
+
+impl RebindAuthority<'_> {
+    fn permits(&self, run: &Run, rows: &[LedgerEvent], target: &MemberId) -> bool {
+        let role = &run.start_facts().definition.coordinator;
+        let occupant = run.occupant(role);
+        match self {
+            Self::Owner(owner) => run.operator_id() == Some(*owner) && occupant == Some(target),
+            Self::Coordinator { placement, .. } => {
+                placement.seat.run == *run.id()
+                    && &placement.seat.role == role
+                    && occupant == Some(&placement.seat.member)
+                    && &placement.seat.member != target
+                    && member_entry::placement_event_id(rows, &placement.seat.member)
+                        == Some(placement.event_id.as_str())
+            }
+        }
+    }
+
+    fn confirm_live(&self) -> Result<(), LedgerError> {
+        match self {
+            Self::Coordinator {
+                admission: Some(admission),
+                ..
+            } => (admission.confirm_live)(),
+            Self::Coordinator {
+                admission: None, ..
+            } => Err(LedgerError::RunActorRequired),
+            Self::Owner(_) => Ok(()),
+        }
+    }
+}
+
 pub struct RebindOutcome {
     pub projection: Run,
     pub continued: Vec<TaskId>,
@@ -25,19 +64,17 @@ impl Storage {
     /// Returns an authorization, scope or ledger failure.
     pub async fn read_rebind_placement(
         &self,
-        coordinator: &MemberPlacement,
+        team: &RunId,
+        authority: &RebindAuthority<'_>,
         target: &MemberId,
     ) -> Result<(Run, String), LedgerError> {
-        let rows = self.read_run_events(&coordinator.seat.run).await?;
+        let rows = self.read_run_events(team).await?;
+        if rows.is_empty() {
+            return Err(LedgerError::RunActorRequired);
+        }
         let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
         let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-        if run.is_ended()
-            || coordinator.seat.role != run.start_facts().definition.coordinator
-            || run.occupant(&coordinator.seat.role) != Some(&coordinator.seat.member)
-            || &coordinator.seat.member == target
-            || member_entry::placement_event_id(&rows, &coordinator.seat.member)
-                != Some(coordinator.event_id.as_str())
-        {
+        if run.is_ended() || !authority.permits(&run, &rows, target) {
             return Err(LedgerError::RunActorRequired);
         }
         if run.seat_binding(target).is_none() {
@@ -48,45 +85,103 @@ impl Storage {
         Ok((run, event.into()))
     }
 
+    /// Look up a committed owner recovery without using the current placement.
+    /// # Errors
+    /// Rejects foreign Teams and Command IDs that did not record this recovery.
+    pub async fn recorded_owner_rebind(
+        &self,
+        team: &RunId,
+        member: &MemberId,
+        owner: &str,
+        command_id: &str,
+    ) -> Result<RebindOutcome, LedgerError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let result = async {
+            let rows = read_run_events_through(tx.connection(), team, i64::MAX).await?;
+            let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
+            if rows.is_empty() {
+                return Err(LedgerError::RunActorRequired);
+            }
+            let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+            if run.operator_id() != Some(owner) {
+                return Err(LedgerError::RunActorRequired);
+            }
+            let range = recorded_range(tx.connection(), command_id)
+                .await?
+                .ok_or(LedgerError::CommitUnknown)?;
+            if range.run_id != team.0 {
+                return Err(LedgerError::CommandConflict);
+            }
+            recorded_rebind(
+                &rows,
+                &range,
+                &SeatingActor::Operator {
+                    operator_id: owner.into(),
+                },
+                member,
+                None,
+            )
+        }
+        .await;
+        tx.finish(result).await
+    }
+
     /// Replace the confirmed placement while retaining the Member's work.
     /// # Errors
     /// Rejects changed placements, ineligible observations, and conflicting commands.
     pub async fn rebind_member<G>(
         &self,
         request: MemberRebind<'_>,
-        actor: &SeatingActor,
-        coordinator: &MemberPlacement,
-        admission: MemberWriteAdmission<'_>,
+        authority: RebindAuthority<'_>,
         confirm: impl AsyncFnOnce(SeatBinding) -> Result<(G, Result<(), LedgerError>), LedgerError>,
     ) -> Result<RebindOutcome, LedgerError> {
-        let SeatingActor::Member { member, .. } = actor else {
-            return Err(LedgerError::RunActorRequired);
-        };
-        if member == request.member || request.command_id.trim().is_empty() {
+        if request.command_id.trim().is_empty() {
             return Err(LedgerError::InvalidCommand);
         }
+        let (actor, coordinator_placement) = match &authority {
+            RebindAuthority::Coordinator {
+                placement,
+                admission: Some(admission),
+            } => (
+                SeatingActor::Member {
+                    member: placement.seat.member.clone(),
+                    role: placement.seat.role.clone(),
+                    session_id: admission.query.binding.session_id.clone(),
+                },
+                placement.event_id.clone(),
+            ),
+            RebindAuthority::Coordinator {
+                admission: None, ..
+            } => return Err(LedgerError::RunActorRequired),
+            RebindAuthority::Owner(owner) => (
+                SeatingActor::Operator {
+                    operator_id: (*owner).into(),
+                },
+                request.previous_placement.into(),
+            ),
+        };
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
-            admit_member_write_in_transaction(&mut tx, &admission).await?;
+            if let RebindAuthority::Coordinator {
+                admission: Some(admission),
+                ..
+            } = &authority
+            {
+                admit_member_write_in_transaction(&mut tx, admission).await?;
+            }
             let rows = read_run_events_through(tx.connection(), request.run, i64::MAX).await?;
             if rows.is_empty() {
                 return Err(LedgerError::RunActorRequired);
             }
-            let mut events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
+            let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
             let mut run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            if run.is_ended()
-                || coordinator.seat.run != *request.run
-                || coordinator.seat.member != *member
-                || !run.can_manage_seating(actor)
-                || member_entry::placement_event_id(&rows, member)
-                    != Some(coordinator.event_id.as_str())
-            {
+            if run.is_ended() || !authority.permits(&run, &rows, request.member) {
                 return Err(LedgerError::RunActorRequired);
             }
             let transition = RunTransition::MemberRebound {
                 member: request.member.clone(),
                 previous_placement: request.previous_placement.into(),
-                coordinator_placement: coordinator.event_id.clone(),
+                coordinator_placement,
                 destination: request.destination.clone(),
                 binding_revision: request.binding_revision.into(),
             };
@@ -94,41 +189,10 @@ impl Storage {
                 if range.run_id != request.run.0 {
                     return Err(LedgerError::CommandConflict);
                 }
-                let index = rows
-                    .iter()
-                    .position(|row| row.sequence == range.first_sequence)
-                    .ok_or(LedgerError::InvalidEvent)?;
-                let row = &rows[index];
-                if row.entry.event.transition != transition
-                    || !same_seating_actor(row.seating_actor.as_ref(), Some(actor))
-                {
-                    return Err(LedgerError::CommandConflict);
-                }
-                (admission.confirm_live)()?;
-                let end = rows.partition_point(|row| row.sequence <= range.last_sequence);
-                events.truncate(end);
-                let recorded = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-                let continued = events[index + 1..]
-                    .iter()
-                    .map(|event| {
-                        let RunTransition::RegisterReboundDelivery { delivery, .. } =
-                            &event.transition
-                        else {
-                            return Err(LedgerError::InvalidEvent);
-                        };
-                        recorded
-                            .delivery_binding(delivery)
-                            .map(|(task, _)| task.clone())
-                            .ok_or(LedgerError::InvalidEvent)
-                    })
-                    .collect::<Result<_, _>>()?;
-                return Ok((
-                    Ok(RebindOutcome {
-                        projection: recorded,
-                        continued,
-                    }),
-                    None,
-                ));
+                let outcome =
+                    recorded_rebind(&rows, &range, &actor, request.member, Some(&transition))?;
+                authority.confirm_live()?;
+                return Ok((Ok(outcome), None));
             }
 
             if member_entry::placement_event_id(&rows, request.member)
@@ -140,7 +204,9 @@ impl Storage {
                 .seat_binding(request.member)
                 .cloned()
                 .ok_or(LedgerError::SeatBindingChanged)?;
-            if old.node_id != request.destination.node_id
+            if (matches!(authority, RebindAuthority::Owner(_))
+                && old.pane_id != request.destination.pane_id)
+                || old.node_id != request.destination.node_id
                 || !crate::workers::active_enrolled_node(tx.connection(), None, &old.node_id)
                     .await?
             {
@@ -160,6 +226,11 @@ impl Storage {
                 },
             };
             let heads = run.rebind_delivery_heads(request.member);
+            let notices = if matches!(authority, RebindAuthority::Owner(_)) {
+                message_notices::rebind_candidates(&mut tx, &run, request.member, &old).await?
+            } else {
+                Vec::new()
+            };
             run.apply(&entry.event)
                 .map_err(|_| LedgerError::TargetSessionIneligible)?;
             require_active(
@@ -169,7 +240,7 @@ impl Storage {
             )
             .await?;
             let mut sequences =
-                vec![append(tx.connection(), &entry, Some(actor), None, None).await?];
+                vec![append(tx.connection(), &entry, Some(&actor), None, None).await?];
             if !heads.is_empty() {
                 require_active(
                     &mut tx,
@@ -214,10 +285,51 @@ impl Storage {
                 sequences.push(append(tx.connection(), &successor, None, None, None).await?);
                 continued.push(task);
             }
+            if !notices.is_empty() {
+                require_active(
+                    &mut tx,
+                    GatedEventKind::MessageNoticeRebound.name(),
+                    SCHEMA_VERSION,
+                )
+                .await?;
+            }
+            for (notice_command, predecessor) in notices {
+                let delivery = DeliveryId(format!(
+                    "message-notice-rebound:{}",
+                    hex::encode(Sha256::digest(predecessor.0.as_bytes())),
+                ));
+                let successor = NewLedgerEvent {
+                    event_id: delivery.0.clone(),
+                    occurred_at: request.occurred_at,
+                    source_at: None,
+                    actor: LedgerActor::default(),
+                    node_id: Some(old.node_id.clone()),
+                    command_id: Some(request.command_id.into()),
+                    causation_id: Some(entry.event_id.clone()),
+                    event: RunEvent {
+                        run: request.run.clone(),
+                        transition: RunTransition::RebindMessageNotice {
+                            delivery: delivery.clone(),
+                            predecessor: predecessor.clone(),
+                            destination: request.destination.clone(),
+                        },
+                    },
+                };
+                run.apply(&successor.event)
+                    .map_err(LedgerError::DeliveryTransition)?;
+                sequences.push(append(tx.connection(), &successor, None, None, None).await?);
+                message_notices::advance_rebound_notice(
+                    &mut tx,
+                    &notice_command,
+                    &predecessor,
+                    &delivery,
+                )
+                .await?;
+            }
             record_command_range(tx.connection(), request.command_id, request.run, &sequences)
                 .await?;
             let (guard, checked) = confirm(old).await?;
-            if let Err(error) = checked.and_then(|()| (admission.confirm_live)()) {
+            if let Err(error) = checked.and_then(|()| authority.confirm_live()) {
                 return Ok((Err(error), Some(guard)));
             }
             Ok((
@@ -246,6 +358,45 @@ impl Storage {
             Err(error) => tx.finish(Err(error)).await,
         }
     }
+}
+
+fn recorded_rebind(
+    rows: &[LedgerEvent],
+    range: &CommandRange,
+    actor: &SeatingActor,
+    member: &MemberId,
+    expected: Option<&RunTransition>,
+) -> Result<RebindOutcome, LedgerError> {
+    let index = rows
+        .iter()
+        .position(|row| row.sequence == range.first_sequence)
+        .ok_or(LedgerError::InvalidEvent)?;
+    let row = &rows[index];
+    if !matches!(&row.entry.event.transition, RunTransition::MemberRebound { member: recorded, .. } if recorded == member)
+        || expected.is_some_and(|expected| &row.entry.event.transition != expected)
+        || !same_seating_actor(row.seating_actor.as_ref(), Some(actor))
+    {
+        return Err(LedgerError::CommandConflict);
+    }
+    let events: Vec<_> = rows
+        .iter()
+        .take_while(|row| row.sequence <= range.last_sequence)
+        .map(|row| row.entry.event.clone())
+        .collect();
+    let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+    let mut continued = Vec::new();
+    for event in &events[index + 1..] {
+        if let RunTransition::RegisterReboundDelivery { delivery, .. } = &event.transition {
+            let (task, _) = projection
+                .delivery_binding(delivery)
+                .ok_or(LedgerError::InvalidEvent)?;
+            continued.push(task.clone());
+        }
+    }
+    Ok(RebindOutcome {
+        projection,
+        continued,
+    })
 }
 
 fn has_exact_non_submission(rows: &[LedgerEvent], head: &DeliveryId) -> bool {

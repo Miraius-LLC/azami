@@ -222,3 +222,41 @@ unchanged native socket and zero requests to the model stub. Neither
 probe changed the session. Worker observation of the new ID and the
 subsequent Execute and Receipt remain unverified.
 [Claude Code Remote Control requirements](https://code.claude.com/docs/en/remote-control#requirements).
+
+#### Manual release check
+
+Use a disposable Team, Ledger and Worker with the candidate build and
+an eligible Claude Code account. Install its native Receipt hooks using the
+[Claude Code setup](../../../docs/architecture/agent-and-shell-integration.md#delivery-receipt-hooks).
+Give the coordinator one open test Task or retained Message. Record the
+Team ID, coordinator Member and Role, enrolled Node, opaque target,
+foreground process ID and start identity, and the verified local session.
+Keep the fixture transcript and Ledger available for read-only inspection.
+
+1. In the coordinator's Claude Code terminal, use `/remote-control`.
+   Complete the account-side connection without restarting the terminal or
+   Worker. Confirm the foreground process and its start identity are
+   unchanged. Compare the current runtime-owned local session with the
+   Operator picker; the Remote Control connection identifier is separate.
+2. Run `azami member rebind MEMBER --team TEAM-ID --operator` from the
+   owner's terminal. Require the same Node and target and a verified,
+   different local session. If the picker lacks matching current evidence,
+   stop before submitting. Wait for verification and refresh the picker.
+   Record the provider discrepancy if it persists.
+3. Run the selected command with a recorded `--command-id`. The result
+   must keep the Team, coordinator Member and Role. If the reply is lost,
+   use the same command without TARGET to look up that Command ID.
+4. From the recovered coordinator's terminal, run
+   `azami task list --team TEAM-ID` and confirm a successful Member
+   Prepare and Execute on the restored placement. From another seated
+   Member, send one synthetic Message with
+   `azami message write coordinator --team TEAM-ID`. Capture the sender's
+   Message and Command IDs. Confirm one native turn and one matching
+   native turn-start Receipt for its Delivery in the fixture Ledger.
+   Match the Delivery's Node, target and session to the new binding.
+   Check the previous binding for zero copies of that input.
+5. Record the candidate version, both binding observations, the recovered
+   Member result, the correlated Delivery and Receipt IDs, and the input
+   counts. Keep credentials, account details and private content out of
+   release evidence. If the local session does not change, the check
+   does not exercise recovery and remains open.

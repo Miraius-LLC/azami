@@ -1,11 +1,12 @@
 //! Preview and commit the exact bindings of a Member recovery.
 
-use azami_formation::{MemberId, SeatBinding, SeatingActor};
+use azami_formation::{MemberId, RunId, SeatBinding};
 use azami_protocol::azami::v1::{
     MemberRebindCandidate, MemberRebindPreview, MemberRebindResult, PickerSeat, RebindMember,
 };
-use azami_storage::{LedgerError, MemberPlacement, MemberRebind, MemberWriteAdmission};
+use azami_storage::{LedgerError, MemberRebind, RebindAuthority, RebindOutcome};
 use connectrpc::ConnectError;
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -40,17 +41,19 @@ impl Target {
 impl WorkerTransport {
     pub(super) async fn preview_rebind(
         &self,
-        coordinator: &MemberPlacement,
+        team: &RunId,
+        authority: &RebindAuthority<'_>,
         member: String,
     ) -> Result<MemberRebindPreview, LedgerError> {
         let member = MemberId(member);
         let (run, event) = self
             .storage
-            .read_rebind_placement(coordinator, &member)
+            .read_rebind_placement(team, authority, &member)
             .await?;
         let old = run.seat_binding(&member).ok_or(LedgerError::InvalidEvent)?;
         let role = run.member_role(&member).ok_or(LedgerError::InvalidEvent)?;
         let mut candidates = Vec::new();
+        let owner = matches!(authority, RebindAuthority::Owner(_));
         for mut observation in self.connections.picker_observations() {
             let (Some(revision), Some(pane)) = (
                 observation.binding_revision.take(),
@@ -61,8 +64,8 @@ impl WorkerTransport {
             let Some(session) = pane.session.into_option() else {
                 continue;
             };
-            let target = Target {
-                team: coordinator.seat.run.0.clone(),
+            let mut target = Target {
+                team: team.0.clone(),
                 member: member.0.clone(),
                 previous: event.clone(),
                 node: observation.node_id,
@@ -71,16 +74,33 @@ impl WorkerTransport {
                 revision,
             };
             let binding = target.binding();
-            if run.rebind_target_is_vacant(&member, &binding)
+            if (!owner || old.pane_id == binding.pane_id)
+                && run.rebind_target_is_vacant(&member, &binding)
                 && self
                     .connections
                     .check_rebind(old, &binding, &target.revision)
                     .is_ok()
             {
-                let encoded = serde_json::to_vec(&target).map_err(|_| LedgerError::Read)?;
+                let short_session = short_session_id(&target.session);
+                let reference = if owner {
+                    // The revision pins the session. Keep its raw ID out of the owner reference.
+                    target.session.clear();
+                    let encoded = serde_json::to_vec(&target).map_err(|_| LedgerError::Read)?;
+                    let tag = self
+                        .owner_reference_mac(&encoded)
+                        .ok_or(LedgerError::RunActorRequired)?;
+                    format!(
+                        "rebind-owner-v1-{}.{}",
+                        hex::encode(encoded),
+                        hex::encode(tag.finalize().into_bytes())
+                    )
+                } else {
+                    let encoded = serde_json::to_vec(&target).map_err(|_| LedgerError::Read)?;
+                    format!("rebind-v1-{}", hex::encode(encoded))
+                };
                 candidates.push(MemberRebindCandidate {
-                    short_session_id: short_session_id(&target.session),
-                    target: format!("rebind-v1-{}", hex::encode(encoded)),
+                    short_session_id: short_session,
+                    target: reference,
                     node_id: target.node,
                     target_id: target.target,
                     label: pane.label,
@@ -106,19 +126,23 @@ impl WorkerTransport {
     pub(super) async fn execute_rebind(
         &self,
         request: RebindMember,
-        coordinator: &MemberPlacement,
-        admission: MemberWriteAdmission<'_>,
+        authority: RebindAuthority<'_>,
     ) -> Result<MemberRebindResult, ConnectError> {
-        let target = Target::decode(&request.target)
-            .filter(|target| target.team == request.team_id && target.member == request.member_id)
-            .ok_or_else(|| rebind_error(LedgerError::TargetSessionIneligible))?;
+        let owner = matches!(authority, RebindAuthority::Owner(_));
+        let target = if owner {
+            self.decode_owner_reference(&request.target)
+        } else {
+            Target::decode(&request.target)
+        }
+        .filter(|target| target.team == request.team_id && target.member == request.member_id)
+        .ok_or_else(|| rebind_error(LedgerError::TargetSessionIneligible))?;
         let member = MemberId(request.member_id);
         let destination = target.binding();
         let outcome = self
             .storage
             .rebind_member(
                 MemberRebind {
-                    run: &coordinator.seat.run,
+                    run: &RunId(request.team_id),
                     member: &member,
                     previous_placement: &target.previous,
                     destination: &destination,
@@ -126,13 +150,7 @@ impl WorkerTransport {
                     command_id: &request.command_id,
                     occurred_at: super::now_ms()?,
                 },
-                &SeatingActor::Member {
-                    member: coordinator.seat.member.clone(),
-                    role: coordinator.seat.role.clone(),
-                    session_id: admission.query.binding.session_id.clone(),
-                },
-                coordinator,
-                admission,
+                authority,
                 async |old| {
                     let guard = self.connections.create_observations.read().await;
                     let checked =
@@ -143,30 +161,72 @@ impl WorkerTransport {
             )
             .await
             .map_err(rebind_error)?;
-        let role = outcome
-            .projection
-            .member_role(&member)
-            .ok_or_else(|| rebind_error(LedgerError::InvalidEvent))?;
-        Ok(MemberRebindResult {
-            restored: Some(PickerSeat {
-                member_id: member.0.clone(),
-                role_id: role.0.clone(),
-                node_id: target.node,
-                pane_id: target.target,
-                session_id: short_session_id(&target.session),
-                ..Default::default()
-            })
-            .into(),
-            unsent_task_ids: outcome
-                .projection
-                .open_tasks_for(&member)
-                .into_iter()
-                .filter(|id| !outcome.continued.contains(id))
-                .map(|id| id.0.clone())
-                .collect(),
+        rebind_result(outcome, &member)
+    }
+
+    fn owner_reference_mac(&self, encoded: &[u8]) -> Option<Hmac<Sha256>> {
+        let mut mac = Hmac::new_from_slice(&self.hashes.client?).ok()?;
+        mac.update(b"azami-owner-coordinator-rebind-v1\0");
+        mac.update(encoded);
+        Some(mac)
+    }
+
+    fn decode_owner_reference(&self, reference: &str) -> Option<Target> {
+        let (encoded, tag) = reference
+            .strip_prefix("rebind-owner-v1-")?
+            .split_once('.')?;
+        let encoded = hex::decode(encoded).ok()?;
+        self.owner_reference_mac(&encoded)?
+            .verify_slice(&hex::decode(tag).ok()?)
+            .ok()?;
+        let mut target: Target = serde_json::from_slice(&encoded).ok()?;
+        target.session = self
+            .connections
+            .picker_observations()
+            .into_iter()
+            .find_map(|observation| {
+                let pane = observation.pane.into_option()?;
+                (observation.node_id == target.node
+                    && pane.pane_id == target.target
+                    && observation.binding_revision.as_deref() == Some(&target.revision))
+                .then(|| pane.session.into_option().map(|session| session.session_id))
+                .flatten()
+            })?;
+        Some(target)
+    }
+}
+
+pub(super) fn rebind_result(
+    outcome: RebindOutcome,
+    member: &MemberId,
+) -> Result<MemberRebindResult, ConnectError> {
+    let target = outcome
+        .projection
+        .seat_binding(member)
+        .ok_or_else(|| rebind_error(LedgerError::InvalidEvent))?;
+    let role = outcome
+        .projection
+        .member_role(member)
+        .ok_or_else(|| rebind_error(LedgerError::InvalidEvent))?;
+    Ok(MemberRebindResult {
+        restored: Some(PickerSeat {
+            member_id: member.0.clone(),
+            role_id: role.0.clone(),
+            node_id: target.node_id.clone(),
+            pane_id: target.pane_id.clone(),
+            session_id: short_session_id(&target.session_id),
             ..Default::default()
         })
-    }
+        .into(),
+        unsent_task_ids: outcome
+            .projection
+            .open_tasks_for(member)
+            .into_iter()
+            .filter(|id| !outcome.continued.contains(id))
+            .map(|id| id.0.clone())
+            .collect(),
+        ..Default::default()
+    })
 }
 
 fn short_session_id(session: &str) -> String {

@@ -327,6 +327,65 @@ async fn node_available(tx: &mut LedgerTransaction, node: &str) -> Result<bool, 
     )
 }
 
+pub(super) async fn rebind_candidates(
+    tx: &mut LedgerWriteTx,
+    run: &Run,
+    recipient: &MemberId,
+    old: &SeatBinding,
+) -> Result<Vec<(String, DeliveryId)>, LedgerError> {
+    let now = database_time_ms(tx).await?;
+    let rows = db!(
+        tx,
+        |c| sqlx::query_as::<_, (String, String)>(
+            "SELECT n.command_id, n.delivery_id
+             FROM azami_message_notices n JOIN azami_messages m USING (command_id)
+             JOIN azami_message_bodies b ON b.sequence = m.sequence
+             WHERE n.team_id = $1 AND n.member_id = $2 AND n.node_id = $3
+               AND n.state = 'pending' AND n.deadline_ms > $4
+               AND m.body_swept = 0 AND m.expires_ms > $4
+             ORDER BY n.command_id"
+        )
+        .bind(&run.id().0)
+        .bind(&recipient.0)
+        .bind(&old.node_id)
+        .bind(now)
+        .fetch_all(c),
+        LedgerError::Read
+    )?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(command, id)| {
+            let delivery = DeliveryId(id);
+            run.can_rebind_message_notice(&delivery, old)
+                .then_some((command, delivery))
+        })
+        .collect())
+}
+
+pub(super) async fn advance_rebound_notice(
+    tx: &mut LedgerWriteTx,
+    command: &str,
+    previous: &DeliveryId,
+    next: &DeliveryId,
+) -> Result<(), LedgerError> {
+    let changed = write!(
+        tx,
+        |c| sqlx::query(
+            "UPDATE azami_message_notices SET delivery_id = $1
+             WHERE command_id = $2 AND delivery_id = $3 AND state = 'pending'"
+        )
+        .bind(&next.0)
+        .bind(command)
+        .bind(&previous.0)
+        .execute(c),
+        LedgerError::Write
+    )?;
+    if changed != 1 {
+        return Err(LedgerError::InvalidEvent);
+    }
+    Ok(())
+}
+
 pub(super) async fn admit(
     tx: &mut LedgerWriteTx,
     delivery: &DeliveryId,

@@ -36,17 +36,20 @@ pub struct RebindArgs {
     /// Select the Team by name or immutable ID.
     #[arg(long, value_name = "NAME-OR-ID")]
     pub team: Option<String>,
-    /// Reuse the original Command ID while checking a previous submission.
-    #[arg(long, requires = "target")]
+    /// Restore the owning Operator's coordinator. Requires an immutable Team ID.
+    #[arg(long, requires = "team")]
+    pub operator: bool,
+    /// With --operator and no TARGET, inspect the original Command ID without writing.
+    #[arg(long)]
     pub command_id: Option<String>,
 }
 
 impl RebindArgs {
     pub fn command_id(&self) -> Option<String> {
-        self.target.as_ref().map(|_| {
-            self.command_id
-                .clone()
-                .unwrap_or_else(|| crate::formation::new_command_id("rebind"))
+        self.command_id.clone().or_else(|| {
+            self.target
+                .as_ref()
+                .map(|_| crate::formation::new_command_id("rebind"))
         })
     }
 }

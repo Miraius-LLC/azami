@@ -2000,7 +2000,7 @@ async fn delivery_run_for_node(
     node_id: &str,
 ) -> Result<Option<RunId>, LedgerError> {
     const DESTINATION_RUN: &str = "SELECT run_id FROM azami_ledger_events
-        WHERE event_id = $1 AND (event_type = $2 OR event_type = 'delivery_successor_registered' OR event_type = 'delivery_rebound_registered' OR event_type = 'cancellation_notice_registered' OR event_type = 'message_notice_registered') AND node_id = $3";
+        WHERE event_id = $1 AND (event_type = $2 OR event_type = 'delivery_successor_registered' OR event_type = 'delivery_rebound_registered' OR event_type = 'cancellation_notice_registered' OR event_type IN ('message_notice_registered', 'message_notice_rebound')) AND node_id = $3";
     let kind = GatedEventKind::DeliveryRegistered.name();
     match connection {
         LedgerConnection::Sqlite(connection) => {
@@ -2042,6 +2042,9 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskI
         ),
         RunTransition::RegisterDeliverySuccessor { .. } => {
             (GatedEventKind::DeliverySuccessorRegistered.name(), None)
+        }
+        RunTransition::RebindMessageNotice { .. } => {
+            (GatedEventKind::MessageNoticeRebound.name(), None)
         }
         RunTransition::RegisterReboundDelivery { .. } => {
             (GatedEventKind::DeliveryReboundRegistered.name(), None)
@@ -2173,6 +2176,11 @@ fn delivery_envelope_matches(
             event_id == delivery.0 && node_id.is_some()
         }
         RunTransition::RegisterReboundDelivery {
+            delivery,
+            destination,
+            ..
+        }
+        | RunTransition::RebindMessageNotice {
             delivery,
             destination,
             ..
@@ -2431,6 +2439,7 @@ async fn append(
         RunTransition::RetryMessageNotice { .. } => message_notices::encode_retry(transition),
         RunTransition::RegisterDeliverySuccessor { .. }
         | RunTransition::RegisterReboundDelivery { .. }
+        | RunTransition::RebindMessageNotice { .. }
         | RunTransition::RecordDeliveryRecovery { .. } => recovery::encode(transition),
         RunTransition::DeferDelivery {
             delivery,
@@ -4011,6 +4020,7 @@ impl EventRow {
             "delivery_successor_registered"
                 | "delivery_recovery_observed"
                 | "delivery_rebound_registered"
+                | "message_notice_rebound"
         ) {
             recovery::decode(&self.transition)
         } else {

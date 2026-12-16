@@ -18,6 +18,11 @@ enum RecoveryEvent {
         predecessor: String,
         destination: v1::Binding,
     },
+    NoticeRebound {
+        delivery: String,
+        predecessor: String,
+        destination: v1::Binding,
+    },
     Observed {
         delivery: String,
         outcome: DeliveryRecoveryOutcome,
@@ -32,6 +37,15 @@ pub(super) fn encode(transition: &RunTransition) -> serde_json::Result<String> {
         } => RecoveryEvent::Successor {
             delivery: delivery.0.clone(),
             predecessor: predecessor.0.clone(),
+        },
+        RunTransition::RebindMessageNotice {
+            delivery,
+            predecessor,
+            destination,
+        } => RecoveryEvent::NoticeRebound {
+            delivery: delivery.0.clone(),
+            predecessor: predecessor.0.clone(),
+            destination: destination.into(),
         },
         RunTransition::RegisterReboundDelivery {
             delivery,
@@ -65,6 +79,15 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
             predecessor,
             destination,
         } => RunTransition::RegisterReboundDelivery {
+            delivery: DeliveryId(delivery),
+            predecessor: DeliveryId(predecessor),
+            destination: destination.into(),
+        },
+        RecoveryEvent::NoticeRebound {
+            delivery,
+            predecessor,
+            destination,
+        } => RunTransition::RebindMessageNotice {
             delivery: DeliveryId(delivery),
             predecessor: DeliveryId(predecessor),
             destination: destination.into(),
