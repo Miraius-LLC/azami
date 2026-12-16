@@ -2,8 +2,9 @@
 
 **Decision.** Use an opt-in, terminal-independent Azami parent for
 interactive Claude Code. It owns the child and can restart it in the same
-terminal without typing into the agent. Herdr can launch it and display
-its status. Enable signaling a live child only when the runtime can
+terminal without typing into the agent. Define the parent contract and
+seat proof first. Herdr is one adapter for launching the parent and
+displaying its status. Enable signaling a live child only when the runtime can
 protect an active turn and an unsent draft. The research establishes
 launch and identity building blocks. It leaves that stop condition open.
 
@@ -79,7 +80,10 @@ the Herdr and other orchestrator surveys at `82214849` and `686eff56`,
 the fresh-seat and command-entry research at `a19985b8` and `cd9575f2`,
 and the parked Codex design at `644c7b11`. The earlier controlled trials
 showed child exit, same-pane restart, and a distinct startup UUID. The full
-reseating and first Receipt path remains open. Verify one full run without
-Herdr, then repeat through the plugin and check normal manual interaction
-in both. Include busy or draft refusal, a late report, and parent loss.
+reseating and first Receipt path remains open. The first end-to-end run
+can use a disposable Herdr pane to launch the parent. Exercise the same
+contract with Herdr observation absent and verify that only the
+launch-bound proof establishes the seat. Run the launcher in a plain
+terminal before claiming support there. Include busy or draft refusal,
+a late report, and parent loss.
 No runtime checks or measurements were performed for this review.
