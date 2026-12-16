@@ -1345,23 +1345,52 @@ pub struct HookSubmission {
     pub prompt: String,
 }
 
+/// Relevant events from the installed provider hook.
+pub enum HookEvent {
+    Prompt(HookSubmission),
+    ClaudeSessionStart { session_id: String, source: String },
+}
+
 /// Return the observed prompt and session for the acceptance event alone.
 pub fn read_hook_submission(input: impl std::io::Read) -> Option<HookSubmission> {
+    match read_hook_event(input)? {
+        HookEvent::Prompt(submission) => Some(submission),
+        HookEvent::ClaudeSessionStart { .. } => None,
+    }
+}
+
+/// Read an installed prompt or Claude lifecycle hook without persisting its payload.
+pub fn read_hook_event(input: impl std::io::Read) -> Option<HookEvent> {
     #[derive(serde::Deserialize)]
     struct Event {
         hook_event_name: String,
         session_id: String,
-        prompt: String,
+        prompt: Option<String>,
+        source: Option<String>,
     }
 
     let event: Event = serde_json::from_reader(std::io::BufReader::new(input)).ok()?;
-    if event.hook_event_name != "UserPromptSubmit" || event.session_id.trim().is_empty() {
+    if event.session_id.trim().is_empty() {
         return None;
     }
-    Some(HookSubmission {
-        session_id: event.session_id,
-        prompt: event.prompt,
-    })
+    match event.hook_event_name.as_str() {
+        "UserPromptSubmit" => Some(HookEvent::Prompt(HookSubmission {
+            session_id: event.session_id,
+            prompt: event.prompt?,
+        })),
+        "SessionStart" => {
+            let source = event.source?;
+            matches!(
+                source.as_str(),
+                "startup" | "resume" | "clear" | "compact" | "fork"
+            )
+            .then_some(HookEvent::ClaudeSessionStart {
+                session_id: event.session_id,
+                source,
+            })
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

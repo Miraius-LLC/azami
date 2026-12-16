@@ -296,6 +296,7 @@ fn observed_pane(pane: &PaneObservation, catalog: &AgentCatalog) -> ObservedPane
             .and_then(|alias| catalog.resolve_herdr_alias(alias))
             .map(|definition| definition.id.as_str().to_owned()),
         activity: session.activity.clone(),
+        continuity_only: session.continuity_only,
         ..ObservedSession::default()
     });
     ObservedPane {
@@ -344,6 +345,7 @@ mod tests {
             target: TargetId(id.into()),
             label: Some("window".into()),
             session: Some(SessionObservation {
+                continuity_only: false,
                 id: SessionId(format!("session-{id}")),
                 agent_label: Some(agent.into()),
                 activity: Some("idle".into()),

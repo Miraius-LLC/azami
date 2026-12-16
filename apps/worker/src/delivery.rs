@@ -928,7 +928,7 @@ pub mod native_input {
         let deadline = Instant::now()
             .checked_add(budget)
             .ok_or(ClientError::InvalidConfiguration)?;
-        let sessions = match until(deadline, host.native_sessions()).await {
+        let sessions = match until(deadline, host.native_sessions_at(&target)).await {
             Some(Ok(sessions)) => sessions,
             Some(Err(_)) | None => {
                 log_native_deferral(
@@ -1602,7 +1602,11 @@ pub mod native_input {
             request: Submission<'a>,
         ) -> HostFuture<'a, SubmissionOutcome> {
             Box::pin(async move {
-                let Some(Ok(sessions)) = until(request.deadline, self.host.native_sessions()).await
+                let Some(Ok(sessions)) = until(
+                    request.deadline,
+                    self.host.native_sessions_at(request.target),
+                )
+                .await
                 else {
                     log_native_deferral(
                         self.offer,
@@ -1703,7 +1707,9 @@ pub mod native_input {
             Some(Err(reason)) => return defer_claude_input(offer, reason),
             _ => return defer_claude_input(offer, NativeRouteRejection::ObservationUnavailable),
         }
-        let Some(Ok(sessions)) = until(request.deadline, host.native_sessions()).await else {
+        let Some(Ok(sessions)) =
+            until(request.deadline, host.native_sessions_at(request.target)).await
+        else {
             return defer_claude_input(offer, NativeRouteRejection::ObservationUnavailable);
         };
         if let Err(reason) = bound_session(sessions, request.target, request.expected_session)
@@ -1879,6 +1885,78 @@ pub mod native_input {
         };
 
         use super::*;
+
+        #[tokio::test]
+        async fn macos_switch_during_final_input_check_sends_zero_bytes() {
+            struct Switched(NativeSocket);
+            impl WorkerHost for Switched {
+                fn observe(
+                    &self,
+                ) -> HostFuture<
+                    '_,
+                    Result<azami_plugin::ObservationSubscription, azami_plugin::HostUnavailable>,
+                > {
+                    Box::pin(std::future::ready(Err(azami_plugin::HostUnavailable)))
+                }
+
+                fn native_socket_diagnostic<'a>(
+                    &'a self,
+                    _: &'a TargetId,
+                ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
+                    let mut current = self.0.clone();
+                    current.identity.id = "B".into();
+                    current.identity.binding = SessionId("B".into());
+                    Box::pin(std::future::ready(Ok(current)))
+                }
+
+                fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+                    unreachable!("the test uses native input")
+                }
+            }
+
+            let home = tempfile::tempdir_in("/tmp").unwrap();
+            let path = home.path().join("peer.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let target = TargetId("pane".into());
+            let binding = SessionId("A".into());
+            let expected = NativeSocket {
+                path,
+                process_id: std::process::id(),
+                process_generation: NonZeroU64::MIN,
+                identity: NativeSessionIdentity {
+                    target: target.clone(),
+                    binding: binding.clone(),
+                    id: "A".into(),
+                    agent_label: "claude".into(),
+                },
+            };
+            let host = Switched(expected.clone());
+            let offer = Delivery::default();
+            let (outcome, received) = tokio::join!(
+                submit_macos_claude(
+                    &offer,
+                    &host,
+                    &expected,
+                    Submission {
+                        target: &target,
+                        expected_session: &binding,
+                        text: "fixture input",
+                        deadline: Instant::now() + Duration::from_secs(1),
+                    }
+                ),
+                async {
+                    let (mut connection, _) = listener.accept().await.unwrap();
+                    let mut bytes = Vec::new();
+                    connection.read_to_end(&mut bytes).await.unwrap();
+                    bytes
+                },
+            );
+            assert_eq!(
+                outcome,
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
+            );
+            assert!(received.is_empty());
+        }
 
         #[tokio::test(start_paused = true)]
         async fn macos_socket_fixture_requires_the_same_peer_and_live_binding() {
@@ -4239,6 +4317,52 @@ pub mod hook_receipts {
         correlation_token: Cow<'a, str>,
     }
 
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct ClaudeSessionStart {
+        target: String,
+        session_id: String,
+        source: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum HookFrame<'a> {
+        Receipt(#[serde(borrow)] HookReport<'a>),
+        ClaudeSessionStart(ClaudeSessionStart),
+    }
+
+    /// Notify the local Worker without creating Delivery evidence.
+    pub async fn forward_claude_session_start(
+        path: &Path,
+        target: String,
+        session_id: String,
+        source: String,
+        deadline: Instant,
+    ) {
+        let report = ClaudeSessionStart {
+            target,
+            session_id,
+            source,
+        };
+        let Ok(bytes) = serde_json::to_vec(&report) else {
+            return;
+        };
+        if bytes.len() > MAX_REPORT_BYTES {
+            return;
+        }
+        let _ = timeout_at(deadline, async {
+            let mut stream = UnixStream::connect(path).await?;
+            if is_same_user(&stream, local_uid()) {
+                stream.write_all(&bytes).await?;
+                stream.shutdown().await?;
+                stream.read_exact(&mut [0]).await?;
+            }
+            Ok::<_, io::Error>(())
+        })
+        .await;
+    }
+
     /// Why a framed receipt did not receive a durable acknowledgement.
     #[derive(Debug, thiserror::Error)]
     pub enum HookForwardFailure {
@@ -4939,6 +5063,15 @@ pub mod hook_receipts {
             &self,
             read_budget: Duration,
         ) -> io::Result<(RecordDeliveryReceiptRequest, UnixStream)> {
+            self.receive_with_hints(read_budget, None).await
+        }
+
+        /// Accept lifecycle hints separately from the durable Receipt path.
+        pub async fn receive_with_hints(
+            &self,
+            read_budget: Duration,
+            host: Option<&dyn azami_plugin::WorkerHost>,
+        ) -> io::Result<(RecordDeliveryReceiptRequest, UnixStream)> {
             loop {
                 let (mut stream, _) = self.socket.accept().await.inspect_err(|error| {
                     log_intake_failure("read_report", "accept_failed", None, Some(error.kind()));
@@ -4947,8 +5080,16 @@ pub mod hook_receipts {
                     log_intake_failure("read_report", "peer_rejected", None, None);
                     continue;
                 }
-                match timeout(read_budget, read_report(&mut stream)).await {
-                    Ok(Ok(request)) => return Ok((request, stream)),
+                match timeout(read_budget, read_hook_frame(&mut stream)).await {
+                    Ok(Ok(ParsedHook::Receipt(request))) => return Ok((*request, stream)),
+                    Ok(Ok(ParsedHook::ClaudeSessionStart(hint))) => {
+                        if let (Some(host), Some(peer)) = (host, hook_peer_pid(&stream)) {
+                            let target = azami_plugin::TargetId(hint.target);
+                            let _ =
+                                timeout(read_budget, host.claude_session_hint(&target, peer)).await;
+                        }
+                        let _ = timeout(Duration::from_millis(25), stream.write_all(b"H")).await;
+                    }
                     Ok(Err(error)) => error.log(),
                     Err(_) => log_intake_failure("read_report", "read_timed_out", None, None),
                 }
@@ -4985,9 +5126,33 @@ pub mod hook_receipts {
         }
     }
 
+    enum ParsedHook {
+        Receipt(Box<RecordDeliveryReceiptRequest>),
+        ClaudeSessionStart(ClaudeSessionStart),
+    }
+
+    fn hook_peer_pid(stream: &UnixStream) -> Option<u32> {
+        #[cfg(target_os = "macos")]
+        let pid =
+            nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerPid).ok()?;
+        #[cfg(not(target_os = "macos"))]
+        let pid = stream.peer_cred().ok()?.pid()?;
+        u32::try_from(pid).ok()
+    }
+
+    #[cfg(test)]
     async fn read_report(
         stream: &mut (impl AsyncRead + Unpin),
     ) -> Result<RecordDeliveryReceiptRequest, ReportReadError> {
+        match read_hook_frame(stream).await? {
+            ParsedHook::Receipt(request) => Ok(*request),
+            ParsedHook::ClaudeSessionStart(_) => Err(ReportReadError::Malformed),
+        }
+    }
+
+    async fn read_hook_frame(
+        stream: &mut (impl AsyncRead + Unpin),
+    ) -> Result<ParsedHook, ReportReadError> {
         let mut bytes = Vec::new();
         stream
             .take((MAX_REPORT_BYTES + 1) as u64)
@@ -4996,8 +5161,22 @@ pub mod hook_receipts {
         if bytes.len() > MAX_REPORT_BYTES {
             return Err(ReportReadError::TooLarge);
         }
-        let report = serde_json::from_slice(&bytes).map_err(|_| ReportReadError::Malformed)?;
-        request_from_report(report).ok_or(ReportReadError::Malformed)
+        match serde_json::from_slice(&bytes).map_err(|_| ReportReadError::Malformed)? {
+            HookFrame::Receipt(report) => request_from_report(report)
+                .map(|request| ParsedHook::Receipt(Box::new(request)))
+                .ok_or(ReportReadError::Malformed),
+            HookFrame::ClaudeSessionStart(hint)
+                if !hint.target.is_empty()
+                    && !hint.session_id.is_empty()
+                    && matches!(
+                        hint.source.as_str(),
+                        "startup" | "resume" | "clear" | "compact" | "fork"
+                    ) =>
+            {
+                Ok(ParsedHook::ClaudeSessionStart(hint))
+            }
+            HookFrame::ClaudeSessionStart(_) => Err(ReportReadError::Malformed),
+        }
     }
 
     fn request_from_report(report: HookReport<'_>) -> Option<RecordDeliveryReceiptRequest> {
@@ -5030,6 +5209,19 @@ pub mod hook_receipts {
         use super::*;
 
         const TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+        #[tokio::test]
+        async fn a_lifecycle_frame_cannot_enter_the_receipt_path() {
+            let frame = br#"{"target":"pane","session_id":"B","source":"fork"}"#;
+            assert!(matches!(
+                read_hook_frame(&mut frame.as_slice()).await.unwrap(),
+                ParsedHook::ClaudeSessionStart(_)
+            ));
+            assert!(matches!(
+                read_report(&mut frame.as_slice()).await,
+                Err(ReportReadError::Malformed)
+            ));
+        }
 
         #[test]
         fn receipt_socket_uses_the_absolute_runtime_directory_or_a_short_user_path() {

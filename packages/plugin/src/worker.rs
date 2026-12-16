@@ -57,11 +57,45 @@ pub trait WorkerHost: Send + Sync {
     /// Start a new subscription with its initial snapshot.
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>;
 
+    /// Observe one target for ordinary Member authorization.
+    fn member_binding_at<'a>(
+        &'a self,
+        target: &'a TargetId,
+        _expected: Option<&'a SessionId>,
+    ) -> HostFuture<'a, Result<Option<SessionId>, HostUnavailable>> {
+        Box::pin(async move {
+            let observation = self.observe().await?;
+            let mut matches = observation
+                .initial
+                .panes
+                .into_iter()
+                .filter(|pane| &pane.target == target);
+            let id = matches
+                .next()
+                .and_then(|pane| pane.session)
+                .map(|session| session.id);
+            Ok(id.filter(|id| !id.0.is_empty() && matches.next().is_none()))
+        })
+    }
+
+    /// Request a fresh observation after a lifecycle hook from a local peer.
+    fn claude_session_hint<'a>(&'a self, _target: &'a TargetId, _peer: u32) -> HostFuture<'a, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
     /// Read current native identities without interpreting opaque bindings.
     fn native_sessions(
         &self,
     ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
         Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    /// Read native identities for one offered target.
+    fn native_sessions_at<'a>(
+        &'a self,
+        _target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+        self.native_sessions()
     }
 
     /// Find a local socket owned by the current native target, if supported.
@@ -98,10 +132,29 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         (**self).observe()
     }
 
+    fn member_binding_at<'a>(
+        &'a self,
+        target: &'a TargetId,
+        expected: Option<&'a SessionId>,
+    ) -> HostFuture<'a, Result<Option<SessionId>, HostUnavailable>> {
+        (**self).member_binding_at(target, expected)
+    }
+
+    fn claude_session_hint<'a>(&'a self, target: &'a TargetId, peer: u32) -> HostFuture<'a, ()> {
+        (**self).claude_session_hint(target, peer)
+    }
+
     fn native_sessions(
         &self,
     ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
         (**self).native_sessions()
+    }
+
+    fn native_sessions_at<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+        (**self).native_sessions_at(target)
     }
 
     fn native_socket<'a>(
@@ -282,6 +335,8 @@ pub struct SessionObservation {
     pub id: SessionId,
     pub agent_label: Option<String>,
     pub activity: Option<String>,
+    /// This session can corroborate an existing placement but cannot seat or receive input.
+    pub continuity_only: bool,
 }
 
 /// A change to the pane view.

@@ -483,6 +483,9 @@ message ObservedSession {
   // The observed activity, when available. This is neither authorization nor
   // a Delivery Receipt.
   optional string activity = 3;
+
+  // Evidence for an existing placement only. It admits no seating or input.
+  bool continuity_only = 4;
 }
 
 message ObservationContinuityLost {
