@@ -1164,7 +1164,7 @@ async fn run_command(
                             async || {
                                 configured_member_connection(
                                     &actor,
-                                    &configuration.pane,
+                                    &configuration,
                                     &settings,
                                     &mut binding,
                                 )
@@ -1854,7 +1854,7 @@ async fn create_from_enrolled_pane(
     let configuration = MemberConfiguration::capture()?;
     let settings = configuration.resolve()?;
     let (_, binding) =
-        configured_member_binding(&configuration.pane, &settings, verified_binding).await?;
+        configured_member_binding(&configuration, &settings, verified_binding).await?;
     let client = enrolled_worker_client(
         &binding.origin,
         settings.non_replayable_unary_deadline_ms().get(),
@@ -1897,6 +1897,7 @@ struct MemberConnectionBinding {
 #[cfg(unix)]
 struct MemberConfiguration {
     pane: TargetId,
+    claude_session: Option<OsString>,
     local: LocalConfig,
     origin_path: Option<PathBuf>,
     environment: Environment,
@@ -1914,7 +1915,9 @@ impl MemberConfiguration {
             .ok_or(Failure::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::NoPaneContext,
             )))?;
-        Self::for_pane(pane)
+        let mut configuration = Self::for_pane(pane)?;
+        configuration.claude_session = std::env::var_os("CLAUDE_CODE_SESSION_ID");
+        Ok(configuration)
     }
 
     fn for_pane(pane: TargetId) -> Result<Self, Failure> {
@@ -1925,6 +1928,7 @@ impl MemberConfiguration {
         })?;
         Ok(Self {
             pane,
+            claude_session: None,
             local,
             origin_path,
             environment,
@@ -1952,13 +1956,7 @@ async fn configured_member_client(
     binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<Client, Failure> {
     let configuration = MemberConfiguration::capture()?;
-    configured_member_connection(
-        actor,
-        &configuration.pane,
-        &configuration.resolve()?,
-        binding,
-    )
-    .await
+    configured_member_connection(actor, &configuration, &configuration.resolve()?, binding).await
 }
 
 #[cfg(not(unix))]
@@ -1974,11 +1972,12 @@ async fn configured_member_client(
 #[cfg(unix)]
 async fn configured_member_connection(
     actor: &MemberArgs,
-    pane: &TargetId,
+    configuration: &MemberConfiguration,
     settings: &ResolvedSettings<'_>,
     verified_binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<Client, Failure> {
-    let (host, binding) = configured_member_binding(pane, settings, verified_binding).await?;
+    let (host, binding) =
+        configured_member_binding(configuration, settings, verified_binding).await?;
     formation_member_client(
         settings,
         &host,
@@ -1992,11 +1991,11 @@ async fn configured_member_connection(
 
 #[cfg(unix)]
 async fn configured_member_binding(
-    pane: &TargetId,
+    configuration: &MemberConfiguration,
     settings: &ResolvedSettings<'_>,
     verified_binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<(azami_plugin_herdr::HerdrWorkerHost, MemberConnectionBinding), Failure> {
-    let (host, binding) = observe_member_connection(pane, settings).await?;
+    let (host, binding) = observe_member_connection(configuration, settings).await?;
     verify_selected_binding(verified_binding.as_ref(), &binding)?;
     // Pin the first locally verified binding before making any Server calls.
     let binding = verified_binding.get_or_insert(binding).clone();
@@ -2054,7 +2053,7 @@ fn selected_binding_cannot_follow_the_same_seat_into_another_session() {
 
 #[cfg(unix)]
 async fn observe_member_connection(
-    pane: &TargetId,
+    configuration: &MemberConfiguration,
     settings: &ResolvedSettings<'_>,
 ) -> Result<(azami_plugin_herdr::HerdrWorkerHost, MemberConnectionBinding), Failure> {
     let no_observation = || {
@@ -2089,8 +2088,18 @@ async fn observe_member_connection(
         .await
         .map_err(|_| Failure::MemberPreparationTimedOut)?
         .map_err(|_| unavailable())?;
+    let pane = &configuration.pane;
     let session = azami_worker::observed_member_session(&observation.initial.panes, pane)
         .ok_or_else(no_observation)?;
+    if let Some(caller) = &configuration.claude_session
+        && !caller.to_str().is_some_and(|caller| {
+            azami_plugin_herdr::HerdrWorkerHost::matches_claude_session(session, caller)
+        })
+    {
+        return Err(Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::CallerSessionMismatch,
+        )));
+    }
     let binding = MemberConnectionBinding {
         origin: settings
             .server_url
@@ -2122,7 +2131,7 @@ async fn configured_member_seats_with_binding(
     let deadline = member_phase_deadline(&settings)?;
     tokio::time::timeout_at(deadline, async {
         let (host, binding) =
-            configured_member_binding(&configuration.pane, &settings, verified_binding).await?;
+            configured_member_binding(&configuration, &settings, verified_binding).await?;
         let worker = enrolled_worker_client(
             &binding.origin,
             settings.non_replayable_unary_deadline_ms().get(),
@@ -3287,7 +3296,7 @@ async fn run_task_wait(
                 let client = {
                     configured_member_connection(
                         &args.actor,
-                        &configuration.pane,
+                        &configuration,
                         &configuration.resolve()?,
                         &mut binding,
                     )
@@ -3309,7 +3318,7 @@ async fn run_task_wait(
                 #[cfg(unix)]
                 {
                     let (_, observed) =
-                        observe_member_connection(&configuration.pane, &configuration.resolve()?)
+                        observe_member_connection(&configuration, &configuration.resolve()?)
                             .await?;
                     verify_selected_binding(Some(&reader.binding), &observed)?;
                 }

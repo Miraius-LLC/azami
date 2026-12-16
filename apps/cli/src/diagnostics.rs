@@ -26,6 +26,7 @@ pub enum DiagnosticReason {
     MemberPaneContextMissing,
     MemberObservationUnavailable,
     MemberBindingChanged,
+    MemberCallerSessionMismatch,
     MemberPreparationExpired,
     MemberPreparationTimedOut,
     MemberExchangeTimedOut,

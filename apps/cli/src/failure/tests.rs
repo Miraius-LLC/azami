@@ -336,6 +336,15 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "結び付きが変わった",
         ),
         (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::CallerSessionMismatch)),
+            "member_caller_session_mismatch",
+            "client_member_credential_rejected",
+            15,
+            "azami member show",
+            "wait for Herdr to update, then run azami member show in the same pane",
+            "Herdr の観測が更新されるのを待ち、同じ窓で azami member show を実行",
+        ),
+        (
             Failure::MemberConnection(ClientError::MemberBinding(Stage::PreparationExpired)),
             "member_preparation_expired",
             "client_member_credential_rejected",

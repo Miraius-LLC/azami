@@ -100,7 +100,8 @@ nonempty canonical `arguments` or a positive `input_position`, never both.
 Inapplicable fields are omitted. Reasons are `missing_argument`,
 `unknown_argument`, `unknown_command`, `invalid_value`, `missing_local_credential`,
 `remote_credential_rejected`, `member_binding_rejected`, `member_pane_context_missing`,
-`member_observation_unavailable`, `member_binding_changed`, `member_preparation_expired`,
+`member_observation_unavailable`, `member_binding_changed`, `member_caller_session_mismatch`,
+`member_preparation_expired`,
 `member_preparation_timed_out`, `member_exchange_timed_out`, and `member_verification_timed_out`. Unsupported failures
 omit the object. Explanations remain in `message`; actions remain in
 `next_commands`. JSON prose is always English.
