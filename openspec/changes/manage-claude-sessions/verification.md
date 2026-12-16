@@ -44,6 +44,44 @@ PID identified the successor. The reservation ended as `unseated`
 with zero Transfers. The prerequisite for successor Member commands,
 Delivery and Receipt was therefore unmet.
 
+## Combined trial with Claude session observation
+
+Merge the exit-clear and `observe-claude-session-start` candidates in
+a separate worktree. Record both parent commits and the tested merge
+commit. Build the Server, CLI, and Worker from that merge. Start a new
+fixture as described below with an empty private HOME and XDG
+directories, a dedicated Herdr session and socket, fixture-only
+credentials, and a new loopback Server and SQLite Ledger. Keep both
+the normal Herdr startup hook and the Azami Receipt hook enabled.
+
+1. Seat the managed Claude child, settle its first Task, and save an
+   old-seat Prepare proof. Record the pane and terminal identifiers,
+   launcher PID, original foreground PID, and original UUID.
+2. Exit Claude manually. Confirm the launcher stays in the same
+   terminal and the original child has exited. Send a fresh restart
+   from the coordinator and repeat it using the same Command ID with
+   a fresh Prepare proof. Check for one reservation and one successor
+   launch.
+3. Match the reserved UUID to the successor's startup report and
+   native registration. Confirm the successor's foreground PID is a
+   child of the original launcher. Record Herdr's raw pane UUID and
+   Azami's effective binding separately. The managed restart relay's
+   `host.native_sessions()` lookup must return the verified successor
+   even if Herdr still reports the old UUID. Require exactly one
+   Transfer to a new Member in the original Role.
+4. Run `member show` from the successor seat, then create a new Task
+   with a unique synthetic marker. Count one matching user input in
+   the Claude transcript and one `turn_started` Receipt correlated to
+   that Task's Delivery in the Ledger. Record the counts separately.
+5. Resume the old UUID manually. Verify the saved proof is rejected
+   while it is still valid, a new Prepare for the old binding is
+   rejected, and the old Delivery cannot be admitted. Confirm there
+   are zero additional inputs. If the original proof expires before
+   the check, record it as unverified and use the unexpired-proof
+   regression test for that assertion. Stop only the fixture processes.
+
+The combined native trial is pending.
+
 ## Isolated native trial
 
 Used Claude Code 2.1.348, Herdr 0.9.5, a disposable Azami Server
