@@ -1483,6 +1483,7 @@ fn delivery_receipt_error(error: DeliveryReceiptError) -> ConnectError {
             LedgerError::CommandConflict => ConnectError::already_exists(error.code()),
             LedgerError::DeliveryTransition(_)
             | LedgerError::EventKindUnavailable
+            | LedgerError::DeliveryObservationUnavailable
             | LedgerError::WorkerDeliveryConnectionExpired => {
                 ConnectError::failed_precondition(error.code())
             }

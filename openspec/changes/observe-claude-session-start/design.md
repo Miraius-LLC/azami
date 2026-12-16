@@ -41,6 +41,11 @@ evidence from a skipped or timed-out check. This invalidates a previously
 issued picker reference when the check fails. The CLI and Delivery use
 the selected target for their local check.
 
+Take one absolute deadline before starting the snapshot, on both the
+initial subscription and later refreshes. Publish the stable snapshot
+with the evidence obtained by that deadline. Resume interrupted checks
+of known panes from the pane after the last attempt on the next refresh.
+
 ### Preserve a matching seat during a socket outage
 
 Use the same local resolver in the CLI, the Worker snapshot path, and
@@ -74,6 +79,11 @@ A new ID, replacement foreground process or contradictory evidence
 requires fresh verification. The current Worker snapshot supplies the
 binding for both Task and Message admission. Unknown, missing,
 mismatched and continuity-only evidence cannot authorize input.
+If the Server temporarily lacks full observation when answering
+BeginInput, it rolls back admission and the Worker records an
+observation deferral. Recovery uses the existing Delivery rules. An
+actual destination change still refuses input. A retirement pause
+continues to block both new reservations and input.
 
 Receipt intake uses the local peer and its Claude registration or the
 existing provider session snapshot. It does not open the native input
@@ -142,8 +152,8 @@ existing lineage rules for any successor notice.
 
 ## Risks / Trade-offs
 
-Quiet reconciliation is configured at five seconds, with a two-second
-snapshot budget and separate publication time in the current adapter.
+Quiet reconciliation is configured at five seconds, with a shared
+two-second snapshot and verification budget.
 An unclassified pane can wait for its turn in the bounded candidate
 scan. These are design inputs and provide no measured convergence
 bound. Delivery stays blocked until someone completes recovery.

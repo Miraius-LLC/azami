@@ -1172,6 +1172,11 @@ pub mod native_input {
                 disposition.persist_deferral(worker).await?;
                 Ok(())
             }
+            Err(error) if error.code() == "delivery_observation_unavailable" => {
+                OfferDeferralReason::ObservationUnavailable
+                    .report(worker, offer)
+                    .await
+            }
             Err(error) if delivery_refused(&error) => Ok(()),
             Err(error) => Err(error),
         }
@@ -1241,8 +1246,9 @@ pub mod native_input {
                     InputOutcome::AlreadyRecorded
                 }
                 Self::Rpc(error)
-                    if delivery_refused(error)
-                        && error.code() != "delivery_input_already_admitted" =>
+                    if error.code() == "delivery_observation_unavailable"
+                        || (delivery_refused(error)
+                            && error.code() != "delivery_input_already_admitted") =>
                 {
                     InputOutcome::RefusedBeforeInput
                 }
