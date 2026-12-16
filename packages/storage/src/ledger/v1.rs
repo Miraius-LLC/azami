@@ -30,6 +30,11 @@ pub(super) fn decode_event(
         .map(|payload| payload.into_transition(event_id, occurred_at, source_at))
 }
 
+pub(super) fn decode_report_facts(facts: serde_json::Value) -> serde_json::Result<RunTransition> {
+    let payload = serde_json::from_value::<Payload>(facts)?;
+    Ok(payload.into_transition("", 0, None))
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ReceiptStage {
@@ -281,10 +286,8 @@ enum Payload {
     #[serde(rename = "acknowledge_assignment")]
     AssignmentAcknowledged { by: String, assignment: String },
     #[serde(rename = "record_report")]
-    AssignmentReported {
-        assignment: String,
-        report: RecordedReport,
-    },
+    // A newtype preserves the legacy object and sequence forms in a JSON Value.
+    AssignmentReported(AssignmentReport),
     #[serde(rename = "delivery_registered")]
     DeliveryRegistered {
         delivery_id: String,
@@ -413,6 +416,12 @@ struct Work {
     summary: String,
     touching: Vec<String>,
     acceptance: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct AssignmentReport {
+    assignment: String,
+    report: RecordedReport,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -630,7 +639,7 @@ impl TryFrom<&RunTransition> for Payload {
             RunTransition::RecordReport {
                 task: assignment,
                 report,
-            } => Self::AssignmentReported {
+            } => Self::AssignmentReported(AssignmentReport {
                 assignment: assignment.0.clone(),
                 report: RecordedReport {
                     id: report.id.0.clone(),
@@ -640,7 +649,7 @@ impl TryFrom<&RunTransition> for Payload {
                     },
                     by: report.by.0.clone(),
                 },
-            },
+            }),
             RunTransition::RegisterDelivery {
                 delivery,
                 task: assignment,
@@ -866,7 +875,7 @@ impl Payload {
                 by: MemberId(by),
                 task: TaskId(assignment),
             },
-            Payload::AssignmentReported { assignment, report } => RecordReport {
+            Payload::AssignmentReported(AssignmentReport { assignment, report }) => RecordReport {
                 task: TaskId(assignment),
                 report: Report {
                     id: ReportId(report.id),
