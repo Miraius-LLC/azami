@@ -77,12 +77,23 @@ input. Exit, parent loss, an in-process session change, or lost observation
 continuity SHALL prevent stale seat authority and Delivery. An old session
 ID returning SHALL NOT revive its placement. A managed target SHALL NOT
 fall back to a terminal adapter for input.
+The launch's opaque binding SHALL remain tied to its attachment generation
+and SHALL NOT be published again once that attachment retires.
 
 #### Scenario: Manual switch wins before an admitted operation
 
 - **WHEN** Claude Code clears or resumes before native enqueue or after an old Member Prepare but before Execute commits
-- **THEN** no input enters the new session under the old binding and no Member write commits under the old placement
-- **AND** a missing, delayed or timed-out hook, or a return to the old UUID, cannot make an old operation eligible
+- **THEN** no input enters either the old or new session under the retired binding and no Member write commits under the old placement
+- **AND** a missing, delayed or timed-out hook cannot make an old operation eligible
+- **AND** returning to the old UUID cannot allow either stale proof or a newly requested Prepare for that binding
+
+#### Scenario: Commit acknowledgement or a connection is lost
+
+- **WHEN** runtime or Worker disconnects after admission
+- **THEN** loss before sending COMMIT prevents it and requires confirmed rollback before reporting non-commit
+- **AND** loss after COMMIT may have been sent is reported as unknown until authoritative evidence settles the result
+- **AND** a pending switch only proceeds after commit or rollback is confirmed or after the old generation is proved unable to commit in future
+- **AND** a disconnection or deadline alone neither settles the result nor releases admission
 
 #### Scenario: A provider cannot enforce current-session admission
 
@@ -104,8 +115,9 @@ fall back to a terminal adapter for input.
 
 ### Requirement: Preserve outcomes across replacement and retry
 
-Each restart SHALL address one original placement and launch at most one
-replacement for it. An uncertain report SHALL be reconciled without a
+Each restart SHALL address one original placement, parent and exited
+launch, with at most one active reservation, hold and spawn for that tuple
+across all Command IDs. An uncertain report SHALL be reconciled without a
 new launch or a new input submission. An old Delivery and its Receipts
 SHALL remain associated with their original placement.
 
@@ -123,14 +135,16 @@ SHALL remain associated with their original placement.
 
 #### Scenario: A restart reply is lost or duplicate requests arrive
 
-- **WHEN** callers repeat the same restart or race to restart the same old placement
-- **THEN** the existing result or last verified phase is returned to an authorized caller
-- **AND** there is at most one replacement child and one Role transfer
+- **WHEN** callers race to restart the same old placement, parent and exited launch with distinct Command IDs
+- **THEN** only one reservation, hold, spawn and Role transfer can succeed
+- **AND** the loser leaves no independent reservation or hold
+- **AND** the CLI shows the sent Command ID and an inspection command even if reservation is unconfirmed
 
 #### Scenario: Inspect a restart with an uncertain result
 
-- **WHEN** the original authorized coordinator supplies the original Team, Member and Command ID for inspection
-- **THEN** the lookup sends no restart or Delivery and discloses only the original operation's outcome
+- **WHEN** the current coordinator of the original Team supplies the Team, Member and Command ID, including after a coordinator change
+- **THEN** the lookup discloses only the original operation's outcome and sends no restart or Delivery
+- **AND** a former coordinator who lost authority and a coordinator from another Team cannot inspect it
 
 #### Scenario: First delivery after transfer
 
