@@ -39,10 +39,11 @@ Add an explicit `--all-coordinators` destination to `message write`.
 A positional `all-coordinators` could already mean a Team name. Use the
 existing `--operator` authority switch and the existing read-only
 `--command-id` lookup. A seated coordinator can address the same owner's
-active, seated coordinators on the same Server, including their own seat.
-An Operator targets the Teams they own. Ended Teams, vacant coordinator
-roles, and seats on revoked registrations are excluded. An offline Worker
-with a valid registration can still have a Message waiting in the mailbox.
+other active, seated coordinators on the same Server. An Operator targets
+all eligible coordinators of the Teams they own. Ended Teams, vacant
+coordinator roles, and seats on revoked registrations are excluded. An
+offline Worker with a valid registration can still have a Message waiting
+in the mailbox.
 
 Resolve and pin the recipient set once inside Prepare. Execute records all
 selected Messages atomically, then the existing Delivery path can make
@@ -56,9 +57,11 @@ SQL round trips. Keeping per-recipient copies avoids redesigning body
 retention and private reads. Reconsider shared body storage only if
 copying becomes a measured cost.
 
-Reuse the existing preparation and Message rows for one authoritative
-lookup receipt. Calling the single-recipient CLI in a loop leaves partial
-commits and can retarget after a lost response. A separate broadcast
-queue would duplicate authorization, receipt and delivery handling.
+Reuse the first Message's intent for the frozen internal child IDs and
+authorize lookup from the original sender, even after the first recipient
+leaves. Use the existing ledger actor fields for Operator attribution.
+The design bounds the indexed audience selection, SQL, shared writer
+hold and response size. Calling the single-recipient CLI in a loop
+leaves partial commits and can retarget after a lost response.
 See [the design](../../openspec/changes/announce-to-coordinators/design.md)
 for authority, retry, and partial-notice behavior.

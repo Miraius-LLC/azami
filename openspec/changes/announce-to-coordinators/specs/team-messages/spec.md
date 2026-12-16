@@ -69,7 +69,7 @@ closure with submission so a delayed submission cannot reopen a preparation.
 #### Scenario: Recover after a lost response
 
 - **WHEN** the original authorized actor reconciles the command under the same Command ID
-- **THEN** the CLI returns the committed Message or Messages, endpoint IDs, and current durable notice states from the same authorized snapshot
+- **THEN** the CLI returns the authorized committed outcome, endpoint IDs, and current durable notice states from the same snapshot
 - **AND** reconciliation cannot append a Message or enqueue another notice
 
 #### Scenario: Read or look up a Message through shared Formation entry
@@ -95,7 +95,7 @@ closure with submission so a delayed submission cannot reopen a preparation.
 
 - **WHEN** the CLI has received the prepared ID and the outcome is uncertain
 - **THEN** it SHALL look up the same ID and SHALL NOT request a fresh reservation
-- **AND** after a pending lookup, renewed proof SHALL use only the existing row and SHALL permit at most one resubmission of the same body and ID
+- **AND** within that original send, after a pending lookup, renewed proof SHALL use only the existing row and SHALL permit at most one resubmission of the same body and ID within the original deadline
 
 #### Scenario: The notice changes after the write returns
 
@@ -195,16 +195,36 @@ Operator on the connected Server. Other Members SHALL receive no Message.
 #### Scenario: Include only eligible active seats
 
 - **WHEN** Prepare selects announcement recipients
-- **THEN** it includes the sender's own coordinator seat when eligible and excludes ended Teams, unbound seats, and seats without a valid Worker registration
+- **THEN** it excludes ended Teams, vacant or unbound coordinator seats, and seats without a valid Worker registration
+- **AND** a coordinator send excludes the acting seat, while an Operator send includes every eligible seat
 - **AND** a disconnected but still registered Worker does not disqualify an eligible seat
 
+#### Scenario: Render an announcement notice
+
+- **WHEN** a Worker renders an announcement notice
+- **THEN** it identifies the authenticated sender, shows an Operator sender as Operator, and includes the recipient's Message read command
+- **AND** neither language adds guidance for a reply
+
+### Requirement: Bound the announcement before preparing it
+
+An uninterrupted send or manual lookup SHALL use one transport with
+Prepare and Execute and zero per-recipient RPCs for either credential.
+Audience selection SHALL use existing ledger indexes to restrict history
+replay to active Teams in the sender's owner scope.
+
+#### Scenario: An announcement exceeds a preparation limit
+
+- **WHEN** the full audience, SQL work, writer budget, or bounded response cannot fit in the announcement limits at Prepare
+- **THEN** Prepare refuses all recipients, records zero Messages, explains the limit and gives the next action
+- **AND** the Server does not trim the audience or split it into multiple sends
 
 ### Requirement: Record and reconcile the announcement by one Command ID
 
 An announcement SHALL pin its recipient placements, sender, body digest
 and deadline when prepared. Submit SHALL recheck authority and the pinned
-placements and record the selected Messages atomically. The Server
-SHALL use the existing Message notice for each recipient.
+placements and record the selected Messages atomically. The first Message
+SHALL carry the public Command ID and pin the child IDs allocated within
+that transaction. Each recipient SHALL use the existing Message notice.
 
 #### Scenario: A pinned placement changes before submit
 
@@ -215,12 +235,29 @@ SHALL use the existing Message notice for each recipient.
 #### Scenario: A submission response is lost
 
 - **WHEN** the sender knows the prepared Command ID and cannot tell whether the write committed
-- **THEN** the existing `message write --command-id` lookup under the original authority reports the original outcome when available
+- **THEN** the existing `message write --command-id` lookup is read-only and reports the original outcome when available under the original sender's authority
 - **AND** recovery with that ID does not resolve the audience again, extend the preparation, or record duplicate Messages
+
+#### Scenario: The first recipient is no longer seated
+
+- **WHEN** the original authorized sender looks up a committed announcement after the first recipient's Team ends or its coordinator changes
+- **THEN** the Server returns the same ordered recipient list with the latest notice states from one snapshot, including after body expiry
+- **AND** only the original sender's authority is required
+
+#### Scenario: A caller supplies a child ID
+
+- **WHEN** a caller supplies an internal child ID to Prepare, Execute, or Command ID lookup
+- **THEN** the Server refuses the operation without sending or disclosing the announcement outcome
+- **AND** an authorized recipient can still read the private Message addressed to them using its Message ID
+
+#### Scenario: Storage rejects the whole write
+
+- **WHEN** an announcement exceeds a Message storage budget or write quota
+- **THEN** the Server records zero Messages and gives the appropriate refusal and next action
 
 #### Scenario: A native notice is missed
 
 - **WHEN** the Messages are recorded and one or more notices are deferred, skipped, expired, suppressed or uncertain
-- **THEN** send and lookup distinguish recorded Messages and the per-recipient notice outcomes
+- **THEN** send and lookup give the full recorded count and each recipient's notice outcome, including a notice skipped at capacity
 - **AND** the result does not represent the notice as a read receipt or prompt the sender to resend
 - **AND** recipients can still read their private Messages within the existing body retention period
