@@ -291,44 +291,79 @@ struct Process {
 }
 
 #[cfg(target_os = "macos")]
-fn process_at(pid: i32) -> Option<Process> {
+fn process_at(pid: i32) -> io::Result<Process> {
     use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
-    let info = proc_pidinfo::<ProcBSDInfo>(Pid(pid.try_into().ok()?)).ok()??;
+    let info = proc_pidinfo::<ProcBSDInfo>(Pid(pid.try_into().map_err(io::Error::other)?))?
+        .ok_or(io::ErrorKind::InvalidData)?;
     let birth = info
         .pbi_start_tvsec
-        .checked_mul(1_000_000)?
-        .checked_add(info.pbi_start_tvusec)?;
-    (birth != 0).then_some(Process {
+        .checked_mul(1_000_000)
+        .and_then(|seconds| seconds.checked_add(info.pbi_start_tvusec))
+        .filter(|birth| *birth != 0)
+        .ok_or(io::ErrorKind::InvalidData)?;
+    Ok(Process {
         pid,
-        parent: info.pbi_ppid.0.try_into().ok()?,
+        parent: info.pbi_ppid.0.try_into().map_err(io::Error::other)?,
         birth,
     })
 }
 
 #[cfg(target_os = "linux")]
-fn process_at(pid: i32) -> Option<Process> {
+fn process_at(pid: i32) -> io::Result<Process> {
     // After the name comes field 3. The parent and start time are fields 4 and 22.
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
-    let parent = fields.nth(1)?.parse().ok()?;
-    let birth = fields.nth(17)?.parse().ok()?;
-    Some(Process { pid, parent, birth })
+    let invalid = io::ErrorKind::InvalidData;
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    let (_, fields) = stat.rsplit_once(')').ok_or(invalid)?;
+    let mut fields = fields.split_whitespace();
+    let parent = fields.nth(1).ok_or(invalid)?.parse().map_err(|_| invalid)?;
+    let birth = fields
+        .nth(17)
+        .ok_or(invalid)?
+        .parse()
+        .map_err(|_| invalid)?;
+    if birth == 0 {
+        return Err(invalid.into());
+    }
+    Ok(Process { pid, parent, birth })
 }
 
 fn parent_pid(pid: i32) -> Option<i32> {
-    Some(process_at(pid)?.parent)
+    Some(process_at(pid).ok()?.parent)
 }
 
 fn owns_child(parent: Process, child: Process) -> bool {
     child.parent == parent.pid
         && child.birth >= parent.birth
         && parent.is_current()
-        && process_at(child.pid) == Some(child)
+        && process_at(child.pid).is_ok_and(|observed| observed == child)
 }
 
 impl Process {
     fn is_current(self) -> bool {
-        process_at(self.pid).is_some_and(|process| process.birth == self.birth)
+        process_at(self.pid).is_ok_and(|process| process.birth == self.birth)
+    }
+
+    fn has_exited(self) -> bool {
+        generation_exited(
+            self.birth,
+            process_at(self.pid).map(|process| process.birth),
+            || {
+                Pid::from_raw(self.pid).is_some_and(|pid| {
+                    rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
+                })
+            },
+        )
+    }
+}
+
+fn generation_exited(
+    birth: u64,
+    observed: io::Result<u64>,
+    pid_absent: impl FnOnce() -> bool,
+) -> bool {
+    match observed {
+        Ok(current) => current != birth,
+        Err(_) => pid_absent(),
     }
 }
 
@@ -400,7 +435,7 @@ async fn relay_parent(
     let parent = stream
         .peer_cred()?
         .pid()
-        .and_then(process_at)
+        .and_then(|pid| process_at(pid).ok())
         .ok_or(io::ErrorKind::PermissionDenied)?;
     let mut child_pid = stream.read_u32().await?;
     let first = read_frame::<ReportManagedClaudeRequest>(&mut stream).await?;
@@ -431,7 +466,7 @@ async fn relay_parent(
             Some(ManagedClaudePhase::Running) => {}
             Some(ManagedClaudePhase::Exited)
                 if previous.is_some_and(|(uuid, _, child)| {
-                    uuid == &request.session_id && !child.is_current()
+                    uuid == &request.session_id && child.has_exited()
                 }) => {}
             Some(
                 ManagedClaudePhase::Started
@@ -451,7 +486,7 @@ async fn relay_parent(
             response = async {
                 request.binding_session_id = match phase {
                     Some(ManagedClaudePhase::Running | ManagedClaudePhase::Started) => {
-                        let Some(child) = i32::try_from(child_pid).ok().and_then(process_at)
+                        let Some(child) = i32::try_from(child_pid).ok().and_then(|pid| process_at(pid).ok())
                             .filter(|child| owns_child(parent, *child)) else {
                                 return Some(unobserved());
                             };
@@ -910,6 +945,32 @@ pub(super) async fn request_restart(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn living_child_preserves_its_launch() {
+        assert!(!generation_exited(10, Ok(10), || unreachable!()));
+    }
+
+    #[test]
+    fn absent_pid_or_a_new_generation_proves_exit() {
+        assert!(generation_exited(10, Ok(11), || unreachable!()));
+        assert!(generation_exited(
+            10,
+            Err(io::ErrorKind::NotFound.into()),
+            || true
+        ));
+    }
+
+    #[test]
+    fn failed_process_observation_without_confirmed_absence_preserves_the_launch() {
+        for error in [
+            io::ErrorKind::NotFound,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::InvalidData,
+        ] {
+            assert!(!generation_exited(10, Err(error.into()), || false));
+        }
+    }
 
     async fn receive_report(peer: &mut UnixStream) -> ReportManagedClaudeRequest {
         peer.read_u32().await.unwrap();
