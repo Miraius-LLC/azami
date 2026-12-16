@@ -28,11 +28,27 @@ Server on SQLite. The adoption target is one connection and two RPCs per
 successful candidate invocation with the existing mutation rules intact.
 This trial measures traffic counts.
 
+For the integration recheck, build the baseline in a separate target
+directory with `cargo build --locked -p azami --bin azami`. Set
+`AZAMI_TEST_TEAM_MUTATION_BASELINE` to the absolute path of that executable.
+On a disposable PostgreSQL instance, provide separate empty databases in
+`AZAMI_TEST_POSTGRES_REPORT_E2E_URL` (candidate) and
+`AZAMI_TEST_POSTGRES_TEAM_MUTATION_BASELINE_URL` (baseline), and set
+`AZAMI_TEST_POSTGRES_DISPOSABLE=1`. Run from the candidate checkout:
+
+```sh
+cargo nextest run --locked -p azami --test shared_entry_compat \
+  --run-ignored all -E 'test(/team_mutations_use_shared_entry$/)' --no-capture
+```
+
+Compare the `TEAM_MUTATION_SAMPLE,` rows with the recorded CSV. The
+preceding CLI against the candidate Server is measured on SQLite.
+
 ## Conditions
 
 The fixture entry point is
-[`team_mutation_samples`](../../../apps/azami/tests/shared_entry_compat.rs)
-at line 1813. Both arms used Rust 1.100.1 development builds on arm64
+[`team_mutation_samples`](../../../apps/azami/tests/shared_entry_compat.rs).
+Both arms used Rust 1.100.1 development builds on arm64
 macOS 27.3 with 18 logical CPUs. PostgreSQL 19.0 and the TCP proxy ran on
 the same machine as the CLI, Server, and Worker. SQLite used disposable
 files. Other work was running on the shared host. The one-minute load
@@ -80,6 +96,20 @@ The [original sample rows](fixtures/seated-team-mutation-entry/samples.csv)
 have SHA-256
 `749d835c5ec537ef865732377f3c9ff1a218d0f5d2b44d95e5a1689ac3359234`.
 The focused Server and CLI checks passed on both backends.
+
+## Integration recheck
+
+The candidate includes the seated lists and Task completion routes from
+`7718a00b`. Its executable had SHA-256
+`33cd30c607b9bfb7eaad80add31805663db0becb21acb357ae64d355b56e88cd`.
+The first recheck counted each legacy rename twice because the merged
+trace fixture listed the RPC twice. After removing the duplicate trace
+entry, all 18 sample rows matched the original CSV byte for byte. On both
+backends, each operation still used three connections and seven RPCs on
+the baseline and one connection and two RPCs on the candidate.
+The preceding CLI completed both operations against the candidate SQLite
+Server. Real Execute requests with the same proof also confirmed that a
+refused Team mutation spends the proof.
 
 ## Decision
 

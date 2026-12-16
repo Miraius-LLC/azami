@@ -149,7 +149,7 @@ pub(super) async fn read_member_placements(
     read_member_placements_inspecting(&mut transaction.0, query, credential, |_, _| {}).await
 }
 
-async fn read_member_placements_inspecting(
+pub(super) async fn read_member_placements_inspecting(
     transaction: &mut LedgerTransaction,
     query: MemberEntryQuery<'_>,
     (origin, digest): (&str, &[u8; 32]),

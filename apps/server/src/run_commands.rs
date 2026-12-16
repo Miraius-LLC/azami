@@ -483,6 +483,10 @@ async fn list_member_panes(
         .await
         .map_err(load_error)?
         .ok_or_else(run_not_found)?;
+    Response::ok(member_pane_inventory(workers))
+}
+
+pub(crate) fn member_pane_inventory(workers: &WorkerConnections) -> ListMemberPanesResponse {
     // Construct a closed projection: never forward session, binding, seating,
     // activity, or unknown fields from the full coordinator picker response.
     let panes = workers
@@ -499,10 +503,10 @@ async fn list_member_panes(
             ..Default::default()
         })
         .collect();
-    Ok(Response::new(ListMemberPanesResponse {
+    ListMemberPanesResponse {
         panes,
         ..Default::default()
-    }))
+    }
 }
 
 async fn read_picker_view(

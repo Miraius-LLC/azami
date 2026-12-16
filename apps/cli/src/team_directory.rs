@@ -20,18 +20,13 @@ pub struct ListArgs {
 pub async fn write(
     client: &azami_client::Client,
     args: ListArgs,
-    mut output: impl Write,
+    output: impl Write,
     json: bool,
     actor: serde_json::Value,
 ) -> Result<(), Failure> {
     let restart = args.first_page_command();
     let result = client
-        .list_active_teams(azami_client::ListActiveTeamsRequest {
-            machine_id: args.machine,
-            page_size: args.page_size,
-            page_token: args.page_token,
-            ..Default::default()
-        })
+        .list_active_teams(args.request())
         .await
         .map_err(|error| {
             if error.code() == "invalid_team_directory_cursor" {
@@ -40,6 +35,15 @@ pub async fn write(
                 Failure::OperatorConnection(error)
             }
         })?;
+    render(result, output, json, actor)
+}
+
+pub fn render(
+    result: azami_client::ListActiveTeamsResponse,
+    mut output: impl Write,
+    json: bool,
+    actor: serde_json::Value,
+) -> Result<(), Failure> {
     if json {
         #[derive(Serialize)]
         struct Row<'a> {
@@ -115,7 +119,16 @@ pub async fn write(
 }
 
 impl ListArgs {
-    fn first_page_command(&self) -> String {
+    pub fn request(&self) -> azami_client::ListActiveTeamsRequest {
+        azami_client::ListActiveTeamsRequest {
+            machine_id: self.machine.clone(),
+            page_size: self.page_size,
+            page_token: self.page_token.clone(),
+            ..Default::default()
+        }
+    }
+
+    pub fn first_page_command(&self) -> String {
         let mut command = format!("azami team list --page-size={}", self.page_size);
         if let Some(machine) = &self.machine {
             command.push_str(" --machine=");

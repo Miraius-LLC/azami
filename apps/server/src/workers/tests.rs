@@ -1901,26 +1901,153 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         );
     }
 
-    // Ordinary Members get only the closed inventory, never the full picker.
-    use azami_protocol::azami::v1::{
-        ListMemberPanesRequest, ListMemberPanesResponse, ReadPickerViewRequest,
-        ReadPickerViewResponse,
+    // Ordinary Members get only the closed inventory through shared entry.
+    use azami_protocol::{
+        FORMATION_PREPARATION_HEADER, MEMBER_PANE_LIST_CAPABILITY,
+        azami::v1::{
+            ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, ListActiveTeamsRequest,
+            ListMemberPanesRequest, ListMemberPanesResponse, PrepareFormationEntryRequest,
+            ReadPickerViewRequest, ReadPickerViewResponse,
+            execute_formation_entry_response::Result as EntryResult,
+        },
+        formation_entry::Intent,
     };
-    let inventory_request = |run_id: &str| {
-        connectrpc::codec::encode_proto(&ListMemberPanesRequest {
-            run_id: run_id.into(),
-            ..Default::default()
-        })
+    let prepare_list = |bearer: &str, pane: &str, session: &str, intent: Intent<'_>| {
+        unary("WorkerService/PrepareFormationEntry", bearer).body(
+            connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                pane_id: pane.into(),
+                session_id: session.into(),
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+    };
+    let prepare_inventory = |bearer: &str, pane: &str, session: &str| {
+        prepare_list(bearer, pane, session, Intent::PaneList)
+    };
+    let execute_list = |proof: &reqwest::Response, command| {
+        unary("WorkerService/ExecuteFormationEntry", worker)
+            .header(
+                FORMATION_PREPARATION_HEADER,
+                proof.headers()[FORMATION_PREPARATION_HEADER].clone(),
+            )
+            .body(
+                connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(command),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+    };
+    let prepared_inventory = prepare_inventory(worker, "other-pane", "other-session")
+        .send()
+        .await
         .unwrap()
+        .error_for_status()
+        .unwrap();
+    let inventory = execute_list(
+        &prepared_inventory,
+        ListMemberPanesRequest::default().into(),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let bytes = inventory.bytes().await.unwrap();
+    let response: ExecuteFormationEntryResponse = connectrpc::codec::decode_proto(&bytes).unwrap();
+    let Some(EntryResult::Panes(inventory)) = response.result else {
+        panic!("expected pane inventory");
     };
-    let inventory = unary("FormationService/ListMemberPanes", reviewer)
-        .body(inventory_request(&run.0))
+    let previous_cli_peer = HandshakeRequest {
+        peer: PeerCompatibility {
+            version: 1,
+            minimum_supported_version: 1,
+            capabilities: vec![MEMBER_PANE_LIST_CAPABILITY.into()],
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let negotiated = unary("HandshakeService/Handshake", reviewer)
+        .body(connectrpc::codec::encode_proto(&previous_cli_peer).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let negotiated = HandshakeResponseOwnedView::decode(negotiated.bytes().await.unwrap())
+        .unwrap()
+        .to_owned_message();
+    assert!(
+        negotiated
+            .peer
+            .capabilities
+            .iter()
+            .any(|id| id == MEMBER_PANE_LIST_CAPABILITY)
+    );
+    let legacy_inventory = |bearer: &str, team: &str| {
+        unary("FormationService/ListMemberPanes", bearer).body(
+            connectrpc::codec::encode_proto(&ListMemberPanesRequest {
+                run_id: team.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+    };
+    let previous_cli = legacy_inventory(reviewer, &run.0)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let previous_cli: ListMemberPanesResponse =
+        connectrpc::codec::decode_proto(&previous_cli.bytes().await.unwrap()).unwrap();
+    assert_eq!(*inventory, previous_cli);
+
+    let replay = execute_list(
+        &prepared_inventory,
+        ListMemberPanesRequest::default().into(),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(replay.status(), StatusCode::FORBIDDEN);
+    let error: serde_json::Value = serde_json::from_str(&replay.text().await.unwrap()).unwrap();
+    assert_eq!(error["message"], "formation_preparation_rejected");
+
+    let invalid_page = ListActiveTeamsRequest {
+        page_size: 101,
+        ..Default::default()
+    };
+    let proof = prepare_list(worker, "pane", "session", Intent::TeamList(&invalid_page))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    for (status, message) in [
+        (StatusCode::BAD_REQUEST, "invalid_arguments"),
+        (StatusCode::FORBIDDEN, "formation_preparation_rejected"),
+    ] {
+        let response = execute_list(&proof, invalid_page.clone().into())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        let error: serde_json::Value =
+            serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        assert_eq!(error["message"], message);
+    }
+    let other_team = legacy_inventory(reviewer, "run:operator-run")
         .send()
         .await
         .unwrap();
-    assert_eq!(inventory.status(), StatusCode::OK);
-    let bytes = inventory.bytes().await.unwrap();
-    let inventory: ListMemberPanesResponse = connectrpc::codec::decode_proto(&bytes).unwrap();
+    assert_eq!(other_team.status(), StatusCode::FORBIDDEN);
+
     assert_eq!(inventory.panes.len(), 4);
     assert_eq!(
         inventory.panes.iter().filter(|pane| pane.eligible).count(),
@@ -1951,21 +2078,20 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
                 .any(|window| window == hidden.as_bytes())
         );
     }
-    for (credential, scope, expected) in [
-        (reviewer, "run:operator-run", StatusCode::FORBIDDEN),
+    for (credential, session, status) in [
+        (worker, "unrelated-session", StatusCode::FORBIDDEN),
         (
             operator_credential,
-            "run:member-fixture",
-            StatusCode::FORBIDDEN,
+            "other-session",
+            StatusCode::UNAUTHORIZED,
         ),
-        (worker, "run:member-fixture", StatusCode::UNAUTHORIZED),
+        (reviewer, "other-session", StatusCode::UNAUTHORIZED),
     ] {
-        let denied = unary("FormationService/ListMemberPanes", credential)
-            .body(inventory_request(scope))
+        let denied = prepare_inventory(credential, "other-pane", session)
             .send()
             .await
             .unwrap();
-        assert_eq!(denied.status(), expected);
+        assert_eq!(denied.status(), status, "{denied:?}");
     }
     let picker_request = connectrpc::codec::encode_proto(&ReadPickerViewRequest {
         run_id: Some(run.0.clone()),
@@ -2136,6 +2262,12 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .await;
     assert_eq!(vacated.unwrap_err().code, member_binding_rejected().code);
 
+    let before_end_inventory = prepare_inventory(worker, "pane", "session")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
     let accepted = unary("FormationService/EndRun", coordinator)
         .body(end)
         .send()
@@ -2156,12 +2288,28 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             session_id: binding.session_id,
         })
     );
-    let ended_inventory = unary("FormationService/ListMemberPanes", coordinator)
-        .body(inventory_request(&run_id.0))
+    let ended_inventory = unary("WorkerService/ExecuteFormationEntry", worker)
+        .header(
+            FORMATION_PREPARATION_HEADER,
+            before_end_inventory.headers()[FORMATION_PREPARATION_HEADER].clone(),
+        )
+        .body(
+            connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
+                command: Some(ListMemberPanesRequest::default().into()),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
         .send()
         .await
         .unwrap();
-    assert_eq!(ended_inventory.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(ended_inventory.status(), StatusCode::FORBIDDEN);
+    prepare_inventory(worker, "pane", "session")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
     let ended_start = unary(start_procedure, coordinator)
         .body(start_request(
             "ended-follow-on",
