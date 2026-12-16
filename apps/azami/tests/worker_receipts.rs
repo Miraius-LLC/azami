@@ -1045,6 +1045,7 @@ impl azami_plugin::WorkerHost for ReplacementFixtureHost {
                         target: azami_plugin::TargetId("pane".into()),
                         label: None,
                         session: Some(azami_plugin::SessionObservation {
+                            continuity_only: false,
                             id: azami_plugin::SessionId(SESSION.into()),
                             agent_label: Some("claude".into()),
                             activity: None,

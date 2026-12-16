@@ -489,6 +489,7 @@ fn worker_peer(
         ENROLLMENT_CAPABILITY.to_owned(),
         WORKER_CONNECTION_CAPABILITY.to_owned(),
         WORKER_OBSERVATIONS_CAPABILITY.to_owned(),
+        azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY.to_owned(),
         PICKER_VIEW_CAPABILITY.to_owned(),
         azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY.to_owned(),
         azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY.to_owned(),
@@ -1141,14 +1142,20 @@ impl WorkerService for WorkerTransport {
                 },
                 timing,
                 Some((origin, &digest)),
-                |notice_destination| {
+                |destination, notice| {
                     self.connections
                         .confirm_input_subscription(&node, &request.connection_generation)?;
-                    if let Some(destination) = notice_destination {
-                        self.connections.confirm_message_notice_binding(
-                            destination,
-                            &request.connection_generation,
-                        )?;
+                    if let Some(destination) = destination {
+                        if notice {
+                            self.connections.confirm_message_notice_binding(
+                                destination,
+                                &request.connection_generation,
+                            )?;
+                        } else if self.connections.continuity_only(destination) {
+                            return Err(LedgerError::DeliveryTransition(
+                                azami_formation::TransitionError::InvalidDeliveryDestination,
+                            ));
+                        }
                     }
                     Ok(())
                 },

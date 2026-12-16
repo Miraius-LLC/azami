@@ -29,11 +29,19 @@ const SNAPSHOT_ATTEMPTS: usize = 8;
 const QUIET_RECONCILIATION_INTERVAL: Duration = Duration::from_secs(5);
 
 type Panes = BTreeMap<String, PaneObservation>;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+type ClaudeProcesses = BTreeMap<String, (u32, std::num::NonZeroU64)>;
 
-pub(crate) async fn observe(
+#[cfg(test)]
+async fn observe(socket: Arc<PathBuf>) -> Result<ObservationSubscription, HostUnavailable> {
+    observe_with_refresh(socket, tokio::sync::watch::channel(None).1).await
+}
+
+pub(crate) async fn observe_with_refresh(
     socket: Arc<PathBuf>,
+    refresh: tokio::sync::watch::Receiver<Option<TargetId>>,
 ) -> Result<ObservationSubscription, HostUnavailable> {
-    tokio::time::timeout(OBSERVATION_SNAPSHOT_BUDGET, subscribe(socket))
+    tokio::time::timeout(OBSERVATION_SNAPSHOT_BUDGET, subscribe(socket, refresh))
         .await
         .map_err(|_| {
             tracing::warn!("Herdr observation subscription timed out before a stable snapshot");
@@ -42,15 +50,37 @@ pub(crate) async fn observe(
         .map(Updates::into_subscription)
 }
 
-async fn subscribe(socket: Arc<PathBuf>) -> Result<Updates, HostUnavailable> {
+async fn subscribe(
+    socket: Arc<PathBuf>,
+    refresh: tokio::sync::watch::Receiver<Option<TargetId>>,
+) -> Result<Updates, HostUnavailable> {
     let mut stream = subscribe_lifecycle(&socket)
         .await
         .map_err(|_| HostUnavailable)?;
-    let current = read_stable_snapshot(&socket, &mut stream)
+    let mut current = read_stable_snapshot(&socket, &mut stream)
         .await
         .map_err(|_| HostUnavailable)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut cursor = None;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut claude = ClaudeProcesses::new();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    reconcile_claude(
+        &socket,
+        &mut current,
+        &Panes::new(),
+        &mut cursor,
+        &mut claude,
+        None,
+    )
+    .await;
     Ok(Updates {
         socket,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        cursor,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        claude,
+        refresh,
         stream,
         current,
         pending: VecDeque::new(),
@@ -64,6 +94,11 @@ struct Updates {
     socket: Arc<PathBuf>,
     stream: Wire,
     current: Panes,
+    refresh: tokio::sync::watch::Receiver<Option<TargetId>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    cursor: Option<String>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    claude: ClaudeProcesses,
     pending: VecDeque<ObservationChange>,
     needs_refresh: bool,
     reconcile_at: Instant,
@@ -91,13 +126,29 @@ impl Updates {
             tracing::warn!("Herdr observation snapshot timed out; continuity lost");
             Err(ContinuityLost::Gap)
         });
-        let refreshed = match result {
+        let mut refreshed = match result {
             Ok(refreshed) => refreshed,
             Err(lost) => {
                 self.ended = Some(lost);
                 return Err(lost);
             }
         };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let target = self.refresh.borrow_and_update().clone();
+            reconcile_claude(
+                &self.socket,
+                &mut refreshed,
+                &self.current,
+                &mut self.cursor,
+                &mut self.claude,
+                target.as_ref(),
+            )
+            .await;
+            if self.refresh.has_changed().unwrap_or(false) {
+                return Ok(());
+            }
+        }
         self.pending = differences(&self.current, &refreshed);
         self.current = refreshed;
         self.needs_refresh = false;
@@ -119,6 +170,7 @@ impl ObservationUpdates for Updates {
                 if !self.needs_refresh
                     && let Err(lost) = tokio::select! {
                         event = self.stream.event() => event,
+                        () = wait_for_hint(&mut self.refresh) => Ok(()),
                         () = tokio::time::sleep_until(self.reconcile_at) => Ok(())
                     }
                 {
@@ -128,6 +180,147 @@ impl ObservationUpdates for Updates {
                 self.refresh().await?;
             }
         })
+    }
+}
+
+pub(crate) async fn wait_for_hint(refresh: &mut tokio::sync::watch::Receiver<Option<TargetId>>) {
+    if refresh.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn reconcile_claude(
+    socket: &Path,
+    panes: &mut Panes,
+    previous: &Panes,
+    cursor: &mut Option<String>,
+    claude: &mut ClaudeProcesses,
+    hint: Option<&TargetId>,
+) {
+    const BATCH: u32 = 8;
+    let candidates: Vec<_> = panes
+        .iter()
+        .filter(|(_, pane)| claude_candidate(pane))
+        .map(|(id, _)| id.clone())
+        .collect();
+    claude.retain(|id, _| panes.get(id).is_some_and(claude_candidate));
+    if candidates.is_empty() {
+        *cursor = None;
+        return;
+    }
+    let first = candidates.partition_point(|id| cursor.as_ref().is_some_and(|cursor| id <= cursor));
+    for (position, id) in candidates
+        .iter()
+        .cycle()
+        .skip(first)
+        .take(candidates.len())
+        .enumerate()
+    {
+        let pane = panes.get_mut(id).expect("candidate came from panes");
+        let in_batch = position < BATCH as usize;
+        if in_batch || hint.is_some_and(|hint| hint.0 == *id) {
+            let previous_session = previous.get(id).and_then(|pane| pane.session.as_ref());
+            let prior = previous_session.map(|session| &session.id);
+            let process = tokio::time::timeout(
+                OBSERVATION_SNAPSHOT_BUDGET / (BATCH + 1),
+                resolve_claude_pane(socket, pane, prior),
+            )
+            .await
+            .ok()
+            .flatten();
+            let previous_process = claude.remove(id);
+            match process {
+                Some(process)
+                    if pane.session.as_ref().is_some_and(|session| {
+                        !session.continuity_only
+                            || (prior == Some(&session.id) && previous_process == Some(process))
+                    }) =>
+                {
+                    claude.insert(id.clone(), process);
+                }
+                _ => pane.session = None,
+            }
+            if in_batch {
+                *cursor = Some(id.clone());
+            }
+        } else {
+            pane.session = previous.get(id).and_then(|pane| pane.session.clone());
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn claude_candidate(pane: &PaneObservation) -> bool {
+    pane.session.as_ref().is_none_or(|session| {
+        session
+            .agent_label
+            .as_deref()
+            .is_none_or(|label| label == "claude")
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn resolve_claude_pane(
+    socket: &Path,
+    pane: &mut PaneObservation,
+    prior: Option<&SessionId>,
+) -> Option<(u32, std::num::NonZeroU64)> {
+    if !claude_candidate(pane) {
+        return None;
+    }
+    let mut process = None;
+    pane.session = match crate::worker::resolve_claude(socket, &pane.target).await {
+        Ok(observed)
+            if !observed.continuity_only
+                || prior == Some(&observed.identity.binding)
+                || pane
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.id == observed.identity.binding) =>
+        {
+            process = Some(observed.generation());
+            Some(SessionObservation {
+                id: observed.identity.binding,
+                agent_label: Some(observed.identity.agent_label),
+                activity: pane
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.activity.clone()),
+                continuity_only: observed.continuity_only,
+            })
+        }
+        _ => None,
+    };
+    process
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn session_at(
+    socket: &Path,
+    target: &TargetId,
+    expected: Option<&SessionId>,
+) -> Result<Option<PaneObservation>, HostUnavailable> {
+    let mut events = subscribe_lifecycle(socket)
+        .await
+        .map_err(|_| HostUnavailable)?;
+    let mut pane = read_stable_snapshot(socket, &mut events)
+        .await
+        .map_err(|_| HostUnavailable)?
+        .remove(&target.0);
+    if let Some(pane) = &mut pane {
+        resolve_claude_pane(socket, pane, expected).await;
+    }
+    Ok(pane)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn claude_identity(target: &TargetId, session: String) -> NativeSessionIdentity {
+    NativeSessionIdentity {
+        target: target.clone(),
+        binding: session_binding("herdr:claude", "claude", &session),
+        agent_label: "claude".into(),
+        id: session,
     }
 }
 
@@ -248,7 +441,56 @@ pub(crate) async fn prompt_opening_pane(
 pub(crate) async fn native_sessions(
     socket: &Path,
 ) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
-    native_identities(read_snapshot(socket).await.map_err(|_| HostUnavailable)?)
+    let snapshot = read_snapshot(socket).await.map_err(|_| HostUnavailable)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let candidates = snapshot
+        .panes
+        .iter()
+        .filter(|pane| {
+            pane.agent_session
+                .as_ref()
+                .is_none_or(|session| session.agent == "claude")
+        })
+        .map(|pane| TargetId(pane.pane_id.clone()))
+        .collect::<Vec<_>>();
+    let identities = native_identities(snapshot)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let identities = {
+        let mut identities = identities;
+        identities.retain(|identity| identity.agent_label != "claude");
+        for target in candidates {
+            if let Ok(observed) = crate::worker::resolve_claude(socket, &target).await
+                && !observed.continuity_only
+            {
+                identities.push(observed.identity);
+            }
+        }
+        identities
+    };
+    Ok(identities)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn native_sessions_at(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
+    let mut snapshot = read_snapshot(socket).await.map_err(|_| HostUnavailable)?;
+    snapshot.panes.retain(|pane| pane.pane_id == target.0);
+    let identities = native_identities(snapshot)?;
+    if identities
+        .iter()
+        .any(|identity| identity.agent_label != "claude")
+    {
+        return Ok(identities);
+    }
+    Ok(crate::worker::resolve_claude(socket, target)
+        .await
+        .ok()
+        .filter(|observed| !observed.continuity_only)
+        .map(|observed| observed.identity)
+        .into_iter()
+        .collect())
 }
 
 fn native_identities(
@@ -313,52 +555,6 @@ pub(crate) async fn foreground_processes(
     Ok(response.process_info.foreground_processes)
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) async fn foreground_claude(
-    socket: &Path,
-    target: &TargetId,
-) -> Result<Option<u32>, HostUnavailable> {
-    let mut matches = foreground_processes(socket, target)
-        .await
-        .map_err(|_| HostUnavailable)?
-        .into_iter()
-        .filter(|process| process.name == "claude" && process.pid != 0);
-    let pid = matches.next().map(|process| process.pid);
-    Ok(pid.filter(|_| matches.next().is_none()))
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) async fn macos_claude_session(
-    socket: &Path,
-    target: &TargetId,
-) -> Result<NativeSessionIdentity, NativeRouteRejection> {
-    let snapshot = read_snapshot(socket)
-        .await
-        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
-    let mut matches = snapshot
-        .panes
-        .into_iter()
-        .filter(|pane| pane.pane_id == target.0);
-    let pane = matches.next().ok_or(NativeRouteRejection::PaneMissing)?;
-    if matches.next().is_some() {
-        return Err(NativeRouteRejection::PaneMismatch);
-    }
-    let session = pane
-        .agent_session
-        .ok_or(NativeRouteRejection::AgentSessionMissing)?;
-    if session.source != "herdr:claude" || session.agent != "claude" {
-        return Err(NativeRouteRejection::AgentSessionMismatch);
-    }
-    Ok(NativeSessionIdentity {
-        target: target.clone(),
-        binding: session
-            .binding_id()
-            .ok_or(NativeRouteRejection::BindingMismatch)?,
-        agent_label: session.agent,
-        id: session.value,
-    })
-}
-
 #[derive(Deserialize)]
 struct SnapshotResponse {
     snapshot: SessionSnapshot,
@@ -409,6 +605,7 @@ impl Pane {
         // the provider boundary, with the agent and source as their namespace.
         let session = self.agent_session.and_then(|session| {
             Some(SessionObservation {
+                continuity_only: false,
                 id: session.binding_id()?,
                 agent_label: Some(session.agent),
                 activity: self.agent_status,
@@ -633,8 +830,27 @@ mod tests {
     }
 
     async fn serve_panes(listener: &UnixListener, panes: Vec<Value>) {
+        let unidentified = panes
+            .iter()
+            .filter(|pane| pane["agent_session"].is_null())
+            .map(|pane| pane["pane_id"].clone())
+            .collect::<Vec<_>>();
         let (mut wire, request) = accept_snapshot(listener).await;
         reply_snapshot(&mut wire, &request, panes).await;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        for id in unidentified {
+            let mut wire = accept(listener).await;
+            let request = wire.frame().await.unwrap();
+            assert_eq!(request["method"], "pane.process_info");
+            send(
+                &mut wire,
+                json!({"id": request["id"], "result": {
+                    "type": "pane_process_info",
+                    "process_info": {"pane_id": id, "foreground_processes": []}
+                }}),
+            )
+            .await;
+        }
     }
 
     async fn accept_snapshot(listener: &UnixListener) -> (Wire, Value) {

@@ -3,6 +3,16 @@ use super::*;
 use azami_formation::{DeliveryReceiptStage, message::MessageEndpoint};
 use serde::{Deserialize, Serialize};
 
+/// A notice's durable status before live Worker observation is considered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageNotice {
+    Pending {
+        destination: SeatBinding,
+        retrying: bool,
+    },
+    State(&'static str),
+}
+
 const DEADLINE_MS: i64 = 300_000;
 
 macro_rules! db {
@@ -112,7 +122,7 @@ pub(super) async fn register(
     endpoint: &MessageEndpoint,
     destination: SeatBinding,
     now: i64,
-) -> Result<&'static str, LedgerError> {
+) -> Result<MessageNotice, LedgerError> {
     let (global, recipient) = db!(
         tx,
         |c| sqlx::query_as::<_, (i64, i64)>(
@@ -186,7 +196,7 @@ pub(super) async fn register_with_capacity(
     destination: SeatBinding,
     now: i64,
     has_capacity: bool,
-) -> Result<&'static str, LedgerError> {
+) -> Result<MessageNotice, LedgerError> {
     let delivery = DeliveryId(format!("delivery:{message}"));
     let disposition = if has_capacity {
         "pending"
@@ -239,13 +249,20 @@ pub(super) async fn register_with_capacity(
         .execute(c),
         LedgerError::Write
     )?;
-    Ok(disposition)
+    if has_capacity {
+        Ok(MessageNotice::Pending {
+            destination,
+            retrying: false,
+        })
+    } else {
+        Ok(MessageNotice::State(disposition))
+    }
 }
 
 pub(super) async fn state(
     tx: &mut LedgerTransaction,
     command: &str,
-) -> Result<&'static str, LedgerError> {
+) -> Result<MessageNotice, LedgerError> {
     let row = db!(
         tx,
         |c| sqlx::query_as::<_, (String, String, String, i64, String)>(
@@ -257,35 +274,44 @@ pub(super) async fn state(
         LedgerError::Read
     )?;
     let Some((delivery, team, node, deadline, status)) = row else {
-        return Ok("not_registered");
+        return Ok(MessageNotice::State("not_registered"));
     };
     match status.as_str() {
-        "skipped_capacity" => return Ok("skipped_capacity"),
-        "expired" => return Ok("expired"),
-        "suppressed" => return Ok("suppressed"),
+        "skipped_capacity" => return Ok(MessageNotice::State("skipped_capacity")),
+        "expired" => return Ok(MessageNotice::State("expired")),
+        "suppressed" => return Ok(MessageNotice::State("suppressed")),
         _ => {}
     }
     let run = load_reoffer_run_from(tx.connection(), &RunId(team)).await?;
     let delivery = DeliveryId(delivery);
     if let Some(receipt) = run.delivery_receipts(&delivery).last() {
-        return Ok(match receipt.stage {
+        return Ok(MessageNotice::State(match receipt.stage {
             DeliveryReceiptStage::Received => "received",
             DeliveryReceiptStage::TurnStarted => "turn_started",
-        });
+        }));
     }
     if run.delivery_deferral_reason(&delivery).is_some() {
-        return Ok("deferred");
+        return Ok(MessageNotice::State("deferred"));
     }
     if status == "admitted" {
-        return Ok("input_unknown");
+        return Ok(MessageNotice::State("input_unknown"));
     }
     if deadline <= transaction_time_ms(tx).await? {
-        return Ok("expired");
+        return Ok(MessageNotice::State("expired"));
     }
-    if run.message_notice_destination(&delivery).is_none() || !node_available(tx, &node).await? {
-        return Ok("suppressed");
+    let Some(destination) = run.message_notice_destination(&delivery) else {
+        return Ok(MessageNotice::State("suppressed"));
+    };
+    if !node_available(tx, &node).await? {
+        return Ok(MessageNotice::State("suppressed"));
     }
-    Ok("pending")
+    Ok(MessageNotice::Pending {
+        destination: destination.clone(),
+        retrying: run.fenced_delivery_generation(&delivery).is_none()
+            && run
+                .message_notice_attempt(&delivery)
+                .is_some_and(|(attempt, _)| attempt > 1),
+    })
 }
 
 async fn node_available(tx: &mut LedgerTransaction, node: &str) -> Result<bool, LedgerError> {
