@@ -33,7 +33,9 @@ users can follow it without environment overrides or manual workarounds.
   [CLI failure conventions](docs/conventions/cli.md#agent-first-interface)
   when exposing a failure to callers.
 - Preserve existing Ledger records at server startup. v0.0.3 starts on a
-  fresh Ledger with matching server, Worker, and CLI builds. Declare Ledger
+  fresh Ledger with matching server, Worker, and CLI builds. Subsequent RPC
+  retirements follow [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
+  Declare Ledger
   reuse separately for each development-build replacement and verify a
   backup before switching. Treat stored event payloads as versioned
   contracts and declare each migration's policy in
