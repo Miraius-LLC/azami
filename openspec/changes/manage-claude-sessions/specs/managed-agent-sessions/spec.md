@@ -54,8 +54,9 @@ Delivery input.
 The replacement SHALL start with a new native session ID. Startup proof
 SHALL match the selected ID, live parent and current child launch, using
 Claude Code's startup hook. The Server SHALL commit one Role transfer
-only while the coordinator, Worker and expected placement are current.
-The successor SHALL receive a new Member identity in the same Role.
+only while coordinator, Worker and old placement are current and the
+ordinary provider verifies the replacement binding. The successor SHALL
+receive a new Member ID in the same Role.
 
 #### Scenario: Reuse the terminal with a fresh session
 
@@ -66,59 +67,52 @@ The successor SHALL receive a new Member identity in the same Role.
 
 #### Scenario: Proof is absent or a seat changes
 
-- **WHEN** startup proof is missing, stale, or mismatched, or authority or placement changes before the transfer
+- **WHEN** startup proof or ordinary observation is missing, stale or mismatched, or authority or placement changes before the transfer
 - **THEN** the replacement does not receive the Role or Delivery
 - **AND** the result distinguishes an unseated launch from a launch that never happened
 
-### Requirement: Retire capabilities with the launch
+### Requirement: Use ordinary authority after fresh restart
 
-The Worker SHALL verify a current launch for Member authority and native
-input. Exit, parent loss, an in-process session change, or lost observation
-continuity SHALL prevent stale seat authority and Delivery. An old session
-ID returning SHALL NOT revive its placement. A managed target SHALL NOT
-fall back to a terminal adapter for input.
-The launch's opaque binding SHALL remain tied to its attachment generation
-and SHALL NOT be published again once that attachment retires.
+The replacement SHALL use the existing Worker observation, Member
+Prepare and Execute, native Delivery and Receipt paths. The Transfer
+SHALL irreversibly retire the old placement. A returning native UUID
+SHALL NOT restore its Member proof, allow fresh Prepare for that old
+seat, or re-enable its Delivery. A host without equivalent current
+provider observations SHALL support launch only.
 
-#### Scenario: Manual switch wins before an admitted operation
+#### Scenario: The old UUID returns after replacement
 
-- **WHEN** Claude Code clears or resumes before native enqueue or after an old Member Prepare but before Execute commits
-- **THEN** no input enters either the old or new session under the retired binding and no Member write commits under the old placement
-- **AND** a missing, delayed or timed-out hook cannot make an old operation eligible
-- **AND** returning to the old UUID cannot allow either stale proof or a newly requested Prepare for that binding
+- **WHEN** the new Member is seated and Claude Code manually resumes the old UUID
+- **THEN** an old prepared operation and a fresh Prepare cannot use the retired placement
+- **AND** the old Delivery cannot be admitted or redirected to the replacement
+- **AND** ordinary binding mismatch and missing observation behavior applies
 
-#### Scenario: Commit acknowledgement or a connection is lost
+#### Scenario: The parent starts without a current provider observation
 
-- **WHEN** runtime or Worker disconnects after admission
-- **THEN** loss before sending COMMIT prevents it and requires confirmed rollback before reporting non-commit
-- **AND** loss after COMMIT may have been sent is reported as unknown until authoritative evidence settles the result
-- **AND** a pending switch only proceeds after commit or rollback is confirmed or after the old generation is proved unable to commit in future
-- **AND** a disconnection or deadline alone neither settles the result nor releases admission
+- **WHEN** the local launcher can verify a child but its terminal host has no ordinary current Worker binding
+- **THEN** the replacement remains unseated and receives no Delivery
 
-#### Scenario: A provider cannot enforce current-session admission
+### Requirement: Preserve ordinary inputs during a live session change
 
-- **WHEN** the provider build cannot enforce the required ordering with native input and Member Execute
-- **THEN** managed seat authority and Delivery remain disabled for that build
-- **AND** the person's normal interactive clear and resume remain available
+Claude Code 2.1.348 SHALL use only the existing observation and input
+path. The dedicated managed authority that would order a live clear
+or resume strictly against enqueue and Member Execute SHALL remain
+disabled. The person's ordinary interactive controls SHALL remain
+available.
 
-#### Scenario: The human clears or resumes inside the live child
+#### Scenario: Live clear or resume on the ordinary path
 
-- **WHEN** Claude Code changes its session in the same process or the live session cannot be confirmed
-- **THEN** Azami withholds Member authority and new native input for the old placement
-- **AND** a delayed hook or a return to the old native ID cannot reactivate it
-
-#### Scenario: A parent goes away while its child might still exist
-
-- **WHEN** the parent connection disappears and the child may still be running
-- **THEN** Azami withholds restart, seating and Delivery to that launch
-- **AND** it shows that the person must inspect the terminal locally
+- **WHEN** a person uses clear or resume on Claude Code 2.1.348
+- **THEN** the dedicated managed input and Execute path stays disabled
+- **AND** the user can complete the manual operation and ordinary Worker observations govern subsequent access
 
 ### Requirement: Preserve outcomes across replacement and retry
 
 Each restart SHALL address one original placement, parent and exited
 launch, with at most one active reservation, hold and spawn for that tuple
 across all Command IDs. An uncertain report SHALL be reconciled without a
-new launch or a new input submission. An old Delivery and its Receipts
+new launch or a new input submission. A disconnect or deadline alone SHALL
+NOT prove non-submission or non-commit. An old Delivery and its Receipts
 SHALL remain associated with their original placement.
 
 #### Scenario: A reservation closes before a start claim
