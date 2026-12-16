@@ -1018,7 +1018,7 @@ impl Storage {
                     if !targets.insert((binding.node_id.clone(), binding.pane_id.clone()))
                         || !crate::workers::active_enrolled_node(
                             transaction.connection(),
-                            origin,
+                            Some(origin),
                             &binding.node_id,
                         )
                         .await?
@@ -1089,7 +1089,7 @@ impl Storage {
                 } else {
                     let active = crate::workers::active_enrolled_node(
                         transaction.connection(),
-                        origin,
+                        Some(origin),
                         node,
                     )
                     .await?;
