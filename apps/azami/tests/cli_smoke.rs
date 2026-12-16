@@ -4174,8 +4174,11 @@ mod worker_connection {
         use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
         use tracing_subscriber::prelude::*;
         let sql = SqlExchanges::default();
-        let _subscriber =
-            tracing::subscriber::set_default(tracing_subscriber::registry().with(sql.clone()));
+        let _subscriber = (fixture.database_url.starts_with("postgres:")
+            || fixture.database_url.starts_with("postgresql:"))
+        .then(|| {
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(sql.clone()))
+        });
 
         let mut formation =
             "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'verify'\n"
@@ -5726,7 +5729,6 @@ mod worker_connection {
                     target: azami_plugin::TargetId(format!("{name}-pane")),
                     label: Some(name.into()),
                     session: Some(azami_plugin::SessionObservation {
-                        continuity_only: false,
                         id: Self::session(name),
                         agent_label: Some("claude".into()),
                         activity: None,
@@ -11712,15 +11714,12 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
     assert_eq!(summary.lines().count(), 2);
     let configured = paths.map(|path| std::fs::read_to_string(fixture.0.join(path)).unwrap());
     let token = "a".repeat(64);
-    for (file, (provider_fields, hook_count)) in configured
-        .iter()
-        .zip([("", 2), (r#","turn_id":"fixture-turn""#, 1)])
-    {
+    for (file, provider_fields) in configured.iter().zip(["", r#","turn_id":"fixture-turn""#]) {
         assert!(file.contains("other-hook"));
         assert!(file.contains("\"Stop\": []"));
         assert!(file.contains("\"custom\": true"));
         assert!(!file.contains("\"azami hook-receipt\""));
-        assert_eq!(file.matches(" hook-receipt ").count(), hook_count);
+        assert_eq!(file.matches(" hook-receipt ").count(), 1);
         assert!(file.contains(env!("CARGO_BIN_EXE_azami")));
         let command = installed_receipt_hook(file);
         let mut hook = Command::new("/bin/sh")

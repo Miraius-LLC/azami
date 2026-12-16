@@ -1045,7 +1045,6 @@ impl azami_plugin::WorkerHost for ReplacementFixtureHost {
                         target: azami_plugin::TargetId("pane".into()),
                         label: None,
                         session: Some(azami_plugin::SessionObservation {
-                            continuity_only: false,
                             id: azami_plugin::SessionId(SESSION.into()),
                             agent_label: Some("claude".into()),
                             activity: None,
@@ -1364,7 +1363,10 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
 async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child_replacement() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use azami_client::{BindDeliverySessionRequest, WorkerRetirementAction};
+    use azami_client::{
+        BindDeliverySessionRequest, ObservationSnapshot, ObservedPane, ObservedSession,
+        WorkerObservationOutcome, WorkerObservationReport, WorkerRetirementAction,
+    };
     use azami_message::DeliveryFrame;
     use azami_plugin::{
         HostFuture, HostUnavailable, ObservationSubscription, SessionId, Submission,
@@ -1389,12 +1391,15 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
         fn native_sessions(
             &self,
         ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
-            Box::pin(std::future::ready(Ok(vec![NativeSessionIdentity {
-                target: TargetId("pane".into()),
-                binding: SessionId(SESSION.into()),
-                agent_label: "codex".into(),
-                id: NATIVE_SESSION.into(),
-            }])))
+            Box::pin(std::future::pending())
+        }
+
+        fn receipt_session_matches<'a>(
+            &'a self,
+            session_id: &'a str,
+            _peer_pid: Option<u32>,
+        ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+            Box::pin(std::future::ready(Ok(session_id == NATIVE_SESSION)))
         }
 
         fn submit<'a>(&'a self, request: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
@@ -1439,10 +1444,31 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
     .unwrap()
     .with_delivery_offers();
     let worker = client
-        .connect_input_worker(handshake(), false)
+        .connect_input_worker(handshake(), true)
         .await
         .unwrap();
     let subscription = worker.subscribe_deliveries().await.unwrap();
+    assert_eq!(
+        worker
+            .report_observations(
+                1,
+                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                    panes: vec![ObservedPane {
+                        pane_id: "pane".into(),
+                        session: ObservedSession {
+                            session_id: SESSION.into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }))
+            )
+            .await
+            .unwrap(),
+        WorkerObservationOutcome::Accepted
+    );
     let identity = |worker: &ConnectedWorker, instance: &str| ReceiptChild {
         origin: origin.clone(),
         node: worker.node_id().into(),

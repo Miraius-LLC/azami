@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -30,18 +30,24 @@ const QUIET_RECONCILIATION_INTERVAL: Duration = Duration::from_secs(5);
 
 type Panes = BTreeMap<String, PaneObservation>;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-type ClaudeProcesses = BTreeMap<String, (u32, std::num::NonZeroU64)>;
-
-#[cfg(test)]
-async fn observe(socket: Arc<PathBuf>) -> Result<ObservationSubscription, HostUnavailable> {
-    observe_with_refresh(socket, tokio::sync::watch::channel(None).1).await
+#[derive(Clone, Copy)]
+struct ClaudeEvidence {
+    process: (u32, std::num::NonZeroU64),
+    continuity_only: bool,
 }
 
-pub(crate) async fn observe_with_refresh(
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Default)]
+struct ClaudeReconciliation {
+    cursor: Option<String>,
+    evidence: BTreeMap<String, ClaudeEvidence>,
+    provider_sessions: BTreeMap<String, Option<SessionId>>,
+}
+
+pub(crate) async fn observe(
     socket: Arc<PathBuf>,
-    refresh: tokio::sync::watch::Receiver<Option<TargetId>>,
 ) -> Result<ObservationSubscription, HostUnavailable> {
-    tokio::time::timeout(OBSERVATION_SNAPSHOT_BUDGET, subscribe(socket, refresh))
+    tokio::time::timeout(OBSERVATION_SNAPSHOT_BUDGET, subscribe(socket))
         .await
         .map_err(|_| {
             tracing::warn!("Herdr observation subscription timed out before a stable snapshot");
@@ -50,10 +56,7 @@ pub(crate) async fn observe_with_refresh(
         .map(Updates::into_subscription)
 }
 
-async fn subscribe(
-    socket: Arc<PathBuf>,
-    refresh: tokio::sync::watch::Receiver<Option<TargetId>>,
-) -> Result<Updates, HostUnavailable> {
+async fn subscribe(socket: Arc<PathBuf>) -> Result<Updates, HostUnavailable> {
     let mut stream = subscribe_lifecycle(&socket)
         .await
         .map_err(|_| HostUnavailable)?;
@@ -61,26 +64,22 @@ async fn subscribe(
         .await
         .map_err(|_| HostUnavailable)?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let mut cursor = None;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let mut claude = ClaudeProcesses::new();
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    reconcile_claude(
-        &socket,
-        &mut current,
-        &Panes::new(),
-        &mut cursor,
-        &mut claude,
-        None,
-    )
-    .await;
+    let (claude, continuity_only) = {
+        let mut claude = ClaudeReconciliation::default();
+        claude.refresh(&socket, &mut current, &Panes::new()).await;
+        let continuity_only = claude.continuity_only();
+        (claude, continuity_only)
+    };
     Ok(Updates {
         socket,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        cursor,
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         claude,
-        refresh,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        reported_continuity: continuity_only.clone(),
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        reported_continuity: BTreeSet::new(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        continuity_only,
         stream,
         current,
         pending: VecDeque::new(),
@@ -94,11 +93,11 @@ struct Updates {
     socket: Arc<PathBuf>,
     stream: Wire,
     current: Panes,
-    refresh: tokio::sync::watch::Receiver<Option<TargetId>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    cursor: Option<String>,
+    claude: ClaudeReconciliation,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    claude: ClaudeProcesses,
+    continuity_only: BTreeSet<String>,
+    reported_continuity: BTreeSet<String>,
     pending: VecDeque<ObservationChange>,
     needs_refresh: bool,
     reconcile_at: Instant,
@@ -133,23 +132,24 @@ impl Updates {
                 return Err(lost);
             }
         };
+        self.pending = differences(&self.current, &refreshed);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            let target = self.refresh.borrow_and_update().clone();
-            reconcile_claude(
-                &self.socket,
-                &mut refreshed,
-                &self.current,
-                &mut self.cursor,
-                &mut self.claude,
-                target.as_ref(),
-            )
-            .await;
-            if self.refresh.has_changed().unwrap_or(false) {
-                return Ok(());
+            self.claude
+                .refresh(&self.socket, &mut refreshed, &self.current)
+                .await;
+            let continuity_only = self.claude.continuity_only();
+            self.pending = differences(&self.current, &refreshed);
+            for id in self.continuity_only.symmetric_difference(&continuity_only) {
+                if let Some(pane) = refreshed.get(id)
+                    && self.current.get(id) == Some(pane)
+                {
+                    self.pending
+                        .push_back(ObservationChange::PaneUpdated(pane.clone()));
+                }
             }
+            self.continuity_only = continuity_only;
         }
-        self.pending = differences(&self.current, &refreshed);
         self.current = refreshed;
         self.needs_refresh = false;
         self.reconcile_at = Instant::now() + QUIET_RECONCILIATION_INTERVAL;
@@ -158,6 +158,10 @@ impl Updates {
 }
 
 impl ObservationUpdates for Updates {
+    fn continuity_only(&self, target: &TargetId) -> bool {
+        self.reported_continuity.contains(&target.0)
+    }
+
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
         Box::pin(async {
             if let Some(lost) = self.ended {
@@ -165,12 +169,26 @@ impl ObservationUpdates for Updates {
             }
             loop {
                 if let Some(change) = self.pending.pop_front() {
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    match &change {
+                        ObservationChange::PaneUpdated(pane)
+                            if self.continuity_only.contains(&pane.target.0) =>
+                        {
+                            self.reported_continuity.insert(pane.target.0.clone());
+                        }
+                        ObservationChange::PaneUpdated(pane) => {
+                            self.reported_continuity.remove(&pane.target.0);
+                        }
+                        ObservationChange::PaneRemoved(target) => {
+                            self.reported_continuity.remove(&target.0);
+                        }
+                        _ => {}
+                    }
                     return Ok(change);
                 }
                 if !self.needs_refresh
                     && let Err(lost) = tokio::select! {
                         event = self.stream.event() => event,
-                        () = wait_for_hint(&mut self.refresh) => Ok(()),
                         () = tokio::time::sleep_until(self.reconcile_at) => Ok(())
                     }
                 {
@@ -183,70 +201,120 @@ impl ObservationUpdates for Updates {
     }
 }
 
-pub(crate) async fn wait_for_hint(refresh: &mut tokio::sync::watch::Receiver<Option<TargetId>>) {
-    if refresh.changed().await.is_err() {
-        std::future::pending::<()>().await;
-    }
-}
-
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn reconcile_claude(
-    socket: &Path,
-    panes: &mut Panes,
-    previous: &Panes,
-    cursor: &mut Option<String>,
-    claude: &mut ClaudeProcesses,
-    hint: Option<&TargetId>,
-) {
-    const BATCH: u32 = 8;
-    let candidates: Vec<_> = panes
-        .iter()
-        .filter(|(_, pane)| claude_candidate(pane))
-        .map(|(id, _)| id.clone())
-        .collect();
-    claude.retain(|id, _| panes.get(id).is_some_and(claude_candidate));
-    if candidates.is_empty() {
-        *cursor = None;
-        return;
+impl ClaudeReconciliation {
+    fn continuity_only(&self) -> BTreeSet<String> {
+        self.evidence
+            .iter()
+            .filter(|(_, evidence)| evidence.continuity_only)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
-    let first = candidates.partition_point(|id| cursor.as_ref().is_some_and(|cursor| id <= cursor));
-    for (position, id) in candidates
-        .iter()
-        .cycle()
-        .skip(first)
-        .take(candidates.len())
-        .enumerate()
-    {
-        let pane = panes.get_mut(id).expect("candidate came from panes");
-        let in_batch = position < BATCH as usize;
-        if in_batch || hint.is_some_and(|hint| hint.0 == *id) {
-            let previous_session = previous.get(id).and_then(|pane| pane.session.as_ref());
-            let prior = previous_session.map(|session| &session.id);
-            let process = tokio::time::timeout(
-                OBSERVATION_SNAPSHOT_BUDGET / (BATCH + 1),
-                resolve_claude_pane(socket, pane, prior),
+
+    async fn refresh(&mut self, socket: &Path, panes: &mut Panes, previous: &Panes) {
+        self.reconcile(socket, panes, previous, |socket, pane, prior| {
+            Box::pin(resolve_claude_pane(socket, pane, prior))
+        })
+        .await;
+    }
+
+    async fn reconcile(
+        &mut self,
+        socket: &Path,
+        panes: &mut Panes,
+        previous: &Panes,
+        mut resolve: impl for<'a> FnMut(
+            &'a Path,
+            &'a mut PaneObservation,
+            Option<&'a SessionId>,
+        ) -> HostFuture<'a, Option<ClaudeEvidence>>
+        + Send,
+    ) {
+        const DISCOVERY_BATCH: usize = 8;
+        const PANE_BUDGET: Duration = Duration::from_millis(225);
+        let provider_sessions: BTreeMap<_, _> = panes
+            .iter()
+            .filter(|(_, pane)| claude_candidate(pane))
+            .map(|(id, pane)| {
+                (
+                    id.clone(),
+                    pane.session.as_ref().map(|session| session.id.clone()),
+                )
+            })
+            .collect();
+        let cold = previous.is_empty();
+        let earlier = std::mem::take(&mut self.evidence);
+        let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
+        let (mut known, unknown): (Vec<_>, Vec<_>) = provider_sessions.keys().partition(|id| {
+            provider_sessions.get(*id).is_some_and(Option::is_some)
+                || earlier.contains_key(*id)
+                || self
+                    .provider_sessions
+                    .get(*id)
+                    .is_some_and(|prior| Some(prior) != provider_sessions.get(*id))
+        });
+        // Resolve changed provider facts first, then refresh previously confirmed
+        // panes independently of the budget for discovering unlabelled panes.
+        known.sort_by_key(|id| self.provider_sessions.get(*id) == provider_sessions.get(*id));
+        let first =
+            unknown.partition_point(|id| self.cursor.as_ref().is_some_and(|cursor| *id <= cursor));
+        let discover = unknown
+            .iter()
+            .cycle()
+            .skip(first)
+            .take(DISCOVERY_BATCH.min(unknown.len()))
+            .copied();
+        let known_deadline = if unknown.is_empty() {
+            deadline
+        } else {
+            deadline - PANE_BUDGET
+        };
+        let known = known.into_iter().map(|id| (id, known_deadline, false));
+        let discover = discover.map(|id| (id, deadline, true));
+        for (id, deadline, rotating) in known.chain(discover) {
+            if Instant::now() >= deadline {
+                continue;
+            }
+            if rotating {
+                self.cursor = Some(id.clone());
+            }
+            let pane = panes.get_mut(id).expect("candidate came from panes");
+            let prior = previous
+                .get(id)
+                .and_then(|pane| pane.session.as_ref())
+                .map(|session| &session.id);
+            let evidence = tokio::time::timeout_at(
+                deadline.min(Instant::now() + PANE_BUDGET),
+                resolve(socket, pane, prior),
             )
             .await
             .ok()
             .flatten();
-            let previous_process = claude.remove(id);
-            match process {
-                Some(process)
-                    if pane.session.as_ref().is_some_and(|session| {
-                        !session.continuity_only
-                            || (prior == Some(&session.id) && previous_process == Some(process))
-                    }) =>
-                {
-                    claude.insert(id.clone(), process);
-                }
-                _ => pane.session = None,
+            if let Some(evidence) = evidence
+                && (!evidence.continuity_only
+                    || cold
+                    || (earlier
+                        .get(id)
+                        .is_some_and(|old| old.process == evidence.process)
+                        && pane
+                            .session
+                            .as_ref()
+                            .is_some_and(|session| prior == Some(&session.id))))
+            {
+                self.evidence.insert(id.clone(), evidence);
             }
-            if in_batch {
-                *cursor = Some(id.clone());
-            }
-        } else {
-            pane.session = previous.get(id).and_then(|pane| pane.session.clone());
         }
+        // A reported Claude identity requires fresh evidence in this refresh.
+        for id in provider_sessions
+            .keys()
+            .filter(|id| !self.evidence.contains_key(*id))
+        {
+            panes
+                .get_mut(id)
+                .expect("candidate came from panes")
+                .session = None;
+        }
+        self.provider_sessions = provider_sessions;
     }
 }
 
@@ -265,7 +333,7 @@ async fn resolve_claude_pane(
     socket: &Path,
     pane: &mut PaneObservation,
     prior: Option<&SessionId>,
-) -> Option<(u32, std::num::NonZeroU64)> {
+) -> Option<ClaudeEvidence> {
     if !claude_candidate(pane) {
         return None;
     }
@@ -279,7 +347,10 @@ async fn resolve_claude_pane(
                     .as_ref()
                     .is_some_and(|session| session.id == observed.identity.binding) =>
         {
-            process = Some(observed.generation());
+            process = Some(ClaudeEvidence {
+                process: observed.generation(),
+                continuity_only: observed.continuity_only,
+            });
             Some(SessionObservation {
                 id: observed.identity.binding,
                 agent_label: Some(observed.identity.agent_label),
@@ -287,7 +358,6 @@ async fn resolve_claude_pane(
                     .session
                     .as_ref()
                     .and_then(|session| session.activity.clone()),
-                continuity_only: observed.continuity_only,
             })
         }
         _ => None,
@@ -436,6 +506,18 @@ pub(crate) async fn prompt_opening_pane(
     .await
     .map_err(|_| HostUnavailable)?
     .map_err(|_| HostUnavailable)
+}
+
+pub(crate) async fn receipt_snapshot_matches(
+    socket: &Path,
+    id: &str,
+) -> Result<bool, HostUnavailable> {
+    let snapshot = read_snapshot(socket).await.map_err(|_| HostUnavailable)?;
+    Ok(native_identities(snapshot)?
+        .iter()
+        .filter(|identity| identity.id == id)
+        .count()
+        == 1)
 }
 
 pub(crate) async fn native_sessions(
@@ -605,7 +687,6 @@ impl Pane {
         // the provider boundary, with the agent and source as their namespace.
         let session = self.agent_session.and_then(|session| {
             Some(SessionObservation {
-                continuity_only: false,
                 id: session.binding_id()?,
                 agent_label: Some(session.agent),
                 activity: self.agent_status,
@@ -1197,5 +1278,125 @@ mod tests {
         })
         .await
         .expect("snapshot fixture must finish before the measurement deadline");
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn claude_panes(total: u32) -> Panes {
+        (0..total)
+            .map(|index| {
+                let name = format!("pane-{index}");
+                (
+                    name.clone(),
+                    PaneObservation {
+                        target: TargetId(name),
+                        label: None,
+                        session: Some(SessionObservation {
+                            id: SessionId("A".into()),
+                            agent_label: Some("claude".into()),
+                            activity: None,
+                        }),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(start_paused = true)]
+    async fn changed_ninth_pane_is_checked_first_and_its_old_identity_is_withdrawn() {
+        let raw = claude_panes(9);
+        let mut previous = raw.clone();
+        let mut state = ClaudeReconciliation::default();
+        let proof = ClaudeEvidence {
+            process: (1, std::num::NonZeroU64::MIN),
+            continuity_only: false,
+        };
+        state
+            .reconcile(
+                Path::new("unused"),
+                &mut previous,
+                &Panes::new(),
+                |_, _, _| Box::pin(std::future::ready(Some(proof))),
+            )
+            .await;
+        assert_eq!(state.evidence.len(), 9);
+
+        for replacement in [Some(SessionId("B".into())), None] {
+            let mut refreshed = raw.clone();
+            refreshed.get_mut("pane-8").unwrap().session =
+                replacement.map(|id| SessionObservation {
+                    id,
+                    agent_label: Some("claude".into()),
+                    activity: None,
+                });
+            let mut checked = Vec::new();
+            state
+                .reconcile(
+                    Path::new("unused"),
+                    &mut refreshed,
+                    &previous,
+                    |_, pane, _| {
+                        checked.push(pane.target.clone());
+                        let changed = pane.target.0 == "pane-8";
+                        Box::pin(async move {
+                            if changed {
+                                tokio::time::sleep(OBSERVATION_SNAPSHOT_BUDGET).await;
+                            }
+                            Some(proof)
+                        })
+                    },
+                )
+                .await;
+            assert_eq!(checked[0].0, "pane-8");
+            assert!(refreshed["pane-8"].session.is_none());
+            assert!(differences(&previous, &refreshed).iter().any(
+                |change| matches!(change, ObservationChange::PaneUpdated(pane)
+                    if pane.target.0 == "pane-8" && pane.session.is_none())
+            ));
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn cold_snapshot_reports_a_corroborated_seat_without_a_listening_socket() {
+        let mut panes = claude_panes(1);
+        let mut state = ClaudeReconciliation::default();
+        state
+            .reconcile(
+                Path::new("unused"),
+                &mut panes,
+                &Panes::new(),
+                |_, pane, prior| {
+                    assert!(prior.is_none());
+                    assert_eq!(pane.session.as_ref().unwrap().id.0, "A");
+                    Box::pin(std::future::ready(Some(ClaudeEvidence {
+                        process: (1, std::num::NonZeroU64::MIN),
+                        continuity_only: true,
+                    })))
+                },
+            )
+            .await;
+        assert_eq!(panes["pane-0"].session.as_ref().unwrap().id.0, "A");
+        assert_eq!(state.continuity_only(), BTreeSet::from(["pane-0".into()]));
+    }
+    #[tokio::test]
+    async fn receipt_checks_only_snapshot_identity_when_another_pane_cannot_answer() {
+        let fixture = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = fixture.path().join("herdr.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (matched, ()) = tokio::join!(
+            receipt_snapshot_matches(&socket, "received-session"),
+            async {
+                let (mut wire, request) = accept_snapshot(&listener).await;
+                reply_snapshot(&mut wire, &request, vec![
+                    json!({"pane_id": "blocked-peer",
+                        "agent_session": {"agent": "claude", "source": "herdr:claude", "kind": "id", "value": "blocked"}}),
+                    json!({"pane_id": "recipient",
+                        "agent_session": {"agent": "claude", "source": "herdr:claude", "kind": "id", "value": "received-session"}}),
+                ]).await;
+                // The fake host never accepts a process lookup or a peer Connection.
+                drop(listener);
+            }
+        );
+        assert_eq!(matched, Ok(true));
     }
 }

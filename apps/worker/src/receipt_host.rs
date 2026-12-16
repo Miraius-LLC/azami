@@ -189,7 +189,7 @@ impl ReceiptHost {
             .receive_for_ack(budget)
             .await
             .map_err(ReceiptHostError::Listener)?;
-        let request = validate_intake(provider, request, budget).await?;
+        let request = validate_intake(provider, request, budget, &peer).await?;
         let delivery_id = receipt_delivery_id(&request).map(str::to_owned);
         self.save(request).inspect_err(|error| {
             let (reason, kind) = match error {
