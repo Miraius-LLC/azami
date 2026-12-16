@@ -28,7 +28,11 @@ impl RequestedEntry {
     fn spends_write_proof_on_refusal(route: Route) -> bool {
         matches!(
             route,
-            Route::TaskClose | Route::TaskCancel | Route::TeamRename | Route::TeamClose
+            Route::TaskClose
+                | Route::TaskCancel
+                | Route::TeamRename
+                | Route::TeamClose
+                | Route::MemberRebind
         )
     }
 
@@ -70,6 +74,7 @@ impl RequestedEntry {
                     task: &TaskId(task.clone()),
                 })
             }),
+            Route::MemberRebind | Route::MemberRebindPreview => permits(RunIntent::Seat),
             Route::TaskList
             | Route::MemberShow
             | Route::TeamShow
@@ -99,14 +104,19 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             .and_then(Route::from_code)
             .ok_or(EntryError::InvalidScope)?;
         let valid_target_count = match route {
-            Route::TaskCreate | Route::TaskClose | Route::TaskCancel => {
-                request.target_ids.len() == 1
-            }
+            Route::TaskCreate
+            | Route::TaskClose
+            | Route::TaskCancel
+            | Route::MemberRebind
+            | Route::MemberRebindPreview => request.target_ids.len() == 1,
             Route::TaskRead | Route::TaskWrite => request.target_ids.len() <= 1,
             Route::TaskWait => !request.target_ids.is_empty(),
             _ => request.target_ids.is_empty(),
         };
-        let reconcilable = matches!(route, Route::TaskCreate | Route::TaskWrite);
+        let reconcilable = matches!(
+            route,
+            Route::TaskCreate | Route::TaskWrite | Route::MemberRebind
+        );
         let writes = reconcilable || Self::spends_write_proof_on_refusal(route);
         let message_write = route == Route::MessageWrite;
         if !valid_target_count
@@ -353,6 +363,7 @@ fn placement_access(route: Route) -> MemberEntryAccess {
         | Route::TeamList
         | Route::MemberList
         | Route::PaneList
+        | Route::MemberRebindPreview
         | Route::TaskWaitOpen => MemberEntryAccess::ReadSnapshot,
         _ => MemberEntryAccess::WriterFence,
     }
@@ -464,7 +475,16 @@ impl WorkerTransport {
     ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
         let scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
         if request.operator_message {
-            return self.prepare_operator_message(ctx, request, scope).await;
+            return self.prepare_operator_scope(ctx, request, scope).await;
+        }
+        if matches!(
+            scope.route,
+            Route::MemberRebind | Route::MemberRebindPreview
+        ) && matches!(
+            crate::bearer_principal(self.hashes, ctx.headers()),
+            Ok(RunPrincipal::Operator { .. })
+        ) {
+            return self.prepare_operator_scope(ctx, request, scope).await;
         }
         let team_name = request
             .team_name
@@ -626,13 +646,19 @@ impl WorkerTransport {
                                 }
                                 Err(_) => return Ok(Err(unknown_command_outcome())),
                             };
-                            if let Err(error) = validate_recorded_intent(&scope, &record) {
-                                return Ok(Err(error));
-                            }
                             let mut scope = scope;
                             scope.team = Some(placement.seat.run.0.clone());
-                            if let RecordedMemberCommand::Report { task, .. } = record {
-                                scope.targets = vec![task.0];
+                            if let RecordedMemberCommand::Report { task, .. } = &record {
+                                // Preserve explicit targets during validation.
+                                let inferred = scope.targets.is_empty().then(|| task.0.clone());
+                                if let Some(task) = inferred {
+                                    scope.targets.push(task);
+                                }
+                            }
+                            if let Err(error) =
+                                validate_recorded_intent(&scope, &placement.seat.run.0, record)
+                            {
+                                return Ok(Err(error));
                             }
                             Ok(self.prepare_observed_scope(
                                 scope,
@@ -831,6 +857,7 @@ fn operation_authorized(
                 .is_ok()
         }),
         Route::TaskWaitOpen => permits(RunIntent::CloseTask),
+        Route::MemberRebind | Route::MemberRebindPreview => permits(RunIntent::Seat),
         Route::TaskList => permits(RunIntent::Inbox {
             recipient: &seat.member,
         }),
@@ -884,7 +911,7 @@ impl WorkerTransport {
         rejection
     }
 
-    async fn prepare_operator_message(
+    async fn prepare_operator_scope(
         &self,
         ctx: &RequestContext,
         request: PrepareFormationEntryRequest,
@@ -902,17 +929,31 @@ impl WorkerTransport {
             ));
         };
         let invalid = || EntryError::InvalidScope.rpc_error();
-        if scope.team.is_some()
-            || request.team_name.is_some()
+        let rebind = matches!(
+            scope.route,
+            Route::MemberRebind | Route::MemberRebindPreview
+        );
+        if request.team_name.is_some()
             || !request.pane_id.is_empty()
             || !request.session_id.is_empty()
-            || !matches!(scope.route, Route::MessageRead | Route::MessageWrite)
+            || if rebind {
+                request.operator_message
+                    || !scope
+                        .team
+                        .as_deref()
+                        .is_some_and(|team| team.starts_with("run:") && team.len() > 4)
+            } else {
+                scope.team.is_some()
+                    || !matches!(scope.route, Route::MessageRead | Route::MessageWrite)
+            }
         {
             return Err(invalid());
         }
         let issue = |command_id: Option<String>| {
             let mut scope = scope.clone();
-            scope.command_id = command_id.clone();
+            if !rebind {
+                scope.command_id = command_id.clone();
+            }
             let mut registry = self
                 .formation_preparations
                 .lock()
@@ -964,6 +1005,79 @@ impl WorkerTransport {
             )
             .await
             .map_err(message_error)?
+    }
+
+    async fn execute_operator_rebind(
+        &self,
+        command: WireCommand,
+        pending: &OperatorEntry,
+        token: &str,
+    ) -> Result<WireResult, ConnectError> {
+        use super::rebind::{rebind_error, rebind_result};
+        use azami_formation::{MemberId, RunId};
+        use azami_storage::RebindAuthority;
+
+        let scope = &pending.request;
+        let (team, member, id, intent) = match &command {
+            WireCommand::PreviewMemberRebind(request) => (
+                &request.team_id,
+                &request.member_id,
+                None,
+                Intent::MemberRebindPreview {
+                    member: &request.member_id,
+                },
+            ),
+            WireCommand::RebindMember(request)
+                if request.target.is_empty() == scope.reconcile_only =>
+            {
+                (
+                    &request.team_id,
+                    &request.member_id,
+                    Some(request.command_id.as_str()),
+                    Intent::MemberRebind {
+                        member: &request.member_id,
+                        target: &request.target,
+                    },
+                )
+            }
+            _ => return Err(EntryError::Rejected.rpc_error()),
+        };
+        if scope.route != intent.route()
+            || scope.team.as_ref() != Some(team)
+            || scope.targets.as_slice() != [member.as_str()]
+            || scope.command_id.as_deref() != id
+            || scope.payload_digest != intent.payload_digest()
+        {
+            return Err(EntryError::Rejected.rpc_error());
+        }
+        self.consume_operator_entry_proof(pending, token)
+            .map_err(rebind_error)?;
+        let authority = RebindAuthority::Owner(&pending.operator);
+        Ok(match command {
+            WireCommand::PreviewMemberRebind(request) => WireResult::MemberRebindPreview(Box::new(
+                self.preview_rebind(&RunId(request.team_id), &authority, request.member_id)
+                    .await
+                    .map_err(rebind_error)?,
+            )),
+            WireCommand::RebindMember(request) if scope.reconcile_only => {
+                let member = MemberId(request.member_id);
+                let result = self
+                    .storage
+                    .recorded_owner_rebind(
+                        &RunId(request.team_id),
+                        &member,
+                        &pending.operator,
+                        &request.command_id,
+                    )
+                    .await
+                    .map_err(rebind_error)?;
+                WireResult::MemberRebound(Box::new(rebind_result(result, &member)?))
+            }
+            WireCommand::RebindMember(request) => {
+                WireResult::MemberRebound(Box::new(self.execute_rebind(*request, authority).await?))
+            }
+            _ => return Err(EntryError::Rejected.rpc_error()),
+        })
     }
 
     pub(super) fn consume_operator_entry_proof(
@@ -1052,11 +1166,20 @@ impl WorkerTransport {
                 return Err(self.formation_proof_rejection());
             };
             let command = command.ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
-            let message = self
-                .execute_operator_message(command, &pending, token)
-                .await?;
+            let result = if matches!(
+                pending.request.route,
+                Route::MemberRebind | Route::MemberRebindPreview
+            ) {
+                self.execute_operator_rebind(command, &pending, token)
+                    .await?
+            } else {
+                let message = self
+                    .execute_operator_message(command, &pending, token)
+                    .await?;
+                WireResult::Message(Box::new(message))
+            };
             return Response::ok(ExecuteFormationEntryResponse {
-                result: Some(WireResult::Message(Box::new(message))),
+                result: Some(result),
                 ..Default::default()
             });
         }
@@ -1130,7 +1253,11 @@ impl WorkerTransport {
                     };
                     (admission.consume)(std::slice::from_ref(&placement))?;
                     (admission.confirm_live)()?;
-                    Ok(validate_recorded_intent(&pending.request, &record))
+                    Ok(validate_recorded_intent(
+                        &pending.request,
+                        &placement.seat.run.0,
+                        record,
+                    ))
                 },
             )
             .await
@@ -1209,6 +1336,32 @@ impl WorkerTransport {
         };
 
         match command {
+            WireCommand::RebindMember(request) => {
+                pending.check_write(
+                    &request.team_id,
+                    &request.command_id,
+                    Some(&request.member_id),
+                    Intent::MemberRebind {
+                        member: &request.member_id,
+                        target: &request.target,
+                    },
+                )?;
+                if pending.request.reconcile_only {
+                    return self
+                        .reconcile_prepared_write(pending, admission, &request.command_id)
+                        .await;
+                }
+                let result = self
+                    .execute_rebind(
+                        *request,
+                        azami_storage::RebindAuthority::Coordinator {
+                            placement,
+                            admission: Some(admission),
+                        },
+                    )
+                    .await?;
+                Ok(WireResult::MemberRebound(Box::new(result)))
+            }
             WireCommand::RenameTeam(request) => {
                 pending.check_write(
                     &request.team_id,
@@ -1565,6 +1718,33 @@ impl WorkerTransport {
             scope
         };
         let result = match command {
+            WireCommand::PreviewMemberRebind(request) if route == Route::MemberRebindPreview => {
+                let [placement] = pending.placements.as_slice() else {
+                    return Err(EntryError::InvalidScope.rpc_error());
+                };
+                pending.check_payload(Intent::MemberRebindPreview {
+                    member: &request.member_id,
+                })?;
+                if placement.seat.run.0 != request.team_id
+                    || pending.request.targets.as_slice() != [request.member_id.as_str()]
+                {
+                    return Err(EntryError::Rejected.rpc_error());
+                }
+                self.consume_prepared_read(&pending, token).await?;
+                let result = self
+                    .preview_rebind(
+                        &placement.seat.run,
+                        &azami_storage::RebindAuthority::Coordinator {
+                            placement,
+                            admission: None,
+                        },
+                        request.member_id,
+                    )
+                    .await
+                    .map_err(super::rebind::rebind_error)?;
+                live().map_err(super::rebind::rebind_error)?;
+                WireResult::MemberRebindPreview(Box::new(result))
+            }
             WireCommand::ReadTask(request) if route == Route::TaskRead => {
                 let after = report_page_position(&request.page_token)?;
                 pending.check_payload(Intent::TaskRead {
@@ -2047,7 +2227,8 @@ fn unknown_command_outcome() -> ConnectError {
 
 fn validate_recorded_intent(
     scope: &RequestedEntry,
-    record: &RecordedMemberCommand,
+    team: &str,
+    record: RecordedMemberCommand,
 ) -> Result<WireResult, ConnectError> {
     let matches_target = |target: &str| {
         scope.targets.is_empty()
@@ -2085,13 +2266,37 @@ fn validate_recorded_intent(
                     azami_protocol::azami::v1::ReportKind::Result
                 }
             };
-            let digest = azami_protocol::formation_entry::report_payload_digest(kind, *body_sha256);
+            let digest = azami_protocol::formation_entry::report_payload_digest(kind, body_sha256);
             if scope.payload_digest == digest && matches_target(&task.0) {
                 return Ok(WireResult::WrittenTask(Box::new(
                     azami_protocol::azami::v1::SubmitReportResponse {
                         report_id: report_id.0.clone(),
                         ..Default::default()
                     },
+                )));
+            }
+        }
+        RecordedMemberCommand::Rebind {
+            member,
+            previous_placement,
+            destination,
+            binding_revision,
+            outcome,
+        } if scope.route == Route::MemberRebind && matches_target(&member.0) => {
+            let target = super::rebind::recorded_rebind_reference(
+                team,
+                &member,
+                &previous_placement,
+                &destination,
+                &binding_revision,
+            )?;
+            let intent = Intent::MemberRebind {
+                member: &member.0,
+                target: &target,
+            };
+            if scope.payload_digest == intent.payload_digest() {
+                return Ok(WireResult::MemberRebound(Box::new(
+                    super::rebind::rebind_result(*outcome, &member)?,
                 )));
             }
         }
@@ -2115,7 +2320,7 @@ fn preparation_storage_error(error: LedgerError) -> ConnectError {
     }
 }
 
-fn entry_storage_error(error: LedgerError) -> ConnectError {
+pub(super) fn entry_storage_error(error: LedgerError) -> ConnectError {
     match error {
         LedgerError::CommitUnknown => unknown_command_outcome(),
         LedgerError::SeatBindingChanged => super::member_binding_rejected(),

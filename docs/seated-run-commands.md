@@ -72,6 +72,57 @@ Stage 1 has no mixed replacement plan, plan file, or Task handover command.
 Separate delete and add calls are not atomic. Do not present them as one
 transaction or a way to recover a conversation while preserving unfinished work.
 
+## Restore a Member's seat
+
+After a session changes or a machine restarts, start the replacement agent on
+the same enrolled Worker. From the current coordinator's seat, preview the
+replacement candidates and copy the command for the target you verified.
+
+```sh
+azami member rebind member-2 --team 'run:example'
+```
+
+The preview shows the old placement and each candidate's target and short
+session identifier. The confirmed replacement session inherits the Member's
+Role, Tasks, and access to unexpired private Messages. If the observation or
+placement changes, run the preview again.
+
+From the restored Member's seat, run the returned `azami task list` command
+to continue any Tasks whose input was kept without resending. A registered
+replacement Delivery has unconfirmed input at registration. Use the returned
+`azami team show` command for its current state.
+
+If the rebind response is lost, append `--reconcile` and the original
+`--command-id` to the command with its original TARGET and immutable Team ID.
+The current coordinator can inspect the recorded result without writing.
+
+### Restore the coordinator's seat
+
+The Operator who owns the Team can restore its coordinator on the same
+enrolled Worker and target after the verified local session changes.
+Use the immutable Team ID from `azami team list --operator`.
+
+```sh
+azami member rebind leader --team 'run:example' --operator
+```
+
+Verify the Node, target, and replacement session in the preview. Run the
+command it prints with the selected target and a Command ID you can keep.
+The new session inherits the same coordinator's management authority,
+Tasks, Reports, and access to unexpired private Messages. The result
+includes commands to read Tasks and Messages from the restored seat.
+
+If the write's outcome is uncertain, inspect it with the original
+Command ID and the same Operator authority. Omit the target to make the
+request read-only.
+
+```sh
+azami member rebind leader --team 'run:example' --operator --command-id 'recovery-1'
+```
+
+If the preview has no verified candidate, wait for the Worker to verify
+the new local session and run the preview again.
+
 ## Close and recover
 
 ```sh

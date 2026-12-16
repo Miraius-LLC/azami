@@ -687,6 +687,8 @@ pub mod native_input {
         EvidenceMissing,
         #[error("live session observation unavailable")]
         ObservationUnavailable,
+        #[error("hook session is absent from current observation")]
+        SessionMissing,
         #[error("hook session did not match exactly one live session")]
         SessionMismatch,
     }
@@ -715,7 +717,7 @@ pub mod native_input {
         budget: Duration,
     ) -> Result<RecordDeliveryReceiptRequest, HookReceiptValidationError> {
         use HookReceiptValidationError::{
-            EvidenceMissing, ObservationUnavailable, SessionMismatch,
+            EvidenceMissing, ObservationUnavailable, SessionMismatch, SessionMissing,
         };
 
         let evidence = request.hook_evidence.as_option().ok_or(EvidenceMissing)?;
@@ -741,7 +743,10 @@ pub mod native_input {
         let mut matches = sessions
             .iter()
             .filter(|session| session.id == evidence.session_id);
-        if matches.next().is_none() || matches.next().is_some() {
+        if matches.next().is_none() {
+            return Err(SessionMissing);
+        }
+        if matches.next().is_some() {
             return Err(SessionMismatch);
         }
         Ok(request)
@@ -3433,7 +3438,7 @@ exit 1
                     Duration::from_millis(250),
                 )
                 .await,
-                Err(HookReceiptValidationError::SessionMismatch)
+                Err(HookReceiptValidationError::SessionMissing)
             ));
             assert_eq!(host.changes.load(Ordering::Relaxed), 1);
             assert!(
@@ -4080,6 +4085,8 @@ native_routes = ["session-queue", "session-socket"]
 pub mod hook_receipts {
     use std::{
         borrow::Cow,
+        cmp::Reverse,
+        collections::BTreeMap,
         ffi::OsString,
         fs::{self, File, OpenOptions},
         io::{self, Read as _, Write as _},
@@ -4112,6 +4119,15 @@ pub mod hook_receipts {
     const MAX_PROVIDER_PATH_BYTES: usize = 4096;
     const PROVIDER_SOCKET: &str = "provider-socket";
     const PROVIDER_SOCKET_PENDING: &str = "provider-socket.pending";
+
+    pub(crate) fn same_receipt_evidence(
+        left: &RecordDeliveryReceiptRequest,
+        right: &RecordDeliveryReceiptRequest,
+    ) -> bool {
+        left.command_id == right.command_id
+            && left.receipt == right.receipt
+            && left.hook_evidence == right.hook_evidence
+    }
 
     pub(crate) fn receipt_delivery_id(request: &RecordDeliveryReceiptRequest) -> Option<&str> {
         request
@@ -4158,16 +4174,21 @@ pub mod hook_receipts {
         };
 
         let delivery_id = receipt_delivery_id(&request).map(str::to_owned);
-        validate_hook_receipt_with_budget(provider, request, budget)
-            .await
-            .inspect_err(|error| {
-                let reason = match error {
-                    Error::EvidenceMissing => "evidence_missing",
-                    Error::ObservationUnavailable => "observation_unavailable",
-                    Error::SessionMismatch => "session_mismatch",
-                };
-                log_intake_failure("verify_session", reason, delivery_id.as_deref(), None);
-            })
+        let checked = validate_hook_receipt_with_budget(provider, request.clone(), budget).await;
+        if matches!(checked, Err(Error::SessionMissing)) {
+            return Ok(RecordDeliveryReceiptRequest {
+                require_input_admission: true,
+                ..request
+            });
+        }
+        checked.inspect_err(|error| {
+            let reason = match error {
+                Error::EvidenceMissing => "evidence_missing",
+                Error::ObservationUnavailable => "observation_unavailable",
+                Error::SessionMissing | Error::SessionMismatch => "session_mismatch",
+            };
+            log_intake_failure("verify_session", reason, delivery_id.as_deref(), None);
+        })
     }
 
     pub(crate) async fn acknowledge_intake(peer: &mut (impl tokio::io::AsyncWrite + Unpin)) {
@@ -4498,6 +4519,10 @@ pub mod hook_receipts {
         result.map_err(Into::into)
     }
 
+    const RECEIPT_EXTENSION: &str = "receipt";
+    // A v1 host ignores this extension when rolling back. It cannot quarantine
+    // the evidence or submit it without the admission check.
+    const LATE_RECEIPT_EXTENSION: &str = "late-receipt";
     const MAX_SAVED_RECEIPT_BYTES: usize = 16 * 1024;
     pub(crate) const MAX_PENDING_RECEIPTS: usize = 64;
 
@@ -4522,6 +4547,8 @@ pub mod hook_receipts {
         command_id: String,
         delivery_id: String,
         native_session: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        require_input_admission: bool,
         token_digest: [u8; 32],
         source_at: Option<(i64, i32)>,
     }
@@ -4555,6 +4582,7 @@ pub mod hook_receipts {
                 command_id: request.command_id.clone(),
                 delivery_id: receipt.delivery_id.clone(),
                 native_session: evidence.session_id.clone(),
+                require_input_admission: request.require_input_admission,
                 token_digest: evidence
                     .token_digest
                     .clone()
@@ -4578,6 +4606,7 @@ pub mod hook_receipts {
             }
             RecordDeliveryReceiptRequest {
                 command_id: self.command_id,
+                require_input_admission: self.require_input_admission,
                 receipt: receipt.into(),
                 hook_evidence: DeliveryHookEvidence {
                     session_id: self.native_session,
@@ -4737,7 +4766,7 @@ pub mod hook_receipts {
                 return Ok(Vec::new());
             }
             let directory = self.node_directory()?;
-            let mut requests = Vec::new();
+            let mut requests = BTreeMap::new();
             for entry in fs::read_dir(directory)? {
                 let path = entry?.path();
                 if path.extension().is_some_and(|suffix| suffix == "pending") {
@@ -4746,12 +4775,31 @@ pub mod hook_receipts {
                     remove_if_present(&path)?;
                     continue;
                 }
-                if path.extension().is_none_or(|suffix| suffix != "receipt") {
+                if path.extension().is_none_or(|suffix| {
+                    suffix != RECEIPT_EXTENSION && suffix != LATE_RECEIPT_EXTENSION
+                }) {
                     continue;
                 }
                 match self.read_record(&path) {
-                    Ok(request) if requests.len() < MAX_PENDING_RECEIPTS => requests.push(request),
-                    Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+                    Ok(request) => {
+                        if request.require_input_admission
+                            && path.extension().is_some_and(|ext| ext == RECEIPT_EXTENSION)
+                        {
+                            self.move_early_late_receipt(&path, &request)?;
+                        }
+                        requests.insert(
+                            (
+                                request.command_id.clone(),
+                                Reverse(request.require_input_admission),
+                            ),
+                            request,
+                        );
+                        // A v1 host may have filled its own queue while the late
+                        // receipts were parked. Block new intake until these drain.
+                        if requests.len() > 2 * MAX_PENDING_RECEIPTS {
+                            return Err(io::ErrorKind::InvalidData.into());
+                        }
+                    }
                     Err(error) => {
                         crate::diagnostics::emit(
                             crate::diagnostics::Priority::Cause,
@@ -4761,14 +4809,53 @@ pub mod hook_receipts {
                     }
                 }
             }
-            Ok(requests)
+            // A rolled-back host can save another Receipt with the same Command
+            // ID. Prefer the late copy only when it carries the same evidence.
+            let mut pending = Vec::with_capacity(requests.len());
+            for request in requests.into_values() {
+                if !pending
+                    .last()
+                    .is_some_and(|prior| same_receipt_evidence(prior, &request))
+                {
+                    pending.push(request);
+                }
+            }
+            Ok(pending)
+        }
+
+        fn move_early_late_receipt(
+            &self,
+            path: &Path,
+            request: &RecordDeliveryReceiptRequest,
+        ) -> io::Result<()> {
+            let late = path.with_extension(LATE_RECEIPT_EXTENSION);
+            match self.read_record(&late) {
+                Ok(prior) if prior == *request => {}
+                Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    self.publish_receipt(&late, ReceiptPayload::from_request(request)?)?;
+                }
+                Err(error) => return Err(error),
+            }
+            // Publish and sync the protected copy before retiring the early
+            // development format that a v1 spool scan would try to read.
+            remove_if_present(path)?;
+            File::open(self.node_directory()?)?.sync_all()
         }
 
         fn read_record(&self, path: &Path) -> io::Result<RecordDeliveryReceiptRequest> {
             let bytes = read_private_file(path, self.uid, MAX_SAVED_RECEIPT_BYTES)?;
             let record: ReceiptRecord = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
             let payload = serde_json::to_vec(&record.receipt).map_err(io::Error::other)?;
-            if record.version != 1
+            let late_file = path
+                .extension()
+                .is_some_and(|suffix| suffix == LATE_RECEIPT_EXTENSION);
+            let format_valid = if late_file {
+                record.version == 2 && record.receipt.require_input_admission
+            } else {
+                record.version == 1
+            };
+            if !format_valid
                 || record.sha256.as_slice() != Sha256::digest(&payload).as_slice()
                 || path
                     .file_stem()
@@ -4784,18 +4871,28 @@ pub mod hook_receipts {
         pub(crate) fn save(&self, request: &RecordDeliveryReceiptRequest) -> io::Result<()> {
             let receipt = ReceiptPayload::from_request(request)?;
             let directory = self.node_directory()?;
-            let path = directory
-                .join(hashed_path(&receipt.command_id))
-                .with_extension("receipt");
+            let key = directory.join(hashed_path(&receipt.command_id));
+            let late = receipt.require_input_admission;
+            let path = key.with_extension(if late {
+                LATE_RECEIPT_EXTENSION
+            } else {
+                RECEIPT_EXTENSION
+            });
             match self.read_record(&path) {
-                Ok(prior) if prior == *request => return Ok(()),
-                Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+                Ok(prior) if prior == *request => Ok(()),
+                Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    self.publish_receipt(&path, receipt)
+                }
+                Err(error) => Err(error),
             }
+        }
+
+        fn publish_receipt(&self, path: &Path, receipt: ReceiptPayload) -> io::Result<()> {
+            let late = receipt.require_input_admission;
             let payload = serde_json::to_vec(&receipt).map_err(io::Error::other)?;
             let record = ReceiptRecord {
-                version: 1,
+                version: if late { 2 } else { 1 },
                 sha256: Sha256::digest(&payload).into(),
                 receipt,
             };
@@ -4803,20 +4900,31 @@ pub mod hook_receipts {
             if bytes.len() > MAX_SAVED_RECEIPT_BYTES {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            publish_file(&path, &bytes, self.uid)
+            publish_file(path, &bytes, self.uid)
         }
 
-        pub(crate) fn settle(&self, command_id: &str, rejected: bool) -> io::Result<()> {
+        pub(crate) fn settle(
+            &self,
+            request: &RecordDeliveryReceiptRequest,
+            rejected: bool,
+        ) -> io::Result<()> {
             let directory = self.node_directory()?;
-            let path = directory
-                .join(hashed_path(command_id))
-                .with_extension("receipt");
-            if rejected {
-                self.quarantine(&path)
-            } else {
-                remove_if_present(&path)?;
-                File::open(directory)?.sync_all()
+            let key = directory.join(hashed_path(&request.command_id));
+            for extension in [RECEIPT_EXTENSION, LATE_RECEIPT_EXTENSION] {
+                let path = key.with_extension(extension);
+                match self.read_record(&path) {
+                    Ok(saved) if same_receipt_evidence(&saved, request) => {}
+                    Ok(_) => continue,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error),
+                }
+                if rejected {
+                    self.quarantine(&path)?;
+                } else {
+                    remove_if_present(&path)?;
+                }
             }
+            File::open(directory)?.sync_all()
         }
 
         fn quarantine(&self, path: &Path) -> io::Result<()> {
@@ -4826,7 +4934,7 @@ pub mod hook_receipts {
                 if entry?
                     .path()
                     .extension()
-                    .is_some_and(|suffix| suffix == "rejected")
+                    .is_some_and(|suffix| suffix == "rejected" || suffix == "late-rejected")
                 {
                     count += 1;
                 }
@@ -4836,7 +4944,15 @@ pub mod hook_receipts {
                 // rejected files independently from the still-pending queue.
                 remove_if_present(path)?;
             } else {
-                fs::rename(path, path.with_extension("rejected"))?;
+                let suffix = if path
+                    .extension()
+                    .is_some_and(|ext| ext == LATE_RECEIPT_EXTENSION)
+                {
+                    "late-rejected"
+                } else {
+                    "rejected"
+                };
+                fs::rename(path, path.with_extension(suffix))?;
             }
             File::open(directory)?.sync_all()
         }
@@ -5454,10 +5570,10 @@ pub mod hook_receipts {
                 store.load().unwrap().as_slice(),
                 std::slice::from_ref(&request)
             );
-            store.settle(&request.command_id, false).unwrap();
+            store.settle(&request, false).unwrap();
             assert!(store.load().unwrap().is_empty());
             store.save(&request).unwrap();
-            store.settle(&request.command_id, true).unwrap();
+            store.settle(&request, true).unwrap();
             assert_eq!(
                 fs::read_dir(&directory)
                     .unwrap()
@@ -5472,6 +5588,154 @@ pub mod hook_receipts {
             drop(store);
             let reopened = ReceiptStore::open(root.path(), origin).unwrap();
             assert!(reopened.load().unwrap().is_empty());
+        }
+
+        #[test]
+        fn late_receipts_survive_a_v1_spool_scan_and_reload() {
+            let root = tempfile::tempdir().unwrap();
+            let origin = "http://127.0.0.1:7420";
+            let mut store = ReceiptStore::open(root.path(), origin).unwrap();
+            store.select_node("fixture-node").unwrap();
+            let mut receipt = request_from_report(report("retired-session")).unwrap();
+            receipt.require_input_admission = true;
+            store.save(&receipt).unwrap();
+            let directory = store.node_directory().unwrap();
+            let path = directory.join(hashed_path(&receipt.command_id));
+            let late_path = path.with_extension(LATE_RECEIPT_EXTENSION);
+            let original = fs::read(&late_path).unwrap();
+            drop(store);
+
+            // The previous host scans only *.receipt and removes *.pending.
+            // Its intake may separately observe the original session again.
+            let v1_candidates = fs::read_dir(&directory)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "receipt"))
+                .count();
+            assert_eq!(v1_candidates, 0);
+            let mut observed = receipt.clone();
+            observed.require_input_admission = false;
+            let payload = ReceiptPayload::from_request(&observed).unwrap();
+            let encoded = serde_json::to_vec(&payload).unwrap();
+            assert!(
+                serde_json::from_slice::<serde_json::Value>(&encoded)
+                    .unwrap()
+                    .get("require_input_admission")
+                    .is_none()
+            );
+            let legacy = ReceiptRecord {
+                version: 1,
+                sha256: Sha256::digest(&encoded).into(),
+                receipt: payload,
+            };
+            publish_file(
+                &path.with_extension("receipt"),
+                &serde_json::to_vec(&legacy).unwrap(),
+                local_uid(),
+            )
+            .unwrap();
+            assert_eq!(fs::read(&late_path).unwrap(), original);
+
+            let reopened = ReceiptStore::open(root.path(), origin).unwrap();
+            assert_eq!(reopened.load().unwrap(), vec![receipt.clone()]);
+            reopened.settle(&receipt, false).unwrap();
+            assert!(reopened.load().unwrap().is_empty());
+        }
+
+        #[test]
+        fn rejected_late_evidence_does_not_settle_a_different_ordinary_receipt() {
+            use crate::receipt_host::{ReceiptChild, ReceiptHost, ReceiptSettlement};
+
+            for (ordinary_session, ordinary_digest, settlement) in [
+                ("retired-session", vec![8; 32], ReceiptSettlement::Accepted),
+                ("another-session", vec![7; 32], ReceiptSettlement::Rejected),
+            ] {
+                let root = tempfile::tempdir().unwrap();
+                let origin = "http://127.0.0.1:7420";
+                let mut store = ReceiptStore::open(root.path(), origin).unwrap();
+                store.select_node("fixture-node").unwrap();
+                let mut late = request_from_report(report("retired-session")).unwrap();
+                late.require_input_admission = true;
+                late.hook_evidence.get_or_insert_default().token_digest = vec![7; 32];
+                store.save(&late).unwrap();
+
+                let mut ordinary = late.clone();
+                ordinary.require_input_admission = false;
+                let hook = ordinary.hook_evidence.get_or_insert_default();
+                hook.session_id = ordinary_session.into();
+                hook.token_digest = ordinary_digest;
+                let key = store
+                    .node_directory()
+                    .unwrap()
+                    .join(hashed_path(&ordinary.command_id));
+                let ordinary_path = key.with_extension(RECEIPT_EXTENSION);
+                store.save(&ordinary).unwrap();
+                let saved_ordinary = fs::read(&ordinary_path).unwrap();
+                let saved_late = fs::read(key.with_extension(LATE_RECEIPT_EXTENSION)).unwrap();
+
+                let host = ReceiptHost::new(store).unwrap();
+                let child = ReceiptChild {
+                    origin: origin.into(),
+                    node: "fixture-node".into(),
+                    instance: "child".into(),
+                    generation: "current".into(),
+                };
+                host.attach(child.clone()).unwrap();
+                let claim = host.claim(&child).unwrap().unwrap();
+                assert_eq!(claim.request(), &late);
+                host.confirm_classified(&claim, ReceiptSettlement::Rejected)
+                    .unwrap();
+                assert_eq!(fs::read(&ordinary_path).unwrap(), saved_ordinary);
+                assert_eq!(
+                    fs::read(key.with_extension("late-rejected")).unwrap(),
+                    saved_late
+                );
+                assert!(!key.with_extension("rejected").exists());
+
+                let claim = host.claim(&child).unwrap().unwrap();
+                assert_eq!(claim.request(), &ordinary);
+                assert_eq!(claim.request().command_id, late.command_id);
+                let rejected = settlement == ReceiptSettlement::Rejected;
+                host.confirm_classified(&claim, settlement).unwrap();
+                assert!(host.claim(&child).unwrap().is_none());
+                assert!(!ordinary_path.exists());
+                let ordinary_rejection = key.with_extension("rejected");
+                if rejected {
+                    assert_eq!(fs::read(ordinary_rejection).unwrap(), saved_ordinary);
+                } else {
+                    assert!(!ordinary_rejection.exists());
+                }
+                assert_eq!(
+                    fs::read(key.with_extension("late-rejected")).unwrap(),
+                    saved_late
+                );
+            }
+        }
+
+        #[test]
+        fn early_marked_receipt_moves_out_of_the_v1_scan_before_forwarding() {
+            let root = tempfile::tempdir().unwrap();
+            let mut store = ReceiptStore::open(root.path(), "http://127.0.0.1:7420").unwrap();
+            store.select_node("fixture-node").unwrap();
+            let mut request = request_from_report(report("retired-session")).unwrap();
+            request.require_input_admission = true;
+            let payload = ReceiptPayload::from_request(&request).unwrap();
+            let encoded = serde_json::to_vec(&payload).unwrap();
+            let early = ReceiptRecord {
+                version: 1,
+                sha256: Sha256::digest(&encoded).into(),
+                receipt: payload,
+            };
+            let path = store
+                .node_directory()
+                .unwrap()
+                .join(hashed_path(&request.command_id));
+            let legacy = path.with_extension(RECEIPT_EXTENSION);
+            publish_file(&legacy, &serde_json::to_vec(&early).unwrap(), local_uid()).unwrap();
+            assert_eq!(store.load().unwrap(), vec![request.clone()]);
+            assert!(!legacy.exists());
+            assert!(path.with_extension(LATE_RECEIPT_EXTENSION).exists());
+            assert_eq!(store.load().unwrap(), vec![request]);
         }
 
         #[test]

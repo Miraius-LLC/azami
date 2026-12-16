@@ -273,6 +273,15 @@ enum Payload {
         member: String,
         binding: Binding,
     },
+    #[serde(rename = "member_rebound")]
+    MemberRebound {
+        member: String,
+        previous_placement: String,
+        coordinator_placement: String,
+        #[serde(rename = "binding")]
+        destination: Binding,
+        binding_revision: String,
+    },
     #[serde(rename = "seat_member")]
     MemberSeated { member: String, role: String },
     #[serde(rename = "issue_assignment")]
@@ -353,7 +362,7 @@ enum Payload {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Binding {
+pub(super) struct Binding {
     node_id: String,
     pane_id: String,
     session_id: String,
@@ -506,6 +515,8 @@ impl TryFrom<&RunTransition> for Payload {
             | RunTransition::RegisterMessageNotice { .. }
             | RunTransition::RetryMessageNotice { .. }
             | RunTransition::RegisterDeliverySuccessor { .. }
+            | RunTransition::RebindMessageNotice { .. }
+            | RunTransition::RegisterReboundDelivery { .. }
             | RunTransition::RecordDeliveryRecovery { .. } => {
                 return Err(serde::ser::Error::custom(
                     "Recovery requires its dedicated codec",
@@ -587,6 +598,19 @@ impl TryFrom<&RunTransition> for Payload {
                     member: member.0.clone(),
                     binding: binding.into(),
                 },
+            },
+            RunTransition::MemberRebound {
+                member,
+                previous_placement,
+                coordinator_placement,
+                destination,
+                binding_revision,
+            } => Self::MemberRebound {
+                member: member.0.clone(),
+                previous_placement: previous_placement.clone(),
+                coordinator_placement: coordinator_placement.clone(),
+                destination: destination.into(),
+                binding_revision: binding_revision.clone(),
             },
             RunTransition::SeatingHandover {
                 task: assignment,
@@ -840,6 +864,19 @@ impl Payload {
                 member: MemberId(member),
                 binding: binding.into(),
             }),
+            Payload::MemberRebound {
+                member,
+                previous_placement,
+                coordinator_placement,
+                destination,
+                binding_revision,
+            } => MemberRebound {
+                member: MemberId(member),
+                previous_placement,
+                coordinator_placement,
+                destination: destination.into(),
+                binding_revision,
+            },
             Payload::AssignmentHandedOverByOperator {
                 assignment,
                 successor,

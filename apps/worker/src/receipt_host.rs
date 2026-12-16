@@ -10,7 +10,7 @@ use crate::{
     connection::{PendingHookReceipt, ReceiptSubmission, classify_receipt_submission},
     hook_receipts::{
         Listener, MAX_PENDING_RECEIPTS, ReceiptStore, acknowledge_intake, log_intake_failure,
-        receipt_delivery_id, validate_intake,
+        receipt_delivery_id, same_receipt_evidence, validate_intake,
     },
     native_input::HookReceiptValidationError,
 };
@@ -93,6 +93,16 @@ struct Queue {
     claim: Option<ReceiptClaim>,
 }
 
+impl Queue {
+    fn at_capacity(&self, require_input_admission: bool) -> bool {
+        self.pending
+            .iter()
+            .filter(|item| item.request.require_input_admission == require_input_admission)
+            .count()
+            >= MAX_PENDING_RECEIPTS
+    }
+}
+
 /// Owns the validated durable intake independently of the forwarding child.
 ///
 /// The service host keeps this object and the existing listener alive across
@@ -105,10 +115,11 @@ impl ReceiptHost {
     /// Check that the selected Node still has a writable queue before handoff.
     ///
     /// # Errors
-    /// The queue is full, has no selected Node, or its directory is unwritable.
+    /// The ordinary queue is full, there is no selected Node, or its
+    /// directory is unwritable.
     pub fn check_intake(&self) -> Result<(), ReceiptHostError> {
         let queue = self.queue.lock().expect("receipt host queue");
-        if queue.pending.len() >= MAX_PENDING_RECEIPTS {
+        if queue.at_capacity(false) {
             return Err(ReceiptHostError::Full);
         }
         queue
@@ -189,6 +200,17 @@ impl ReceiptHost {
             .receive_for_ack(budget)
             .await
             .map_err(ReceiptHostError::Listener)?;
+        let saved = self
+            .queue
+            .lock()
+            .expect("receipt host queue")
+            .pending
+            .iter()
+            .any(|item| same_receipt_evidence(&item.request, &request));
+        if saved {
+            acknowledge_intake(&mut peer).await;
+            return Ok(());
+        }
         let request = validate_intake(provider, request, budget).await?;
         let delivery_id = receipt_delivery_id(&request).map(str::to_owned);
         self.save(request).inspect_err(|error| {
@@ -206,7 +228,7 @@ impl ReceiptHost {
     fn save(&self, request: RecordDeliveryReceiptRequest) -> Result<(), ReceiptHostError> {
         let mut queue = self.queue.lock().expect("receipt host queue");
         let duplicate = queue.pending.iter().any(|item| item.request == request);
-        if !duplicate && queue.pending.len() >= MAX_PENDING_RECEIPTS {
+        if !duplicate && queue.at_capacity(request.require_input_admission) {
             return Err(ReceiptHostError::Full);
         }
         queue
@@ -224,6 +246,19 @@ impl ReceiptHost {
     /// # Errors
     /// Fails for an inactive child or exhausted attempt counter.
     pub fn claim(&self, child: &ReceiptChild) -> Result<Option<ReceiptClaim>, ReceiptHostError> {
+        self.claim_compatible(child, true)
+    }
+
+    /// Claim only evidence understood by the child protocol. Park newer
+    /// evidence while allowing the child to forward ordinary Receipts.
+    ///
+    /// # Errors
+    /// Fails for an inactive child or exhausted attempt counter.
+    pub fn claim_compatible(
+        &self,
+        child: &ReceiptChild,
+        late_receipts: bool,
+    ) -> Result<Option<ReceiptClaim>, ReceiptHostError> {
         let mut queue = self.queue.lock().expect("receipt host queue");
         if queue.child.as_ref() != Some(child) {
             return Err(ReceiptHostError::StaleChild);
@@ -235,7 +270,9 @@ impl ReceiptHost {
         let Some(request) = queue
             .pending
             .iter()
-            .find(|item| item.retry_at <= now)
+            .find(|item| {
+                item.retry_at <= now && (late_receipts || !item.request.require_input_admission)
+            })
             .map(|item| item.request.clone())
         else {
             return Ok(None);
@@ -274,24 +311,24 @@ impl ReceiptHost {
         let mut queue = self.queue.lock().expect("receipt host queue");
         if queue.child.as_ref() != Some(&claim.child)
             || !queue.claim.as_ref().is_some_and(|active| {
-                active.attempt == claim.attempt
-                    && active.request.command_id == claim.request.command_id
+                active.attempt == claim.attempt && active.request == claim.request
             })
         {
             return Err(ReceiptHostError::StaleClaim);
         }
         if settlement != ReceiptSettlement::Retained {
-            let id = &claim.request.command_id;
             queue
                 .store
-                .settle(id, settlement == ReceiptSettlement::Rejected)
+                .settle(&claim.request, settlement == ReceiptSettlement::Rejected)
                 .map_err(ReceiptHostError::Store)?;
-            queue.pending.retain(|item| item.request.command_id != *id);
+            queue
+                .pending
+                .retain(|item| !same_receipt_evidence(&item.request, &claim.request));
         } else {
             let index = queue
                 .pending
                 .iter()
-                .position(|item| item.request.command_id == claim.request.command_id)
+                .position(|item| item.request == claim.request)
                 .ok_or(ReceiptHostError::StaleClaim)?;
             let mut item = queue.pending.remove(index);
             item.defer(Instant::now());

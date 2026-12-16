@@ -955,13 +955,24 @@ fn start_fake_herdr_with_gate(
     gate: Option<CredentialGate>,
     session_source: &'static str,
 ) -> tokio::task::JoinHandle<()> {
+    start_fake_herdr_with_reviewer(socket, gate, session_source, "review-session")
+}
+
+fn start_fake_herdr_with_reviewer(
+    socket: &Path,
+    gate: Option<CredentialGate>,
+    session_source: &'static str,
+    review_session: &'static str,
+) -> tokio::task::JoinHandle<()> {
     let listener = UnixListener::bind(socket).unwrap();
     let destination_session = socket.with_file_name("fixture-review-session");
+    let leader_session = socket.with_file_name("fixture-leader-session");
     let gate = Arc::new(Mutex::new(gate));
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let gate = Arc::clone(&gate);
             let destination_session = destination_session.clone();
+            let leader_session = leader_session.clone();
             tokio::spawn(async move {
                 let mut stream = BufReader::new(stream);
                 let mut line = String::new();
@@ -986,12 +997,14 @@ fn start_fake_herdr_with_gate(
                             pause.reached.send(()).unwrap();
                             pause.resume.await.unwrap();
                         }
+                        let leader = std::fs::read_to_string(&leader_session)
+                            .unwrap_or_else(|_| "fixture-session".into());
                         let review = std::fs::read_to_string(&destination_session)
-                            .unwrap_or_else(|_| "review-session".into());
+                            .unwrap_or_else(|_| review_session.into());
                         serde_json::json!({"type":"session_snapshot","snapshot":{"panes":[
-                            {"pane_id":PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"fixture-session"}},
-                            {"pane_id":REVIEW_PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":review}},
-                            {"pane_id":SUCCESSOR_PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"successor-session"}}
+                            {"pane_id":PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":leader}},
+                            {"pane_id":REVIEW_PANE,"label":(review_session != "review-session").then_some("duplicate"),"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":review}},
+                            {"pane_id":SUCCESSOR_PANE,"label":(review_session != "review-session").then_some("duplicate"),"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"successor-session"}}
                         ]}})
                     }
                     _ => return, // No native session is attached to the fake panes.
@@ -4915,4 +4928,781 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
+}
+
+#[tokio::test]
+async fn sqlite_owner_recovers_coordinator_and_pending_notice() {
+    check_coordinator_recovery(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_owner_recovers_coordinator_and_pending_notice() {
+    let url =
+        azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_COORDINATOR_REBIND_URL").unwrap();
+    check_coordinator_recovery(Some(&url)).await;
+}
+
+async fn check_coordinator_recovery(database: Option<&str>) {
+    use azami_formation::{MemberId, Run, RunTransition};
+
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let preview = ["member", "rebind", "leader", "--team", TEAM, "--operator"];
+    let send = ["message", "write", "coordinator", "--team", TEAM];
+    let (success, initial) = fixture.invoke(binary, &preview).await;
+    assert!(success, "{initial}");
+    assert_eq!(initial["result"]["candidates"], serde_json::json!([]));
+
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+    let session_file = fixture.socket.with_file_name("fixture-leader-session");
+    let observe = async |session: &str| {
+        std::fs::write(&session_file, session).unwrap();
+        let expected = serde_json::json!(["fixture", "claude", session]).to_string();
+        timeout(Duration::from_secs(12), async {
+            loop {
+                if operator
+                    .read_picker_view(Default::default())
+                    .await
+                    .unwrap()
+                    .panes
+                    .iter()
+                    .any(|entry| {
+                        entry.pane.pane_id == PANE
+                            && entry.binding_revision.is_some()
+                            && entry.pane.session.session_id == expected
+                    })
+                {
+                    return;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("fresh coordinator session");
+    };
+    observe("leader-session-b").await;
+    let sent = successful_member(&fixture, binary, REVIEW_PANE, &send, Some(MESSAGE_BODY)).await;
+    assert_eq!(sent["result"]["notice_status"], "held");
+    assert_eq!(sent["result"]["notice_state"], "binding_changed");
+    let message = sent["result"]["message_id"].as_str().unwrap();
+    let notice_lookup = [
+        "message",
+        "write",
+        "--team",
+        TEAM,
+        "--command-id",
+        sent["result"]["command_id"].as_str().unwrap(),
+    ];
+    let read = ["message", "read", message, "--team", TEAM];
+    for (pane, command) in [(PANE, read.as_slice()), (REVIEW_PANE, preview.as_slice())] {
+        assert!(
+            !fixture
+                .invoke_from(binary, pane, command, None, false)
+                .await
+                .0
+                .success()
+        );
+    }
+    let (success, candidate) = fixture.invoke(binary, &preview).await;
+    assert!(success, "{candidate}");
+    assert_eq!(candidate["actor"]["mode"], "operator");
+    assert_eq!(
+        candidate["result"]["candidates"].as_array().unwrap().len(),
+        1
+    );
+    let stale = candidate["result"]["candidates"][0]["target"]
+        .as_str()
+        .unwrap();
+    assert!(!candidate.to_string().contains("leader-session-b"));
+    assert!(!candidate.to_string().contains(MESSAGE_BODY));
+
+    observe("leader-session-c").await;
+    let (success, rejected) = fixture
+        .invoke(
+            binary,
+            &[
+                "member",
+                "rebind",
+                "leader",
+                stale,
+                "--team",
+                TEAM,
+                "--operator",
+                "--command-id",
+                "stale",
+            ],
+        )
+        .await;
+    assert!(!success, "{rejected}");
+    assert_eq!(rejected["code"], "target_session_ineligible");
+    let (success, candidate) = fixture.invoke(binary, &preview).await;
+    assert!(success, "{candidate}");
+    let target = candidate["result"]["candidates"][0]["target"]
+        .as_str()
+        .unwrap();
+
+    let cmd = [
+        "member",
+        "rebind",
+        "leader",
+        target,
+        "--team",
+        TEAM,
+        "--operator",
+        "--command-id",
+        "recover-coordinator",
+    ];
+    let inspect = [
+        "member",
+        "rebind",
+        "leader",
+        "--team",
+        TEAM,
+        "--operator",
+        "--command-id",
+        "recover-coordinator",
+    ];
+    let mut mixed = cmd.to_vec();
+    mixed.push("--reconcile");
+    let (success, rejected) = fixture.invoke(binary, &mixed).await;
+    assert!(!success, "{rejected}");
+    let (success, missing) = fixture.invoke(binary, &inspect).await;
+    assert!(!success, "{missing}");
+    fixture.trace.as_ref().unwrap().refuse_after(
+        EXECUTE_ENTRY,
+        RpcFault::LostCommittedReply,
+        false,
+        0,
+    );
+    let (success, lost) = fixture.invoke(binary, &cmd).await;
+    assert!(!success, "{lost}");
+    assert_eq!(lost["retry_safe"], false);
+    let next = lost["next_commands"][0].as_str().unwrap();
+    assert!(
+        next.contains("--command-id 'recover-coordinator'"),
+        "{lost}"
+    );
+    assert_eq!(next.matches("--operator").count(), 1);
+    let (success, recovered) = fixture.invoke(binary, &inspect).await;
+    assert!(success, "{recovered}");
+    assert_eq!(recovered["result"]["restored"]["member_id"], "leader");
+    assert_eq!(recovered["result"]["restored"]["role_id"], "lead");
+    assert!(
+        recovered["result"]["next_commands"]
+            .to_string()
+            .contains("azami message read")
+    );
+    let stored_result = history(&storage).await;
+    assert_eq!(
+        fixture.invoke(binary, &inspect).await,
+        (true, recovered.clone())
+    );
+    assert_eq!(
+        stored_result
+            .iter()
+            .filter(|row| row.entry.command_id.as_deref() == Some("recover-coordinator"))
+            .count(),
+        2
+    );
+    assert!(
+        successful_member(&fixture, binary, PANE, &read, None)
+            .await
+            .to_string()
+            .contains(MESSAGE_BODY)
+    );
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "read", "task:matrix-task", "--team", TEAM],
+        None,
+    )
+    .await;
+
+    let sender_view = successful_member(&fixture, binary, REVIEW_PANE, &notice_lookup, None).await;
+    assert_eq!(sender_view["result"]["message_id"], message);
+    assert_ne!(sender_view["result"]["notice_state"], "binding_changed");
+    assert!(!sender_view.to_string().contains("leader-session-c"));
+    assert!(!sender_view.to_string().contains(MESSAGE_BODY));
+
+    // Return to the original session. The previous Delivery is still retired and
+    // the two replacements form one chain, even though their notice is still pending.
+    observe("fixture-session").await;
+    let (success, candidate) = fixture.invoke(binary, &preview).await;
+    assert!(success, "{candidate}");
+    let target = candidate["result"]["candidates"][0]["target"]
+        .as_str()
+        .unwrap();
+    let (success, next) = fixture
+        .invoke(
+            binary,
+            &[
+                "member",
+                "rebind",
+                "leader",
+                target,
+                "--team",
+                TEAM,
+                "--operator",
+                "--command-id",
+                "recover-again",
+            ],
+        )
+        .await;
+    assert!(success, "{next}");
+    let rows = history(&storage).await;
+    let handoffs: Vec<_> = rows
+        .iter()
+        .filter_map(|row| match &row.entry.event.transition {
+            RunTransition::RebindMessageNotice {
+                delivery,
+                predecessor,
+                ..
+            } => Some((delivery, predecessor)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(handoffs.len(), 2);
+    assert_eq!(handoffs[0].1.0, format!("delivery:{message}"));
+    assert_eq!(handoffs[1].1, handoffs[0].0);
+    let run = Run::replay(
+        &rows
+            .iter()
+            .map(|row| row.entry.event.clone())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert_eq!(run.message_notice_destination(handoffs[0].1), None);
+    assert_eq!(run.message_notice_destination(handoffs[1].1), None);
+    assert_eq!(
+        run.message_notice_destination(handoffs[1].0),
+        run.seat_binding(&MemberId("leader".into()))
+    );
+
+    stop(&mut worker).await;
+    fixture.restart(binary).await;
+    assert_eq!(fixture.invoke(binary, &inspect).await, (true, recovered));
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn sqlite_member_rebind_retains_tasks_and_private_messages() {
+    check_member_rebind(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+async fn postgres_member_rebind_retains_tasks_and_private_messages() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_MEMBER_REBIND_URL").unwrap();
+    check_member_rebind(Some(&url)).await;
+}
+
+async fn check_member_rebind(database: Option<&str>) {
+    use azami_formation::RunTransition;
+
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
+    let storage = Arc::new(
+        azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap(),
+    );
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let (message, _) = seed_message(&fixture, binary).await;
+    let read = ["message", "read", &message, "--team", TEAM];
+    assert!(
+        successful_member(&fixture, binary, REVIEW_PANE, &read, None)
+            .await
+            .to_string()
+            .contains(MESSAGE_BODY)
+    );
+    let preview = ["member", "rebind", "reviewer", "--team", TEAM];
+    let live = successful_member(&fixture, binary, PANE, &preview, None).await;
+    assert_eq!(live["result"]["candidates"], serde_json::json!([]));
+    let denied = fixture
+        .invoke_from(binary, REVIEW_PANE, &preview, None, false)
+        .await;
+    assert_eq!(denied.0.code(), Some(6));
+
+    stop(&mut worker).await;
+    herdr.abort();
+    let _ = herdr.await;
+    std::fs::remove_file(&fixture.socket).unwrap();
+    let replacement =
+        start_fake_herdr_with_reviewer(&fixture.socket, None, "fixture", "review-replacement");
+    let (mut worker, mut seats) = start_worker(&fixture, binary, &operator).await;
+    let (observed, observations) = timeout(Duration::from_secs(5), async {
+        loop {
+            let view = operator
+                .read_picker_view(azami_client::ReadPickerViewRequest::default())
+                .await
+                .unwrap();
+            if let Some(current) = view.panes.iter().find(|view| {
+                view.pane.pane_id == REVIEW_PANE
+                    && view.binding_revision.is_some()
+                    && view.pane.session.session_id.contains("review-replacement")
+            }) {
+                return (current.clone(), view.panes);
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for seat in &mut seats {
+        let current = observations
+            .iter()
+            .find(|current| current.pane.pane_id == seat.target.pane_id)
+            .unwrap();
+        seat.target = SeatTarget {
+            node_id: current.node_id.clone(),
+            pane_id: current.pane.pane_id.clone(),
+            session_id: current.pane.session.session_id.clone(),
+            binding_revision: current.binding_revision.clone().unwrap(),
+            ..Default::default()
+        }
+        .into();
+    }
+
+    let before = successful_member(&fixture, binary, PANE, &preview, None).await;
+    assert!(!before.to_string().contains(MESSAGE_BODY));
+    let candidates = before["result"]["candidates"].as_array().unwrap();
+    assert_eq!(
+        candidates
+            .iter()
+            .filter(|candidate| candidate["label"] == "duplicate")
+            .count(),
+        2
+    );
+    let target = candidates
+        .iter()
+        .find(|candidate| candidate["target_id"] == SUCCESSOR_PANE)
+        .unwrap()["target"]
+        .as_str()
+        .unwrap();
+    let wrong = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["member", "rebind", "leader", target, "--team", TEAM],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(wrong.1["code"], "target_session_ineligible");
+    let other_team = operator.start_run(StartRunRequest {
+        team_name: "rebind-reference-scope".into(),
+        command_id: "rebind-reference-scope".into(),
+        formation_toml: "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
+        initial_seats: seats,
+        ..Default::default()
+    }).await.unwrap();
+    let wrong_team = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &[
+                "member",
+                "rebind",
+                "reviewer",
+                target,
+                "--team",
+                &other_team.run_id,
+            ],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(wrong_team.1["code"], "target_session_ineligible");
+    seed_rebind_admission(&storage, "fixture-non-submission", true).await;
+    seed_rebind_admission(&storage, "fixture-unresolved", false).await;
+    let mut apply = [
+        "member",
+        "rebind",
+        "reviewer",
+        target,
+        "--team",
+        TEAM,
+        "--command-id",
+        "fixture-rebind",
+    ];
+    stop(&mut worker).await;
+    let (mut worker, _) = start_worker_after(&fixture, binary, &operator, Some(&observed)).await;
+    let stale = fixture.invoke_from(binary, PANE, &apply, None, false).await;
+    assert_eq!(stale.1["code"], "target_session_ineligible", "{}", stale.1);
+    assert!(
+        !history(&storage)
+            .await
+            .iter()
+            .any(|row| { row.entry.command_id.as_deref() == Some("fixture-rebind") })
+    );
+    let mut rolled_back = apply.to_vec();
+    rolled_back.push("--reconcile");
+    assert!(
+        !fixture
+            .invoke_from(binary, PANE, &rolled_back, None, false)
+            .await
+            .0
+            .success()
+    );
+    assert!(
+        !history(&storage)
+            .await
+            .iter()
+            .any(|row| row.entry.command_id.as_deref() == Some("fixture-rebind"))
+    );
+    let current = successful_member(&fixture, binary, PANE, &preview, None).await;
+    apply[3] = current["result"]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["target_id"] == SUCCESSOR_PANE)
+        .unwrap()["target"]
+        .as_str()
+        .unwrap();
+    assert_ne!(apply[3], target);
+    let alternate = format!(
+        "rebind-v1-{}",
+        apply[3]
+            .strip_prefix("rebind-v1-")
+            .unwrap()
+            .to_ascii_uppercase(),
+    );
+    assert_ne!(apply[3], alternate);
+    let mut noncanonical = apply;
+    noncanonical[3] = &alternate;
+    let refused = fixture
+        .invoke_from(binary, PANE, &noncanonical, None, false)
+        .await;
+    assert!(!refused.0.success());
+    assert_eq!(refused.1["code"], "target_session_ineligible");
+    assert!(
+        !history(&storage)
+            .await
+            .iter()
+            .any(|row| row.entry.command_id.as_deref() == Some("fixture-rebind"))
+    );
+    let mut inspect = apply.to_vec();
+    inspect.push("--reconcile");
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::Interrupted, false, 0);
+    let failed = fixture.invoke_from(binary, PANE, &apply, None, false).await;
+    assert!(!failed.0.success(), "{}", failed.1);
+    let absent = fixture
+        .invoke_from(binary, PANE, &inspect, None, false)
+        .await;
+    assert!(!absent.0.success(), "{}", absent.1);
+    assert!(
+        !history(&storage)
+            .await
+            .iter()
+            .any(|row| row.entry.command_id.as_deref() == Some("fixture-rebind"))
+    );
+
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
+    let lost = fixture.invoke_from(binary, PANE, &apply, None, false).await;
+    assert!(!lost.0.success(), "{}", lost.1);
+    assert_eq!(lost.1["retry_safe"], false);
+    assert!(
+        lost.1["next_commands"].to_string().contains("--reconcile"),
+        "{}",
+        lost.1
+    );
+    let restored = successful_member(&fixture, binary, PANE, &inspect, None).await;
+    assert_eq!(restored["result"]["restored"]["member_id"], "reviewer");
+    assert_eq!(restored["result"]["restored"]["target_id"], SUCCESSOR_PANE);
+    assert_eq!(
+        restored["result"]["registered_deliveries"][0]["task_id"],
+        "task:fixture-non-submission"
+    );
+    assert_eq!(
+        restored["result"]["registered_deliveries"][0]["state"],
+        "input_unconfirmed_at_registration"
+    );
+    assert!(
+        restored["result"]["next_commands"][1]
+            .as_str()
+            .unwrap()
+            .starts_with("azami team show ")
+    );
+    let mut wrong_intent = inspect.clone();
+    wrong_intent[3] = target;
+    assert!(
+        !fixture
+            .invoke_from(binary, PANE, &wrong_intent, None, false)
+            .await
+            .0
+            .success()
+    );
+    assert_eq!(
+        restored["result"]["unsent_task_ids"],
+        serde_json::json!(["task:fixture-unresolved", "task:matrix-task"])
+    );
+    assert!(
+        restored["result"]["next_commands"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("azami task list --team ")
+    );
+    assert_eq!(
+        successful_member(&fixture, binary, PANE, &apply, None).await,
+        restored
+    );
+    let mut old_placement = apply;
+    old_placement[7] = "fresh-command-with-old-reference";
+    let changed = fixture
+        .invoke_from(binary, PANE, &old_placement, None, false)
+        .await;
+    assert_eq!(changed.1["code"], "seat_binding_changed");
+    let inventory = successful_member(&fixture, binary, SUCCESSOR_PANE, &["pane", "list"], None)
+        .await
+        .to_string();
+    assert!(!inventory.contains("binding_revision"));
+    assert!(!inventory.contains("rebind-v1-"));
+    let text = fixture_command(fixture.directory.path(), binary)
+        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .env("HERDR_PANE_ID", PANE)
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+        .args(["--lang", "ja"])
+        .args(&inspect)
+        .output()
+        .await
+        .unwrap();
+    assert!(text.status.success(), "{text:?}");
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("立て直した席"));
+    assert!(text.contains("task:matrix-task"));
+    assert!(text.contains("azami task list --team "));
+    let report = successful_member(&fixture, binary, SUCCESSOR_PANE, WRITE, Some(REPORT)).await;
+    assert_eq!(report["result"]["report_id"], "report:matrix-report");
+    assert!(
+        successful_member(&fixture, binary, SUCCESSOR_PANE, &read, None)
+            .await
+            .to_string()
+            .contains(MESSAGE_BODY)
+    );
+    let old = fixture
+        .invoke_from(binary, REVIEW_PANE, &read, None, false)
+        .await;
+    assert!(!old.0.success());
+    let rows = history(&storage).await;
+    assert_eq!(
+        rows.iter()
+            .filter(|row| matches!(
+                row.entry.event.transition,
+                RunTransition::MemberRebound { .. }
+            ))
+            .count(),
+        1
+    );
+    let rebound = rows
+        .iter()
+        .filter_map(|row| match &row.entry.event.transition {
+            RunTransition::RegisterReboundDelivery {
+                predecessor,
+                destination,
+                delivery,
+            } => {
+                assert_eq!(
+                    restored["result"]["registered_deliveries"][0]["delivery_id"],
+                    delivery.0
+                );
+                Some((
+                    predecessor.0.as_str(),
+                    destination.pane_id.as_str(),
+                    row.entry.causation_id.as_deref(),
+                ))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rebound,
+        [(
+            "delivery:fixture-non-submission",
+            SUCCESSOR_PANE,
+            Some("member-rebind:fixture-rebind")
+        )]
+    );
+
+    stop(&mut worker).await;
+    let credentials = azami_config::CredentialStore::new(
+        Some(fixture.directory.path().join("data/azami/credentials")),
+        azami_config::OsKeyring,
+    );
+    let address =
+        azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
+            .unwrap();
+    let client = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Worker(
+            credentials
+                .resolve(&address, None, None, false)
+                .unwrap()
+                .unwrap()
+                .secret,
+        ),
+    )
+    .unwrap()
+    .with_delivery_offers();
+    let current = client
+        .connect_worker(azami_client::WorkerHandshake {
+            heartbeat_interval_ms: 200,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let _subscription = current.subscribe_deliveries().await.unwrap();
+    let receipt = |id: &str, token| azami_client::RecordDeliveryReceiptRequest {
+        command_id: format!("hook-turn-started:delivery:{id}"),
+        receipt: azami_client::DeliveryReceipt {
+            delivery_id: format!("delivery:{id}"),
+            stage: azami_client::ReceiptStage::TurnStarted.into(),
+            source: azami_client::ReceiptSource::AgentHook.into(),
+            ..Default::default()
+        }
+        .into(),
+        hook_evidence: azami_client::DeliveryHookEvidence {
+            session_id: "old-native-session".into(),
+            token_digest: vec![token; 32],
+            ..Default::default()
+        }
+        .into(),
+        require_input_admission: true,
+        ..Default::default()
+    };
+    for rejected in [
+        receipt("fixture-unresolved", 8),
+        receipt("fixture-non-submission", 7),
+    ] {
+        assert!(current.record_delivery_receipt(rejected).await.is_err());
+    }
+    let committed = current
+        .record_delivery_receipt(receipt("fixture-unresolved", 7))
+        .await
+        .unwrap();
+    assert_eq!(
+        current
+            .record_delivery_receipt(receipt("fixture-unresolved", 7))
+            .await
+            .unwrap(),
+        committed
+    );
+    let rows = history(&storage).await;
+    assert_eq!(rows.iter().filter(|row| matches!(&row.entry.event.transition,
+        RunTransition::RecordDeliveryReceipt { delivery, .. } if delivery.0 == "delivery:fixture-unresolved")).count(), 1);
+    assert!(!rows.iter().any(|row| matches!(&row.entry.event.transition,
+        RunTransition::AdmitDeliveryInput { delivery, .. } if delivery.0.starts_with("delivery:rebind-"))));
+    stop(&mut fixture.server).await;
+    replacement.abort();
+}
+
+async fn seed_rebind_admission(
+    storage: &Arc<azami_storage::Storage>,
+    id: &str,
+    non_submission: bool,
+) {
+    use azami_application::{DeliveryCommand, RunCommand, RunLifecycle, RunPrincipal};
+    use azami_formation::{
+        DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputBinding,
+        DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
+        DeliveryNonSubmissionReport, MemberId, RoleId, RunId, Task, TaskId,
+    };
+
+    let lifecycle = RunLifecycle::new(Arc::clone(storage));
+    let team = RunId(TEAM.into());
+    let leader = MemberId("leader".into());
+    let reviewer = MemberId("reviewer".into());
+    let projection = lifecycle.load_run(&team).await.unwrap().unwrap();
+    let binding = projection.seat_binding(&reviewer).unwrap();
+    lifecycle
+        .create_task_with_fenced_delivery(
+            &RunCommand {
+                run: &team,
+                command_id: id,
+                occurred_at: 1,
+            },
+            &RunPrincipal::Member {
+                run: team.clone(),
+                member: leader.clone(),
+                role: RoleId("lead".into()),
+                binding: projection.seat_binding(&leader).unwrap().clone(),
+            },
+            Task {
+                id: TaskId(format!("task:{id}")),
+                member: reviewer,
+                summary: "Fixture with definitive non-submission".into(),
+                touching: vec![],
+                acceptance: vec!["Report the result".into()],
+            },
+            |_, _| Ok(("fixture-offer".into(), true)),
+        )
+        .await
+        .unwrap();
+    let delivery = DeliveryId(format!("delivery:{id}"));
+    let bind_command = format!("{id}-hook");
+    let command = DeliveryCommand {
+        command_id: &bind_command,
+        delivery: &delivery,
+        occurred_at: 2,
+    };
+    let bound = lifecycle
+        .bind_delivery_session_for_offer(
+            &binding.node_id,
+            &command,
+            DeliveryHookEvidence {
+                session_id: binding.session_id.clone(),
+                token_digest: [7; 32],
+            },
+            Some("old-native-session".into()),
+            Some("fixture-offer"),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    let admission = storage
+        .append_delivery_input_admission(
+            &delivery,
+            &binding.node_id,
+            DeliveryInputBinding {
+                generation: "fixture-offer",
+                expected_session_id: &binding.session_id,
+                bind_event_id: &bound,
+            },
+            (10_000, 0),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    if !non_submission {
+        return;
+    }
+    lifecycle
+        .defer_delivery(
+            &binding.node_id,
+            &command,
+            "fixture-offer",
+            DeliveryDeferralReason::NoEligibleNativeRoute,
+            Some(DeliveryNonSubmissionReport {
+                admission_event_id: Some(&admission),
+                details: DeliveryNonSubmission {
+                    route: DeliveryNativeRoute::SessionQueue,
+                    reason: DeliveryNonSubmissionReason::RejectedBeforeInput,
+                },
+            }),
+        )
+        .await
+        .unwrap();
 }
