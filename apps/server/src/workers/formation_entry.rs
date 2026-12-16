@@ -919,10 +919,7 @@ impl WorkerTransport {
                     placements: placements.to_vec(),
                     ..pending.clone()
                 };
-                self.formation_preparations
-                    .lock()
-                    .expect("Formation preparation mutex")
-                    .consume(token, &current, Instant::now())
+                self.consume_entry_proof(&current, token)
                     .map_err(|_| LedgerError::SeatBindingChanged)
             })();
             tracing::debug!(request = %correlation, consumed = result.is_ok(), "Formation proof decision");
