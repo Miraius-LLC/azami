@@ -521,6 +521,7 @@ name = "azami-plugin-herdr"
 version = "0.0.3-dev"
 dependencies = [
  "azami-plugin",
+ "nix",
  "proc_pidinfo",
  "rustix",
  "serde",

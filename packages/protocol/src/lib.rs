@@ -47,6 +47,7 @@ pub const MEMBER_CREDENTIAL_CAPABILITY: &str = "auth.member-credential";
 
 /// Capability for sending ordered observation reports for a Worker generation.
 pub const WORKER_OBSERVATIONS_CAPABILITY: &str = "worker.observations";
+pub const WORKER_OBSERVATION_CONTINUITY_CAPABILITY: &str = "worker.observation-continuity";
 
 /// Negotiated support for durable Worker Delivery bindings and Receipts.
 pub const WORKER_DELIVERY_RECEIPTS_CAPABILITY: &str = "worker.delivery-receipts";

@@ -28,7 +28,8 @@ const OPERATOR: &str = "local-operator";
 const OPERATOR_DIGEST: &str = "e89ea0f9ebb9513d9e60a9155fcd81ba6704ff8a473b65257f36a28b6785f472";
 const TEAM: &str = "run:entry-compat";
 const PANE: &str = "fixture-pane";
-const SESSION: &str = r#"["fixture","claude","fixture-session"]"#;
+const REVIEW_SESSION: &str = "6e688cde-8d18-440c-9a85-b77809b99a24";
+const SESSION: &str = r#"["fixture","codex","fixture-session"]"#;
 
 struct Fixture {
     directory: TempDir,
@@ -388,7 +389,7 @@ async fn compare_real_processes(
                     r#"{"id":"observations","result":{"type":"subscription_started"}}"#
                 } else {
                     assert!(input.contains("session.snapshot"));
-                    r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"fixture-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"fixture-session"}}]}}}"#
+                    r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"fixture-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"fixture-session"}}]}}}"#
                 };
                 let _ = stream
                     .get_mut()
@@ -986,12 +987,17 @@ fn start_fake_herdr_with_gate(
                             pause.reached.send(()).unwrap();
                             pause.resume.await.unwrap();
                         }
+                        let agent = if session_source == "herdr:claude" {
+                            "claude"
+                        } else {
+                            "codex"
+                        };
                         let review = std::fs::read_to_string(&destination_session)
-                            .unwrap_or_else(|_| "review-session".into());
+                            .unwrap_or_else(|_| REVIEW_SESSION.into());
                         serde_json::json!({"type":"session_snapshot","snapshot":{"panes":[
-                            {"pane_id":PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"fixture-session"}},
-                            {"pane_id":REVIEW_PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":review}},
-                            {"pane_id":SUCCESSOR_PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"successor-session"}}
+                            {"pane_id":PANE,"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"fixture-session"}},
+                            {"pane_id":REVIEW_PANE,"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":review}},
+                            {"pane_id":SUCCESSOR_PANE,"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"successor-session"}}
                         ]}})
                     }
                     _ => return, // No native session is attached to the fake panes.
@@ -1009,7 +1015,7 @@ fn start_fake_herdr_with_gate(
 }
 
 #[tokio::test]
-async fn claude_session_verification_gates_member_reads_and_writes() {
+async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_member_commands() {
     let binary = Path::new(CURRENT);
     let fixture = Fixture::start_with_database(binary, false, None, true).await;
     let herdr = start_fake_herdr_with_gate(&fixture.socket, None, "herdr:claude");
@@ -1031,31 +1037,29 @@ async fn claude_session_verification_gates_member_reads_and_writes() {
         command
     };
     let list = ["task", "list", "--team", TEAM];
-    for args in [&["member", "show", "--team", TEAM][..], &list, CREATE] {
-        let output = member_command("other-session", args)
-            .output()
-            .await
-            .unwrap();
+    for (session, args) in ["other-session", "fixture-session"]
+        .into_iter()
+        .flat_map(|session| {
+            [&["member", "show", "--team", TEAM][..], &list, CREATE]
+                .into_iter()
+                .map(move |args| (session, args))
+        })
+    {
+        let output = member_command(session, args).output().await.unwrap();
         assert_eq!(output.status.code(), Some(15), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         let stderr = std::str::from_utf8(&output.stderr).unwrap();
         let error: serde_json::Value = serde_json::from_str(stderr).unwrap();
         assert_eq!(
             error["diagnostic"]["reason"],
-            "member_caller_session_mismatch"
+            "member_observation_unavailable"
         );
         assert!(!stderr.contains("other-session"), "{stderr}");
         assert!(!stderr.contains("fixture-session"), "{stderr}");
         assert_eq!(trace.take_requests(), (0, 0), "{args:?}");
     }
 
-    // The fixture has no seat. A matching session still reaches Prepare.
-    let output = member_command("fixture-session", &list)
-        .output()
-        .await
-        .unwrap();
-    assert!(!output.status.success(), "{output:?}");
-    assert_eq!(trace.take(), [PREPARE_ENTRY], "{output:?}");
+    assert!(trace.take().is_empty());
     herdr.abort();
 }
 
@@ -2265,7 +2269,7 @@ async fn message_notice_session_change_is_visible_to_the_sender() {
         .unwrap();
     let session_file = fixture.socket.with_file_name("fixture-review-session");
     let observe = async |session: &str| {
-        let expected = serde_json::json!(["fixture", "claude", session]).to_string();
+        let expected = serde_json::json!(["fixture", "codex", session]).to_string();
         timeout(Duration::from_secs(12), async {
             loop {
                 if operator
@@ -2330,8 +2334,8 @@ async fn message_notice_session_change_is_visible_to_the_sender() {
         );
     }
     assert_eq!(read_notice().await, (Some((1, 0)), false));
-    std::fs::write(&session_file, "review-session").unwrap();
-    observe("review-session").await;
+    std::fs::write(&session_file, REVIEW_SESSION).unwrap();
+    observe(REVIEW_SESSION).await;
     timeout(Duration::from_secs(12), async {
         loop {
             let (attempt, reserved) = read_notice().await;
@@ -2362,7 +2366,7 @@ async fn message_notice_session_change_is_visible_to_the_sender() {
     let old = MemberId("reviewer".into());
     let binding = run.seat_binding(&old).unwrap();
     let replacement = SeatBinding {
-        session_id: r#"["fixture","claude","remote-session"]"#.into(),
+        session_id: r#"["fixture","codex","remote-session"]"#.into(),
         ..binding.clone()
     };
     let changes = [SeatingChange::Transfer {
@@ -4497,7 +4501,7 @@ async fn check_open_wait_body_race(change: &'static str) {
     let writer_team = team.clone();
     let successor_binding = azami_formation::SeatBinding {
         pane_id: SUCCESSOR_PANE.into(),
-        session_id: r#"["fixture","claude","successor-session"]"#.into(),
+        session_id: r#"["fixture","codex","successor-session"]"#.into(),
         ..binding.clone()
     };
     let write = tokio::spawn(async move {

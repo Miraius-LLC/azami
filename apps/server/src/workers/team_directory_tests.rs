@@ -862,7 +862,7 @@ async fn notice_observation_gap(replace_generation: bool) {
                     },
                     (5000, 20000),
                     Some((&fixture.origin, &credential)),
-                    |_| Ok(()),
+                    |_, _| Ok(()),
                 )
                 .await
                 .unwrap()

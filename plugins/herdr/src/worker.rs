@@ -46,7 +46,10 @@ impl HerdrWorkerProvider {
                 .map(Arc::new)
             })
             .ok_or(HostUnavailable)?;
-        Ok(HerdrWorkerHost { socket })
+        Ok(HerdrWorkerHost {
+            socket,
+            refresh: tokio::sync::watch::channel(None).0,
+        })
     }
 }
 
@@ -78,9 +81,24 @@ fn herdr_socket_path(
 /// A local Herdr host with a fixed socket path.
 pub struct HerdrWorkerHost {
     socket: Arc<PathBuf>,
+    refresh: tokio::sync::watch::Sender<Option<azami_plugin::TargetId>>,
 }
 
 impl HerdrWorkerHost {
+    /// Resolve one selected target for a Member command.
+    ///
+    /// # Errors
+    /// Returns an error if the provider observation cannot be read.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub async fn member_session(
+        &self,
+        target: &azami_plugin::TargetId,
+        caller: Option<&str>,
+    ) -> Result<Option<azami_plugin::SessionId>, HostUnavailable> {
+        let caller =
+            caller.map(|id| crate::observation::claude_identity(target, id.to_owned()).binding);
+        self.member_binding_at(target, caller.as_ref()).await
+    }
     /// Compare a Claude Code caller session with a Herdr observation binding.
     pub fn matches_claude_session(binding: &azami_plugin::SessionId, session: &str) -> bool {
         crate::observation::matches_claude_session(binding, session)
@@ -102,13 +120,61 @@ impl HerdrWorkerHost {
 
 impl WorkerHost for HerdrWorkerHost {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
-        Box::pin(crate::observation::observe(Arc::clone(&self.socket)))
+        Box::pin(crate::observation::observe_with_refresh(
+            Arc::clone(&self.socket),
+            self.refresh.subscribe(),
+        ))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn member_binding_at<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+        expected: Option<&'a azami_plugin::SessionId>,
+    ) -> HostFuture<'a, Result<Option<azami_plugin::SessionId>, HostUnavailable>> {
+        Box::pin(async move {
+            Ok(
+                crate::observation::session_at(&self.socket, target, expected)
+                    .await?
+                    .and_then(|pane| pane.session.map(|session| session.id)),
+            )
+        })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn claude_session_hint<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+        peer: u32,
+    ) -> HostFuture<'a, ()> {
+        Box::pin(async move {
+            let Ok(processes) =
+                crate::observation::foreground_processes(&self.socket, target).await
+            else {
+                return;
+            };
+            let mut candidates = processes.iter().filter(|process| process.name == "claude");
+            if let Some(process) = candidates.next()
+                && candidates.next().is_none()
+                && descends_from(peer, process.pid)
+            {
+                self.refresh.send_replace(Some(target.clone()));
+            }
+        })
     }
 
     fn native_sessions(
         &self,
     ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
         Box::pin(crate::observation::native_sessions(&self.socket))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn native_sessions_at<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+    ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+        Box::pin(crate::observation::native_sessions_at(&self.socket, target))
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -128,46 +194,12 @@ impl WorkerHost for HerdrWorkerHost {
         })
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn native_socket_diagnostic<'a>(
         &'a self,
         target: &'a azami_plugin::TargetId,
     ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
-        Box::pin(async move {
-            use NativeRouteRejection as Rejection;
-
-            let pid = crate::observation::foreground_claude(&self.socket, target)
-                .await
-                .map_err(|_| Rejection::ObservationUnavailable)?
-                .ok_or(Rejection::ForegroundIdentityMismatch)?;
-            let identity = crate::observation::native_sessions(&self.socket)
-                .await
-                .map_err(|_| Rejection::ObservationUnavailable)?
-                .into_iter()
-                .find(|identity| identity.target == *target && identity.agent_label == "claude")
-                .ok_or(Rejection::AgentSessionMissing)?;
-            tokio::task::spawn_blocking(move || {
-                let socket = claude_socket(pid).ok_or(Rejection::SocketMissing)?;
-                let config = claude_process_config(pid).ok_or(Rejection::ObservationUnavailable)?;
-                verify_claude_registry(&config, pid, &socket.path, &identity.id)?;
-                Ok(socket)
-            })
-            .await
-            .map_err(|_| Rejection::ObservationUnavailable)?
-        })
-    }
-
-    #[cfg(target_os = "macos")]
-    fn native_socket_diagnostic<'a>(
-        &'a self,
-        target: &'a azami_plugin::TargetId,
-    ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
-        Box::pin(macos_claude_socket(
-            &self.socket,
-            target,
-            Path::new("/private/tmp/cc-socks"),
-            claude_process_config,
-        ))
+        Box::pin(async move { resolve_claude(&self.socket, target).await?.socket() })
     }
 
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
@@ -184,7 +216,7 @@ impl WorkerHost for HerdrWorkerHost {
 }
 
 #[cfg(target_os = "linux")]
-fn claude_socket(process_id: u32) -> Option<NativeSocket> {
+fn claude_socket(process_id: u32) -> Option<PathBuf> {
     use std::{collections::BTreeSet, fs, os::unix::fs::FileTypeExt};
 
     let descriptors = fs::read_dir(format!("/proc/{process_id}/fd")).ok()?;
@@ -223,10 +255,7 @@ fn claude_socket(process_id: u32) -> Option<NativeSocket> {
     if candidates.len() != 1 {
         return None;
     }
-    Some(NativeSocket {
-        path: candidates.into_iter().next()?,
-        process_id,
-    })
+    candidates.into_iter().next()
 }
 
 #[cfg(target_os = "linux")]
@@ -292,34 +321,27 @@ fn claude_config_from_environment<'a>(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn verify_claude_registry(
+#[derive(Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClaudeRegistration {
+    pid: u32,
+    session_id: String,
+    messaging_socket_path: Option<PathBuf>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn read_claude_registration(
     config: &Path,
     pid: u32,
-    socket: &Path,
-    expected_session: &str,
-) -> Result<(), NativeRouteRejection> {
-    use std::fs::{self, File};
-    use std::io::Read as _;
-    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-
+    uid: u32,
+) -> Result<(ClaudeRegistration, std::time::SystemTime), NativeRouteRejection> {
     use rustix::fs::{Mode, OFlags, open, openat};
-
-    use NativeRouteRejection as Rejection;
-
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Registration {
-        pid: u32,
-        session_id: String,
-        messaging_socket_path: PathBuf,
-    }
+    use std::fs::File;
+    use std::io::Read as _;
+    use std::os::unix::fs::MetadataExt as _;
 
     const MAX_RECORD_BYTES: u64 = 16 * 1024;
-    let unavailable = Rejection::ObservationUnavailable;
-    let socket_metadata = fs::symlink_metadata(socket).map_err(|_| unavailable)?;
-    if !socket_metadata.file_type().is_socket() {
-        return Err(unavailable);
-    }
+    let unavailable = NativeRouteRejection::ObservationUnavailable;
     let sessions = File::from(
         open(
             config.join("sessions"),
@@ -339,14 +361,10 @@ fn verify_claude_registry(
         .map_err(|_| unavailable)?,
     );
     let metadata = record.metadata().map_err(|_| unavailable)?;
-    // Claude can create a group-writable file under umask 002. A private
-    // directory prevents other users from reaching that file.
-    let private_directory = directory.uid() == metadata.uid() && directory.mode() & 0o077 == 0;
+    let private_directory = directory.uid() == uid && directory.mode() & 0o077 == 0;
     if !metadata.is_file()
-        || metadata.uid() != socket_metadata.uid()
+        || metadata.uid() != uid
         || (metadata.mode() & 0o022 != 0 && !private_directory)
-        || metadata.modified().map_err(|_| unavailable)?
-            < socket_metadata.modified().map_err(|_| unavailable)?
     {
         return Err(unavailable);
     }
@@ -358,71 +376,311 @@ fn verify_claude_registry(
     if bytes.len() as u64 > MAX_RECORD_BYTES {
         return Err(unavailable);
     }
-    let registration: Registration = serde_json::from_slice(&bytes).map_err(|_| unavailable)?;
-    if registration.pid != pid
-        || registration.session_id.is_empty()
-        || !registration.messaging_socket_path.is_absolute()
-        || fs::canonicalize(registration.messaging_socket_path).map_err(|_| unavailable)?
+    let registration: ClaudeRegistration =
+        serde_json::from_slice(&bytes).map_err(|_| unavailable)?;
+    if registration.pid != pid || registration.session_id.is_empty() {
+        return Err(unavailable);
+    }
+    Ok((registration, metadata.modified().map_err(|_| unavailable)?))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn verify_registered_socket(
+    registration: &ClaudeRegistration,
+    modified: std::time::SystemTime,
+    socket: &Path,
+    uid: u32,
+) -> Result<(u64, u64), NativeRouteRejection> {
+    use std::{
+        fs,
+        os::unix::fs::{FileTypeExt as _, MetadataExt as _},
+    };
+
+    let unavailable = NativeRouteRejection::ObservationUnavailable;
+    let registered = registration
+        .messaging_socket_path
+        .as_ref()
+        .ok_or(unavailable)?;
+    let metadata = fs::symlink_metadata(socket).map_err(|_| unavailable)?;
+    if !registered.is_absolute()
+        || !metadata.file_type().is_socket()
+        || metadata.uid() != uid
+        || modified < metadata.modified().map_err(|_| unavailable)?
+        || fs::canonicalize(registered).map_err(|_| unavailable)?
             != fs::canonicalize(socket).map_err(|_| unavailable)?
     {
         return Err(unavailable);
     }
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+fn verify_claude_registry(
+    config: &Path,
+    pid: u32,
+    socket: &Path,
+    expected_session: &str,
+) -> Result<(), NativeRouteRejection> {
+    use std::os::unix::fs::MetadataExt as _;
+    let uid = std::fs::symlink_metadata(socket)
+        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?
+        .uid();
+    let (registration, modified) = read_claude_registration(config, pid, uid)?;
+    verify_registered_socket(&registration, modified, socket, uid)?;
     if registration.session_id != expected_session {
-        return Err(Rejection::AgentSessionMismatch);
+        return Err(NativeRouteRejection::AgentSessionMismatch);
     }
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-async fn macos_claude_socket(
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(PartialEq)]
+struct ClaudeForeground {
+    pid: u32,
+    generation: std::num::NonZeroU64,
+    path: Option<PathBuf>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) struct ClaudeObservation {
+    pub(crate) identity: NativeSessionIdentity,
+    foreground: ClaudeForeground,
+    pub(crate) continuity_only: bool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl ClaudeObservation {
+    pub(crate) fn generation(&self) -> (u32, std::num::NonZeroU64) {
+        (self.foreground.pid, self.foreground.generation)
+    }
+
+    fn socket(self) -> Result<NativeSocket, NativeRouteRejection> {
+        if self.continuity_only {
+            return Err(NativeRouteRejection::SocketMissing);
+        }
+        Ok(NativeSocket {
+            path: self
+                .foreground
+                .path
+                .ok_or(NativeRouteRejection::SocketMissing)?,
+            process_id: self.foreground.pid,
+            #[cfg(target_os = "macos")]
+            process_generation: self.foreground.generation,
+            #[cfg(target_os = "macos")]
+            identity: self.identity,
+        })
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn resolve_claude(
+    herdr: &Path,
+    target: &azami_plugin::TargetId,
+) -> Result<ClaudeObservation, NativeRouteRejection> {
+    resolve_claude_at(
+        herdr,
+        target,
+        Path::new("/private/tmp/cc-socks"),
+        claude_process_config,
+    )
+    .await
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn resolve_claude_at(
     herdr: &Path,
     target: &azami_plugin::TargetId,
     root: &Path,
     process_config: impl FnOnce(u32) -> Option<PathBuf> + Send + 'static,
-) -> Result<NativeSocket, NativeRouteRejection> {
-    let uid =
-        macos_worker_effective_uid().ok_or(NativeRouteRejection::WorkerIdentityUnavailable)?;
-    let observed = verify_macos_foreground(herdr, target, root, uid).await?;
-    let identity = crate::observation::macos_claude_session(herdr, target).await?;
-    let pid = observed.agent.pid;
-    let path = observed.path.clone();
-    let expected_session = identity.id.clone();
-    tokio::task::spawn_blocking(move || {
-        let config = process_config(pid).ok_or(NativeRouteRejection::ObservationUnavailable)?;
-        verify_claude_registry(&config, pid, &path, &expected_session)
+) -> Result<ClaudeObservation, NativeRouteRejection> {
+    use NativeRouteRejection as Rejection;
+    use tokio::net::UnixStream;
+
+    #[cfg(target_os = "macos")]
+    let uid = macos_worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
+    #[cfg(target_os = "linux")]
+    let uid = UnixStream::pair()
+        .and_then(|(stream, _)| stream.peer_cred())
+        .map_err(|_| Rejection::WorkerIdentityUnavailable)?
+        .uid();
+
+    let observed = claude_foreground(herdr, target, root, uid).await?;
+    let pid = observed.pid;
+    let (config, registration, modified) = tokio::task::spawn_blocking(move || {
+        let config = process_config(pid).ok_or(Rejection::ObservationUnavailable)?;
+        let (registration, modified) = read_claude_registration(&config, pid, uid)?;
+        Ok::<_, Rejection>((config, registration, modified))
     })
     .await
-    .map_err(|_| NativeRouteRejection::ObservationUnavailable)??;
-    let current = verify_macos_foreground(herdr, target, root, uid).await?;
-    if current.agent.pid == observed.agent.pid && current.generation != observed.generation {
-        return Err(NativeRouteRejection::ProcessGenerationMismatch);
+    .map_err(|_| Rejection::ObservationUnavailable)??;
+    let mut socket_file = None;
+    let peer = if let Some(path) = &observed.path {
+        socket_file = Some(verify_registered_socket(
+            &registration,
+            modified,
+            path,
+            uid,
+        )?);
+        match UnixStream::connect(path).await {
+            Ok(stream) => {
+                verify_claude_peer(&stream, pid, uid)?;
+                Some(stream)
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                ) =>
+            {
+                None
+            }
+            Err(_) => return Err(Rejection::SocketConnectFailed),
+        }
+    } else {
+        None
+    };
+    if claude_foreground(herdr, target, root, uid).await? != observed {
+        return Err(Rejection::ForegroundChanged);
     }
-    if current != observed {
-        return Err(NativeRouteRejection::ForegroundChanged);
+    let path = observed.path.clone();
+    let confirmed = tokio::task::spawn_blocking(move || {
+        let (confirmed, modified) = read_claude_registration(&config, pid, uid)?;
+        if confirmed != registration {
+            return Err(Rejection::ForegroundChanged);
+        }
+        if let Some(path) = path.as_deref()
+            && Some(verify_registered_socket(&confirmed, modified, path, uid)?) != socket_file
+        {
+            return Err(Rejection::SocketChanged);
+        }
+        Ok(confirmed)
+    })
+    .await
+    .map_err(|_| Rejection::ObservationUnavailable)??;
+    if let Some(stream) = &peer {
+        verify_claude_peer(stream, pid, uid)?;
     }
-    Ok(NativeSocket {
-        path: observed.path,
-        process_id: observed.agent.pid,
-        process_generation: observed.generation,
-        identity,
+    Ok(ClaudeObservation {
+        identity: crate::observation::claude_identity(target, confirmed.session_id),
+        foreground: observed,
+        continuity_only: peer.is_none(),
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn verify_claude_peer(
+    stream: &tokio::net::UnixStream,
+    pid: u32,
+    uid: u32,
+) -> Result<(), NativeRouteRejection> {
+    use NativeRouteRejection as Rejection;
+    let unavailable = Rejection::PeerIdentityUnavailable;
+    #[cfg(target_os = "macos")]
+    let (peer_uid, peer_pid) = {
+        use nix::sys::socket::{getsockopt, sockopt::LocalPeerPid};
+        let (uid, _) = nix::unistd::getpeereid(stream).map_err(|_| unavailable)?;
+        (
+            uid.as_raw(),
+            getsockopt(stream, LocalPeerPid).map_err(|_| unavailable)?,
+        )
+    };
+    #[cfg(target_os = "linux")]
+    let (peer_uid, peer_pid) = {
+        let peer = stream.peer_cred().map_err(|_| unavailable)?;
+        (peer.uid(), peer.pid().ok_or(unavailable)?)
+    };
+    if peer_uid != uid {
+        return Err(Rejection::PeerUidMismatch);
+    }
+    if u32::try_from(peer_pid).ok() != Some(pid) {
+        return Err(Rejection::PeerPidMismatch);
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn descends_from(mut peer: u32, foreground: u32) -> bool {
+    for _ in 0..8 {
+        if peer <= 1 {
+            return false;
+        }
+        if peer == foreground {
+            return true;
+        }
+        let Some(parent) = parent_process(peer) else {
+            return false;
+        };
+        peer = parent;
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn parent_process(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(") ")?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+#[cfg(target_os = "macos")]
+fn parent_process(pid: u32) -> Option<u32> {
+    use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
+    Some(proc_pidinfo::<ProcBSDInfo>(Pid(pid)).ok()??.pbi_ppid.0)
+}
+
+#[cfg(target_os = "linux")]
+async fn claude_foreground(
+    herdr: &Path,
+    target: &azami_plugin::TargetId,
+    _root: &Path,
+    uid: u32,
+) -> Result<ClaudeForeground, NativeRouteRejection> {
+    use NativeRouteRejection as Rejection;
+    use std::os::unix::fs::MetadataExt as _;
+    let mut candidates = crate::observation::foreground_processes(herdr, target)
+        .await?
+        .into_iter()
+        .filter(|process| process.name == "claude" && process.pid != 0);
+    let pid = candidates
+        .next()
+        .ok_or(Rejection::ForegroundIdentityMismatch)?
+        .pid;
+    if candidates.next().is_some() {
+        return Err(Rejection::ForegroundMultiple);
+    }
+    let dir = PathBuf::from(format!("/proc/{pid}"));
+    if std::fs::metadata(&dir)
+        .map_err(|_| Rejection::ProcessUnavailable)?
+        .uid()
+        != uid
+    {
+        return Err(Rejection::ProcessUidMismatch);
+    }
+    let stat =
+        std::fs::read_to_string(dir.join("stat")).map_err(|_| Rejection::ProcessUnavailable)?;
+    let generation = stat
+        .rsplit_once(") ")
+        .and_then(|(_, fields)| fields.split_whitespace().nth(19))
+        .and_then(|start| start.parse().ok())
+        .ok_or(Rejection::ProcessUnavailable)?;
+    Ok(ClaudeForeground {
+        pid,
+        generation,
+        path: claude_socket(pid),
     })
 }
 
 #[cfg(target_os = "macos")]
-#[derive(PartialEq)]
-struct VerifiedMacosForeground {
-    agent: crate::observation::ForegroundProcess,
-    generation: std::num::NonZeroU64,
-    path: PathBuf,
-}
-
-#[cfg(target_os = "macos")]
-async fn verify_macos_foreground(
+async fn claude_foreground(
     herdr: &Path,
     target: &azami_plugin::TargetId,
     root: &Path,
     uid: u32,
-) -> Result<VerifiedMacosForeground, NativeRouteRejection> {
+) -> Result<ClaudeForeground, NativeRouteRejection> {
     use NativeRouteRejection as Rejection;
 
     let processes = crate::observation::foreground_processes(herdr, target).await?;
@@ -432,7 +690,8 @@ async fn verify_macos_foreground(
     let mut candidate = None;
     for agent in processes.into_iter().filter(|process| process.pid != 0) {
         let path = match private_macos_socket_path(root, agent.pid, uid) {
-            Ok(path) => path,
+            Ok(path) => Some(path),
+            Err(Rejection::SocketMissing) if agent.name == "claude" => None,
             Err(Rejection::SocketMissing) => continue,
             Err(error) => return Err(error),
         };
@@ -442,8 +701,8 @@ async fn verify_macos_foreground(
     }
     let (agent, path) = candidate.ok_or(Rejection::SocketMissing)?;
     let generation = macos_process_identity(agent.pid, &agent.name, uid)?;
-    Ok(VerifiedMacosForeground {
-        agent,
+    Ok(ClaudeForeground {
+        pid: agent.pid,
         generation,
         path,
     })
@@ -670,7 +929,7 @@ mod tests {
     async fn macos_socket_accepts_a_unique_session_among_seven_other_processes() {
         for change_helpers in [false, true] {
             assert!(
-                macos_foreground_fixture(&[0o600], change_helpers, "native-session")
+                macos_foreground_fixture(&[0o600], change_helpers, &["native-session"], false)
                     .await
                     .is_ok()
             );
@@ -688,7 +947,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                macos_foreground_fixture(modes, false, "native-session").await,
+                macos_foreground_fixture(modes, false, &["native-session"], false).await,
                 Err(reason)
             );
         }
@@ -698,17 +957,36 @@ mod tests {
     #[tokio::test]
     async fn macos_socket_rejects_invalid_permissions_alongside_a_valid_candidate() {
         assert_eq!(
-            macos_foreground_fixture(&[0o600, 0o660], false, "native-session").await,
+            macos_foreground_fixture(&[0o600, 0o660], false, &["native-session"], false).await,
             Err(NativeRouteRejection::SocketPermissions)
         );
     }
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn macos_socket_rejects_a_stale_herdr_session_before_input() {
-        assert_eq!(
-            macos_foreground_fixture(&[0o600], false, "replacement-session").await,
-            Err(NativeRouteRejection::AgentSessionMismatch)
+    async fn macos_socket_uses_the_registry_when_herdr_is_stale() {
+        let socket = macos_foreground_fixture(&[0o600], false, &["replacement-session"], false)
+            .await
+            .unwrap();
+        assert_eq!(socket.identity.id, "replacement-session");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_late_b_hint_cannot_prevent_returning_to_a_without_an_a_hint() {
+        let socket = macos_foreground_fixture(&[0o600], false, &["A", "B", "A"], false)
+            .await
+            .unwrap();
+        assert_eq!(socket.identity.id, "A");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_socket_outage_preserves_only_the_matching_registration() {
+        assert!(
+            macos_foreground_fixture(&[0o600], false, &["A"], true)
+                .await
+                .is_ok()
         );
     }
 
@@ -716,7 +994,8 @@ mod tests {
     async fn macos_foreground_fixture(
         socket_modes: &[u32],
         change_helpers: bool,
-        registered_session: &str,
+        registrations: &[&str],
+        close_socket: bool,
     ) -> Result<NativeSocket, NativeRouteRejection> {
         use proc_pidinfo::{ProcBSDInfo, proc_pidinfo_self};
         use std::{fs, os::unix::fs::PermissionsExt};
@@ -735,7 +1014,7 @@ mod tests {
         fs::create_dir(&registry).unwrap();
         fs::set_permissions(&registry, fs::Permissions::from_mode(0o700)).unwrap();
         let extra_pid = pid + 1;
-        let sockets = [pid, extra_pid]
+        let mut sockets = [pid, extra_pid]
             .into_iter()
             .zip(socket_modes.iter().copied())
             .map(|(id, mode)| {
@@ -745,16 +1024,6 @@ mod tests {
                 listener
             })
             .collect::<Vec<_>>();
-        fs::write(
-            registry.join(format!("{pid}.json")),
-            serde_json::json!({
-                "pid": pid,
-                "sessionId": registered_session,
-                "messagingSocketPath": path,
-            })
-            .to_string(),
-        )
-        .unwrap();
         let agent_info = proc_pidinfo_self::<ProcBSDInfo>().unwrap().unwrap();
         let target = TargetId("pane".into());
         let serve = async {
@@ -808,16 +1077,55 @@ mod tests {
                     .unwrap();
             }
         };
-        let config = directory.path().to_path_buf();
         let selected = tokio::time::timeout(Duration::from_secs(4), async {
             tokio::select! {
-                value = macos_claude_socket(&herdr_path, &target, &root, move |_| Some(config)) => value,
+                value = async {
+                    let mut selected = None;
+                    let (hints, mut refresh) = tokio::sync::watch::channel(None);
+                    for (index, registered_session) in registrations.iter().enumerate() {
+                        fs::write(
+                            registry.join(format!("{pid}.json")),
+                            serde_json::json!({
+                                "pid": pid,
+                                "sessionId": registered_session,
+                                "messagingSocketPath": path,
+                            })
+                            .to_string(),
+                        )
+                        .unwrap();
+
+                        if index == 2 {
+                            // The delayed B hook requests a refresh of this target.
+                            // Intake does not pass its claimed ID to the resolver.
+                            hints.send_replace(Some(target.clone()));
+                            crate::observation::wait_for_hint(&mut refresh).await;
+                        }
+                        let config = directory.path().to_path_buf();
+                        let seen = resolve_claude_at(&herdr_path, &target, &root, move |_| Some(config)).await?.socket()?;
+                        assert_eq!(&seen.identity.id, registered_session);
+                        if let Some(prior) = &selected {
+                            let prior: &NativeSocket = prior;
+                            assert_eq!(seen.process_generation, prior.process_generation);
+                            assert_eq!(seen.path, prior.path);
+                        }
+                        selected = Some(seen);
+                    }
+                    let selected = selected.expect("fixture has a registration");
+                    if close_socket {
+                        sockets.clear();
+                        let config = directory.path().to_path_buf();
+                        let observed = resolve_claude_at(&herdr_path, &target, &root, move |_| Some(config)).await?;
+                        assert_eq!(observed.identity, selected.identity);
+                        assert_eq!(observed.generation().1, selected.process_generation);
+                        assert!(observed.continuity_only);
+                        assert_eq!(observed.socket(), Err(NativeRouteRejection::SocketMissing));
+                    }
+                    Ok::<_, NativeRouteRejection>(selected)
+                } => value,
                 () = serve => unreachable!(),
             }
-        })
-        .await;
+        }).await.unwrap()?;
         drop(sockets);
-        let selected = selected.unwrap()?;
         assert_eq!(selected.process_id, pid);
         assert_eq!(selected.path, path);
         Ok(selected)

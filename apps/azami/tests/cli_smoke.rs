@@ -4232,7 +4232,7 @@ mod worker_connection {
                     label: Some(label.into()),
                     session: session
                         .map(|session| ObservedSession {
-                            session_id: format!(r#"["fixture","claude","{session}"]"#),
+                            session_id: format!(r#"["fixture","codex","{session}"]"#),
                             ..Default::default()
                         })
                         .into(),
@@ -4287,7 +4287,7 @@ mod worker_connection {
                         r#"{"id":"observations","result":{"type":"subscription_started"}}"#
                     } else {
                         assert!(request.contains("session.snapshot"), "{request}");
-                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}}]}}}"#
+                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}}]}}}"#
                     };
                     stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
                     stream.get_mut().write_all(b"\n").await.unwrap();
@@ -5699,7 +5699,7 @@ mod worker_connection {
         const NATIVE_ID: &str = "e7393f7a-5df7-4984-a32e-5e805aa92377";
 
         fn session(name: &str) -> azami_plugin::SessionId {
-            azami_plugin::SessionId(format!(r#"["fixture","claude","{name}-session"]"#))
+            azami_plugin::SessionId(format!(r#"["fixture","codex","{name}-session"]"#))
         }
 
         fn identity() -> azami_plugin::worker::NativeSessionIdentity {
@@ -5726,6 +5726,7 @@ mod worker_connection {
                     target: azami_plugin::TargetId(format!("{name}-pane")),
                     label: Some(name.into()),
                     session: Some(azami_plugin::SessionObservation {
+                        continuity_only: false,
                         id: Self::session(name),
                         agent_label: Some("claude".into()),
                         activity: None,
@@ -5931,7 +5932,7 @@ mod worker_connection {
                     pane_id: format!("{name}-pane"),
                     label: Some(name.into()),
                     session: ObservedSession {
-                        session_id: format!(r#"["fixture","claude","{name}-session"]"#),
+                        session_id: format!(r#"["fixture","codex","{name}-session"]"#),
                         ..Default::default()
                     }
                     .into(),
@@ -6005,10 +6006,10 @@ mod worker_connection {
                             return;
                         }
                         if matches!(reply, Some(SnapshotReply::Replaced)) {
-                            stream.get_mut().write_all(b"{\"id\":\"snapshot\",\"result\":{\"type\":\"session_snapshot\",\"snapshot\":{\"panes\":[{\"pane_id\":\"lead-pane\",\"agent_session\":{\"source\":\"fixture\",\"agent\":\"claude\",\"kind\":\"id\",\"value\":\"replacement-session\"}}]}}}\n").await.unwrap();
+                            stream.get_mut().write_all(b"{\"id\":\"snapshot\",\"result\":{\"type\":\"session_snapshot\",\"snapshot\":{\"panes\":[{\"pane_id\":\"lead-pane\",\"agent_session\":{\"source\":\"fixture\",\"agent\":\"codex\",\"kind\":\"id\",\"value\":\"replacement-session\"}}]}}}\n").await.unwrap();
                             return;
                         }
-                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}},{"pane_id":"work-a-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-a-session"}},{"pane_id":"work-b-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-b-session"}},{"pane_id":"work-c-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-c-session"}},{"pane_id":"work-d-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-d-session"}}]}}}"#
+                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"review-session"}},{"pane_id":"work-a-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-a-session"}},{"pane_id":"work-b-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-b-session"}},{"pane_id":"work-c-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-c-session"}},{"pane_id":"work-d-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-d-session"}}]}}}"#
                     };
                     let response = if replacement_active.load(std::sync::atomic::Ordering::SeqCst) {
                         response.replace("lead-session", "replacement-session")
@@ -7669,7 +7670,7 @@ mod worker_connection {
             let mut observed: Vec<ObservedPane> = panes();
             if replacement {
                 observed[0].session.as_option_mut().unwrap().session_id =
-                    r#"["fixture","claude","replacement-session"]"#.into();
+                    r#"["fixture","codex","replacement-session"]"#.into();
             }
             worker
                 .report_observations(
@@ -7870,7 +7871,7 @@ mod worker_connection {
             run_id: run.into(),
             member_id: "leader".into(),
             pane_id: "lead-pane".into(),
-            session_id: r#"["fixture","claude","lead-session"]"#.into(),
+            session_id: r#"["fixture","codex","lead-session"]"#.into(),
             ..Default::default()
         };
         let preparation = exchange
@@ -9233,7 +9234,7 @@ mod worker_connection {
         .await
         .unwrap();
         assert!(report.status.success(), "{report:?}");
-        let session = r#"["fixture","claude","review-session"]"#;
+        let session = r#"["fixture","codex","review-session"]"#;
         let bind = worker
             .bind_delivery_session(BindDeliverySessionRequest {
                 command_id: "bind-input-fixture".into(),
@@ -10900,6 +10901,8 @@ mod worker_connection {
                 r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"pane"}]}}}"#,
             )
             .await;
+            let (mut foreground, _) = listener.accept().await.unwrap();
+            reply(&mut foreground, "pane.process_info", r#"{"id":"process","result":{"type":"pane_process_info","process_info":{"pane_id":"pane","foreground_processes":[]}}}"#).await;
             subscription
         }
 
@@ -11709,12 +11712,15 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
     assert_eq!(summary.lines().count(), 2);
     let configured = paths.map(|path| std::fs::read_to_string(fixture.0.join(path)).unwrap());
     let token = "a".repeat(64);
-    for (file, provider_fields) in configured.iter().zip(["", r#","turn_id":"fixture-turn""#]) {
+    for (file, (provider_fields, hook_count)) in configured
+        .iter()
+        .zip([("", 2), (r#","turn_id":"fixture-turn""#, 1)])
+    {
         assert!(file.contains("other-hook"));
         assert!(file.contains("\"Stop\": []"));
         assert!(file.contains("\"custom\": true"));
         assert!(!file.contains("\"azami hook-receipt\""));
-        assert_eq!(file.matches(" hook-receipt ").count(), 1);
+        assert_eq!(file.matches(" hook-receipt ").count(), hook_count);
         assert!(file.contains(env!("CARGO_BIN_EXE_azami")));
         let command = installed_receipt_hook(file);
         let mut hook = Command::new("/bin/sh")

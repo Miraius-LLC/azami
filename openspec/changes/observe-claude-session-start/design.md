@@ -42,14 +42,20 @@ supply an observed ID. Coalesce refresh requests and leave Claude and
 Receipt intake independent of hint availability.
 
 Use the existing snapshot, lifecycle updates and quiet reconciliation
-for discovery. Keep an accepted conflicting hint scoped to the
-foreground generation until registration agrees or that generation
-ends. A managed supervisor that accepts targeted hints forwards this
+for discovery. A conflicting hint invalidates evidence sampled before
+the hint. Resolve the target again after receiving it, with independent
+foreground, registry and peer evidence. If those checks agree on A,
+publish A even when the hint reported B. This covers A to B to A in
+one foreground generation, with a late B hint and a lost A hint. A
+timer or the provider's session value cannot clear the conflict.
+A managed supervisor that accepts targeted hints forwards this
 evidence over the existing private link to a compatible active child.
 The child rechecks the generation before using it. Treat the frame
 as a one-way hint with no persistence. If the child cannot support it,
 leave targeted hints disabled and rely on quiet reconciliation.
-No Server RPC, credential, durable queue or extra process is required.
+The first managed implementation uses quiet reconciliation and leaves
+the private child link unchanged. No Server RPC, credential, durable
+queue or extra process is required.
 
 Build the Worker candidate set from current provider Claude metadata,
 previously verified Claude targets still present, and present panes
@@ -91,8 +97,8 @@ unchanged A while withholding reuse as a new seat candidate.
 A new ID, a foreground replacement, contradictory evidence, or loss
 of observation continuity requires fresh verification. If an
 authenticated foreground hook reports B while the registry still
-reports A, mark the identity unknown. A late or duplicate notification
-cannot supply B or permanently retire a verified session. Once a
+reports A, invalidate evidence sampled before the hint. A fresh,
+complete check after the hint can establish A again. Once a
 contradiction is known, withhold A from subsequent checks while the
 provider continues to report that stale value. Only fresh foreground
 verification of A can establish that Claude actually returned to A.
@@ -112,8 +118,8 @@ Worker is reconciling.
    and the socket identity. Read the registration again immediately
    before publication while checking that it still matches that
    foreground generation, socket and peer. A change during the check,
-   or a conflicting authenticated foreground hint, leaves identity
-   unknown until current evidence settles. The hook value alone
+   or a hint received after sampling began, leaves identity unknown
+   until a new independent check completes. The hook value alone
    cannot establish B. A verified B takes precedence over a stale or
    missing Herdr ID.
 3. Before native input, keep the existing admission fence and repeat

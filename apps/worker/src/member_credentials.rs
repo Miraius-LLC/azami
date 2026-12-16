@@ -204,6 +204,7 @@ mod discovery_tests {
             target: TargetId("pane".into()),
             label: None,
             session: Some(SessionObservation {
+                continuity_only: false,
                 id: SessionId(session.into()),
                 agent_label: None,
                 activity: None,
