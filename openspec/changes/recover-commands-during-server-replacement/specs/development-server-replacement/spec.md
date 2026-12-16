@@ -30,9 +30,9 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **AND** a fresh proof and current authorization are required before the Server issues a credential
 - **AND** a definitive refusal during preparation or the second exchange is returned to the caller
 
-#### Scenario: Resume a pending Task wait after observation loss
+#### Scenario: Resume a pending Task wait after Worker reconnection
 
-- **WHEN** a pending Task wait uses a prepared reader and the Ledger still confirms its seat but the Worker observation is temporarily missing
+- **WHEN** a pending Task wait uses a prepared reader and the Ledger still confirms its seat and the Worker observation is temporarily missing or confirms the same session on a new connection
 - **THEN** the Server returns transient observation unavailability
 - **AND** the client prepares a new reader for the same placement and resumes at its first unconfirmed position within the original wait timeout
 - **AND** a confirmed seat or binding change remains an immediate refusal

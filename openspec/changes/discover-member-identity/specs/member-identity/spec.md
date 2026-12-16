@@ -43,8 +43,15 @@ supply authority for a subsequent command.
 
 - **WHEN** a user with access to the enrolled Worker credential selects another real pane on that Node through HERDR_PANE_ID
 - **AND** its unique local observation and current server binding match
+- **AND** any supplied Claude Code caller session matches that observation
 - **THEN** discovery returns that selected pane's active Run, Member and Role
 - **AND** it does not claim that the invoking process originated in that pane or prevent impersonation within the same OS user
+
+#### Scenario: Reject an inconsistent Claude Code caller session
+
+- **WHEN** Claude Code supplies a caller session ID and it differs from the current Claude session observed in the selected pane
+- **THEN** the CLI refuses Member reads and writes before requesting authority from the Server
+- **AND** it tells the caller to ask a person to resume from the correct pane and verify the seat without disclosing either session ID
 
 #### Scenario: Reject absent or replaced binding
 
