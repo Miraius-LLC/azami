@@ -3,9 +3,8 @@
 ### Requirement: Observe the current foreground Claude session
 
 Azami SHALL reconcile the current foreground Claude session using the
-local process and registration evidence. An authenticated local
-SessionStart MAY prompt this reconciliation. The reconciliation SHALL
-also cover Claude windows with a missing provider ID and a lost
+local process and registration evidence. Reconciliation SHALL cover
+Claude windows with a missing provider ID without requiring a lifecycle
 notification. The Worker and CLI SHALL use the same checks and prefer
 the verified foreground identity over conflicting provider metadata.
 
@@ -21,21 +20,20 @@ the verified foreground identity over conflicting provider metadata.
 - **THEN** ordinary reads and writes can still use the matching placement under the existing authorization checks
 - **AND** the observation cannot authorize new placement or native input from that evidence alone
 
-#### Scenario: An authenticated foreground report disagrees with the registration
+#### Scenario: A pane was skipped while the provider changed
 
-- **WHEN** the verified foreground process reports B while the current registration still identifies A
-- **THEN** Azami waits for fresh agreeing evidence before publishing B
-- **AND** stale provider metadata for A cannot restore the earlier observed binding
+- **WHEN** a pane reports a different or missing provider ID and a fresh local check cannot establish its identity
+- **THEN** Azami publishes the identity as unknown
+- **AND** an earlier picker reference cannot authorize seating
 
-#### Scenario: A background or stale hook reports another session
+#### Scenario: A socket outage survives a Worker restart
 
-- **WHEN** a SessionStart report cannot be associated with the current foreground process and native registration
-- **THEN** the report cannot set the observed identity
-- **AND** incomplete evidence cannot establish a replacement session or loss of the old placement
+- **WHEN** the first snapshot after restart independently corroborates the same foreground and registered session as the provider
+- **THEN** Azami can verify the existing matching seat while withholding fresh seating and input until full evidence is available
 
 ### Requirement: Keep session observation separate from seat authorization
 
-A SessionStart notification SHALL NOT create or move a seat, grant
+An observation SHALL NOT create or move a seat, grant
 Member credentials, or redirect a Delivery. A changed session SHALL
 use explicit placement recovery. A notice retains its original
 deadline. Input of unknown outcome SHALL NOT be sent again on the

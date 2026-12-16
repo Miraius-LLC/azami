@@ -45,7 +45,6 @@ impl WorkerHost for Host {
                     target: TargetId("pane".into()),
                     label: None,
                     session: Some(SessionObservation {
-                        continuity_only: false,
                         id: SessionId(format!("session-{number}")),
                         agent_label: None,
                         activity: None,

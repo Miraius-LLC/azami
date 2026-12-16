@@ -280,6 +280,7 @@ impl WorkerTransport {
                         return "observation_unavailable";
                     };
                     match pane.observation.session.as_ref() {
+                        Some(session) if session.continuity_only => "observation_unavailable",
                         Some(session) if session.session_id != destination.session_id => {
                             "binding_changed"
                         }

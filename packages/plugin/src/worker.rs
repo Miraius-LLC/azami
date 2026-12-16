@@ -78,11 +78,6 @@ pub trait WorkerHost: Send + Sync {
         })
     }
 
-    /// Request a fresh observation after a lifecycle hook from a local peer.
-    fn claude_session_hint<'a>(&'a self, _target: &'a TargetId, _peer: u32) -> HostFuture<'a, ()> {
-        Box::pin(std::future::ready(()))
-    }
-
     /// Read current native identities without interpreting opaque bindings.
     fn native_sessions(
         &self,
@@ -107,6 +102,22 @@ pub trait WorkerHost: Send + Sync {
         Box::pin(std::future::ready(Ok(false)))
     }
 
+    /// Compare a prompt hook's session with local evidence, without opening a delivery route.
+    fn receipt_session_matches<'a>(
+        &'a self,
+        session_id: &'a str,
+        _peer_pid: Option<u32>,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        Box::pin(async move {
+            let sessions = self.native_sessions().await?;
+            Ok(sessions
+                .iter()
+                .filter(|session| session.id == session_id)
+                .count()
+                == 1)
+        })
+    }
+
     /// Find a local socket owned by the current native target, if supported.
     fn native_socket<'a>(
         &'a self,
@@ -125,6 +136,30 @@ pub trait WorkerHost: Send + Sync {
                 .await
                 .map_err(|_| NativeRouteRejection::ObservationUnavailable)?
                 .ok_or(NativeRouteRejection::SocketMissing)
+        })
+    }
+
+    /// Read a native socket and its verified target identity together.
+    fn native_socket_with_identity<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<(NativeSocket, NativeSessionIdentity), NativeRouteRejection>> {
+        Box::pin(async move {
+            let socket = self.native_socket_diagnostic(target).await?;
+            let sessions = self
+                .native_sessions_at(target)
+                .await
+                .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
+            let mut matches = sessions
+                .into_iter()
+                .filter(|session| session.target == *target);
+            let identity = matches
+                .next()
+                .ok_or(NativeRouteRejection::AgentSessionMissing)?;
+            if matches.next().is_some() {
+                return Err(NativeRouteRejection::PaneMismatch);
+            }
+            Ok((socket, identity))
         })
     }
 
@@ -149,10 +184,6 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         (**self).member_binding_at(target, expected)
     }
 
-    fn claude_session_hint<'a>(&'a self, target: &'a TargetId, peer: u32) -> HostFuture<'a, ()> {
-        (**self).claude_session_hint(target, peer)
-    }
-
     fn native_sessions(
         &self,
     ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
@@ -174,6 +205,14 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         (**self).is_foreground_process(target, pid)
     }
 
+    fn receipt_session_matches<'a>(
+        &'a self,
+        session_id: &'a str,
+        peer_pid: Option<u32>,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        (**self).receipt_session_matches(session_id, peer_pid)
+    }
+
     fn native_socket<'a>(
         &'a self,
         target: &'a TargetId,
@@ -186,6 +225,13 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         target: &'a TargetId,
     ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
         (**self).native_socket_diagnostic(target)
+    }
+
+    fn native_socket_with_identity<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<(NativeSocket, NativeSessionIdentity), NativeRouteRejection>> {
+        (**self).native_socket_with_identity(target)
     }
 
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
@@ -327,6 +373,11 @@ pub struct ObservationSubscription {
 
 /// Updates ordered within a single subscription.
 pub trait ObservationUpdates: Send {
+    /// Whether the last reported session at this pane only supports existing placement.
+    fn continuity_only(&self, _target: &TargetId) -> bool {
+        false
+    }
+
     /// Return the next change. Loss of continuity ends this subscription
     /// and the caller must obtain a fresh snapshot.
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>>;
@@ -352,8 +403,6 @@ pub struct SessionObservation {
     pub id: SessionId,
     pub agent_label: Option<String>,
     pub activity: Option<String>,
-    /// This session can corroborate an existing placement but cannot seat or receive input.
-    pub continuity_only: bool,
 }
 
 /// A change to the pane view.
