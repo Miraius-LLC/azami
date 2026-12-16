@@ -816,14 +816,10 @@ impl WorkerTransport {
                 WireCommand::ReadTask(request) => WireResult::TaskReports(Box::new(
                     self.prepared_report_page(&pending, *request).await?,
                 )),
-                WireCommand::ReadOpenWait(request) => WireResult::OpenWait(Box::new(
-                    self.read_open_task_wait(reader, &digest, pending, *request)
-                        .await?,
-                )),
-                WireCommand::ReadWaitBatch(request) => WireResult::WaitBatch(Box::new(
-                    self.read_wait_batch(reader, &digest, pending, *request)
-                        .await?,
-                )),
+                command @ (WireCommand::ReadOpenWait(_) | WireCommand::ReadWaitBatch(_)) => {
+                    self.read_held_wait(reader, &digest, pending, &command)
+                        .await?
+                }
                 _ => return Err(EntryError::InvalidScope.rpc_error()),
             };
             return Response::ok(ExecuteFormationEntryResponse {
@@ -1285,9 +1281,17 @@ impl WorkerTransport {
             {
                 self.consume_prepared_read(&pending, token).await?;
                 let result = match command {
-                    WireCommand::ReadOpenWait(request) => WireResult::OpenWait(Box::new(
-                        self.open_wait_snapshot(&pending, &request).await?,
-                    )),
+                    WireCommand::ReadOpenWait(request) => {
+                        let snapshot = self.open_wait_snapshot(&pending, &request).await?;
+                        if snapshot.report.as_option().is_some() {
+                            return Response::ok(ExecuteFormationEntryResponse {
+                                result: Some(WireResult::OpenWait(Box::new(snapshot))),
+                                ..Default::default()
+                            });
+                        }
+                        WireResult::OpenWait(Box::new(snapshot))
+                    }
+
                     _ => WireResult::ReportReader(Box::default()),
                 };
                 let lifetime = self.lifetimes.member_credential();
@@ -1337,65 +1341,53 @@ impl WorkerTransport {
         }
     }
 
-    async fn read_wait_batch(
+    async fn read_held_wait(
         &self,
         reader: &str,
         digest: &[u8; 32],
         pending: PreparedEntry,
-        request: azami_protocol::azami::v1::ReadWaitReportBatch,
-    ) -> Result<azami_protocol::azami::v1::WaitReportBatch, ConnectError> {
+        command: &WireCommand,
+    ) -> Result<WireResult, ConnectError> {
         use azami_protocol::azami::v1::wait_report_visit_result::Outcome;
-
-        let hold = if request.visits.len() == pending.request.targets.len() {
-            request.hold_ms
-        } else {
-            0
+        let hold = match command {
+            WireCommand::ReadOpenWait(request) => request.hold_ms,
+            WireCommand::ReadWaitBatch(batch)
+                if batch.visits.len() == pending.request.targets.len() =>
+            {
+                batch.hold_ms
+            }
+            _ => 0,
         };
-        let request = &request;
-        let (mut batch, held) = self
-            .hold_report_read(
-                reader,
-                digest,
-                pending,
-                hold,
-                |task| request.visits.iter().any(|visit| visit.task_id == task),
-                |pending| async move {
-                    let batch = self.prepared_wait_batch(&pending, request).await?;
-                    let idle = batch.visits.len() == request.visits.len() && batch.visits.iter().all(|visit| {
-                        matches!(&visit.outcome, Some(Outcome::Page(page)) if page.reports.is_empty() && page.next_page_token.is_empty())
-                    });
-                    Ok((batch, idle))
-                },
-            )
-            .await?;
-        batch.held = held;
-        Ok(batch)
-    }
-
-    async fn read_open_task_wait(
-        &self,
-        reader: &str,
-        digest: &[u8; 32],
-        pending: PreparedEntry,
-        request: azami_protocol::azami::v1::ReadOpenTaskWait,
-    ) -> Result<azami_protocol::azami::v1::OpenTaskWait, ConnectError> {
-        let request = &request;
-        let (mut response, held) = self
-            .hold_report_read(
-                reader,
-                digest,
-                pending,
-                request.hold_ms,
-                |_| true,
-                |pending| async move {
-                    let response = self.open_wait_snapshot(&pending, request).await?;
-                    let idle = response.report.as_option().is_none();
-                    Ok((response, idle))
-                },
-            )
-            .await?;
-        response.held = held;
-        Ok(response)
+        let (mut result, held) = self.hold_report_read(
+            reader, digest, pending, hold,
+            |task| match command {
+                WireCommand::ReadWaitBatch(batch) => batch.visits.iter().any(|visit| visit.task_id == task),
+                _ => true,
+            },
+            |pending| async move {
+                match command {
+                    WireCommand::ReadOpenWait(request) => {
+                        let snapshot = self.open_wait_snapshot(&pending, request).await?;
+                        let idle = snapshot.report.as_option().is_none();
+                        Ok((WireResult::OpenWait(Box::new(snapshot)), idle))
+                    }
+                    WireCommand::ReadWaitBatch(request) => {
+                        let batch = self.prepared_wait_batch(&pending, request).await?;
+                        let idle = batch.visits.len() == request.visits.len() && batch.visits.iter().all(|visit| {
+                            matches!(&visit.outcome, Some(Outcome::Page(page)) if page.reports.is_empty() && page.next_page_token.is_empty())
+                        });
+                        Ok((WireResult::WaitBatch(Box::new(batch)), idle))
+                    }
+                    _ => unreachable!("held wait command"),
+                }
+            },
+        ).await?;
+        match &mut result {
+            WireResult::OpenWait(reply) => reply.held = held,
+            WireResult::WaitBatch(reply) => reply.held = held,
+            _ => unreachable!("held wait response"),
+        }
+        Ok(result)
     }
 
     async fn open_wait_snapshot(
@@ -2304,6 +2296,37 @@ mod tests {
             observation: ("generation".into(), "revision".into()),
             placements: vec![],
         }
+    }
+
+    #[tokio::test]
+    async fn exhausted_report_hold_slots_still_read_a_snapshot() {
+        let transport = WorkerTransport::new(
+            Arc::new(Storage::connect("sqlite://:memory:").await.unwrap()),
+            Duration::from_secs(60),
+            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: None,
+                worker: None,
+            },
+        );
+        let slots = &transport.connections.report_wait_slots;
+        let _all = slots
+            .acquire_many(u32::try_from(slots.available_permits()).unwrap())
+            .await
+            .unwrap();
+        let (result, held) = transport
+            .hold_report_read(
+                "unused",
+                &[0; 32],
+                scope(),
+                5_000,
+                |_| true,
+                |_| async { Ok(("snapshot", true)) },
+            )
+            .await
+            .unwrap();
+        assert_eq!(result, "snapshot");
+        assert!(!held);
     }
 
     #[test]

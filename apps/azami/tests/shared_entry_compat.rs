@@ -2405,6 +2405,30 @@ async fn check_wait_replacement(all_open: bool) {
     )
     .unwrap();
     successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let cursor = if all_open {
+        let mut progress = WRITE.to_vec();
+        progress[7] = "progress";
+        *progress.last_mut().unwrap() = "before-replacement";
+        successful_member(
+            &fixture,
+            binary,
+            REVIEW_PANE,
+            &progress,
+            Some("Already seen"),
+        )
+        .await;
+        let reply = successful_member(
+            &fixture,
+            binary,
+            PANE,
+            &["task", "wait", "--team", TEAM, "--progress"],
+            None,
+        )
+        .await;
+        reply["result"]["next_cursor"].as_str().map(str::to_owned)
+    } else {
+        None
+    };
     let trace = fixture.trace.as_ref().unwrap();
     trace.take();
     let mut args = vec!["--json", "task", "wait"];
@@ -2412,6 +2436,9 @@ async fn check_wait_replacement(all_open: bool) {
         args.push("task:matrix-task");
     }
     args.extend(["--team", TEAM, "--timeout", "15"]);
+    if let Some(cursor) = &cursor {
+        args.extend(["--progress", "--after", cursor]);
+    }
     let wait = fixture_command(fixture.directory.path(), binary)
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env("HERDR_PANE_ID", PANE)
@@ -2616,8 +2643,10 @@ async fn check_open_task_wait(database: Option<&str>) {
             .unwrap()
             .contains("wait mode")
     );
-    let repeated = successful_member(&fixture, binary, PANE, &wait, None).await;
-    assert_eq!(repeated["result"]["report_id"], "report:matrix-report");
+    for _ in 0..3 {
+        let repeated = successful_member(&fixture, binary, PANE, &wait, None).await;
+        assert_eq!(repeated["result"]["report_id"], "report:matrix-report");
+    }
     successful_member(
         &fixture,
         binary,
@@ -2859,7 +2888,7 @@ async fn open_task_wait_timeout_before_first_snapshot_keeps_scope_unknown() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_task_wait_rechecks_scope_after_candidate_selection() {
-    for change in ["close", "cancel", "transfer"] {
+    for change in ["close", "cancel", "transfer", "assignee"] {
         check_open_wait_body_race(change).await;
     }
 }
@@ -2967,13 +2996,22 @@ async fn check_open_wait_body_race(change: &'static str) {
     };
     let write = tokio::spawn(async move {
         write_requested.await.unwrap();
-        if change == "transfer" {
+        if matches!(change, "transfer" | "assignee") {
+            let assignee = change == "assignee";
             let changes = [SeatingChange::Transfer {
-                role: RoleId("lead".into()),
+                role: RoleId(if assignee { "review" } else { "lead" }.into()),
                 binding: successor_binding,
-                outgoing: member,
-                successor: MemberId("second-leader".into()),
-                tasks: Vec::new(),
+                outgoing: if assignee {
+                    MemberId("reviewer".into())
+                } else {
+                    member
+                },
+                successor: MemberId("successor".into()),
+                tasks: if assignee {
+                    vec![azami_formation::TaskId("task:matrix-task".into())]
+                } else {
+                    Vec::new()
+                },
             }];
             writer
                 .apply_seating_plan(
@@ -3029,6 +3067,9 @@ async fn check_open_wait_body_race(change: &'static str) {
         )
         .await;
         assert_eq!(next["result"]["body"], REPORT);
+    } else if change == "assignee" {
+        let (_, matched) = result.unwrap();
+        assert_eq!(matched.unwrap().1.body.as_deref(), Some(REPORT));
     } else {
         let (has_open, report) = result.unwrap();
         assert!(!has_open);
@@ -3036,6 +3077,17 @@ async fn check_open_wait_body_race(change: &'static str) {
             report.is_none(),
             "a closed or canceled Task returned a Report"
         );
+        if change == "cancel" {
+            let tasks = successful_member(
+                &fixture,
+                binary,
+                REVIEW_PANE,
+                &["task", "list", "--team", TEAM, "--all"],
+                None,
+            )
+            .await;
+            assert!(tasks.to_string().contains("Candidate cancelled"), "{tasks}");
+        }
     }
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
@@ -3112,6 +3164,245 @@ async fn open_task_wait_recovers_a_report_committed_without_a_wake() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["result"]["report_id"], "report:without-wake");
     assert_eq!(report["result"]["body"], REPORT);
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn open_task_wait_matches_with_the_reader_registry_full() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    stop(&mut worker).await;
+    use std::io::Write as _;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(fixture.directory.path().join("server.toml"))
+        .unwrap()
+        .write_all(b"formation_entry_capacity = 1\n")
+        .unwrap();
+    fixture.restart(binary).await;
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
+    let (mut worker, _) = start_worker(&fixture, binary, &operator).await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+
+    let target =
+        azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
+            .unwrap();
+    let credential = azami_config::CredentialStore::new(
+        Some(fixture.directory.path().join("data/azami/credentials")),
+        azami_config::OsKeyring,
+    )
+    .resolve(&target, None, None, false)
+    .unwrap()
+    .unwrap();
+    let tasks = vec!["task:matrix-task".to_owned()];
+    let intent = Intent::TaskWait { tasks: &tasks };
+    let preparation = PrepareFormationEntryRequest {
+        version: 1,
+        route: i32::from(intent.route() as u8).into(),
+        team_id: TEAM.into(),
+        pane_id: PANE.into(),
+        session_id: SESSION.into(),
+        payload_digest: intent.payload_digest().to_vec(),
+        target_ids: tasks,
+        ..Default::default()
+    };
+    let prepare = || {
+        Client::new(
+            &fixture.origin,
+            700,
+            Credential::Worker(credential.secret.clone()),
+        )
+        .unwrap()
+        .prepare_formation_entry(preparation.clone())
+    };
+    let reader = prepare()
+        .await
+        .unwrap()
+        .unwrap()
+        .open_report_reader(None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        prepare()
+            .await
+            .unwrap()
+            .unwrap()
+            .open_report_reader(None)
+            .await,
+        Err(ClientError::Unavailable | ClientError::DeadlineExceeded)
+    ));
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    let report = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "wait", "--team", TEAM, "--timeout", "3"],
+        None,
+    )
+    .await;
+    assert_eq!(report["result"]["body"], REPORT);
+    assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+    assert!(!reader.placement_event_id().is_empty());
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn open_task_wait_reprepares_after_its_initial_unary_budget() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+    std::fs::write(
+        fixture.directory.path().join("config/azami/config.toml"),
+        format!(
+            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 600\n",
+            fixture.origin
+        ),
+    )
+    .unwrap();
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    let (arrived, release) = trace.pause_execute();
+    let (status, report) = {
+        let wait = fixture.invoke_from(
+            binary,
+            PANE,
+            &["task", "wait", "--team", TEAM, "--timeout", "4"],
+            None,
+            false,
+        );
+        let mut wait = std::pin::pin!(wait);
+        tokio::select! {
+            result = &mut wait => panic!("wait returned before Execute: {result:?}"),
+            result = arrived => result.unwrap(),
+        }
+        let result = wait.await;
+        let _ = release.send(());
+        result
+    };
+    assert!(status.success(), "{report}");
+    assert_eq!(report["result"]["body"], REPORT);
+    assert_eq!(
+        trace.take(),
+        [PREPARE_ENTRY, EXECUTE_ENTRY, PREPARE_ENTRY, EXECUTE_ENTRY]
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn open_task_wait_interrupts_a_hold() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    let child = fixture_command(fixture.directory.path(), binary)
+        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .env("HERDR_PANE_ID", PANE)
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+        .args(["--json", "task", "wait", "--team", TEAM, "--timeout", "20"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = child.id().unwrap().to_string();
+    trace.wait_for_calls(EXECUTE_ENTRY, 2).await;
+    assert!(
+        Command::new("/bin/kill")
+            .args(["-INT", &pid])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    let output = timeout(Duration::from_secs(3), child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(diagnostic["code"], "task_wait_interrupted");
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn open_task_wait_keeps_large_and_expired_report_matches() {
+    use azami_application::{RunCommand, RunLifecycle, RunPrincipal};
+    use azami_formation::{MemberId, ReportId, ReportKind, RoleId, Run, RunId, TaskId};
+
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let storage = Arc::new(
+        azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap(),
+    );
+    let team = RunId(TEAM.into());
+    let member = MemberId("reviewer".into());
+    let events = history(&storage)
+        .await
+        .into_iter()
+        .map(|record| record.entry.event)
+        .collect::<Vec<_>>();
+    let run = Run::replay(&events).unwrap();
+    RunLifecycle::new(storage)
+        .report_with_body(
+            &RunCommand {
+                run: &team,
+                command_id: "expired-wait-body",
+                occurred_at: 2,
+            },
+            &RunPrincipal::Member {
+                run: team.clone(),
+                role: RoleId("review".into()),
+                binding: run.seat_binding(&member).unwrap().clone(),
+                member,
+            },
+            &TaskId("task:matrix-task".into()),
+            ReportId("report:expired-wait-body".into()),
+            ReportKind::Result,
+            REPORT,
+        )
+        .await
+        .unwrap();
+    let wait = ["task", "wait", "--team", TEAM, "--timeout", "3"];
+    let expired = successful_member(&fixture, binary, PANE, &wait, None).await;
+    assert_eq!(expired["result"]["report_id"], "report:expired-wait-body");
+    assert!(expired["result"]["body"].is_null());
+    assert!(expired["result"]["body_read_command"].is_null());
+    let marker = expired["result"]["next_cursor"].as_str().unwrap();
+    let body = "\\".repeat(40 * 1024);
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(&body)).await;
+    let mut resume = wait.to_vec();
+    resume.extend(["--after", marker]);
+    let oversized = successful_member(&fixture, binary, PANE, &resume, None).await;
+    assert_eq!(oversized["result"]["report_id"], "report:matrix-report");
+    assert!(oversized["result"]["body"].is_null());
+    assert!(
+        oversized["result"]["body_read_command"]
+            .as_str()
+            .unwrap()
+            .contains("azami task read 'task:matrix-task'")
+    );
+    assert_ne!(oversized["result"]["next_cursor"], marker);
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();

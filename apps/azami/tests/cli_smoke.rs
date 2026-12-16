@@ -5210,6 +5210,11 @@ mod worker_connection {
     #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_member_cli_round_trip_budget() {
+        if std::env::var_os("AZAMI_OPEN_WAIT_COST").is_some() {
+            postgres_member_cli_round_trip_fixture("AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL", 0, false)
+                .await;
+            return;
+        }
         for (database, additional_teams, keep_active) in [
             ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL", 0, false),
             ("AZAMI_TEST_POSTGRES_ROUND_TRIPS_MANY_TEAMS_URL", 9, false),
@@ -5242,7 +5247,9 @@ mod worker_connection {
             None,
         )
         .await;
-        sql.check(keep_active);
+        if std::env::var_os("AZAMI_OPEN_WAIT_COST").is_none() {
+            sql.check(keep_active);
+        }
     }
 
     #[cfg(unix)]
@@ -5252,6 +5259,8 @@ mod worker_connection {
     #[cfg(unix)]
     struct CommandSql {
         command: String,
+        rpcs: usize,
+        decoded_rows: u64,
         entry: SqlPhaseCounts,
         body: SqlPhaseCounts,
     }
@@ -5279,6 +5288,8 @@ mod worker_connection {
         fn start(&self, command: &str) {
             self.0.lock().unwrap().push(CommandSql {
                 command: command.into(),
+                rpcs: 0,
+                decoded_rows: 0,
                 entry: SqlPhaseCounts::default(),
                 body: SqlPhaseCounts::default(),
             });
@@ -5349,6 +5360,11 @@ mod worker_connection {
             let mut fields = SqlFields::default();
             attrs.record(&mut fields);
             if !fields.worker_heartbeat {
+                if let Some(count) = self.0.lock().unwrap().last_mut()
+                    && std::env::var_os("AZAMI_OPEN_WAIT_COST").is_some()
+                {
+                    count.rpcs += 1;
+                }
                 ctx.span(id)
                     .unwrap()
                     .extensions_mut()
@@ -5383,6 +5399,9 @@ mod worker_connection {
             if let Some(kind) = fields.statement
                 && let Some(command) = self.0.lock().unwrap().last_mut()
             {
+                if fields.history_range {
+                    command.decoded_rows += fields.rows;
+                }
                 let counts = if request_entry || member_auth {
                     &mut command.entry
                 } else {
@@ -5415,6 +5434,8 @@ mod worker_connection {
         worker_heartbeat: bool,
         command_entry: bool,
         statement: Option<Statement>,
+        rows: u64,
+        history_range: bool,
     }
 
     #[cfg(unix)]
@@ -5429,7 +5450,17 @@ mod worker_connection {
             }
         }
 
+        fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+            if field.name() == "rows_returned" {
+                self.rows = value;
+            }
+        }
+
         fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "db.statement" {
+                self.history_range = value.contains("FROM azami_ledger_events")
+                    && value.contains("AND sequence >= $2 AND sequence <= $3");
+            }
             if field.name() == "summary" {
                 self.statement = Some(match value.split_whitespace().next() {
                     Some("COMMIT") => Statement::Commit,
@@ -6615,6 +6646,113 @@ mod worker_connection {
             keep_active,
         } = addition
         {
+            if std::env::var_os("AZAMI_OPEN_WAIT_COST").is_some() {
+                let create = invoke(
+                    "lead-pane",
+                    &[
+                        "task",
+                        "create",
+                        "--team",
+                        run,
+                        "--member",
+                        "reviewer",
+                        "--summary",
+                        "Fixture",
+                        "--acceptance",
+                        "Return a marker",
+                        "--command-id",
+                        "cost-task",
+                    ],
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(create.status.success(), "{create:?}");
+                let count = tracing::dispatcher::get_default(|dispatcher| {
+                    dispatcher.downcast_ref::<SqlExchanges>().unwrap().clone()
+                });
+                for populated in [false, true] {
+                    if populated {
+                        for index in 0..33 {
+                            let last = index == 32;
+                            let id = format!("cost-report-{index}");
+                            let output = invoke(
+                                "review-pane",
+                                &[
+                                    "task",
+                                    "write",
+                                    "--team",
+                                    run,
+                                    "--task",
+                                    "task:cost-task",
+                                    "--kind",
+                                    if last { "result" } else { "progress" },
+                                    "--command-id",
+                                    &id,
+                                ],
+                                Some("Cost marker"),
+                            )
+                            .await
+                            .unwrap();
+                            assert!(output.status.success(), "{output:?}");
+                        }
+                    }
+                    let mut baseline = None;
+                    for open in [false, false, false, true] {
+                        let label = match (populated, open) {
+                            (false, false) => "idle-explicit",
+                            (false, true) => "idle-open",
+                            (true, false) => "populated-explicit",
+                            (true, true) => "populated-open",
+                        };
+                        let mut args = vec![
+                            "task",
+                            "wait",
+                            "--team",
+                            run,
+                            "--timeout",
+                            if populated { "4" } else { "1" },
+                        ];
+                        if !open {
+                            args.push("task:cost-task");
+                        }
+                        count.start(label);
+                        let output = invoke("lead-pane", &args, None).await.unwrap();
+                        let measured = count.0.lock().unwrap().pop().unwrap();
+                        let cost = (
+                            measured.rpcs,
+                            measured.entry.successful_exchanges()
+                                + measured.body.successful_exchanges(),
+                            measured.decoded_rows,
+                        );
+                        eprintln!("OPEN_WAIT_COST {label} {} {} {}", cost.0, cost.1, cost.2);
+                        assert!(cost.2 > 0, "fixture did not observe history decoder rows");
+                        if !open {
+                            assert_eq!(
+                                *baseline.get_or_insert(cost),
+                                cost,
+                                "explicit reference counts varied"
+                            );
+                        }
+                        if populated {
+                            assert!(output.status.success(), "{output:?}");
+                            let report: serde_json::Value =
+                                serde_json::from_slice(&output.stdout).unwrap();
+                            assert_eq!(report["result"]["report_id"], "report:cost-report-32");
+                            assert_eq!(report["result"]["body"], "Cost marker");
+                            if open {
+                                assert_eq!(measured.rpcs, 2);
+                            }
+                        } else {
+                            assert_eq!(output.status.code(), Some(7), "{output:?}");
+                        }
+                    }
+                }
+                heartbeat.finish().await;
+                server.abort();
+                assert!(server.await.unwrap_err().is_cancelled());
+                return;
+            }
             for index in 0..additional_teams {
                 let start_id = format!("additional-fixture-{index}");
                 let ended_team = format!("run:{start_id}");

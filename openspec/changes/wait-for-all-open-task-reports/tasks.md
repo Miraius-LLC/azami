@@ -17,23 +17,23 @@
 
 ## 2. Verify the wait contract
 
-- [ ] 2.1 Cover zero open Tasks followed by creation and a Report, commits
+- [x] 2.1 Cover zero open Tasks followed by creation and a Report, commits
   before and after subscription, a lost notification, and a match beyond
   sixteen open Tasks. Exercise capacity fallback, interruption and Server
   replacement using the original cursor and deadline.
-- [ ] 2.2 Reproduce three repeats of an unclosed Result without a cursor.
+- [x] 2.2 Reproduce three repeats of an unclosed Result without a cursor.
   Show that closing after review and repeating the same wait reaches the
   next Task. Show that keeping the Task open and passing the cursor skips the
   duplicate and still observes a later Result. Cover a lost cursor, a filter
   change, Progress without close, oversized or expired bodies, and a body
   failure without cursor advancement.
-- [ ] 2.3 Exercise the new coordinator observing preexisting work and the old
+- [x] 2.3 Exercise the new coordinator observing preexisting work and the old
   seat losing authority. Cover regular Member refusal, assignee handover,
   closed or canceled Task races and loss of authority at the body read.
   Check a failure described in a Result and canceled work visible via
   `task list --all`. Exercise SQLite and disposable PostgreSQL, verify
   generated bindings and run the explicit wait regressions.
-- [ ] 2.4 Check Japanese and English text and JSON against the coordinator
+- [x] 2.4 Check Japanese and English text and JSON against the coordinator
   replacement and timeout examples in [the design](design.md#acceptance-examples).
   Cover an empty scope, a nonempty scope with no matching Report and
   timeout before the first authorized check. Assert the exact continuation
@@ -47,13 +47,18 @@
 
 ### Review regression coverage
 
-The shared-entry tests assert the two-RPC initial match and reject a cursor
-from the other wait mode. They pause before the initial Execute, commit a
-Report without notifying the Server, and restart the Server during a targetless
-wait. A concurrent-ledger fixture commits close, cancellation, or coordinator
-replacement after the first snapshot and before the Report body read. It
-checks that the displaced seat cannot return the Report and that the new
-coordinator can read work issued under the previous seat.
+The shared-entry tests assert a two-RPC initial match with a full reader
+registry, separate hold-capacity fallback and interruption, confirmation
+after a unary deadline, and timeout before the first snapshot. They also
+cover a notification lost before a new poll, a cursor across Server
+replacement, close and cancellation races, coordinator and assignee
+handover, and expired and oversized bodies. The CLI unit tests fix both
+languages, the text and JSON actions, and cursor preservation on refusal.
+
+The [PostgreSQL cost comparison](../../../docs/experiments/cli/open-task-wait-cost.md)
+records RPCs, SQL exchanges, and decoded history rows for matched and
+idle workloads. Task 2.5 remains open for commit-to-body latency and
+the paired graceful drain budget.
 
 ## 3. Update help and instructions
 

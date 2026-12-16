@@ -26,10 +26,12 @@ delivery metadata or issuance evidence.
 An omitted target list selects a typed all-open mode on the existing prepared
 wait path. The wire contract adds a Prepare route and Execute request and
 response variants. The first Execute consumes the preparation and returns the
-first snapshot with the scoped reader headers. An available Report thus needs
-only Prepare and Execute. An idle snapshot records the open-set status and the
-reader continues with the same hold and deadline as explicit waits. The explicit
-route retains its wire tags and behavior.
+first snapshot. A matching Report needs only Prepare and Execute and uses no
+reader slot. An idle response carries a scoped reader and the open-set status.
+Both modes then use the same read deadline and idle delay. If the initial unary
+request times out, prepare again within the original wait deadline and retain
+the pinned placement once it is known. An authority refusal ends the wait.
+The explicit route retains its wire tags and behavior.
 A Server without the new route directs callers to explicit waits or a Server
 upgrade. Explicit empty IDs remain invalid. Resolve the Team using the
 ordinary seat selector and pin its immutable ID, Member and placement. Each
@@ -202,14 +204,15 @@ The same commands apply; omit `--after` when no cursor was supplied.
 
 ### Compare the two history read implementations
 
-Budget **150–225 net handwritten product Rust lines** with the landed
-Execute snapshot and ordered evidence. Dropping issuer filtering saves an
-estimated 15–20 lines of extraction, selection and scope wiring. The two
-timeout cases and next-action formatting add an estimated 15–25 lines to the
-old budget. The revised split is 40–60 lines for selection, authority and body
-reuse, 50–75 for prepared dispatch, holding and the occupancy flag, and
-60–90 for CLI cursor and display. These estimates exclude tests and generated
-bindings.
+The original estimate was 150–225 net handwritten product Rust lines.
+The reviewed implementation is approximately 663 net product Rust lines
+relative to `6e8eb417`. It carries more code for two-RPC initiation,
+bounded unary retry, cursor-aware diagnostics, and preserving the explicit
+route. Both modes share the polling driver, deadline and idle delay, the
+wire response serializer and the timeout classification. The first match
+bypasses reader allocation. See the [cost comparison](../../../docs/experiments/cli/open-task-wait-cost.md)
+for measured SQL and decoded-row counts. Tests and generated bindings are
+outside the product line count.
 
 The Team history reader survey (`7fa393e1:docs/research/team-history-reader.md`)
 separates current authorized state from operation-specific evidence. If its
