@@ -1936,8 +1936,8 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     };
 
     let node = "node-coordinator-rebind";
-    worker(storage, node, 3).await;
-    let [lead, member] = seed_team(storage, "run:rebound-notices", "owner", node, 3).await;
+    worker(storage, node, 91).await;
+    let [lead, member] = seed_team(storage, "run:rebound-notices", "owner", node, 91).await;
     let pending = send(storage, &member, MessageRoute::OwnCoordinator, "Pending").await;
     let expired = send(storage, &member, MessageRoute::OwnCoordinator, "Expired").await;
     let bodyless = send(storage, &member, MessageRoute::OwnCoordinator, "Bodyless").await;
