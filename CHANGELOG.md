@@ -4,6 +4,14 @@
 
 ## Unreleased
 
+- **Announce to active coordinators**: `message write --all-coordinators` (or `--all`) records one Message for each seated coordinator of the active Teams in one request. A coordinator's own seat is excluded; `--operator` reaches every eligible coordinator. Look up the outcome with the first Command ID. Ask for replies in the body when needed.
+- **Wait for every open Task**: `task wait --team TEAM` without Task IDs returns the next Report on any open Task of the Team, including Tasks created during the wait.
+- **Fewer round trips for seated commands**: Seated `team list`, `member list`, `pane list`, `task close`, `task cancel`, `team rename`, and `team close` use the shared command entry: one connection and two RPCs instead of three connections and seven RPCs.
+- **Name every pane awaiting its first turn**: Team creation and `member add` list all agent panes whose session is not reported yet, before any change. Ask a person to complete one turn in each pane; do not send pane input.
+- **Separate migration timeouts from required migrations**: `ledger_migration_timeout` reports a Ledger lock wait or an insufficient startup budget and suggests retrying with the same settings. `ledger_migration_required` keeps pointing to backup and explicit migration.
+- **Retire RPCs over two releases**: A Server accepts its own CLI release and the previous one. See [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
+- **Require PostgreSQL 19**: The PostgreSQL backend supports PostgreSQL 19 only. See the [server guide](docs/operations/server.md).
+
 - **Reduce database work for private Messages**: Seated `message read` and `message write` use the shared command entry and skip redundant credential and seat lookups.
 - **Read Team-scoped views from one snapshot**: `team show`, `task list`, and `member show` reuse the Team history when you select a Team explicitly.
 

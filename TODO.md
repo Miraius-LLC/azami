@@ -33,6 +33,20 @@ The [release roadmap](docs/roadmap/v0-0-3.md) gives the scope and order.
 
 ## Later releases
 
+- [ ] Shorten everyday commands. Close when Message notices show
+  `azami message read 1a2b3c4d` (an 8-digit hex prefix with no type prefix,
+  the Team taken from the seat) and the longest forms in the
+  [command length survey](docs/research/command-length.md) are shortened.
+- [ ] Remove RPCs marked for retirement in the next release: the seated
+  Member paths of `ListMemberPanes`, `CloseAssignment`, `CancelAssignment`,
+  `RenameTeam`, and `EndRun`. Close when no current CLI calls them. Follow
+  [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
+- [ ] Make `worker install` pick up a changed `PATH`. Today the saved
+  service environment is kept until `worker uninstall`.
+- [ ] Seat a fresh Codex pane without pane input. Close when the first turn
+  can start through a native route. See [Codex fresh seats](docs/research/codex-fresh-seat.md).
+- [ ] Finish the remaining [all-open Task wait measurements](openspec/changes/wait-for-all-open-task-reports/tasks.md)
+  on a live deployment.
 - [ ] Revisit the proposed Task title and machine name commands in the
   [command table](openspec/changes/rename-run-to-team/design.md).
 - [ ] Revisit [release candidates](openspec/changes/publish-release-candidates/proposal.md).
