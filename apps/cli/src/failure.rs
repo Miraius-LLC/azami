@@ -193,6 +193,9 @@ pub enum Failure {
     ServerMigrationTimedOut {
         retry_command: Option<String>,
     },
+    ServerMigrationBudgetInsufficient {
+        retry_command: Option<String>,
+    },
     ServerMigrationFailed {
         code: &'static str,
         recovery_action: &'static str,
@@ -773,7 +776,8 @@ impl Failure {
                     .unwrap_or("azami server migrate --help"),
                 1,
             ),
-            Self::ServerMigrationTimedOut { retry_command } => (
+            Self::ServerMigrationTimedOut { retry_command }
+            | Self::ServerMigrationBudgetInsufficient { retry_command } => (
                 "ledger_migration_timeout",
                 retry_command.is_some(),
                 retry_command.as_deref().unwrap_or("azami server --help"),
@@ -1119,6 +1123,10 @@ impl Failure {
             message: self.message(code, language),
             cause: match self {
                 Self::LedgerUnavailable { cause, .. } => Some(cause),
+                Self::ServerMigrationTimedOut { .. } => Some("startup_deadline_exceeded"),
+                Self::ServerMigrationBudgetInsufficient { .. } => {
+                    Some("startup_budget_insufficient")
+                }
                 Self::ReadinessCheckFailed { cause, .. } => *cause,
                 Self::LedgerReaderRenewal { stage, .. } => Some(stage),
                 _ => None,
@@ -1186,6 +1194,7 @@ impl Failure {
             recovery_action: match self {
                 Self::ServerMigrationRequired { .. } => Some("run_migration"),
                 Self::ServerMigrationTimedOut { .. } => Some("retry_after_contention"),
+                Self::ServerMigrationBudgetInsufficient { .. } => Some("retry_startup"),
                 Self::ServerMigrationFailed {
                     recovery_action, ..
                 } => Some(recovery_action),
@@ -1267,6 +1276,9 @@ impl Failure {
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::LedgerUnavailable { cause, .. } => {
                 format!("cli-error-ledger-connect-{}", cause.replace('_', "-"))
+            }
+            Self::ServerMigrationBudgetInsufficient { .. } => {
+                "cli-error-ledger-migration-budget-insufficient".to_owned()
             }
             Self::ReadinessCheckFailed {
                 cause: Some(cause), ..

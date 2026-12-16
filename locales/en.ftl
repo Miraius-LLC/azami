@@ -236,6 +236,7 @@ cli-error-ledger-connect-permission-denied = Access to the Ledger was denied. Ch
 cli-error-ledger-connect-unknown = The Ledger connection failed. Check database_url and the database service before retrying. { -cli-ledger-deployment-source }
 cli-error-ledger-migration-required = The Ledger requires an explicit migration. Back it up, then run the migration with the same server settings. { -cli-server-repeat-environment }
 cli-error-ledger-migration-timeout = The startup time budget was insufficient to complete the Ledger migration. Check database availability and wait for any operations holding Ledger locks to finish, then repeat the original command with the same server settings. { -cli-server-repeat-environment }
+cli-error-ledger-migration-budget-insufficient = The migration plan's upper time bound exceeded the remaining startup time. Retry startup with the same server settings. { -cli-server-repeat-environment }
 cli-error-ledger-generation-incompatible = This Azami Ledger is newer than this Server can open. Use a Server build that supports its migration history.
 cli-error-ledger-metadata-invalid = The Ledger compatibility metadata is invalid. Follow the Ledger recovery procedure and verify the metadata before starting the Server again.
 cli-error-ledger-history-invalid = This Azami Ledger has a migration history that does not match this Server build. Check the database setting and use the matching build, or restore a verified backup if the history is damaged.
