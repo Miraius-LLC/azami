@@ -421,11 +421,7 @@ impl WorkerConnections {
         destination: &SeatBinding,
         generation: &str,
     ) -> Result<(), LedgerError> {
-        self.recovery_binding(destination, generation)
-            .map(|_| ())
-            .ok_or(LedgerError::DeliveryTransition(
-                azami_formation::TransitionError::InvalidDeliveryDestination,
-            ))
+        self.input_binding(destination, generation).map(|_| ())
     }
 
     fn recovery_binding(
@@ -433,16 +429,36 @@ impl WorkerConnections {
         destination: &SeatBinding,
         generation: &str,
     ) -> Option<BindingRevision> {
+        self.input_binding(destination, generation).ok()
+    }
+
+    fn input_binding(
+        &self,
+        destination: &SeatBinding,
+        generation: &str,
+    ) -> Result<BindingRevision, LedgerError> {
+        let changed = || {
+            LedgerError::DeliveryTransition(
+                azami_formation::TransitionError::InvalidDeliveryDestination,
+            )
+        };
         let mut nodes = self.nodes();
-        let connection = current(&mut nodes, &destination.node_id, generation).ok()?;
+        let connection = current(&mut nodes, &destination.node_id, generation)
+            .map_err(|_| LedgerError::WorkerDeliveryConnectionExpired)?;
         if connection
             .retirement
             .as_ref()
             .is_some_and(|pause| pause.active(Instant::now()))
         {
-            return None;
+            return Err(changed());
         }
-        let projection = &nodes.get(&destination.node_id)?.projection;
+        let projection = &nodes
+            .get(&destination.node_id)
+            .ok_or_else(changed)?
+            .projection;
+        if projection.input_observation_pending(&destination.pane_id) {
+            return Err(LedgerError::DeliveryObservationUnavailable);
+        }
         projection
             .current_input_binding_revision(
                 &destination.node_id,
@@ -450,6 +466,7 @@ impl WorkerConnections {
                 &destination.session_id,
             )
             .cloned()
+            .ok_or_else(changed)
     }
 
     #[cfg(test)]

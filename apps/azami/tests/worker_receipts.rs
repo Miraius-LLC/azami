@@ -712,6 +712,246 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn observation_loss_at_begin_input_recovers_on_the_same_worker() {
+    use azami_client::{
+        CreateAssignmentRequest, DeliveryAction, DeliveryHookEvidence, DeliveryReceipt,
+        MemberCredentialBinding, ObservedPane, ObservedSession, ReceiptSource, ReceiptStage,
+        RecordDeliveryReceiptRequest, WorkerObservationOutcome, WorkerObservationReport,
+    };
+    use sha2::{Digest as _, Sha256};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const MARKER: &str = "AZAMI_TEST_RECOVERED_QUEUE_INPUT";
+    let root = tempfile::tempdir().unwrap();
+    let Some(marker) = std::env::var_os(MARKER) else {
+        let codex = root.path().join("codex");
+        std::fs::write(
+            &codex,
+            "#!/bin/sh\nif [ \"$2\" = --help ]; then echo '--thread --message'; else printf '%s\\n' \"$4\" >> \"$AZAMI_TEST_RECOVERED_QUEUE_INPUT\"; fi\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "observation_loss_at_begin_input_recovers_on_the_same_worker",
+                "--nocapture",
+            ])
+            .env("PATH", root.path())
+            .env(MARKER, root.path().join("submitted"))
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+    let listeners = ServerListeners::reserve();
+    let origin = format!("http://{}", listeners.api_address());
+    let database_url = format!(
+        "sqlite://{}?mode=rwc",
+        root.path().join("ledger.db").display()
+    );
+    let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
+    let server = listeners.start(&config).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
+    let run = RunId("run:observation-loss".into());
+    let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
+    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    seed_receipt_run(&lifecycle, &run, &enrollment.node_id, DELIVERY).await;
+    let client = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Worker(enrollment.credential),
+    )
+    .unwrap()
+    .with_delivery_offers();
+    let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+    let catalog =
+        azami_worker::native_input::runtime_catalog(azami_cli::Language::English).unwrap();
+    let (stop, stopped) = oneshot::channel();
+    let (completed, received) = oneshot::channel();
+    let completed = std::sync::Mutex::new(Some(completed));
+    let original = std::sync::Mutex::new(None);
+    let mut worker = Box::pin(azami_worker::run_connection_with_worker_and_receipts(
+        &client,
+        timing,
+        Some(Box::new(ReplacementFixtureHost)),
+        async {
+            let _ = stopped.await;
+        },
+        async |worker, gate, offer| {
+            let action = offer.action.as_known().unwrap();
+            let id = offer.delivery_id.clone();
+            let first = action == DeliveryAction::HandOff && {
+                let mut original = original.lock().unwrap();
+                if original.is_none() {
+                    *original = Some((id.clone(), worker.generation().to_owned()));
+                    true
+                } else {
+                    false
+                }
+            };
+            let publish = async |sequence, session: Option<ObservedSession>| {
+                assert_eq!(
+                    worker
+                        .report_observations(
+                            sequence,
+                            WorkerObservationReport::PaneUpdated(Box::new(ObservedPane {
+                                pane_id: "pane".into(),
+                                session: session.into(),
+                                ..Default::default()
+                            }))
+                        )
+                        .await
+                        .unwrap(),
+                    WorkerObservationOutcome::Accepted
+                );
+            };
+            if first {
+                publish(2, None).await;
+            }
+            azami_worker::native_input::handle_offer(
+                &CodexPayloadFixtureHost,
+                &catalog,
+                worker,
+                gate,
+                offer,
+                Duration::from_secs(5),
+            )
+            .await?;
+            if first {
+                assert!(!Path::new(&marker).exists());
+                let events = storage.read_run_events(&run).await.unwrap();
+                assert!(events.iter().any(|row| matches!(&row.entry.event.transition,
+                    RunTransition::DeferDelivery { delivery, reason: azami_formation::DeliveryDeferralReason::ObservationUnavailable, .. }
+                    if delivery.0 == id)));
+                assert!(!events.iter().any(|row| matches!(
+                    row.entry.event.transition,
+                    RunTransition::AdmitDeliveryInput { .. }
+                )));
+                publish(
+                    3,
+                    Some(ObservedSession {
+                        session_id: SESSION.into(),
+                        ..Default::default()
+                    }),
+                )
+                .await;
+            } else if action == DeliveryAction::HandOff {
+                let (original, generation) = original.lock().unwrap().clone().unwrap();
+                assert_ne!(id, original);
+                assert_eq!(worker.generation(), generation);
+                let text = std::fs::read_to_string(&marker).unwrap();
+                assert_eq!(
+                    text.matches("Check recovery after observation loss")
+                        .count(),
+                    1
+                );
+                let frame = azami_message::DeliveryFrame::parse(text.trim_end()).unwrap();
+                assert_eq!(frame.delivery_id(), id);
+                let event = worker
+                    .record_delivery_receipt(RecordDeliveryReceiptRequest {
+                        command_id: "recovered-observation-receipt".into(),
+                        receipt: DeliveryReceipt {
+                            delivery_id: id,
+                            stage: ReceiptStage::TurnStarted.into(),
+                            source: ReceiptSource::AgentHook.into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        hook_evidence: DeliveryHookEvidence {
+                            session_id: "00000000-0000-4000-8000-000000000001".into(),
+                            token_digest: Sha256::digest(frame.correlation_token().as_bytes())
+                                .to_vec(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap();
+                completed
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .send(event)
+                    .unwrap();
+            }
+            Ok(())
+        },
+        async || std::future::pending().await,
+    ));
+    let exercise = async {
+        let binding = MemberCredentialBinding {
+            run_id: run.0.clone(),
+            member_id: "member".into(),
+            pane_id: "pane".into(),
+            session_id: SESSION.into(),
+            ..Default::default()
+        };
+        let member = replacement_fixture_member(&client, &origin, &binding).await;
+        member
+            .create_task(CreateAssignmentRequest {
+                command_id: "assign-observation-loss".into(),
+                run_id: run.0.clone(),
+                member_id: "member".into(),
+                summary: "Check recovery after observation loss".into(),
+                acceptance_criteria: vec!["The recovered offer yields one Receipt".into()],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let event = received.await.unwrap();
+        let events = storage.read_run_events(&run).await.unwrap();
+        let receipts: Vec<_> = events
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.entry.event.transition,
+                    RunTransition::RecordDeliveryReceipt { .. }
+                )
+            })
+            .map(|row| row.entry.event_id.as_str())
+            .collect();
+        assert_eq!(receipts, [event.as_str()]);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|row| matches!(
+                    row.entry.event.transition,
+                    RunTransition::AdmitDeliveryInput { .. }
+                ))
+                .count(),
+            1
+        );
+    };
+    tokio::select! {
+        result = &mut worker => panic!("Worker stopped before recovery: {result:?}"),
+        result = tokio::time::timeout(Duration::from_secs(30), exercise) => result.unwrap(),
+    }
+    stop.send(()).unwrap();
+    worker.await.unwrap();
+    stop_server(server).await;
+}
+
+#[cfg(unix)]
 struct CodexPayloadFixtureHost;
 
 #[cfg(unix)]
