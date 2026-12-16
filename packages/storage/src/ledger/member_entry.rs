@@ -154,8 +154,9 @@ pub(super) async fn read_active_member_placements(
     transaction: &mut LedgerWriteTx,
     query: MemberEntryQuery<'_>,
     credential: (&str, &[u8; 32]),
+    inspect: impl FnMut(&Run, &MemberPlacement) + Send,
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
-    read_member_placements_inspecting(&mut transaction.0, query, credential, true, |_, _| {}).await
+    read_member_placements_inspecting(&mut transaction.0, query, credential, true, inspect).await
 }
 
 async fn read_member_placements_inspecting(
