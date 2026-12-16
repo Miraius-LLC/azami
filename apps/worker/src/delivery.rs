@@ -4878,18 +4878,14 @@ pub mod hook_receipts {
             } else {
                 RECEIPT_EXTENSION
             });
-            for existing in [
-                key.with_extension(LATE_RECEIPT_EXTENSION),
-                key.with_extension(RECEIPT_EXTENSION),
-            ] {
-                match self.read_record(&existing) {
-                    Ok(prior) if prior == *request => return Ok(()),
-                    Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
+            match self.read_record(&path) {
+                Ok(prior) if prior == *request => Ok(()),
+                Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    self.publish_receipt(&path, receipt)
                 }
+                Err(error) => Err(error),
             }
-            self.publish_receipt(&path, receipt)
         }
 
         fn publish_receipt(&self, path: &Path, receipt: ReceiptPayload) -> io::Result<()> {
@@ -5663,7 +5659,6 @@ pub mod hook_receipts {
                 late.hook_evidence.get_or_insert_default().token_digest = vec![7; 32];
                 store.save(&late).unwrap();
 
-                // The rolled-back host writes the concurrent v1 record.
                 let mut ordinary = late.clone();
                 ordinary.require_input_admission = false;
                 let hook = ordinary.hook_evidence.get_or_insert_default();
@@ -5674,12 +5669,7 @@ pub mod hook_receipts {
                     .unwrap()
                     .join(hashed_path(&ordinary.command_id));
                 let ordinary_path = key.with_extension(RECEIPT_EXTENSION);
-                store
-                    .publish_receipt(
-                        &ordinary_path,
-                        ReceiptPayload::from_request(&ordinary).unwrap(),
-                    )
-                    .unwrap();
+                store.save(&ordinary).unwrap();
                 let saved_ordinary = fs::read(&ordinary_path).unwrap();
                 let saved_late = fs::read(key.with_extension(LATE_RECEIPT_EXTENSION)).unwrap();
 
