@@ -102,8 +102,8 @@ rebind transition may register one successor with a changed destination.
 Reuse the existing predecessor/successor, Message, Task generation,
 and recovery proof checks. Bind the new edge to the confirmed placement
 Event. It cannot create a second root or retry a historical head. The
-usual readiness check and same-destination continuation still apply
-to the resulting head, including a successor deferred for capacity.
+usual readiness check reserves the rebound head's first offer. A real
+deferral on that placement uses ordinary same-destination continuation.
 
 In the seat replacement transaction, close new input for the old
 offers and classify the current lineage before linking any successor.
