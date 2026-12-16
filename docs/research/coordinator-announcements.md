@@ -60,8 +60,10 @@ copying becomes a measured cost.
 Reuse the first Message's intent for the frozen internal child IDs and
 authorize lookup from the original sender, even after the first recipient
 leaves. Use the existing ledger actor fields for Operator attribution.
-The design bounds the indexed audience selection, SQL, shared writer
-hold and response size. Calling the single-recipient CLI in a loop
-leaves partial commits and can retarget after a lost response.
+The design caps the indexed selection at 64 active candidates and 32
+eligible recipients. SQL count, writer hold time and response size
+have trial targets. Existing deadlines and transport limits govern
+execution. Calling the single-recipient CLI in a loop leaves partial
+commits and can retarget after a lost response.
 See [the design](../../openspec/changes/announce-to-coordinators/design.md)
 for authority, retry, and partial-notice behavior.

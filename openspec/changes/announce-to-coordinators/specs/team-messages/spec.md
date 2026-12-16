@@ -214,9 +214,10 @@ replay to active Teams in the sender's owner scope.
 
 #### Scenario: An announcement exceeds a preparation limit
 
-- **WHEN** the full audience, SQL work, writer budget, or bounded response cannot fit in the announcement limits at Prepare
+- **WHEN** the owner has more than 64 active candidate Teams or more than 32 eligible recipients, or the response cannot fit the existing transport limit
 - **THEN** Prepare refuses all recipients, records zero Messages, explains the limit and gives the next action
-- **AND** the Server does not trim the audience or split it into multiple sends
+- **AND** the Server includes unnamed active Teams in the candidate count and checks for the 65th candidate before replaying any Team history
+- **AND** a coordinator can inspect the Teams and send explicit single-Team Messages, while an Operator is directed to `azami team list --operator` and can ask a coordinator to relay the Message
 
 ### Requirement: Record and reconcile the announcement by one Command ID
 
@@ -246,14 +247,22 @@ that transaction. Each recipient SHALL use the existing Message notice.
 
 #### Scenario: A caller supplies a child ID
 
-- **WHEN** a caller supplies an internal child ID to Prepare, Execute, or Command ID lookup
+- **WHEN** a caller supplies a Command ID already recorded as an announcement child to Prepare, Execute, or lookup
 - **THEN** the Server refuses the operation without sending or disclosing the announcement outcome
+- **AND** the spelling of an unrelated Command ID does not change how the Server treats it
 - **AND** an authorized recipient can still read the private Message addressed to them using its Message ID
 
 #### Scenario: Storage rejects the whole write
 
 - **WHEN** an announcement exceeds a Message storage budget or write quota
 - **THEN** the Server records zero Messages and gives the appropriate refusal and next action
+
+#### Scenario: Execute ends with a terminal refusal
+
+- **WHEN** Execute must refuse a prepared write after submission begins, including when the existing deadline is reached
+- **THEN** the Server rolls back the submission writes and commits preparation closure under the same writer fence before it confirms zero recorded
+- **AND** a delayed Submit using the same ID cannot commit after a confirmed refusal
+- **AND** if closure or the commit outcome is uncertain, the CLI reports an unknown outcome and gives the same-ID read-only lookup
 
 #### Scenario: A native notice is missed
 
