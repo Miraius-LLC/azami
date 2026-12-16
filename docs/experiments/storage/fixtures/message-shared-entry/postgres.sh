@@ -23,5 +23,6 @@ psql -X "$message_db_origin/postgres" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE mes
 export AZAMI_TEST_POSTGRES_DISPOSABLE=1
 export AZAMI_TEST_POSTGRES_URL="$message_db_origin/message_stage_one"
 export AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL="$message_db_origin/message_stage_one"
+export AZAMI_TEST_POSTGRES_SEATED_LIST_URL="$message_db_origin/message_stage_one"
 export AZAMI_TEST_MESSAGE_BASELINE_URL="$message_db_origin/message_before"
 "$@"

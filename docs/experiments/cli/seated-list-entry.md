@@ -20,7 +20,8 @@ including negotiation. Require one connection and two RPCs per candidate
 invocation with the same JSON result and actor shape. Compare against
 the same three forms in the [command census](all-commands-census.md),
 which used three connections and seven RPCs for each on a larger
-fixture. Its timing is contextual because the history sizes differ.
+fixture. Report wall time for the two pinned builds on the small fixture.
+The command forms and RPC counts are comparable with the census.
 
 Use release builds at the pre-change integration point `d8565fec` and
 the implementation candidate. Run both on the existing isolated CLI
@@ -72,10 +73,11 @@ baseline connection and RPC counts for these forms.
 | Member, explicit Team | 15.548 | 10.110 | 5.473 | 2.071 |
 | Pane | 16.030 | 12.414 | 2.985 | 2.180 |
 
-All three paired medians exceeded the measured A/A spread. With five
-pairs per form, these timings describe the small loopback fixture.
-The census used a larger ledger and provides context for counts and
-command forms. See the [raw samples](fixtures/seated-list-entry/samples.csv)
+Use the connection and RPC reductions as the adoption evidence. All
+three paired medians exceeded the measured A/A spread for the two
+revisions on the small loopback fixture. The revisions include other
+changes, so the timings describe their combined effect. The census used
+a larger ledger and provides context for counts and command forms. See the [raw samples](fixtures/seated-list-entry/samples.csv)
 and their [checksums](fixtures/seated-list-entry/SHA256SUMS).
 
 An untimed development check first included fixture startup requests in

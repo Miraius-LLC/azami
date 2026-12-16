@@ -1905,14 +1905,14 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     use azami_protocol::{
         FORMATION_PREPARATION_HEADER, MEMBER_PANE_LIST_CAPABILITY,
         azami::v1::{
-            ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, ListMemberPanesRequest,
-            ListMemberPanesResponse, PrepareFormationEntryRequest, ReadPickerViewRequest,
-            ReadPickerViewResponse, execute_formation_entry_response::Result as EntryResult,
+            ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, ListActiveTeamsRequest,
+            ListMemberPanesRequest, ListMemberPanesResponse, PrepareFormationEntryRequest,
+            ReadPickerViewRequest, ReadPickerViewResponse,
+            execute_formation_entry_response::Result as EntryResult,
         },
         formation_entry::Intent,
     };
-    let prepare_inventory = |bearer: &str, pane: &str, session: &str| {
-        let intent = Intent::PaneList;
+    let prepare_list = |bearer: &str, pane: &str, session: &str, intent: Intent<'_>| {
         unary("WorkerService/PrepareFormationEntry", bearer).body(
             connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
                 version: 1,
@@ -1925,29 +1925,38 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             .unwrap(),
         )
     };
+    let prepare_inventory = |bearer: &str, pane: &str, session: &str| {
+        prepare_list(bearer, pane, session, Intent::PaneList)
+    };
+    let execute_list = |proof: &reqwest::Response, command| {
+        unary("WorkerService/ExecuteFormationEntry", worker)
+            .header(
+                FORMATION_PREPARATION_HEADER,
+                proof.headers()[FORMATION_PREPARATION_HEADER].clone(),
+            )
+            .body(
+                connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(command),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+    };
     let prepared_inventory = prepare_inventory(worker, "other-pane", "other-session")
         .send()
         .await
         .unwrap()
         .error_for_status()
         .unwrap();
-    let inventory = unary("WorkerService/ExecuteFormationEntry", worker)
-        .header(
-            FORMATION_PREPARATION_HEADER,
-            prepared_inventory.headers()[FORMATION_PREPARATION_HEADER].clone(),
-        )
-        .body(
-            connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
-                command: Some(ListMemberPanesRequest::default().into()),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+    let inventory = execute_list(
+        &prepared_inventory,
+        ListMemberPanesRequest::default().into(),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
     let bytes = inventory.bytes().await.unwrap();
     let response: ExecuteFormationEntryResponse = connectrpc::codec::decode_proto(&bytes).unwrap();
     let Some(EntryResult::Panes(inventory)) = response.result else {
@@ -1998,6 +2007,41 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let previous_cli: ListMemberPanesResponse =
         connectrpc::codec::decode_proto(&previous_cli.bytes().await.unwrap()).unwrap();
     assert_eq!(*inventory, previous_cli);
+
+    let replay = execute_list(
+        &prepared_inventory,
+        ListMemberPanesRequest::default().into(),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(replay.status(), StatusCode::FORBIDDEN);
+    let error: serde_json::Value = serde_json::from_str(&replay.text().await.unwrap()).unwrap();
+    assert_eq!(error["message"], "formation_preparation_rejected");
+
+    let invalid_page = ListActiveTeamsRequest {
+        page_size: 101,
+        ..Default::default()
+    };
+    let proof = prepare_list(worker, "pane", "session", Intent::TeamList(&invalid_page))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    for (status, message) in [
+        (StatusCode::BAD_REQUEST, "invalid_arguments"),
+        (StatusCode::FORBIDDEN, "formation_preparation_rejected"),
+    ] {
+        let response = execute_list(&proof, invalid_page.clone().into())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        let error: serde_json::Value =
+            serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        assert_eq!(error["message"], message);
+    }
     let other_team = legacy_inventory(reviewer, "run:operator-run")
         .send()
         .await
@@ -2034,16 +2078,20 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
                 .any(|window| window == hidden.as_bytes())
         );
     }
-    for (credential, session) in [
-        (worker, "unrelated-session"),
-        (operator_credential, "other-session"),
-        (reviewer, "other-session"),
+    for (credential, session, status) in [
+        (worker, "unrelated-session", StatusCode::FORBIDDEN),
+        (
+            operator_credential,
+            "other-session",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (reviewer, "other-session", StatusCode::UNAUTHORIZED),
     ] {
         let denied = prepare_inventory(credential, "other-pane", session)
             .send()
             .await
             .unwrap();
-        assert!(denied.status().is_client_error(), "{denied:?}");
+        assert_eq!(denied.status(), status, "{denied:?}");
     }
     let picker_request = connectrpc::codec::encode_proto(&ReadPickerViewRequest {
         run_id: Some(run.0.clone()),
