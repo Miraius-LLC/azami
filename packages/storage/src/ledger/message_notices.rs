@@ -125,8 +125,70 @@ pub(super) async fn register(
         .fetch_one(c),
         LedgerError::Read
     )?;
+    register_with_capacity(
+        tx,
+        command,
+        message,
+        endpoint,
+        destination,
+        now,
+        global < 256 && recipient < 8,
+    )
+    .await
+}
+
+/// Snapshot of the active notice queue used while holding the same writer fence.
+pub(super) struct NoticeSlots {
+    total: i64,
+    by_recipient: HashMap<(String, String), i64>,
+}
+
+impl NoticeSlots {
+    pub(super) async fn load(tx: &mut LedgerWriteTx, now: i64) -> Result<Self, LedgerError> {
+        let counts = db!(
+            tx,
+            |connection| sqlx::query_as::<_, (String, String, i64)>(
+                "SELECT team_id, member_id, COUNT(*) FROM azami_message_notices
+                 WHERE state = 'pending' AND deadline_ms > $1 GROUP BY team_id, member_id",
+            )
+            .bind(now)
+            .fetch_all(connection),
+            LedgerError::Read
+        )?;
+        Ok(Self {
+            total: counts.iter().map(|(_, _, count)| count).sum(),
+            by_recipient: counts
+                .into_iter()
+                .map(|(team, member, count)| ((team, member), count))
+                .collect(),
+        })
+    }
+
+    pub(super) fn take(&mut self, endpoint: &MessageEndpoint) -> bool {
+        let count = self
+            .by_recipient
+            .entry((endpoint.team.0.clone(), endpoint.member.0.clone()))
+            .or_default();
+        if self.total >= 256 || *count >= 8 {
+            return false;
+        }
+        self.total += 1;
+        *count += 1;
+        true
+    }
+}
+
+pub(super) async fn register_with_capacity(
+    tx: &mut LedgerWriteTx,
+    command: &str,
+    message: &str,
+    endpoint: &MessageEndpoint,
+    destination: SeatBinding,
+    now: i64,
+    has_capacity: bool,
+) -> Result<&'static str, LedgerError> {
     let delivery = DeliveryId(format!("delivery:{message}"));
-    let disposition = if global < 256 && recipient < 8 {
+    let disposition = if has_capacity {
         "pending"
     } else {
         "skipped_capacity"
@@ -328,6 +390,8 @@ pub struct MessageNoticeOffer {
     pub message_id: String,
     pub source_team_id: String,
     pub source_member_id: String,
+    pub operator_sender: bool,
+    pub announcement: bool,
     pub attempt: u32,
     pub destination: SeatBinding,
 }
@@ -354,8 +418,9 @@ impl Storage {
         let result = async {
             let rows = db!(
                 &mut tx,
-                |c| sqlx::query_as::<_, (String, String, String, String, String, String)>(
-                    "SELECT n.command_id, n.delivery_id, n.team_id, n.member_id, m.source_team, m.source_member
+                |c| sqlx::query_as::<_, (String, String, String, String, String, String, bool, i32)>(
+                    "SELECT n.command_id, n.delivery_id, n.team_id, n.member_id, m.source_team, m.source_member,
+                     m.source_operator IS NOT NULL, m.announcement
                  FROM azami_message_notices n JOIN azami_messages m USING (command_id)
                  WHERE n.node_id = $1 AND n.state = 'pending' ORDER BY n.deadline_ms, n.delivery_id"
                 )
@@ -365,7 +430,7 @@ impl Storage {
             )?;
             let mut candidates = Vec::new();
             let mut teams = HashMap::new();
-            for (command, delivery, team, member, source_team_id, source_member_id) in rows {
+            for (command, delivery, team, member, source_team_id, source_member_id, operator_sender, announcement) in rows {
                 let team = RunId(team);
                 let delivery = DeliveryId(delivery);
                 let Some(run) =
@@ -381,6 +446,8 @@ impl Storage {
                         message_id: messages::message_id(&command),
                         source_team_id,
                         source_member_id,
+                        operator_sender,
+                        announcement: announcement != 0,
                         attempt,
                         delivery,
                         team,

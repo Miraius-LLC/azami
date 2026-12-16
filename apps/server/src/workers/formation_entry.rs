@@ -21,6 +21,7 @@ pub(super) struct RequestedEntry {
     pub(super) command_id: Option<String>,
     pub(super) payload_digest: [u8; 32],
     pub(super) reconcile_only: bool,
+    pub(super) announcement: bool,
 }
 
 impl RequestedEntry {
@@ -98,7 +99,8 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             || (!writes && !message_write && !request.command_id.is_empty())
             || (message_write
                 && !request.command_id.is_empty()
-                && (!valid_id(&request.command_id) || request.team_id.is_empty()))
+                && (!valid_id(&request.command_id)
+                    || (request.team_id.is_empty() && !request.operator_message)))
             || message_write != request.message_write.as_option().is_some()
             || (request.reconcile_only && (!writes || request.team_name.is_some()))
         {
@@ -115,6 +117,7 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
                 .try_into()
                 .map_err(|_| EntryError::InvalidScope)?,
             reconcile_only: request.reconcile_only,
+            announcement: false,
         })
     }
 }
@@ -170,13 +173,25 @@ pub(super) enum EntryError {
 pub(super) struct FormationPreparations {
     capacity: usize,
     issuer: Option<HeaderValue>,
-    proofs: HashMap<[u8; 32], PendingEntry>,
+    proofs: HashMap<[u8; 32], PendingEntry<Proof>>,
     readers: HashMap<[u8; 32], PendingEntry>,
 }
 
-struct PendingEntry {
-    scope: PreparedEntry,
+struct PendingEntry<T = PreparedEntry> {
+    scope: T,
     expires_at: Instant,
+}
+
+enum Proof {
+    Member(PreparedEntry),
+    Operator(OperatorEntry),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct OperatorEntry {
+    pub(super) request: RequestedEntry,
+    pub(super) operator: String,
+    pub(super) origin: String,
 }
 
 impl Default for FormationPreparations {
@@ -200,6 +215,15 @@ impl FormationPreparations {
     pub(super) fn issue(
         &mut self,
         scope: PreparedEntry,
+        now: Instant,
+        credential_lifetime: Duration,
+    ) -> Result<SecretString, EntryError> {
+        self.issue_proof(Proof::Member(scope), now, credential_lifetime)
+    }
+
+    fn issue_proof(
+        &mut self,
+        scope: Proof,
         now: Instant,
         credential_lifetime: Duration,
     ) -> Result<SecretString, EntryError> {
@@ -246,7 +270,10 @@ impl FormationPreparations {
 
     pub(super) fn inspect(&self, token: &str, now: Instant) -> Option<PreparedEntry> {
         let pending = self.proofs.get(&token_digest(token))?;
-        (now < pending.expires_at).then(|| pending.scope.clone())
+        let Proof::Member(scope) = &pending.scope else {
+            return None;
+        };
+        (now < pending.expires_at).then(|| scope.clone())
     }
 
     pub(super) fn consume(
@@ -255,11 +282,24 @@ impl FormationPreparations {
         current: &PreparedEntry,
         now: Instant,
     ) -> Result<(), EntryError> {
+        self.consume_matching(
+            token,
+            now,
+            |scope| matches!(scope, Proof::Member(scope) if scope.same_scope(current)),
+        )
+    }
+
+    fn consume_matching(
+        &mut self,
+        token: &str,
+        now: Instant,
+        matches: impl FnOnce(&Proof) -> bool,
+    ) -> Result<(), EntryError> {
         let Entry::Occupied(entry) = self.proofs.entry(token_digest(token)) else {
             return Err(EntryError::Rejected);
         };
         let prepared = entry.get();
-        if now >= prepared.expires_at || !prepared.scope.same_scope(current) {
+        if now >= prepared.expires_at || !matches(&prepared.scope) {
             return Err(EntryError::Rejected);
         }
         entry.remove();
@@ -396,6 +436,9 @@ impl WorkerTransport {
         request: PrepareFormationEntryRequest,
     ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
         let scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
+        if request.operator_message {
+            return self.prepare_operator_message(ctx, request, scope).await;
+        }
         let team_name = request
             .team_name
             .as_deref()
@@ -469,13 +512,14 @@ impl WorkerTransport {
                             })?;
                         Ok((placement.clone(), observation))
                     },
-                    |placement, observation, command_id| {
+                    |placement, observation, command_id, announcement| {
                         if self.formation_observation(&binding)?.as_ref() != Some(&observation) {
                             return Err(super::member_binding_rejected());
                         }
                         let mut scope = scope.clone();
                         scope.team = Some(placement.seat.run.0.clone());
                         scope.command_id = Some(command_id.clone());
+                        scope.announcement = announcement;
                         let mut response = self.prepare_observed_scope(
                             scope,
                             vec![placement],
@@ -768,6 +812,10 @@ impl WorkerTransport {
         if let Err(error) = self.authenticate_credential(origin, digest).await {
             return error;
         }
+        self.formation_proof_rejection()
+    }
+
+    fn formation_proof_rejection(&self) -> ConnectError {
         let mut rejection = EntryError::Rejected.rpc_error();
         if let Some(issuer) = &self
             .formation_preparations
@@ -780,6 +828,111 @@ impl WorkerTransport {
                 .insert(FORMATION_ISSUER_HEADER, issuer.clone());
         }
         rejection
+    }
+
+    async fn prepare_operator_message(
+        &self,
+        ctx: &RequestContext,
+        request: PrepareFormationEntryRequest,
+        scope: RequestedEntry,
+    ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
+        use super::team_messages::message_error;
+        use azami_protocol::azami::v1::prepare_team_message::Destination;
+
+        let (origin, _) = request_credential(ctx)?;
+        let Ok(RunPrincipal::Operator { operator_id }) =
+            crate::bearer_principal(self.hashes, ctx.headers())
+        else {
+            return Err(ConnectError::unauthenticated(
+                "Operator credential required",
+            ));
+        };
+        let invalid = || EntryError::InvalidScope.rpc_error();
+        if scope.team.is_some()
+            || request.team_name.is_some()
+            || !request.pane_id.is_empty()
+            || !request.session_id.is_empty()
+            || !matches!(scope.route, Route::MessageRead | Route::MessageWrite)
+        {
+            return Err(invalid());
+        }
+        let issue = |command_id: Option<String>| {
+            let mut scope = scope.clone();
+            scope.command_id = command_id.clone();
+            let mut registry = self
+                .formation_preparations
+                .lock()
+                .expect("Formation preparation mutex");
+            let proof = registry
+                .issue_proof(
+                    Proof::Operator(OperatorEntry {
+                        request: scope,
+                        operator: operator_id.clone(),
+                        origin: origin.to_owned(),
+                    }),
+                    Instant::now(),
+                    self.lifetimes.member_credential(),
+                )
+                .map_err(EntryError::rpc_error)?;
+            let mut proof = HeaderValue::from_str(proof.expose_secret())
+                .map_err(|_| EntryError::Unavailable.rpc_error())?;
+            proof.set_sensitive(true);
+            let mut response = Response::new(PrepareFormationEntryResponse {
+                version: 1,
+                capabilities: vec![FORMATION_ENTRY_CAPABILITY.to_owned()],
+                message_command_id: command_id.unwrap_or_default(),
+                ..Default::default()
+            })
+            .with_header(FORMATION_PREPARATION_HEADER, proof)
+            .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            if let Some(issuer) = &registry.issuer {
+                response = response.with_header(FORMATION_ISSUER_HEADER, issuer.clone());
+            }
+            Ok(response)
+        };
+        let Some(message) = request.message_write.into_option() else {
+            return issue(None);
+        };
+        if !matches!(
+            (&scope.command_id, message.destination),
+            (None, Some(Destination::AllCoordinators(true))) | (Some(_), None)
+        ) {
+            return Err(invalid());
+        }
+        let body = message
+            .body_sha256
+            .as_slice()
+            .try_into()
+            .map_err(|_| invalid())?;
+        if scope.payload_digest != Intent::MessageWrite(body).payload_digest() {
+            return Err(invalid());
+        }
+        self.storage
+            .prepare_operator_announcement(
+                &operator_id,
+                scope.command_id.as_deref(),
+                body,
+                connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
+                |id| issue(Some(id)),
+            )
+            .await
+            .map_err(message_error)?
+    }
+
+    pub(super) fn consume_operator_entry_proof(
+        &self,
+        scope: &OperatorEntry,
+        token: &str,
+    ) -> Result<(), LedgerError> {
+        self.formation_preparations
+            .lock()
+            .expect("Formation preparation mutex")
+            .consume_matching(
+                token,
+                Instant::now(),
+                |current| matches!(current, Proof::Operator(current) if current == scope),
+            )
+            .map_err(|_| LedgerError::SeatBindingChanged)
     }
 
     pub(super) async fn prepare_formation_entry<'a>(
@@ -828,6 +981,38 @@ impl WorkerTransport {
             .and_then(|value| value.to_str().ok())
             .filter(|token| looks_like_formation_proof(token))
             .ok_or_else(|| EntryError::Rejected.rpc_error())?;
+        if let Ok(RunPrincipal::Operator { operator_id }) =
+            crate::bearer_principal(self.hashes, ctx.headers())
+        {
+            let pending = {
+                let preparations = self
+                    .formation_preparations
+                    .lock()
+                    .expect("Formation preparation mutex");
+                preparations
+                    .proofs
+                    .get(&token_digest(token))
+                    .and_then(|stored| {
+                        let Proof::Operator(scope) = &stored.scope else {
+                            return None;
+                        };
+                        (Instant::now() < stored.expires_at
+                            && scope.operator == operator_id
+                            && scope.origin == origin)
+                            .then(|| scope.clone())
+                    })
+            };
+            let Some(pending) = pending else {
+                return Err(self.formation_proof_rejection());
+            };
+            let message = self
+                .execute_operator_message(command, &pending, token)
+                .await?;
+            return Response::ok(ExecuteFormationEntryResponse {
+                result: Some(WireResult::Message(Box::new(message))),
+                ..Default::default()
+            });
+        }
         let pending = self
             .formation_preparations
             .lock()
@@ -2006,6 +2191,7 @@ mod tests {
                     command_id: None,
                     payload_digest: intent.payload_digest(),
                     reconcile_only: false,
+                    announcement: false,
                 },
                 origin: NAMED_ORIGIN.into(),
                 worker_digest: NAMED_CREDENTIAL,
@@ -2173,6 +2359,7 @@ mod tests {
                 command_id: Some("command".into()),
                 payload_digest: [0; 32],
                 reconcile_only: false,
+                announcement: false,
             },
             origin: "https://fixture.invalid".into(),
             worker_digest: [1; 32],

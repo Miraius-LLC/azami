@@ -378,6 +378,10 @@ pub enum RunTransition {
     RecordMessage {
         by: MemberId,
     },
+    /// An Operator recorded a private Message addressed to this Team.
+    RecordOperatorMessage {
+        operator_id: String,
+    },
 }
 
 impl RunTransition {
@@ -401,6 +405,7 @@ impl RunTransition {
             | Self::SeatMember { .. }
             | Self::RegisterCancellationNotice { .. }
             | Self::RegisterMessageNotice { .. }
+            | Self::RecordOperatorMessage { .. }
             | Self::RetryMessageNotice { .. }
             | Self::RegisterDeliverySuccessor { .. }
             | Self::RecordDeliveryRecovery { .. }
@@ -465,6 +470,8 @@ pub enum TransitionError {
     WrongRun,
     #[error("The Team rename does not match its recorded name or owner.")]
     InvalidTeamRename,
+    #[error("The Message sender does not own the Team.")]
+    InvalidMessageSender,
     #[error("The Run has already started.")]
     AlreadyStarted,
     #[error("The Run has ended.")]
@@ -826,6 +833,12 @@ impl Run {
             RunTransition::RecordMessage { by } => {
                 if self.member_role(by).is_none() {
                     return Err(TransitionError::MemberNotSeated);
+                }
+                Ok(())
+            }
+            RunTransition::RecordOperatorMessage { operator_id } => {
+                if self.operator_id() != Some(operator_id) {
+                    return Err(TransitionError::InvalidMessageSender);
                 }
                 Ok(())
             }

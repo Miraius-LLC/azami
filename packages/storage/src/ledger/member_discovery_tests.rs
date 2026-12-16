@@ -590,6 +590,7 @@ async fn enrolled_occupancy_contract(storage: Storage) {
             tx.connection(),
             None,
             None,
+            false,
             |history| {
                 let events = history
                     .iter()

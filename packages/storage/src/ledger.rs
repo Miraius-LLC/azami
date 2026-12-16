@@ -1947,6 +1947,9 @@ async fn delivery_run_for_node(
 fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskId>) {
     match transition {
         RunTransition::RecordMessage { .. } => (messages::EVENT_KIND, None),
+        RunTransition::RecordOperatorMessage { .. } => {
+            (GatedEventKind::OperatorMessageRecorded.name(), None)
+        }
         RunTransition::RetryMessageNotice { .. } => {
             (GatedEventKind::MessageNoticeRetryScheduled.name(), None)
         }
@@ -2052,6 +2055,7 @@ fn requires_lifecycle_actor(transition: &RunTransition) -> bool {
                 | RunTransition::AbandonDeliveryInput { .. }
                 | RunTransition::CancelTask { .. }
                 | RunTransition::RegisterCancellationNotice { .. }
+                | RunTransition::RecordOperatorMessage { .. }
         )
 }
 
@@ -2274,6 +2278,14 @@ async fn append(
     if requires_lifecycle_actor(transition) != actor.is_some() {
         return Err(LedgerError::InvalidEvent);
     }
+    if let RunTransition::RecordOperatorMessage { operator_id } = transition
+        && actor
+            != Some(&SeatingActor::Operator {
+                operator_id: operator_id.clone(),
+            })
+    {
+        return Err(LedgerError::InvalidEvent);
+    }
     if !delivery_envelope_matches(
         transition,
         &entry.event_id,
@@ -2325,6 +2337,7 @@ async fn append(
         } => cancellation::encode_unsupported(delivery, generation),
         RunTransition::RegisterCancellationNotice { .. } => cancellation::encode(transition),
         RunTransition::RegisterMessageNotice { .. } => message_notices::encode(transition),
+        RunTransition::RecordOperatorMessage { .. } => Ok("{}".to_owned()),
         RunTransition::RetryMessageNotice { .. } => message_notices::encode_retry(transition),
         RunTransition::RegisterDeliverySuccessor { .. }
         | RunTransition::RecordDeliveryRecovery { .. } => recovery::encode(transition),
@@ -2794,10 +2807,12 @@ async fn append_in_transaction(
     command: &str,
     mut write: CommandWrite<'_>,
 ) -> Result<CommandAppend, LedgerError> {
-    if entries
-        .iter()
-        .any(|entry| matches!(entry.event.transition, RunTransition::RecordMessage { .. }))
-    {
+    if entries.iter().any(|entry| {
+        matches!(
+            entry.event.transition,
+            RunTransition::RecordMessage { .. } | RunTransition::RecordOperatorMessage { .. }
+        )
+    }) {
         return Err(LedgerError::InvalidCommand);
     }
     let run = &first.event.run;
@@ -3881,6 +3896,17 @@ event_row!(PgRow);
 
 impl EventRow {
     fn decode_event_facts(&self) -> Result<RunTransition, LedgerError> {
+        if self.event_type == GatedEventKind::OperatorMessageRecorded.name() {
+            if self.transition != "{}" || self.actor_kind.as_deref() != Some("operator") {
+                return Err(LedgerError::InvalidEvent);
+            }
+            return Ok(RunTransition::RecordOperatorMessage {
+                operator_id: self
+                    .actor_operator_id
+                    .clone()
+                    .ok_or(LedgerError::InvalidEvent)?,
+            });
+        }
         let transition = if self.event_type == "cancellation_notice_unsupported" {
             cancellation::decode_unsupported(&self.transition)
         } else if self.event_type == GatedEventKind::MessageNoticeRegistered.name() {
@@ -4118,9 +4144,11 @@ const READ_DISCOVERY_HISTORIES: &str =
     "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
         occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
         command_id, causation_id, transition, actor_kind, actor_operator_id
-     FROM azami_ledger_events
+     FROM azami_ledger_events AS candidate
      WHERE ($1 IS NULL OR run_id = $1)
        AND ($2 IS NULL OR run_id IN (SELECT run_id FROM azami_active_team_names WHERE name = $2))
+       AND (NOT $3 OR NOT EXISTS (SELECT 1 FROM azami_ledger_events ended
+            WHERE ended.run_id = candidate.run_id AND ended.event_type = 'run_ended'))
      ORDER BY run_id, sequence";
 
 async fn read_discovery_seats(
@@ -4128,7 +4156,7 @@ async fn read_discovery_seats(
     binding: &SeatBinding,
 ) -> Result<Vec<ActiveMemberSeat>, LedgerError> {
     let mut seats = Vec::new();
-    visit_discovery_histories(connection, None, None, |history| {
+    visit_discovery_histories(connection, None, None, false, |history| {
         collect_discovery_seats(history, binding, &mut seats)
     })
     .await?;
@@ -4139,6 +4167,7 @@ async fn visit_discovery_histories(
     connection: LedgerConnection<'_>,
     team: Option<&RunId>,
     team_name: Option<&azami_formation::TeamName>,
+    active_only: bool,
     visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
 ) -> Result<(), LedgerError> {
     #[cfg(test)]
@@ -4148,10 +4177,12 @@ async fn visit_discovery_histories(
         LedgerConnection::Sqlite(conn) => sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES)
             .bind(team)
             .bind(team_name.map(azami_formation::TeamName::as_str))
+            .bind(active_only)
             .fetch(conn),
         LedgerConnection::Postgres(conn) => sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES)
             .bind(team)
             .bind(team_name.map(azami_formation::TeamName::as_str))
+            .bind(active_only)
             .fetch(conn),
     };
     visit_team_histories(|cx| rows.as_mut().poll_next(cx), visit).await

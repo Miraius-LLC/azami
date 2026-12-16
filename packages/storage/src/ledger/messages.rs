@@ -42,8 +42,10 @@ macro_rules! execute {
     };
 }
 
+mod announcements;
 #[cfg(test)]
 mod tests;
+pub use announcements::{AnnouncementReceipt, AnnouncementRecipient, AnnouncementScope};
 
 /// Private correspondence failures. None includes submitted text or credentials.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -60,6 +62,14 @@ pub enum MessageError {
     DestinationUnavailable,
     #[error("the verified destination has changed")]
     DestinationChanged,
+    #[error("the announcement has too many active Teams or eligible coordinators")]
+    AudienceLimit,
+    #[error("there are no eligible coordinator recipients")]
+    EmptyAudience,
+    #[error("the announcement preparation expired and was closed")]
+    AnnouncementExpired,
+    #[error("the announcement receipt cannot fit the transport response")]
+    AnnouncementResponseTooLarge,
     #[error("the Message command conflicts with the original intent")]
     Conflict,
     #[error("the Message outcome could not be verified")]
@@ -95,9 +105,16 @@ impl From<LedgerError> for MessageError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageReceipt {
     pub id: String,
-    pub source: MessageEndpoint,
+    pub source: MessageAuthor,
     pub recipient: MessageEndpoint,
     pub accepted_ms: i64,
+}
+
+/// Attributed author visible to a Message reader.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageAuthor {
+    Member(MessageEndpoint),
+    Operator,
 }
 
 /// Authorized write outcome and independent delivery evidence.
@@ -119,6 +136,7 @@ pub struct MessagePreparation {
 #[derive(Debug, PartialEq, Eq)]
 pub enum MessageOutcome {
     Recorded(MessageWriteReceipt),
+    Announcement(AnnouncementReceipt),
     Pending { remaining_ms: i64 },
     Unavailable,
 }
@@ -155,6 +173,7 @@ struct PinnedName {
 pub enum MessageDestination {
     Route(MessageRoute),
     TeamName(TeamName),
+    AllCoordinators { response_limit: usize },
 }
 
 impl From<MessageRoute> for MessageDestination {
@@ -175,6 +194,7 @@ struct PagePosition {
 struct PreparationRow {
     intent: String,
     deadline_ms: i64,
+    announcement: i32,
 }
 
 #[derive(FromRow)]
@@ -182,6 +202,7 @@ struct StoredMessage {
     command_id: String,
     intent: String,
     accepted_ms: i64,
+    announcement: i32,
 }
 
 #[derive(FromRow)]
@@ -190,6 +211,7 @@ struct ReadRow {
     command_id: String,
     source_team: String,
     source_member: String,
+    source_operator: Option<String>,
     recipient_team: String,
     recipient_member: String,
     accepted_ms: i64,
@@ -205,9 +227,13 @@ impl ReadRow {
         Ok(MessageRead {
             receipt: MessageReceipt {
                 id: message_id(&self.command_id),
-                source: MessageEndpoint {
-                    team: RunId(self.source_team),
-                    member: MemberId(self.source_member),
+                source: if self.source_operator.is_some() {
+                    MessageAuthor::Operator
+                } else {
+                    MessageAuthor::Member(MessageEndpoint {
+                        team: RunId(self.source_team),
+                        member: MemberId(self.source_member),
+                    })
                 },
                 recipient: MessageEndpoint {
                     team: RunId(self.recipient_team),
@@ -253,7 +279,7 @@ fn receipt(
     MessageWriteReceipt {
         receipt: MessageReceipt {
             id: message_id(command),
-            source: intent.source.endpoint,
+            source: MessageAuthor::Member(intent.source.endpoint),
             recipient: intent.recipient.endpoint,
             accepted_ms,
         },
@@ -437,7 +463,7 @@ async fn preparation(
 ) -> Result<Option<PreparationRow>, MessageError> {
     query!(tx, |conn| {
         sqlx::query_as::<_, PreparationRow>(
-            "SELECT intent, deadline_ms FROM azami_message_preparations WHERE command_id = $1",
+            "SELECT intent, deadline_ms, announcement FROM azami_message_preparations WHERE command_id = $1",
         )
         .bind(command)
         .fetch_optional(conn)
@@ -450,7 +476,7 @@ async fn recorded(
 ) -> Result<Option<StoredMessage>, MessageError> {
     query!(tx, |conn| {
         sqlx::query_as::<_, StoredMessage>(
-            "SELECT command_id, intent, accepted_ms FROM azami_messages WHERE command_id = $1",
+            "SELECT command_id, intent, accepted_ms, announcement FROM azami_messages WHERE command_id = $1",
         )
         .bind(command)
         .fetch_optional(conn)
@@ -481,6 +507,9 @@ async fn reserve_message(
     body_sha256: [u8; 32],
 ) -> Result<MessagePreparation, MessageError> {
     let (route, name, target) = match address {
+        MessageDestination::AllCoordinators { .. } => {
+            return Err(MessageError::DestinationUnavailable);
+        }
         MessageDestination::Route(route) => (route, None, None),
         MessageDestination::TeamName(name) => {
             let (allocation_event_id, target, rows) = named_team(tx, team, &name)
@@ -538,32 +567,6 @@ async fn reserve_message(
     })
 }
 
-async fn verify_message_resume(
-    tx: &mut LedgerWriteTx,
-    actor: &MessagePlacement,
-    command: &str,
-    body: [u8; 32],
-) -> Result<(), MessageError> {
-    let intent = if let Some(row) = recorded(&mut tx.0, command).await? {
-        decode_intent(&row.intent)?
-    } else {
-        let row = preparation(&mut tx.0, command)
-            .await?
-            .ok_or(MessageError::OutcomeUnavailable)?;
-        if row.deadline_ms <= database_time_ms(tx).await? {
-            return Err(MessageError::OutcomeUnavailable);
-        }
-        decode_intent(&row.intent)?
-    };
-    if intent.source != *actor {
-        return Err(MessageError::OutcomeUnavailable);
-    }
-    if intent.digest != intent_digest(command, body) {
-        return Err(MessageError::Conflict);
-    }
-    Ok(())
-}
-
 impl Storage {
     /// Select the verified sender, reserve or verify the ID, and issue proof under one writer fence.
     ///
@@ -577,12 +580,19 @@ impl Storage {
         body_sha256: [u8; 32],
         select: impl FnOnce(Vec<crate::MemberPlacement>) -> Result<(crate::MemberPlacement, V), E>
         + Send,
-        issue: impl FnOnce(crate::MemberPlacement, V, String) -> Result<T, E> + Send,
+        issue: impl FnOnce(crate::MemberPlacement, V, String, bool) -> Result<T, E> + Send,
     ) -> Result<Result<T, E>, MessageError> {
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
-            let placements =
-                super::member_entry::read_member_placements(&mut tx, query, credential).await?;
+            let placements = if matches!(
+                intent,
+                MessageEntryIntent::Fresh(MessageDestination::AllCoordinators { .. })
+            ) {
+                super::member_entry::read_active_member_placements(&mut tx, query, credential)
+                    .await?
+            } else {
+                super::member_entry::read_member_placements(&mut tx, query, credential).await?
+            };
             let (placement, observation) = match select(placements) {
                 Ok(selected) => selected,
                 Err(error) => return Ok(Err(error)),
@@ -595,21 +605,37 @@ impl Storage {
                 role: placement.seat.role.clone(),
                 epoch: placement.event_id.clone(),
             };
-            let command_id = match intent {
+            let (command_id, announcement) = match intent {
+                MessageEntryIntent::Fresh(MessageDestination::AllCoordinators {
+                    response_limit,
+                }) => {
+                    let id =
+                        announcements::reserve_member(&mut tx, actor, body_sha256, response_limit)
+                            .await?;
+                    (id, true)
+                }
                 MessageEntryIntent::Fresh(address) => {
                     let (team, history) = load_team(&mut tx.0, &actor.endpoint.team)
                         .await?
                         .ok_or(MessageError::Source)?;
-                    reserve_message(&mut tx, &team, &history, &actor, address, body_sha256)
-                        .await?
-                        .command_id
+                    let id =
+                        reserve_message(&mut tx, &team, &history, &actor, address, body_sha256)
+                            .await?
+                            .command_id;
+                    (id, false)
                 }
                 MessageEntryIntent::Resume(id) => {
-                    verify_message_resume(&mut tx, &actor, &id, body_sha256).await?;
-                    id
+                    let announcement = announcements::verify_resume(
+                        &mut tx,
+                        &announcements::Sender::Member(actor.clone()),
+                        &id,
+                        body_sha256,
+                    )
+                    .await?;
+                    (id, announcement)
                 }
             };
-            Ok(issue(placement, observation, command_id))
+            Ok(issue(placement, observation, command_id, announcement))
         }
         .await;
         if matches!(&result, Ok(Err(_))) {
@@ -682,6 +708,9 @@ impl Storage {
             consume()?;
             let digest = intent_digest(command, Sha256::digest(body).into());
             if let Some(row) = recorded(&mut tx.0, command).await? {
+                if row.announcement != 0 {
+                    return Err(MessageError::OutcomeUnavailable);
+                }
                 let intent = decode_intent(&row.intent)?;
                 if intent.source != actor {
                     return Err(MessageError::OutcomeUnavailable);
@@ -701,6 +730,9 @@ impl Storage {
             let prepared = preparation(&mut tx.0, command)
                 .await?
                 .ok_or(MessageError::OutcomeUnavailable)?;
+            if prepared.announcement != 0 {
+                return Err(MessageError::OutcomeUnavailable);
+            }
             let intent = decode_intent(&prepared.intent)?;
             if intent.source != actor {
                 return Err(MessageError::OutcomeUnavailable);
@@ -775,12 +807,16 @@ impl Storage {
                     .await?;
                 insert_message(
                     &mut tx,
-                    sequence,
-                    command,
-                    now,
-                    &intent,
-                    &prepared.intent,
-                    body.as_bytes(),
+                    MessageRecord {
+                        sequence,
+                        command,
+                        now,
+                        sender: SenderColumns::member(&intent.source.endpoint),
+                        recipient: &intent.recipient.endpoint,
+                        encoded: &prepared.intent,
+                        body: body.as_bytes(),
+                        announcement: 0,
+                    },
                 )
                 .await?;
                 let notice = message_notices::register(
@@ -843,6 +879,16 @@ impl Storage {
                 Err(error) => return Err(error),
             };
             if let Some(row) = recorded(&mut tx, command).await? {
+                if row.announcement != 0 {
+                    let outcome = announcements::lookup_recorded(
+                        &mut tx,
+                        &announcements::Sender::Member(actor.clone()),
+                        row,
+                    )
+                    .await?;
+                    (scope.confirm_live)(&actor)?;
+                    return Ok(outcome);
+                }
                 let intent = decode_intent(&row.intent)?;
                 if intent.source == actor {
                     let notice = message_notices::state(&mut tx, command).await?;
@@ -856,7 +902,16 @@ impl Storage {
                 }
             } else if let Some(row) = preparation(&mut tx, command).await? {
                 let remaining_ms = row.deadline_ms - transaction_time_ms(&mut tx).await?;
-                if remaining_ms > 0 && decode_intent(&row.intent)?.source == actor {
+                if remaining_ms > 0
+                    && (if row.announcement == 0 {
+                        decode_intent(&row.intent)?.source == actor
+                    } else {
+                        announcements::matches_preparation(
+                            &row,
+                            &announcements::Sender::Member(actor.clone()),
+                        )?
+                    })
+                {
                     (scope.confirm_live)(&actor)?;
                     return Ok(MessageOutcome::Pending { remaining_ms });
                 }
@@ -899,15 +954,46 @@ async fn message_savepoint(tx: &mut LedgerWriteTx, sql: &'static str) -> Result<
         .map_err(|_| MessageError::CommitUnknown)
 }
 
+#[derive(Clone, Copy)]
+struct SenderColumns<'a> {
+    team: &'a str,
+    member: &'a str,
+    operator: Option<&'a str>,
+}
+
+impl<'a> SenderColumns<'a> {
+    fn member(endpoint: &'a MessageEndpoint) -> Self {
+        Self {
+            team: &endpoint.team.0,
+            member: &endpoint.member.0,
+            operator: None,
+        }
+    }
+}
+
 async fn check_rate(tx: &mut LedgerWriteTx, intent: &Intent, now: i64) -> Result<(), MessageError> {
-    let source = &intent.source.endpoint;
-    let recipient = &intent.recipient.endpoint;
+    check_sender_recipient_rate(
+        tx,
+        SenderColumns::member(&intent.source.endpoint),
+        &intent.recipient.endpoint,
+        now,
+    )
+    .await
+}
+
+async fn check_sender_recipient_rate(
+    tx: &mut LedgerWriteTx,
+    source: SenderColumns<'_>,
+    recipient: &MessageEndpoint,
+    now: i64,
+) -> Result<(), MessageError> {
     let retry_from = query!(tx, |conn| {
         sqlx::query_scalar::<_, Option<i64>>(
             "SELECT MAX(accepted_ms) FROM (
                 SELECT accepted_ms FROM (
                     SELECT accepted_ms FROM azami_messages
                     WHERE source_team = $1 AND source_member = $2 AND accepted_ms > $5
+                      AND source_operator IS NOT DISTINCT FROM $6 AND announcement <> 2
                     ORDER BY accepted_ms DESC LIMIT 1 OFFSET 19
                 ) AS sender
                 UNION ALL
@@ -918,11 +1004,12 @@ async fn check_rate(tx: &mut LedgerWriteTx, intent: &Intent, now: i64) -> Result
                 ) AS recipient
             ) AS exceeded",
         )
-        .bind(&source.team.0)
-        .bind(&source.member.0)
+        .bind(source.team)
+        .bind(source.member)
         .bind(&recipient.team.0)
         .bind(&recipient.member.0)
         .bind(now - RATE_MS)
+        .bind(source.operator)
         .fetch_one(conn)
     })?;
     if let Some(accepted_ms) = retry_from {
@@ -962,23 +1049,37 @@ async fn charge_body(
     Ok(())
 }
 
+struct MessageRecord<'a> {
+    sequence: i64,
+    command: &'a str,
+    now: i64,
+    sender: SenderColumns<'a>,
+    recipient: &'a MessageEndpoint,
+    encoded: &'a str,
+    body: &'a [u8],
+    announcement: i32,
+}
+
 async fn insert_message(
     tx: &mut LedgerWriteTx,
-    sequence: i64,
-    command: &str,
-    now: i64,
-    intent: &Intent,
-    encoded: &str,
-    body: &[u8],
+    record: MessageRecord<'_>,
 ) -> Result<(), MessageError> {
-    let source = &intent.source.endpoint;
-    let recipient = &intent.recipient.endpoint;
+    let MessageRecord {
+        sequence,
+        command,
+        now,
+        sender,
+        recipient,
+        encoded,
+        body,
+        announcement,
+    } = record;
     execute!(tx, |conn| {
-        sqlx::query("INSERT INTO azami_messages (sequence, command_id, source_team, source_member, recipient_team, recipient_member, accepted_ms, expires_ms, schema_version, intent)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9)")
-            .bind(sequence).bind(command).bind(&source.team.0).bind(&source.member.0)
+        sqlx::query("INSERT INTO azami_messages (sequence, command_id, source_team, source_member, recipient_team, recipient_member, accepted_ms, expires_ms, schema_version, intent, announcement, source_operator)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $11)")
+            .bind(sequence).bind(command).bind(sender.team).bind(sender.member)
             .bind(&recipient.team.0).bind(&recipient.member.0).bind(now).bind(now + BODY_MS)
-            .bind(encoded).execute(conn)
+            .bind(encoded).bind(announcement).bind(sender.operator).execute(conn)
     })?;
     execute!(tx, |conn| {
         sqlx::query("INSERT INTO azami_message_bodies (sequence, body) VALUES ($1, $2)")
@@ -989,7 +1090,8 @@ async fn insert_message(
     Ok(())
 }
 
-const MESSAGE_VIEW: &str = "SELECT m.sequence, m.command_id, m.source_team, m.source_member,
+const MESSAGE_VIEW: &str =
+    "SELECT m.sequence, m.command_id, m.source_team, m.source_member, m.source_operator,
     m.recipient_team, m.recipient_member, m.accepted_ms, m.expires_ms, b.body
     FROM azami_messages m LEFT JOIN azami_message_bodies b
       ON b.sequence = m.sequence AND m.expires_ms > $1";
