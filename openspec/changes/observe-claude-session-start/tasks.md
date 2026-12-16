@@ -1,18 +1,20 @@
 # Tasks
 
-## 1. Verify the provider evidence
+## 1. Establish provider evidence
 
-- [ ] 1.1 In a disposable foreground fork, verify the new ID in the PID registry and live native socket on supported platforms. Include a background continuation and process replacement as controls.
-- [ ] 1.2 Share the verified foreground resolver across observation, native routing and the CLI's selected target. Preserve the canonical ID and pinned retry binding.
+- [x] 1.1 Compare default and explicit socket startup on macOS with Claude Code 2.1.348. Record foreground PID, hook, PID registration and socket inode for fork, same-process clear and same-process resume. Try stale and current UUID inputs, including a fork with no provider ID and no forwarded hint. Record the limits of the samples.
+- [ ] 1.2 Reuse the foreground resolver for Worker observation, native input and CLI selection. Reread the registry before publishing and preserve the last native-input check.
+- [ ] 1.3 Test a matching A through temporary socket loss for ordinary reads and writes, and ensure conflicting evidence never revives stale A or authorizes seating or native input.
+- [ ] 1.4 Verify the kernel peer and foreground generation checks through the real Worker on each supported OS. Exercise delayed visibility for a real foreground fork by controlling the observation order, using the measured same-process resume lag as a separate control.
 
-## 2. Wire the local hook
+## 2. Verify observation
 
-- [ ] 2.1 Add and remove the Claude SessionStart handler using the existing hook settings editor. Preserve user settings, the Codex path and the existing Receipt handler.
-- [ ] 2.2 Dispatch bounded lifecycle hints at the existing Worker listener. Wake the current observation subscription through the unmanaged or managed path. Verify that a lost hint, Worker replacement and late registry update converge using the existing refresh.
-- [ ] 2.3 Test stale Herdr IDs, missing or ambiguous foreground evidence, a wrong-pane or replayed hook, and unchanged IDs on compact.
+- [ ] 2.1 Install and remove Claude SessionStart beside the existing hook. Preserve user hooks, Codex handling and Receipt settlement.
+- [ ] 2.2 Exercise an unlabelled, still-open foreground fork with no notification and with delayed registry visibility. Verify the Worker picker reaches B and the CLI selects B without a full pane scan on each tick.
+- [ ] 2.3 Test a background or wrong-pane report, a duplicate, a replaced PID, unchanged A on compact, and missing native evidence for B. Verify the diagnostic directs users to the current native delivery setup.
 
-## 3. Verify placement and delivery boundaries
+## 3. Verify delivery recovery before declaring it available
 
-- [ ] 3.1 Verify that the Worker and CLI see B while the ledger placement remains on A, including a fork with the same PID. Verify the explicit recovery entry points can consume B's complete observation when those changes are available.
-- [ ] 3.2 Verify that old offers and in-flight CLI calls cannot follow B, and that SessionStart records no Receipt. Confirm that genuine prompt Receipts still follow their existing path.
-- [ ] 3.3 Update the integration guide with the installed hook behavior and the explicit recovery boundary.
+- [ ] 3.1 Separately verify coordinator-authorized Member rebind and owning-Operator coordinator recovery when those changes are available. Check one eligible Delivery and its Receipt in each flow.
+- [ ] 3.2 Confirm that an A offer or pinned CLI call cannot follow B, an expired Message notice remains expired, and an unknown input outcome stays out of automatic resend.
+- [ ] 3.3 Document the distinction between observing B and restoring delivery through the appropriate placement recovery path.
