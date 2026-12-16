@@ -216,7 +216,8 @@ impl Client {
         } else if transient_connect_failure(&error) || response_interrupted(&error) {
             ClientError::Unavailable
         } else {
-            self.classify_run_rpc_error(error)
+            super::team_messages::shared_rejection(&error)
+                .unwrap_or_else(|| self.classify_run_rpc_error(error))
         }
     }
 }
@@ -284,7 +285,9 @@ impl PreparedFormationEntry {
 
     async fn send(&self, command: Command) -> Result<(http::HeaderMap, WireResult), ClientError> {
         let report = matches!(command, Command::WriteTask(_));
-        let write = !self.reconcile_only && (report || matches!(command, Command::CreateTask(_)));
+        let message_submit = matches!(command, Command::SubmitMessage(_));
+        let write = message_submit
+            || !self.reconcile_only && (report || matches!(command, Command::CreateTask(_)));
         let reply = retry_unavailable(self.deadline, async |deadline| {
             let options = call_options(&self.bearer, deadline)?
                 .with_header(FORMATION_PREPARATION_HEADER, self.proof.clone());
@@ -327,7 +330,10 @@ impl PreparedFormationEntry {
                 };
             }
             let unsent = connect_failed_before_dispatch(&error);
-            let failure = if write {
+            let failure = if message_submit {
+                super::team_messages::shared_rejection(&error)
+                    .unwrap_or_else(|| self.owner.classify_rpc_error(error))
+            } else if write {
                 self.owner.classify_ledger_write_rpc_error(error, report)
             } else {
                 self.owner.classify_formation_read_error(error)
@@ -497,6 +503,60 @@ mod tests {
     use super::*;
     use axum::{Router, body::Bytes, http::StatusCode, routing::post};
     use azami_protocol::azami::v1::SubmitReportRequest;
+
+    #[tokio::test]
+    async fn message_submit_keeps_the_write_dispatch_boundary() {
+        use axum::{body::Body, response::Response};
+
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let origin = format!("http://{}", socket.local_addr().unwrap());
+        let make = |budget| {
+            let owner =
+                Client::new(&origin, budget, Credential::Worker("fixture-worker".into())).unwrap();
+            let (transport, config, bearer) = owner.prepare().unwrap();
+            PreparedFormationEntry {
+                owner,
+                client: WorkerServiceClient::new(transport, config),
+                bearer,
+                proof: HeaderValue::from_static("fixture-proof"),
+                issuer: None,
+                reconcile_only: false,
+                response_failed: Arc::new(AtomicBool::new(false)),
+                scope: PrepareFormationEntryResponse::default(),
+                deadline: Instant::now() + Duration::from_millis(budget),
+            }
+        };
+        let submit = || Command::SubmitMessage(Box::default());
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let router = Router::new().route(
+            "/azami.v1.WorkerService/ExecuteFormationEntry",
+            post(move || async move {
+                if count.fetch_add(1, Ordering::Relaxed) == 0 {
+                    return Response::builder()
+                        .status(StatusCode::SERVICE_UNAVAILABLE)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            r#"{"code":"unavailable","message":"ledger_reader_unavailable"}"#,
+                        ))
+                        .unwrap();
+                }
+                Response::builder()
+                    .header("content-type", "application/proto")
+                    .body(Body::empty())
+                    .unwrap()
+            }),
+        );
+        let listener = socket.listen(16).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        assert!(matches!(
+            make(2_000).execute(submit()).await,
+            Err(ClientError::OutcomeUnknown)
+        ));
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        server.abort();
+    }
 
     #[test]
     fn only_the_authenticated_changed_issuer_can_reopen_a_rejected_preparation() {

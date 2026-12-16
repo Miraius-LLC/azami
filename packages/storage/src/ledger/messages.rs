@@ -466,7 +466,159 @@ async fn remove_preparation(tx: &mut LedgerWriteTx, command: &str) -> Result<(),
     Ok(())
 }
 
+/// Fresh preparation carries a destination. Renewal only carries an existing ID.
+pub enum MessageEntryIntent {
+    Fresh(MessageDestination),
+    Resume(String),
+}
+
+async fn reserve_message(
+    tx: &mut LedgerWriteTx,
+    team: &Run,
+    history: &[super::LedgerEvent],
+    actor: &MessagePlacement,
+    address: MessageDestination,
+    body_sha256: [u8; 32],
+) -> Result<MessagePreparation, MessageError> {
+    let (route, name, target) = match address {
+        MessageDestination::Route(route) => (route, None, None),
+        MessageDestination::TeamName(name) => {
+            let (allocation_event_id, target, rows) = named_team(tx, team, &name)
+                .await?
+                .ok_or(MessageError::DestinationUnavailable)?;
+            (
+                MessageRoute::TeamCoordinator(target.id().clone()),
+                Some(PinnedName {
+                    name,
+                    allocation_event_id,
+                }),
+                Some((target, rows)),
+            )
+        }
+    };
+    let (recipient, _) = destination(
+        tx,
+        team,
+        history,
+        actor,
+        &route,
+        target.as_ref().map(|(team, rows)| (team, rows.as_slice())),
+    )
+    .await?;
+    let full = query!(tx, |conn| {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM azami_message_preparations LIMIT 1 OFFSET 4095)
+             OR EXISTS (SELECT 1 FROM azami_message_preparations WHERE source_team = $1 AND source_member = $2 LIMIT 1 OFFSET 63)"
+        ).bind(&actor.endpoint.team.0).bind(&actor.endpoint.member.0).fetch_one(conn)
+    })?;
+    if full {
+        return Err(MessageError::Capacity);
+    }
+    let mut random = [0_u8; 32];
+    getrandom::fill(&mut random).map_err(|_| MessageError::Storage)?;
+    let command_id = format!("message-write-{}", hex::encode(random));
+    let deadline_ms = database_time_ms(tx).await? + PREPARE_MS;
+    let intent = Intent {
+        source: actor.clone(),
+        recipient,
+        route,
+        name,
+        digest: intent_digest(&command_id, body_sha256),
+    };
+    let encoded = encode(&intent)?;
+    execute!(tx, |conn| {
+        sqlx::query("INSERT INTO azami_message_preparations (command_id, source_team, source_member, deadline_ms, intent) VALUES ($1, $2, $3, $4, $5)")
+            .bind(&command_id).bind(&intent.source.endpoint.team.0).bind(&intent.source.endpoint.member.0)
+            .bind(deadline_ms).bind(encoded).execute(conn)
+    })?;
+    Ok(MessagePreparation {
+        command_id,
+        deadline_ms,
+        recipient: intent.recipient.endpoint,
+    })
+}
+
+async fn verify_message_resume(
+    tx: &mut LedgerWriteTx,
+    actor: &MessagePlacement,
+    command: &str,
+    body: [u8; 32],
+) -> Result<(), MessageError> {
+    let intent = if let Some(row) = recorded(&mut tx.0, command).await? {
+        decode_intent(&row.intent)?
+    } else {
+        let row = preparation(&mut tx.0, command)
+            .await?
+            .ok_or(MessageError::OutcomeUnavailable)?;
+        if row.deadline_ms <= database_time_ms(tx).await? {
+            return Err(MessageError::OutcomeUnavailable);
+        }
+        decode_intent(&row.intent)?
+    };
+    if intent.source != *actor {
+        return Err(MessageError::OutcomeUnavailable);
+    }
+    if intent.digest != intent_digest(command, body) {
+        return Err(MessageError::Conflict);
+    }
+    Ok(())
+}
+
 impl Storage {
+    /// Select the verified sender, reserve or verify the ID, and issue proof under one writer fence.
+    ///
+    /// # Errors
+    /// Rolls back a fresh reservation if selection, reservation, or proof issuance fails.
+    pub async fn prepare_entry_message<T: Send, E: Send, V: Send>(
+        &self,
+        query: crate::MemberEntryQuery<'_>,
+        credential: (&str, &[u8; 32]),
+        intent: MessageEntryIntent,
+        body_sha256: [u8; 32],
+        select: impl FnOnce(Vec<crate::MemberPlacement>) -> Result<(crate::MemberPlacement, V), E>
+        + Send,
+        issue: impl FnOnce(crate::MemberPlacement, V, String) -> Result<T, E> + Send,
+    ) -> Result<Result<T, E>, MessageError> {
+        let mut tx = self.begin_ledger_write().await?;
+        let result = async {
+            let placements =
+                super::member_entry::read_member_placements(&mut tx, query, credential).await?;
+            let (placement, observation) = match select(placements) {
+                Ok(selected) => selected,
+                Err(error) => return Ok(Err(error)),
+            };
+            let actor = MessagePlacement {
+                endpoint: MessageEndpoint {
+                    team: placement.seat.run.clone(),
+                    member: placement.seat.member.clone(),
+                },
+                role: placement.seat.role.clone(),
+                epoch: placement.event_id.clone(),
+            };
+            let command_id = match intent {
+                MessageEntryIntent::Fresh(address) => {
+                    let (team, history) = load_team(&mut tx.0, &actor.endpoint.team)
+                        .await?
+                        .ok_or(MessageError::Source)?;
+                    reserve_message(&mut tx, &team, &history, &actor, address, body_sha256)
+                        .await?
+                        .command_id
+                }
+                MessageEntryIntent::Resume(id) => {
+                    verify_message_resume(&mut tx, &actor, &id, body_sha256).await?;
+                    id
+                }
+            };
+            Ok(issue(placement, observation, command_id))
+        }
+        .await;
+        if matches!(&result, Ok(Err(_))) {
+            tx.0.complete(false).await?;
+            return result;
+        }
+        finish(tx, result, false).await
+    }
+
     /// Pin the source and immutable recipient before the body is submitted.
     ///
     /// # Errors
@@ -480,44 +632,19 @@ impl Storage {
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
             let (team, history, actor) = source(&mut tx.0, scope).await?;
-            let (route, name, target) = match address.into() {
-                MessageDestination::Route(route) => (route, None, None),
-                MessageDestination::TeamName(name) => {
-                    let (allocation_event_id, target, rows) = named_team(&mut tx, &team, &name)
-                        .await?
-                        .ok_or(MessageError::DestinationUnavailable)?;
-                    (
-                        MessageRoute::TeamCoordinator(target.id().clone()),
-                        Some(PinnedName { name, allocation_event_id }),
-                        Some((target, rows)),
-                    )
-                }
-            };
-            let (recipient, _) = destination(
-                &mut tx, &team, &history, &actor, &route,
-                target.as_ref().map(|(team, rows)| (team, rows.as_slice())),
-            ).await?;
-            let full = query!(tx, |conn| {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS (SELECT 1 FROM azami_message_preparations LIMIT 1 OFFSET 4095)
-                     OR EXISTS (SELECT 1 FROM azami_message_preparations WHERE source_team = $1 AND source_member = $2 LIMIT 1 OFFSET 63)"
-                ).bind(&actor.endpoint.team.0).bind(&actor.endpoint.member.0).fetch_one(conn)
-            })?;
-            if full { return Err(MessageError::Capacity); }
-            let mut random = [0_u8; 32];
-            getrandom::fill(&mut random).map_err(|_| MessageError::Storage)?;
-            let command_id = format!("message-write-{}", hex::encode(random));
-            let deadline_ms = database_time_ms(&mut tx).await? + PREPARE_MS;
-            let intent = Intent { source: actor.clone(), recipient, route, name, digest: intent_digest(&command_id, body_sha256) };
-            let encoded = encode(&intent)?;
-            execute!(tx, |conn| {
-                sqlx::query("INSERT INTO azami_message_preparations (command_id, source_team, source_member, deadline_ms, intent) VALUES ($1, $2, $3, $4, $5)")
-                    .bind(&command_id).bind(&intent.source.endpoint.team.0).bind(&intent.source.endpoint.member.0)
-                    .bind(deadline_ms).bind(encoded).execute(conn)
-            })?;
+            let prepared = reserve_message(
+                &mut tx,
+                &team,
+                &history,
+                &actor,
+                address.into(),
+                body_sha256,
+            )
+            .await?;
             (scope.confirm_live)(&actor)?;
-            Ok(MessagePreparation { command_id, deadline_ms, recipient: intent.recipient.endpoint })
-        }.await;
+            Ok(prepared)
+        }
+        .await;
         finish(tx, result, false).await
     }
 
@@ -525,16 +652,33 @@ impl Storage {
     ///
     /// # Errors
     /// Returns a redacted validation, authority, quota or storage failure.
-    pub async fn submit_message(
+    #[cfg(test)]
+    async fn submit_message(
         &self,
         scope: MessageScope<'_>,
         command: &str,
         body: impl AsRef<[u8]> + Send,
     ) -> Result<MessageWriteReceipt, MessageError> {
+        self.submit_entry_message(scope, command, body, || Ok(()))
+            .await
+    }
+
+    /// Submit using admission consumed within the writer transaction.
+    ///
+    /// # Errors
+    /// Returns authority, validation, quota or commit failures.
+    pub async fn submit_entry_message(
+        &self,
+        scope: MessageScope<'_>,
+        command: &str,
+        body: impl AsRef<[u8]> + Send,
+        consume: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<MessageWriteReceipt, MessageError> {
         let body = body.as_ref();
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
             let (team, history, actor) = source(&mut tx.0, scope).await?;
+            consume()?;
             let digest = intent_digest(command, Sha256::digest(body).into());
             if let Some(row) = recorded(&mut tx.0, command).await? {
                 let intent = decode_intent(&row.intent)?;

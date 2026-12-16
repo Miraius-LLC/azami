@@ -1,14 +1,16 @@
-//! Member-only access to private correspondence.
+//! Verified-seat access to private correspondence.
 
-use azami_formation::message::MessageRoute;
+use azami_formation::message::{
+    MESSAGE_BODY_LIMIT, MessageBodyError, MessagePlacement, MessageRoute,
+};
 use azami_protocol::{
-    MESSAGE_MEMBER_AUTHORIZATION,
     azami::v1::{
-        ReadTeamMessage, TeamMessageItem, TeamMessagePage, TeamMessagePending, TeamMessagePrepared,
-        TeamMessageReceipt, TeamMessageRefusal, TeamMessageRequest, TeamMessageResponse,
+        ReadTeamMessage, TeamMessageItem, TeamMessagePage, TeamMessagePending, TeamMessageReceipt,
+        TeamMessageRefusal, TeamMessageResponse, execute_formation_entry_request::Command,
         prepare_team_message::Destination, team_message_request::Action,
         team_message_response::Result as WireResult,
     },
+    formation_entry::Intent,
 };
 use azami_storage::{
     LedgerError,
@@ -17,97 +19,95 @@ use azami_storage::{
         MessageScope, MessageWriteReceipt,
     },
 };
+use sha2::{Digest as _, Sha256};
 
-use super::*;
+use super::{formation_entry::PreparedEntry, *};
+
+pub(super) fn message_destination(
+    destination: Option<Destination>,
+) -> Result<MessageDestination, ConnectError> {
+    match destination {
+        Some(Destination::OwnCoordinator(true)) => Ok(MessageRoute::OwnCoordinator.into()),
+        Some(Destination::CoordinatorTeamId(team)) if team_id(&team) => {
+            Ok(MessageRoute::TeamCoordinator(RunId(team)).into())
+        }
+        Some(Destination::CoordinatorTeamName(team)) => {
+            let name = azami_formation::TeamName::try_from(team).map_err(|_| invalid_input())?;
+            Ok(MessageDestination::TeamName(name))
+        }
+        Some(Destination::OwnMemberId(member)) if identifier(&member) => {
+            Ok(MessageRoute::OwnMember(MemberId(member)).into())
+        }
+        _ => Err(invalid_input()),
+    }
+}
 
 impl WorkerTransport {
-    pub(super) async fn execute_team_message(
+    pub(super) async fn execute_prepared_message(
         &self,
-        ctx: RequestContext,
-        request: TeamMessageRequest,
-    ) -> ServiceResult<TeamMessageResponse> {
-        let action = request.action.ok_or_else(invalid_input)?;
-        let (origin, worker_digest) = request_credential(&ctx)?;
-        let mut headers = HeaderMap::new();
-        let mut bearer = ctx
-            .header(MESSAGE_MEMBER_AUTHORIZATION)
-            .cloned()
-            .ok_or_else(source_required)?;
-        bearer.set_sensitive(true);
-        headers.insert(header::AUTHORIZATION, bearer);
-        let token = crate::bearer_token(&headers)
-            .map(SecretString::from)
-            .ok_or_else(source_required)?;
-        let seat = self
-            .members
-            .lock()
-            .expect("Member credentials mutex")
-            .binding(&token, std::time::Instant::now())
-            .ok_or_else(source_required)?;
-        let run = RunId(seat.run_id.clone());
-        let member = MemberId(seat.member_id.clone());
-        let binding = azami_formation::SeatBinding {
-            node_id: seat.node_id.clone(),
-            pane_id: seat.pane_id.clone(),
-            session_id: seat.session_id.clone(),
+        command: Command,
+        proof: &PreparedEntry,
+        token: &str,
+    ) -> Result<TeamMessageResponse, ConnectError> {
+        let [placement] = proof.placements.as_slice() else {
+            return Err(source_required());
         };
-        let confirm = |_: &azami_formation::message::MessagePlacement| {
-            self.member_credential_is_current(&token, &seat)
-                .then_some(())
-                .ok_or(LedgerError::SeatBindingChanged)
+        let confirm = |current: &MessagePlacement| {
+            if current.epoch != placement.event_id {
+                return Err(LedgerError::SeatBindingChanged);
+            }
+            self.confirm_entry_live(proof)
         };
         let scope = MessageScope {
-            team: &run,
-            member: &member,
-            binding: &binding,
-            credential: (origin, &worker_digest),
+            team: &placement.seat.run,
+            member: &placement.seat.member,
+            binding: &proof.binding,
+            credential: (&proof.origin, &proof.worker_digest),
             confirm_live: &confirm,
         };
-        let result = match action {
-            Action::Prepare(request) => {
-                let route = match request.destination {
-                    Some(Destination::OwnCoordinator(true)) => MessageRoute::OwnCoordinator.into(),
-                    Some(Destination::CoordinatorTeamId(team)) if team_id(&team) => {
-                        MessageRoute::TeamCoordinator(RunId(team)).into()
-                    }
-                    Some(Destination::CoordinatorTeamName(team)) => {
-                        let name = azami_formation::TeamName::try_from(team)
-                            .map_err(|_| invalid_input())?;
-                        MessageDestination::TeamName(name)
-                    }
-                    Some(Destination::OwnMemberId(member)) if identifier(&member) => {
-                        MessageRoute::OwnMember(MemberId(member)).into()
-                    }
-                    _ => return Err(invalid_input()),
+        let consume = || {
+            self.consume_entry_proof(proof, token)
+                .map_err(|_| LedgerError::SeatBindingChanged)
+        };
+        let result = match command {
+            Command::ReadMessage(request) => {
+                proof.check_payload(Intent::MessageRead(&request))?;
+                let result = match request.action {
+                    Some(action) => self.read_message_action(scope, action).await,
+                    None => Err(invalid_input()),
                 };
-                let digest = request
-                    .body_sha256
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| invalid_input())?;
-                let prepared = self
-                    .storage
-                    .prepare_message(scope, route, digest)
-                    .await
-                    .map_err(message_error)?;
-                WireResult::Prepared(Box::new(TeamMessagePrepared {
-                    command_id: prepared.command_id,
-                    source_team_id: run.0,
-                    recipient_team_id: prepared.recipient.team.0,
-                    recipient_member_id: prepared.recipient.member.0,
-                    ..Default::default()
-                }))
+                consume().map_err(|error| message_error(error.into()))?;
+                result?
             }
-            Action::Submit(request) => {
-                if !identifier(&request.command_id) {
+            Command::SubmitMessage(request) => {
+                if request.body.len() > MESSAGE_BODY_LIMIT {
+                    return Err(message_error(MessageBodyError::TooLarge.into()));
+                }
+                proof.check_payload(Intent::MessageWrite(Sha256::digest(&request.body).into()))?;
+                if proof.request.command_id.as_deref() != Some(request.command_id.as_str()) {
                     return Err(invalid_input());
                 }
-                let result = self
+                let receipt = self
                     .storage
-                    .submit_message(scope, &request.command_id, &request.body)
-                    .await;
-                WireResult::Recorded(Box::new(wire_write_receipt(result.map_err(message_error)?)))
+                    .submit_entry_message(scope, &request.command_id, &request.body, consume)
+                    .await
+                    .map_err(message_error)?;
+                WireResult::Recorded(Box::new(wire_write_receipt(receipt)))
             }
+            _ => return Err(invalid_input()),
+        };
+        Ok(TeamMessageResponse {
+            result: Some(result),
+            ..Default::default()
+        })
+    }
+
+    async fn read_message_action(
+        &self,
+        scope: MessageScope<'_>,
+        action: Action,
+    ) -> Result<WireResult, ConnectError> {
+        let result = match action {
             Action::Lookup(request) => {
                 if !identifier(&request.command_id) {
                     return Err(invalid_input());
@@ -136,10 +136,7 @@ impl WorkerTransport {
                 WireResult::Page(Box::new(self.read_team_messages(scope, *request).await?))
             }
         };
-        Response::ok(TeamMessageResponse {
-            result: Some(result),
-            ..Default::default()
-        })
+        Ok(result)
     }
 
     async fn read_team_messages(
@@ -225,7 +222,7 @@ fn source_required() -> ConnectError {
     ConnectError::permission_denied("message_source_seat_required")
 }
 
-fn message_error(error: MessageError) -> ConnectError {
+pub(super) fn message_error(error: MessageError) -> ConnectError {
     use azami_formation::message::MessageBodyError;
     match error {
         MessageError::Body(MessageBodyError::Blank) => {

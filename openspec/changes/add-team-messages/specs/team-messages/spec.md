@@ -77,6 +77,31 @@ closure with submission so a delayed submission cannot reopen a preparation.
 - **THEN** the CLI returns the committed Message and endpoint IDs and the current durable notice state from the same authorized snapshot
 - **AND** reconciliation cannot append a Message or enqueue another notice
 
+#### Scenario: Read or look up a Message through shared Formation entry
+
+- **WHEN** an uninterrupted authorized caller reads a Message or explicitly looks up a Command ID
+- **THEN** the CLI SHALL use Prepare and Execute on one transport
+- **AND** preparation SHALL bind the read intent without returning a body or receipt
+- **AND** execution SHALL authorize the read in its storage snapshot and SHALL NOT submit a Message
+
+#### Scenario: An authorized Message read finds no result
+
+- **WHEN** Execute matches a one-shot prepared read or lookup and the read returns an error
+- **THEN** Execute SHALL check the proof's expiry and consume it before returning that error
+
+#### Scenario: Send through shared Formation entry
+
+- **WHEN** an uninterrupted authorized caller sends a Message
+- **THEN** Prepare SHALL select the source and reserve the Command ID under one writer transaction and roll back if proof cannot be issued
+- **AND** Execute on the same transport SHALL consume proof at the writer authorization boundary before submitting the Message
+- **AND** the shared request envelope SHALL allow a 64 KiB Report and the Message body SHALL be limited to 16 KiB
+
+#### Scenario: Renew a known Command ID following replacement
+
+- **WHEN** the CLI has received the prepared ID and the outcome is uncertain
+- **THEN** it SHALL look up the same ID and SHALL NOT request a fresh reservation
+- **AND** after a pending lookup, renewed proof SHALL use only the existing row and SHALL permit at most one resubmission of the same body and ID
+
 #### Scenario: The notice changes after the write returns
 
 - **WHEN** the original authorized actor looks up a recorded Message whose notice has since expired or been suppressed

@@ -84,14 +84,11 @@ service WorkerService {
   // Read only the active seats on the authenticated Node, without a generation.
   rpc InspectWorkerEnrollment(InspectWorkerEnrollmentRequest) returns (InspectWorkerEnrollmentResponse);
 
-  // Requires a verified Member credential in addition to the Worker bearer.
-  rpc TeamMessage(TeamMessageRequest) returns (TeamMessageResponse);
 }
 
 message TeamMessageRequest {
+  reserved 1, 2;
   oneof action {
-    PrepareTeamMessage prepare = 1;
-    SubmitTeamMessage submit = 2;
     LookupTeamMessage lookup = 3;
     ReadTeamMessage read = 4;
   }
@@ -121,19 +118,12 @@ message ReadTeamMessage {
 }
 
 message TeamMessageResponse {
+  reserved 1;
   oneof result {
-    TeamMessagePrepared prepared = 1;
     TeamMessageReceipt recorded = 2;
     TeamMessagePending pending = 3;
     TeamMessagePage page = 4;
   }
-}
-
-message TeamMessagePrepared {
-  string command_id = 1;
-  string source_team_id = 2;
-  string recipient_team_id = 3;
-  string recipient_member_id = 4;
 }
 
 message TeamMessageReceipt {
@@ -1433,6 +1423,8 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_TASK_LIST = 5;
   FORMATION_ENTRY_ROUTE_MEMBER_SHOW = 6;
   FORMATION_ENTRY_ROUTE_TEAM_SHOW = 7;
+  FORMATION_ENTRY_ROUTE_MESSAGE_READ = 8;
+  FORMATION_ENTRY_ROUTE_MESSAGE_WRITE = 9;
 }
 
 message PrepareFormationEntryRequest {
@@ -1448,6 +1440,7 @@ message PrepareFormationEntryRequest {
   // A caller-supplied Command ID with an omitted target requires lookup only.
   bool reconcile_only = 9;
   optional string team_name = 10;
+  PrepareTeamMessage message_write = 11;
 }
 
 message FormationEntryActor {
@@ -1464,6 +1457,7 @@ message PrepareFormationEntryResponse {
   repeated string capabilities = 4;
   // Set only when the issuer supports grouped report reads.
   optional uint32 max_report_visits = 5;
+  string message_command_id = 6;
 }
 
 message ExecuteFormationEntryRequest {
@@ -1476,6 +1470,8 @@ message ExecuteFormationEntryRequest {
     // Wait starts a scoped report reader on the pinned actor and target set.
     OpenPreparedReportReader open_report_reader = 6;
     ReadWaitReportBatch read_wait_batch = 7;
+    TeamMessageRequest read_message = 8;
+    SubmitTeamMessage submit_message = 9;
   }
 }
 
@@ -1533,5 +1529,6 @@ message ExecuteFormationEntryResponse {
     // Reader credentials use a sensitive response header.
     OpenPreparedReportReader report_reader = 6;
     WaitReportBatch wait_batch = 7;
+    TeamMessageResponse message = 8;
   }
 }

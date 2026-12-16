@@ -39,6 +39,7 @@ pub struct MemberEntryQuery<'a> {
 }
 
 /// Select how the placement snapshot is ordered against Ledger writes.
+#[derive(Clone, Copy)]
 pub enum MemberEntryAccess {
     ReadSnapshot,
     WriterFence,
@@ -354,10 +355,12 @@ pub struct MemberReadScope<'a> {
     pub binding: &'a SeatBinding,
     pub credential: (&'a str, &'a [u8; 32]),
     pub confirm_live: &'a (dyn Fn() -> Result<(), LedgerError> + Sync),
+    /// For an explicitly selected Team, consume its proof in this read.
+    pub proof_access: Option<MemberEntryAccess>,
 }
 
 async fn checked_member_read_history(
-    transaction: &mut LedgerReadTx,
+    transaction: &mut LedgerTransaction,
     run: &RunId,
     scope: MemberReadScope<'_>,
 ) -> Result<(Run, Vec<LedgerEvent>), LedgerError> {
@@ -385,6 +388,22 @@ async fn checked_member_read_history(
     {
         return Err(LedgerError::SeatBindingChanged);
     }
+    if scope.proof_access.is_some()
+        && if projection.is_ended() {
+            seat.role != projection.start_facts().definition.coordinator
+                || !projection.has_late_delivery_receipts()
+        } else {
+            projection.effective_roles().any(|role| {
+                role.id != seat.role
+                    && projection
+                        .occupant(&role.id)
+                        .and_then(|member| projection.seat_binding(member))
+                        == Some(scope.binding)
+            })
+        }
+    {
+        return Err(LedgerError::SeatBindingChanged);
+    }
     Ok((projection, rows))
 }
 
@@ -398,14 +417,26 @@ impl Storage {
         run: &RunId,
         scope: MemberReadScope<'_>,
     ) -> Result<(Run, Vec<LedgerEvent>), LedgerError> {
-        let mut transaction = self.begin_ledger_read().await?;
+        let mut transaction = match scope.proof_access {
+            Some(MemberEntryAccess::WriterFence) => self.begin_ledger_write().await?.0,
+            _ => self.begin_ledger_read().await?.0,
+        };
         let result = checked_member_read_history(&mut transaction, run, scope)
             .await
             .and_then(|history| {
                 (scope.confirm_live)()?;
                 Ok(history)
             });
-        transaction.finish(result).await
+        transaction
+            .finish(result.map_err(|error| match error {
+                LedgerError::SeatBindingChanged | LedgerError::WorkerCredentialRejected
+                    if scope.proof_access.is_some() =>
+                {
+                    LedgerError::FormationPreparationRejected
+                }
+                error => error,
+            }))
+            .await
     }
 
     /// Fetch retained Report bodies only while the current view still permits the read.
@@ -424,7 +455,7 @@ impl Storage {
         }
         let mut transaction = self.begin_ledger_read().await?;
         let result = async {
-            let (current, _) = checked_member_read_history(&mut transaction, run, scope).await?;
+            let (current, _) = checked_member_read_history(&mut transaction.0, run, scope).await?;
             authorize(&current)?;
             let cutoff = report_content::retention_cutoff().ok_or(LedgerError::Read)?;
             let bodies =

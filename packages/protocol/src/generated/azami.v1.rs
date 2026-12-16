@@ -1815,6 +1815,8 @@ pub enum FormationEntryRoute {
     FORMATION_ENTRY_ROUTE_TASK_LIST = 5i32,
     FORMATION_ENTRY_ROUTE_MEMBER_SHOW = 6i32,
     FORMATION_ENTRY_ROUTE_TEAM_SHOW = 7i32,
+    FORMATION_ENTRY_ROUTE_MESSAGE_READ = 8i32,
+    FORMATION_ENTRY_ROUTE_MESSAGE_WRITE = 9i32,
 }
 impl FormationEntryRoute {
     ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -1841,6 +1843,12 @@ impl FormationEntryRoute {
     ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_TEAM_SHOW`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const TeamShow: Self = Self::FORMATION_ENTRY_ROUTE_TEAM_SHOW;
+    ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_MESSAGE_READ`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const MessageRead: Self = Self::FORMATION_ENTRY_ROUTE_MESSAGE_READ;
+    ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const MessageWrite: Self = Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE;
 }
 impl ::core::default::Default for FormationEntryRoute {
     fn default() -> Self {
@@ -1858,6 +1866,12 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             5i32 => ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TASK_LIST),
             6i32 => ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MEMBER_SHOW),
             7i32 => ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TEAM_SHOW),
+            8i32 => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MESSAGE_READ)
+            }
+            9i32 => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -1880,6 +1894,12 @@ impl ::buffa::Enumeration for FormationEntryRoute {
                 "FORMATION_ENTRY_ROUTE_MEMBER_SHOW"
             }
             Self::FORMATION_ENTRY_ROUTE_TEAM_SHOW => "FORMATION_ENTRY_ROUTE_TEAM_SHOW",
+            Self::FORMATION_ENTRY_ROUTE_MESSAGE_READ => {
+                "FORMATION_ENTRY_ROUTE_MESSAGE_READ"
+            }
+            Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE => {
+                "FORMATION_ENTRY_ROUTE_MESSAGE_WRITE"
+            }
         }
     }
     fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -1908,6 +1928,12 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             "FORMATION_ENTRY_ROUTE_TEAM_SHOW" => {
                 ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TEAM_SHOW)
             }
+            "FORMATION_ENTRY_ROUTE_MESSAGE_READ" => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MESSAGE_READ)
+            }
+            "FORMATION_ENTRY_ROUTE_MESSAGE_WRITE" => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -1921,6 +1947,8 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             Self::FORMATION_ENTRY_ROUTE_TASK_LIST,
             Self::FORMATION_ENTRY_ROUTE_MEMBER_SHOW,
             Self::FORMATION_ENTRY_ROUTE_TEAM_SHOW,
+            Self::FORMATION_ENTRY_ROUTE_MESSAGE_READ,
+            Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE,
         ]
     }
 }
@@ -2053,22 +2081,6 @@ impl ::buffa::Message for TeamMessageRequest {
         let mut size = 0u64;
         if let ::core::option::Option::Some(ref v) = self.action {
             match v {
-                __buffa::oneof::team_message_request::Action::Prepare(x) => {
-                    let __slot = __cache.reserve();
-                    let inner = x.compute_size(__cache);
-                    __cache.set(__slot, inner);
-                    size
-                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
-                            + inner as u64;
-                }
-                __buffa::oneof::team_message_request::Action::Submit(x) => {
-                    let __slot = __cache.reserve();
-                    let inner = x.compute_size(__cache);
-                    __cache.set(__slot, inner);
-                    size
-                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
-                            + inner as u64;
-                }
                 __buffa::oneof::team_message_request::Action::Lookup(x) => {
                     let __slot = __cache.reserve();
                     let inner = x.compute_size(__cache);
@@ -2099,22 +2111,6 @@ impl ::buffa::Message for TeamMessageRequest {
         use ::buffa::Enumeration as _;
         if let ::core::option::Option::Some(ref v) = self.action {
             match v {
-                __buffa::oneof::team_message_request::Action::Prepare(x) => {
-                    ::buffa::types::put_len_delimited_header(
-                        1u32,
-                        u64::from(__cache.consume_next()),
-                        buf,
-                    );
-                    x.write_to(__cache, buf);
-                }
-                __buffa::oneof::team_message_request::Action::Submit(x) => {
-                    ::buffa::types::put_len_delimited_header(
-                        2u32,
-                        u64::from(__cache.consume_next()),
-                        buf,
-                    );
-                    x.write_to(__cache, buf);
-                }
                 __buffa::oneof::team_message_request::Action::Lookup(x) => {
                     ::buffa::types::put_len_delimited_header(
                         3u32,
@@ -2146,50 +2142,6 @@ impl ::buffa::Message for TeamMessageRequest {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         match tag.field_number() {
-            1u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                if let ::core::option::Option::Some(
-                    __buffa::oneof::team_message_request::Action::Prepare(
-                        ref mut existing,
-                    ),
-                ) = self.action
-                {
-                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
-                } else {
-                    let mut val = ::core::default::Default::default();
-                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
-                    self.action = ::core::option::Option::Some(
-                        __buffa::oneof::team_message_request::Action::Prepare(
-                            ::buffa::alloc::boxed::Box::new(val),
-                        ),
-                    );
-                }
-            }
-            2u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                if let ::core::option::Option::Some(
-                    __buffa::oneof::team_message_request::Action::Submit(
-                        ref mut existing,
-                    ),
-                ) = self.action
-                {
-                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
-                } else {
-                    let mut val = ::core::default::Default::default();
-                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
-                    self.action = ::core::option::Option::Some(
-                        __buffa::oneof::team_message_request::Action::Submit(
-                            ::buffa::alloc::boxed::Box::new(val),
-                        ),
-                    );
-                }
-            }
             3u32 => {
                 ::buffa::encoding::check_wire_type(
                     tag,
@@ -2843,14 +2795,6 @@ impl ::buffa::Message for TeamMessageResponse {
         let mut size = 0u64;
         if let ::core::option::Option::Some(ref v) = self.result {
             match v {
-                __buffa::oneof::team_message_response::Result::Prepared(x) => {
-                    let __slot = __cache.reserve();
-                    let inner = x.compute_size(__cache);
-                    __cache.set(__slot, inner);
-                    size
-                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
-                            + inner as u64;
-                }
                 __buffa::oneof::team_message_response::Result::Recorded(x) => {
                     let __slot = __cache.reserve();
                     let inner = x.compute_size(__cache);
@@ -2889,14 +2833,6 @@ impl ::buffa::Message for TeamMessageResponse {
         use ::buffa::Enumeration as _;
         if let ::core::option::Option::Some(ref v) = self.result {
             match v {
-                __buffa::oneof::team_message_response::Result::Prepared(x) => {
-                    ::buffa::types::put_len_delimited_header(
-                        1u32,
-                        u64::from(__cache.consume_next()),
-                        buf,
-                    );
-                    x.write_to(__cache, buf);
-                }
                 __buffa::oneof::team_message_response::Result::Recorded(x) => {
                     ::buffa::types::put_len_delimited_header(
                         2u32,
@@ -2936,28 +2872,6 @@ impl ::buffa::Message for TeamMessageResponse {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         match tag.field_number() {
-            1u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                if let ::core::option::Option::Some(
-                    __buffa::oneof::team_message_response::Result::Prepared(
-                        ref mut existing,
-                    ),
-                ) = self.result
-                {
-                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
-                } else {
-                    let mut val = ::core::default::Default::default();
-                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
-                    self.result = ::core::option::Option::Some(
-                        __buffa::oneof::team_message_response::Result::Prepared(
-                            ::buffa::alloc::boxed::Box::new(val),
-                        ),
-                    );
-                }
-            }
             2u32 => {
                 ::buffa::encoding::check_wire_type(
                     tag,
@@ -3050,162 +2964,6 @@ pub mod team_message_response {
     pub use super::__buffa::oneof::team_message_response::Result;
     #[doc(inline)]
     pub use super::__buffa::view::oneof::team_message_response::Result as ResultView;
-}
-#[derive(Clone, PartialEq, Default)]
-pub struct TeamMessagePrepared {
-    /// Field 1: `command_id`
-    pub command_id: ::buffa::alloc::string::String,
-    /// Field 2: `source_team_id`
-    pub source_team_id: ::buffa::alloc::string::String,
-    /// Field 3: `recipient_team_id`
-    pub recipient_team_id: ::buffa::alloc::string::String,
-    /// Field 4: `recipient_member_id`
-    pub recipient_member_id: ::buffa::alloc::string::String,
-    #[doc(hidden)]
-    pub __buffa_unknown_fields: ::buffa::UnknownFields,
-}
-impl ::core::fmt::Debug for TeamMessagePrepared {
-    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        f.debug_struct("TeamMessagePrepared")
-            .field("command_id", &self.command_id)
-            .field("source_team_id", &self.source_team_id)
-            .field("recipient_team_id", &self.recipient_team_id)
-            .field("recipient_member_id", &self.recipient_member_id)
-            .finish()
-    }
-}
-impl TeamMessagePrepared {
-    /// Protobuf type URL for this message, for use with `Any::pack` and
-    /// `Any::unpack_if`.
-    ///
-    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
-    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.TeamMessagePrepared";
-}
-::buffa::impl_default_instance!(TeamMessagePrepared);
-impl ::buffa::MessageName for TeamMessagePrepared {
-    const PACKAGE: &'static str = "azami.v1";
-    const NAME: &'static str = "TeamMessagePrepared";
-    const FULL_NAME: &'static str = "azami.v1.TeamMessagePrepared";
-    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.TeamMessagePrepared";
-}
-impl ::buffa::Message for TeamMessagePrepared {
-    /// Returns the total encoded size in bytes.
-    ///
-    /// Accumulates in `u64` (which cannot overflow for in-memory
-    /// data) and saturates to `u32` at return, so a message whose
-    /// encoded size exceeds the 2 GiB protobuf limit yields a value
-    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
-    /// points reject, never a silently wrapped size.
-    #[allow(clippy::let_and_return)]
-    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
-        #[allow(unused_imports)]
-        use ::buffa::Enumeration as _;
-        let mut size = 0u64;
-        if !self.command_id.is_empty() {
-            size += 1u64 + ::buffa::types::string_encoded_len(&self.command_id) as u64;
-        }
-        if !self.source_team_id.is_empty() {
-            size
-                += 1u64
-                    + ::buffa::types::string_encoded_len(&self.source_team_id) as u64;
-        }
-        if !self.recipient_team_id.is_empty() {
-            size
-                += 1u64
-                    + ::buffa::types::string_encoded_len(&self.recipient_team_id) as u64;
-        }
-        if !self.recipient_member_id.is_empty() {
-            size
-                += 1u64
-                    + ::buffa::types::string_encoded_len(&self.recipient_member_id)
-                        as u64;
-        }
-        size += self.__buffa_unknown_fields.encoded_len() as u64;
-        ::buffa::saturate_size(size)
-    }
-    fn write_to(
-        &self,
-        _cache: &mut ::buffa::SizeCache,
-        buf: &mut impl ::buffa::EncodeSink,
-    ) {
-        #[allow(unused_imports)]
-        use ::buffa::Enumeration as _;
-        if !self.command_id.is_empty() {
-            ::buffa::types::put_string_field(1u32, &self.command_id, buf);
-        }
-        if !self.source_team_id.is_empty() {
-            ::buffa::types::put_string_field(2u32, &self.source_team_id, buf);
-        }
-        if !self.recipient_team_id.is_empty() {
-            ::buffa::types::put_string_field(3u32, &self.recipient_team_id, buf);
-        }
-        if !self.recipient_member_id.is_empty() {
-            ::buffa::types::put_string_field(4u32, &self.recipient_member_id, buf);
-        }
-        self.__buffa_unknown_fields.write_to(buf);
-    }
-    fn merge_field(
-        &mut self,
-        tag: ::buffa::encoding::Tag,
-        buf: &mut impl ::buffa::bytes::Buf,
-        ctx: ::buffa::DecodeContext<'_>,
-    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
-        #[allow(unused_imports)]
-        use ::buffa::bytes::Buf as _;
-        #[allow(unused_imports)]
-        use ::buffa::Enumeration as _;
-        match tag.field_number() {
-            1u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                ::buffa::types::merge_string(&mut self.command_id, buf)?;
-            }
-            2u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                ::buffa::types::merge_string(&mut self.source_team_id, buf)?;
-            }
-            3u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                ::buffa::types::merge_string(&mut self.recipient_team_id, buf)?;
-            }
-            4u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                ::buffa::types::merge_string(&mut self.recipient_member_id, buf)?;
-            }
-            _ => {
-                self.__buffa_unknown_fields
-                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
-            }
-        }
-        ::core::result::Result::Ok(())
-    }
-    fn clear(&mut self) {
-        self.command_id.clear();
-        self.source_team_id.clear();
-        self.recipient_team_id.clear();
-        self.recipient_member_id.clear();
-        self.__buffa_unknown_fields.clear();
-    }
-}
-impl ::buffa::ExtensionSet for TeamMessagePrepared {
-    const PROTO_FQN: &'static str = "azami.v1.TeamMessagePrepared";
-    fn unknown_fields(&self) -> &::buffa::UnknownFields {
-        &self.__buffa_unknown_fields
-    }
-    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
-        &mut self.__buffa_unknown_fields
-    }
 }
 #[derive(Clone, PartialEq, Default)]
 pub struct TeamMessageReceipt {
@@ -22599,6 +22357,11 @@ pub struct PrepareFormationEntryRequest {
     pub reconcile_only: bool,
     /// Field 10: `team_name`
     pub team_name: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 11: `message_write`
+    pub message_write: ::buffa::MessageField<
+        PrepareTeamMessage,
+        ::buffa::Inline<PrepareTeamMessage>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -22615,6 +22378,7 @@ impl ::core::fmt::Debug for PrepareFormationEntryRequest {
             .field("payload_digest", &self.payload_digest)
             .field("reconcile_only", &self.reconcile_only)
             .field("team_name", &self.team_name)
+            .field("message_write", &self.message_write)
             .finish()
     }
 }
@@ -22653,7 +22417,7 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
     /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
     /// points reject, never a silently wrapped size.
     #[allow(clippy::let_and_return)]
-    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         let mut size = 0u64;
@@ -22691,12 +22455,20 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
         if let Some(ref v) = self.team_name {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.message_write.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.message_write.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
     fn write_to(
         &self,
-        _cache: &mut ::buffa::SizeCache,
+        __cache: &mut ::buffa::SizeCache,
         buf: &mut impl ::buffa::EncodeSink,
     ) {
         #[allow(unused_imports)]
@@ -22733,6 +22505,14 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
         }
         if let Some(ref v) = self.team_name {
             ::buffa::types::put_string_field(10u32, v, buf);
+        }
+        if self.message_write.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                11u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.message_write.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -22828,6 +22608,17 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
                     buf,
                 )?;
             }
+            11u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.message_write.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -22846,6 +22637,7 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
         self.payload_digest.clear();
         self.reconcile_only = false;
         self.team_name = ::core::option::Option::None;
+        self.message_write = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -23041,6 +22833,8 @@ pub struct PrepareFormationEntryResponse {
     ///
     /// Field 5: `max_report_visits`
     pub max_report_visits: ::core::option::Option<u32>,
+    /// Field 6: `message_command_id`
+    pub message_command_id: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -23052,6 +22846,7 @@ impl ::core::fmt::Debug for PrepareFormationEntryResponse {
             .field("target_ids", &self.target_ids)
             .field("capabilities", &self.capabilities)
             .field("max_report_visits", &self.max_report_visits)
+            .field("message_command_id", &self.message_command_id)
             .finish()
     }
 }
@@ -23111,6 +22906,12 @@ impl ::buffa::Message for PrepareFormationEntryResponse {
         if let Some(v) = self.max_report_visits {
             size += 1u64 + ::buffa::types::uint32_encoded_len(v) as u64;
         }
+        if !self.message_command_id.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.message_command_id)
+                        as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -23140,6 +22941,9 @@ impl ::buffa::Message for PrepareFormationEntryResponse {
         }
         if let Some(v) = self.max_report_visits {
             ::buffa::types::put_uint32_field(5u32, v, buf);
+        }
+        if !self.message_command_id.is_empty() {
+            ::buffa::types::put_string_field(6u32, &self.message_command_id, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -23204,6 +23008,13 @@ impl ::buffa::Message for PrepareFormationEntryResponse {
                     ::buffa::types::decode_uint32(buf)?,
                 );
             }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.message_command_id, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -23217,6 +23028,7 @@ impl ::buffa::Message for PrepareFormationEntryResponse {
         self.target_ids.clear();
         self.capabilities.clear();
         self.max_report_visits = ::core::option::Option::None;
+        self.message_command_id.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -23341,6 +23153,26 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                         += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                             + inner as u64;
                 }
+                __buffa::oneof::execute_formation_entry_request::Command::ReadMessage(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+                __buffa::oneof::execute_formation_entry_request::Command::SubmitMessage(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
             }
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -23418,6 +23250,26 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                 ) => {
                     ::buffa::types::put_len_delimited_header(
                         7u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_request::Command::ReadMessage(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        8u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_request::Command::SubmitMessage(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        9u32,
                         u64::from(__cache.consume_next()),
                         buf,
                     );
@@ -23587,6 +23439,50 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                     ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
                     self.command = ::core::option::Option::Some(
                         __buffa::oneof::execute_formation_entry_request::Command::ReadWaitBatch(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_request::Command::ReadMessage(
+                        ref mut existing,
+                    ),
+                ) = self.command
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.command = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_request::Command::ReadMessage(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_request::Command::SubmitMessage(
+                        ref mut existing,
+                    ),
+                ) = self.command
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.command = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_request::Command::SubmitMessage(
                             ::buffa::alloc::boxed::Box::new(val),
                         ),
                     );
@@ -24612,6 +24508,14 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                         += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                             + inner as u64;
                 }
+                __buffa::oneof::execute_formation_entry_response::Result::Message(x) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
             }
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -24691,6 +24595,14 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                 ) => {
                     ::buffa::types::put_len_delimited_header(
                         7u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_response::Result::Message(x) => {
+                    ::buffa::types::put_len_delimited_header(
+                        8u32,
                         u64::from(__cache.consume_next()),
                         buf,
                     );
@@ -24865,6 +24777,28 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                     );
                 }
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_response::Result::Message(
+                        ref mut existing,
+                    ),
+                ) = self.result
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.result = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_response::Result::Message(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -24954,68 +24888,6 @@ pub mod __buffa {
                 let view = self;
                 let mut cur = cur;
                 match tag.field_number() {
-                    1u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        )?;
-                        let __sub_ctx = ctx.descend()?;
-                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
-                        if let Some(
-                            super::super::__buffa::view::oneof::team_message_request::Action::Prepare(
-                                ref mut existing,
-                            ),
-                        ) = view.action
-                        {
-                            ::buffa::MessageView::merge_into_view(
-                                &mut **existing,
-                                sub,
-                                __sub_ctx,
-                            )?;
-                        } else {
-                            view.action = Some(
-                                super::super::__buffa::view::oneof::team_message_request::Action::Prepare(
-                                    ::buffa::alloc::boxed::Box::new(
-                                        <super::super::__buffa::view::PrepareTeamMessageView as ::buffa::MessageView>::decode_view_ctx(
-                                            sub,
-                                            __sub_ctx,
-                                        )?,
-                                    ),
-                                ),
-                            );
-                        }
-                    }
-                    2u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        )?;
-                        let __sub_ctx = ctx.descend()?;
-                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
-                        if let Some(
-                            super::super::__buffa::view::oneof::team_message_request::Action::Submit(
-                                ref mut existing,
-                            ),
-                        ) = view.action
-                        {
-                            ::buffa::MessageView::merge_into_view(
-                                &mut **existing,
-                                sub,
-                                __sub_ctx,
-                            )?;
-                        } else {
-                            view.action = Some(
-                                super::super::__buffa::view::oneof::team_message_request::Action::Submit(
-                                    ::buffa::alloc::boxed::Box::new(
-                                        <super::super::__buffa::view::SubmitTeamMessageView as ::buffa::MessageView>::decode_view_ctx(
-                                            sub,
-                                            __sub_ctx,
-                                        )?,
-                                    ),
-                                ),
-                            );
-                        }
-                    }
                     3u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -25111,24 +24983,6 @@ pub mod __buffa {
                         ::core::option::Option::Some(v) => {
                             ::core::option::Option::Some(
                                 match v {
-                                    super::super::__buffa::view::oneof::team_message_request::Action::Prepare(
-                                        v,
-                                    ) => {
-                                        super::super::__buffa::oneof::team_message_request::Action::Prepare(
-                                            ::buffa::alloc::boxed::Box::new(
-                                                v.to_owned_from_source(__buffa_src)?,
-                                            ),
-                                        )
-                                    }
-                                    super::super::__buffa::view::oneof::team_message_request::Action::Submit(
-                                        v,
-                                    ) => {
-                                        super::super::__buffa::oneof::team_message_request::Action::Submit(
-                                            ::buffa::alloc::boxed::Box::new(
-                                                v.to_owned_from_source(__buffa_src)?,
-                                            ),
-                                        )
-                                    }
                                     super::super::__buffa::view::oneof::team_message_request::Action::Lookup(
                                         v,
                                     ) => {
@@ -25168,26 +25022,6 @@ pub mod __buffa {
                 let mut size = 0u64;
                 if let ::core::option::Option::Some(ref v) = self.action {
                     match v {
-                        super::super::__buffa::view::oneof::team_message_request::Action::Prepare(
-                            x,
-                        ) => {
-                            let __slot = __cache.reserve();
-                            let inner = x.compute_size(__cache);
-                            __cache.set(__slot, inner);
-                            size
-                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
-                                    + inner as u64;
-                        }
-                        super::super::__buffa::view::oneof::team_message_request::Action::Submit(
-                            x,
-                        ) => {
-                            let __slot = __cache.reserve();
-                            let inner = x.compute_size(__cache);
-                            __cache.set(__slot, inner);
-                            size
-                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
-                                    + inner as u64;
-                        }
                         super::super::__buffa::view::oneof::team_message_request::Action::Lookup(
                             x,
                         ) => {
@@ -25223,26 +25057,6 @@ pub mod __buffa {
                 use ::buffa::Enumeration as _;
                 if let ::core::option::Option::Some(ref v) = self.action {
                     match v {
-                        super::super::__buffa::view::oneof::team_message_request::Action::Prepare(
-                            x,
-                        ) => {
-                            ::buffa::types::put_len_delimited_header(
-                                1u32,
-                                u64::from(__cache.consume_next()),
-                                buf,
-                            );
-                            x.write_to(__cache, buf);
-                        }
-                        super::super::__buffa::view::oneof::team_message_request::Action::Submit(
-                            x,
-                        ) => {
-                            ::buffa::types::put_len_delimited_header(
-                                2u32,
-                                u64::from(__cache.consume_next()),
-                                buf,
-                            );
-                            x.write_to(__cache, buf);
-                        }
                         super::super::__buffa::view::oneof::team_message_request::Action::Lookup(
                             x,
                         ) => {
@@ -26602,37 +26416,6 @@ pub mod __buffa {
                 let view = self;
                 let mut cur = cur;
                 match tag.field_number() {
-                    1u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        )?;
-                        let __sub_ctx = ctx.descend()?;
-                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
-                        if let Some(
-                            super::super::__buffa::view::oneof::team_message_response::Result::Prepared(
-                                ref mut existing,
-                            ),
-                        ) = view.result
-                        {
-                            ::buffa::MessageView::merge_into_view(
-                                &mut **existing,
-                                sub,
-                                __sub_ctx,
-                            )?;
-                        } else {
-                            view.result = Some(
-                                super::super::__buffa::view::oneof::team_message_response::Result::Prepared(
-                                    ::buffa::alloc::boxed::Box::new(
-                                        <super::super::__buffa::view::TeamMessagePreparedView as ::buffa::MessageView>::decode_view_ctx(
-                                            sub,
-                                            __sub_ctx,
-                                        )?,
-                                    ),
-                                ),
-                            );
-                        }
-                    }
                     2u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -26759,15 +26542,6 @@ pub mod __buffa {
                         ::core::option::Option::Some(v) => {
                             ::core::option::Option::Some(
                                 match v {
-                                    super::super::__buffa::view::oneof::team_message_response::Result::Prepared(
-                                        v,
-                                    ) => {
-                                        super::super::__buffa::oneof::team_message_response::Result::Prepared(
-                                            ::buffa::alloc::boxed::Box::new(
-                                                v.to_owned_from_source(__buffa_src)?,
-                                            ),
-                                        )
-                                    }
                                     super::super::__buffa::view::oneof::team_message_response::Result::Recorded(
                                         v,
                                     ) => {
@@ -26816,16 +26590,6 @@ pub mod __buffa {
                 let mut size = 0u64;
                 if let ::core::option::Option::Some(ref v) = self.result {
                     match v {
-                        super::super::__buffa::view::oneof::team_message_response::Result::Prepared(
-                            x,
-                        ) => {
-                            let __slot = __cache.reserve();
-                            let inner = x.compute_size(__cache);
-                            __cache.set(__slot, inner);
-                            size
-                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
-                                    + inner as u64;
-                        }
                         super::super::__buffa::view::oneof::team_message_response::Result::Recorded(
                             x,
                         ) => {
@@ -26871,16 +26635,6 @@ pub mod __buffa {
                 use ::buffa::Enumeration as _;
                 if let ::core::option::Option::Some(ref v) = self.result {
                     match v {
-                        super::super::__buffa::view::oneof::team_message_response::Result::Prepared(
-                            x,
-                        ) => {
-                            ::buffa::types::put_len_delimited_header(
-                                1u32,
-                                u64::from(__cache.consume_next()),
-                                buf,
-                            );
-                            x.write_to(__cache, buf);
-                        }
                         super::super::__buffa::view::oneof::team_message_response::Result::Recorded(
                             x,
                         ) => {
@@ -27041,321 +26795,6 @@ pub mod __buffa {
         impl ::buffa::HasMessageView for super::super::TeamMessageResponse {
             type View<'a> = TeamMessageResponseView<'a>;
             type ViewHandle = TeamMessageResponseOwnedView;
-        }
-        #[derive(Clone, Debug, Default)]
-        pub struct TeamMessagePreparedView<'a> {
-            /// Field 1: `command_id`
-            pub command_id: &'a str,
-            /// Field 2: `source_team_id`
-            pub source_team_id: &'a str,
-            /// Field 3: `recipient_team_id`
-            pub recipient_team_id: &'a str,
-            /// Field 4: `recipient_member_id`
-            pub recipient_member_id: &'a str,
-            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
-        }
-        impl<'a> ::buffa::MessageView<'a> for TeamMessagePreparedView<'a> {
-            type Owned = super::super::TeamMessagePrepared;
-            fn decode_view(
-                buf: &'a [u8],
-            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
-                let __limit = ::core::cell::Cell::new(
-                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
-                );
-                let __elem = ::core::cell::Cell::new(
-                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
-                );
-                <Self as ::buffa::MessageView>::decode_view_ctx(
-                    buf,
-                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
-                        .with_element_memory(&__elem),
-                )
-            }
-            fn decode_view_with_ctx(
-                buf: &'a [u8],
-                ctx: ::buffa::DecodeContext<'_>,
-            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
-                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
-            }
-            #[inline]
-            fn merge_view_field(
-                &mut self,
-                tag: ::buffa::encoding::Tag,
-                cur: &'a [u8],
-                before_tag: &'a [u8],
-                ctx: ::buffa::DecodeContext<'_>,
-            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
-                let _ = ctx;
-                #[allow(unused_variables)]
-                let view = self;
-                let mut cur = cur;
-                match tag.field_number() {
-                    1u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        )?;
-                        view.command_id = ::buffa::types::borrow_str(&mut cur)?;
-                    }
-                    2u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        )?;
-                        view.source_team_id = ::buffa::types::borrow_str(&mut cur)?;
-                    }
-                    3u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        )?;
-                        view.recipient_team_id = ::buffa::types::borrow_str(&mut cur)?;
-                    }
-                    4u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        )?;
-                        view.recipient_member_id = ::buffa::types::borrow_str(&mut cur)?;
-                    }
-                    _ => {
-                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
-                        let span_len = before_tag.len() - cur.len();
-                        view.__buffa_unknown_fields
-                            .push_record(before_tag, span_len, ctx)?;
-                    }
-                }
-                ::core::result::Result::Ok(cur)
-            }
-            fn to_owned_message(
-                &self,
-            ) -> ::core::result::Result<
-                super::super::TeamMessagePrepared,
-                ::buffa::DecodeError,
-            > {
-                self.to_owned_from_source(None)
-            }
-            #[allow(clippy::useless_conversion, clippy::needless_update)]
-            fn to_owned_from_source(
-                &self,
-                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
-            ) -> ::core::result::Result<
-                super::super::TeamMessagePrepared,
-                ::buffa::DecodeError,
-            > {
-                #[allow(unused_imports)]
-                use ::buffa::alloc::string::ToString as _;
-                let _ = __buffa_src;
-                ::core::result::Result::Ok(super::super::TeamMessagePrepared {
-                    command_id: self.command_id.to_string(),
-                    source_team_id: self.source_team_id.to_string(),
-                    recipient_team_id: self.recipient_team_id.to_string(),
-                    recipient_member_id: self.recipient_member_id.to_string(),
-                    __buffa_unknown_fields: self
-                        .__buffa_unknown_fields
-                        .to_owned()?
-                        .into(),
-                    ..::core::default::Default::default()
-                })
-            }
-        }
-        impl<'a> ::buffa::ViewEncode<'a> for TeamMessagePreparedView<'a> {
-            #[allow(clippy::needless_borrow, clippy::let_and_return)]
-            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
-                #[allow(unused_imports)]
-                use ::buffa::Enumeration as _;
-                let mut size = 0u64;
-                if !self.command_id.is_empty() {
-                    size
-                        += 1u64
-                            + ::buffa::types::string_encoded_len(&self.command_id)
-                                as u64;
-                }
-                if !self.source_team_id.is_empty() {
-                    size
-                        += 1u64
-                            + ::buffa::types::string_encoded_len(&self.source_team_id)
-                                as u64;
-                }
-                if !self.recipient_team_id.is_empty() {
-                    size
-                        += 1u64
-                            + ::buffa::types::string_encoded_len(&self.recipient_team_id)
-                                as u64;
-                }
-                if !self.recipient_member_id.is_empty() {
-                    size
-                        += 1u64
-                            + ::buffa::types::string_encoded_len(
-                                &self.recipient_member_id,
-                            ) as u64;
-                }
-                size += self.__buffa_unknown_fields.encoded_len() as u64;
-                ::buffa::saturate_size(size)
-            }
-            #[allow(clippy::needless_borrow)]
-            fn write_to(
-                &self,
-                _cache: &mut ::buffa::SizeCache,
-                buf: &mut impl ::buffa::EncodeSink,
-            ) {
-                #[allow(unused_imports)]
-                use ::buffa::Enumeration as _;
-                if !self.command_id.is_empty() {
-                    ::buffa::types::put_string_field(1u32, &self.command_id, buf);
-                }
-                if !self.source_team_id.is_empty() {
-                    ::buffa::types::put_string_field(2u32, &self.source_team_id, buf);
-                }
-                if !self.recipient_team_id.is_empty() {
-                    ::buffa::types::put_string_field(3u32, &self.recipient_team_id, buf);
-                }
-                if !self.recipient_member_id.is_empty() {
-                    ::buffa::types::put_string_field(
-                        4u32,
-                        &self.recipient_member_id,
-                        buf,
-                    );
-                }
-                self.__buffa_unknown_fields.write_to(buf);
-            }
-        }
-        impl<'a> ::buffa::MessageName for TeamMessagePreparedView<'a> {
-            const PACKAGE: &'static str = "azami.v1";
-            const NAME: &'static str = "TeamMessagePrepared";
-            const FULL_NAME: &'static str = "azami.v1.TeamMessagePrepared";
-            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.TeamMessagePrepared";
-        }
-        ::buffa::impl_default_view_instance!(TeamMessagePreparedView);
-        ::buffa::impl_view_reborrow!(TeamMessagePreparedView);
-        /** Self-contained, `'static` owned view of a `TeamMessagePrepared` message.
-
- Wraps [`::buffa::OwnedView`]`<`[`TeamMessagePreparedView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
-
- Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`TeamMessagePreparedView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
-        #[derive(Clone, Debug)]
-        pub struct TeamMessagePreparedOwnedView(
-            ::buffa::OwnedView<TeamMessagePreparedView<'static>>,
-        );
-        impl TeamMessagePreparedOwnedView {
-            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
-            ///
-            /// The view borrows directly from the buffer's data; the buffer is
-            /// retained inside the returned handle.
-            ///
-            /// # Errors
-            ///
-            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
-            /// protobuf data.
-            pub fn decode(
-                bytes: ::buffa::bytes::Bytes,
-            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
-                ::core::result::Result::Ok(
-                    TeamMessagePreparedOwnedView(::buffa::OwnedView::decode(bytes)?),
-                )
-            }
-            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
-            /// max message size).
-            ///
-            /// # Errors
-            ///
-            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
-            /// exceeds the configured limits.
-            pub fn decode_with_options(
-                bytes: ::buffa::bytes::Bytes,
-                opts: &::buffa::DecodeOptions,
-            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
-                ::core::result::Result::Ok(
-                    TeamMessagePreparedOwnedView(
-                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
-                    ),
-                )
-            }
-            /// Build from an owned message via an encode → decode round-trip.
-            ///
-            /// # Errors
-            ///
-            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
-            /// message's encoded size exceeds the 2 GiB protobuf limit, or
-            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
-            /// somehow invalid (should not happen for well-formed messages).
-            pub fn from_owned(
-                msg: &super::super::TeamMessagePrepared,
-            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
-                ::core::result::Result::Ok(
-                    TeamMessagePreparedOwnedView(::buffa::OwnedView::from_owned(msg)?),
-                )
-            }
-            /// Borrow the full [`TeamMessagePreparedView`] with its lifetime tied to `&self`.
-            #[must_use]
-            pub fn view(&self) -> &TeamMessagePreparedView<'_> {
-                self.0.reborrow()
-            }
-            /// Convert to the owned message type.
-            ///
-            /// Infallible: this type's constructors wire-decode their
-            /// buffer, and a view produced by wire decoding always
-            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
-            /// whose contract also governs handles converted from a raw
-            /// [`::buffa::OwnedView`].
-            #[must_use]
-            pub fn to_owned_message(&self) -> super::super::TeamMessagePrepared {
-                self.0.to_owned_message()
-            }
-            /// The underlying bytes buffer.
-            #[must_use]
-            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
-                self.0.bytes()
-            }
-            /// Consume the handle, returning the underlying bytes buffer.
-            #[must_use]
-            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
-                self.0.into_bytes()
-            }
-            /// Field 1: `command_id`
-            #[must_use]
-            pub fn command_id(&self) -> &'_ str {
-                self.0.reborrow().command_id
-            }
-            /// Field 2: `source_team_id`
-            #[must_use]
-            pub fn source_team_id(&self) -> &'_ str {
-                self.0.reborrow().source_team_id
-            }
-            /// Field 3: `recipient_team_id`
-            #[must_use]
-            pub fn recipient_team_id(&self) -> &'_ str {
-                self.0.reborrow().recipient_team_id
-            }
-            /// Field 4: `recipient_member_id`
-            #[must_use]
-            pub fn recipient_member_id(&self) -> &'_ str {
-                self.0.reborrow().recipient_member_id
-            }
-        }
-        impl ::core::convert::From<::buffa::OwnedView<TeamMessagePreparedView<'static>>>
-        for TeamMessagePreparedOwnedView {
-            fn from(
-                inner: ::buffa::OwnedView<TeamMessagePreparedView<'static>>,
-            ) -> Self {
-                TeamMessagePreparedOwnedView(inner)
-            }
-        }
-        impl ::core::convert::From<TeamMessagePreparedOwnedView>
-        for ::buffa::OwnedView<TeamMessagePreparedView<'static>> {
-            fn from(wrapper: TeamMessagePreparedOwnedView) -> Self {
-                wrapper.0
-            }
-        }
-        impl ::core::convert::AsRef<::buffa::OwnedView<TeamMessagePreparedView<'static>>>
-        for TeamMessagePreparedOwnedView {
-            fn as_ref(&self) -> &::buffa::OwnedView<TeamMessagePreparedView<'static>> {
-                &self.0
-            }
-        }
-        impl ::buffa::HasMessageView for super::super::TeamMessagePrepared {
-            type View<'a> = TeamMessagePreparedView<'a>;
-            type ViewHandle = TeamMessagePreparedOwnedView;
         }
         #[derive(Clone, Debug, Default)]
         pub struct TeamMessageReceiptView<'a> {
@@ -66099,6 +65538,10 @@ pub mod __buffa {
             pub reconcile_only: bool,
             /// Field 10: `team_name`
             pub team_name: ::core::option::Option<&'a str>,
+            /// Field 11: `message_write`
+            pub message_write: ::buffa::MessageFieldView<
+                super::super::__buffa::view::PrepareTeamMessageView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for PrepareFormationEntryRequestView<'a> {
@@ -66202,6 +65645,31 @@ pub mod __buffa {
                         )?;
                         view.team_name = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
+                    11u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.message_write.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.message_write = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::PrepareTeamMessageView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
                     6u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -66252,6 +65720,15 @@ pub mod __buffa {
                     payload_digest: (self.payload_digest).to_vec(),
                     reconcile_only: self.reconcile_only,
                     team_name: self.team_name.map(|s| s.to_string()),
+                    message_write: match self.message_write.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::PrepareTeamMessage,
+                                ::buffa::Inline<super::super::PrepareTeamMessage>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -66262,7 +65739,7 @@ pub mod __buffa {
         }
         impl<'a> ::buffa::ViewEncode<'a> for PrepareFormationEntryRequestView<'a> {
             #[allow(clippy::needless_borrow, clippy::let_and_return)]
-            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
                 #[allow(unused_imports)]
                 use ::buffa::Enumeration as _;
                 let mut size = 0u64;
@@ -66314,13 +65791,21 @@ pub mod __buffa {
                 if let Some(ref v) = self.team_name {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if self.message_write.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.message_write.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
             #[allow(clippy::needless_borrow)]
             fn write_to(
                 &self,
-                _cache: &mut ::buffa::SizeCache,
+                __cache: &mut ::buffa::SizeCache,
                 buf: &mut impl ::buffa::EncodeSink,
             ) {
                 #[allow(unused_imports)]
@@ -66361,6 +65846,14 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.team_name {
                     ::buffa::types::put_string_field(10u32, v, buf);
+                }
+                if self.message_write.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        11u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.message_write.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -66518,6 +66011,15 @@ pub mod __buffa {
             #[must_use]
             pub fn team_name(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().team_name
+            }
+            /// Field 11: `message_write`
+            #[must_use]
+            pub fn message_write(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::PrepareTeamMessageView<'_>,
+            > {
+                &self.0.reborrow().message_write
             }
         }
         impl ::core::convert::From<
@@ -66875,6 +66377,8 @@ pub mod __buffa {
             ///
             /// Field 5: `max_report_visits`
             pub max_report_visits: ::core::option::Option<u32>,
+            /// Field 6: `message_command_id`
+            pub message_command_id: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for PrepareFormationEntryResponseView<'a> {
@@ -66928,6 +66432,13 @@ pub mod __buffa {
                         view.max_report_visits = Some(
                             ::buffa::types::decode_uint32(&mut cur)?,
                         );
+                    }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.message_command_id = ::buffa::types::borrow_str(&mut cur)?;
                     }
                     2u32 => {
                         ::buffa::encoding::check_wire_type(
@@ -67013,6 +66524,7 @@ pub mod __buffa {
                         .map(|s| s.to_string())
                         .collect(),
                     max_report_visits: self.max_report_visits,
+                    message_command_id: self.message_command_id.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -67049,6 +66561,13 @@ pub mod __buffa {
                 if let Some(v) = self.max_report_visits {
                     size += 1u64 + ::buffa::types::uint32_encoded_len(v) as u64;
                 }
+                if !self.message_command_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(
+                                &self.message_command_id,
+                            ) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -67079,6 +66598,13 @@ pub mod __buffa {
                 }
                 if let Some(v) = self.max_report_visits {
                     ::buffa::types::put_uint32_field(5u32, v, buf);
+                }
+                if !self.message_command_id.is_empty() {
+                    ::buffa::types::put_string_field(
+                        6u32,
+                        &self.message_command_id,
+                        buf,
+                    );
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -67212,6 +66738,11 @@ pub mod __buffa {
             #[must_use]
             pub fn max_report_visits(&self) -> ::core::option::Option<u32> {
                 self.0.reborrow().max_report_visits
+            }
+            /// Field 6: `message_command_id`
+            #[must_use]
+            pub fn message_command_id(&self) -> &'_ str {
+                self.0.reborrow().message_command_id
             }
         }
         impl ::core::convert::From<
@@ -67504,6 +67035,68 @@ pub mod __buffa {
                             );
                         }
                     }
+                    8u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ReadMessage(
+                                ref mut existing,
+                            ),
+                        ) = view.command
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.command = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ReadMessage(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::TeamMessageRequestView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
+                    9u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_request::Command::SubmitMessage(
+                                ref mut existing,
+                            ),
+                        ) = view.command
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.command = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_request::Command::SubmitMessage(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::SubmitTeamMessageView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -67600,6 +67193,24 @@ pub mod __buffa {
                                             ),
                                         )
                                     }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ReadMessage(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_request::Command::ReadMessage(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_request::Command::SubmitMessage(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_request::Command::SubmitMessage(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
                                 },
                             )
                         }
@@ -67691,6 +67302,26 @@ pub mod __buffa {
                                 += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                                     + inner as u64;
                         }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ReadMessage(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::SubmitMessage(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
                     }
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -67771,6 +67402,26 @@ pub mod __buffa {
                         ) => {
                             ::buffa::types::put_len_delimited_header(
                                 7u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ReadMessage(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                8u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::SubmitMessage(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                9u32,
                                 u64::from(__cache.consume_next()),
                                 buf,
                             );
@@ -70182,6 +69833,37 @@ pub mod __buffa {
                             );
                         }
                     }
+                    8u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_response::Result::Message(
+                                ref mut existing,
+                            ),
+                        ) = view.result
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.result = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_response::Result::Message(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::TeamMessageResponseView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -70278,6 +69960,15 @@ pub mod __buffa {
                                             ),
                                         )
                                     }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_response::Result::Message(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_response::Result::Message(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
                                 },
                             )
                         }
@@ -70369,6 +70060,16 @@ pub mod __buffa {
                                 += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                                     + inner as u64;
                         }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::Message(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
                     }
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -70449,6 +70150,16 @@ pub mod __buffa {
                         ) => {
                             ::buffa::types::put_len_delimited_header(
                                 7u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::Message(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                8u32,
                                 u64::from(__cache.consume_next()),
                                 buf,
                             );
@@ -70605,20 +70316,6 @@ pub mod __buffa {
                 use super::*;
                 #[derive(Clone, Debug)]
                 pub enum Action<'a> {
-                    Prepare(
-                        ::buffa::alloc::boxed::Box<
-                            super::super::super::super::__buffa::view::PrepareTeamMessageView<
-                                'a,
-                            >,
-                        >,
-                    ),
-                    Submit(
-                        ::buffa::alloc::boxed::Box<
-                            super::super::super::super::__buffa::view::SubmitTeamMessageView<
-                                'a,
-                            >,
-                        >,
-                    ),
                     Lookup(
                         ::buffa::alloc::boxed::Box<
                             super::super::super::super::__buffa::view::LookupTeamMessageView<
@@ -70651,13 +70348,6 @@ pub mod __buffa {
                 use super::*;
                 #[derive(Clone, Debug)]
                 pub enum Result<'a> {
-                    Prepared(
-                        ::buffa::alloc::boxed::Box<
-                            super::super::super::super::__buffa::view::TeamMessagePreparedView<
-                                'a,
-                            >,
-                        >,
-                    ),
                     Recorded(
                         ::buffa::alloc::boxed::Box<
                             super::super::super::super::__buffa::view::TeamMessageReceiptView<
@@ -70842,6 +70532,20 @@ pub mod __buffa {
                             >,
                         >,
                     ),
+                    ReadMessage(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::TeamMessageRequestView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                    SubmitMessage(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::SubmitTeamMessageView<
+                                'a,
+                            >,
+                        >,
+                    ),
                 }
             }
             pub mod wait_report_visit_result {
@@ -70917,6 +70621,13 @@ pub mod __buffa {
                             >,
                         >,
                     ),
+                    Message(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::TeamMessageResponseView<
+                                'a,
+                            >,
+                        >,
+                    ),
                 }
             }
         }
@@ -70929,40 +70640,12 @@ pub mod __buffa {
             use super::*;
             #[derive(Clone, PartialEq, Debug)]
             pub enum Action {
-                Prepare(
-                    ::buffa::alloc::boxed::Box<super::super::super::PrepareTeamMessage>,
-                ),
-                Submit(
-                    ::buffa::alloc::boxed::Box<super::super::super::SubmitTeamMessage>,
-                ),
                 Lookup(
                     ::buffa::alloc::boxed::Box<super::super::super::LookupTeamMessage>,
                 ),
                 Read(::buffa::alloc::boxed::Box<super::super::super::ReadTeamMessage>),
             }
             impl ::buffa::Oneof for Action {}
-            impl From<super::super::super::PrepareTeamMessage> for Action {
-                fn from(v: super::super::super::PrepareTeamMessage) -> Self {
-                    Self::Prepare(::buffa::alloc::boxed::Box::new(v))
-                }
-            }
-            impl From<super::super::super::PrepareTeamMessage>
-            for ::core::option::Option<Action> {
-                fn from(v: super::super::super::PrepareTeamMessage) -> Self {
-                    Self::Some(Action::from(v))
-                }
-            }
-            impl From<super::super::super::SubmitTeamMessage> for Action {
-                fn from(v: super::super::super::SubmitTeamMessage) -> Self {
-                    Self::Submit(::buffa::alloc::boxed::Box::new(v))
-                }
-            }
-            impl From<super::super::super::SubmitTeamMessage>
-            for ::core::option::Option<Action> {
-                fn from(v: super::super::super::SubmitTeamMessage) -> Self {
-                    Self::Some(Action::from(v))
-                }
-            }
             impl From<super::super::super::LookupTeamMessage> for Action {
                 fn from(v: super::super::super::LookupTeamMessage) -> Self {
                     Self::Lookup(::buffa::alloc::boxed::Box::new(v))
@@ -71003,9 +70686,6 @@ pub mod __buffa {
             use super::*;
             #[derive(Clone, PartialEq, Debug)]
             pub enum Result {
-                Prepared(
-                    ::buffa::alloc::boxed::Box<super::super::super::TeamMessagePrepared>,
-                ),
                 Recorded(
                     ::buffa::alloc::boxed::Box<super::super::super::TeamMessageReceipt>,
                 ),
@@ -71015,17 +70695,6 @@ pub mod __buffa {
                 Page(::buffa::alloc::boxed::Box<super::super::super::TeamMessagePage>),
             }
             impl ::buffa::Oneof for Result {}
-            impl From<super::super::super::TeamMessagePrepared> for Result {
-                fn from(v: super::super::super::TeamMessagePrepared) -> Self {
-                    Self::Prepared(::buffa::alloc::boxed::Box::new(v))
-                }
-            }
-            impl From<super::super::super::TeamMessagePrepared>
-            for ::core::option::Option<Result> {
-                fn from(v: super::super::super::TeamMessagePrepared) -> Self {
-                    Self::Some(Result::from(v))
-                }
-            }
             impl From<super::super::super::TeamMessageReceipt> for Result {
                 fn from(v: super::super::super::TeamMessageReceipt) -> Self {
                     Self::Recorded(::buffa::alloc::boxed::Box::new(v))
@@ -71282,6 +70951,12 @@ pub mod __buffa {
                 ReadWaitBatch(
                     ::buffa::alloc::boxed::Box<super::super::super::ReadWaitReportBatch>,
                 ),
+                ReadMessage(
+                    ::buffa::alloc::boxed::Box<super::super::super::TeamMessageRequest>,
+                ),
+                SubmitMessage(
+                    ::buffa::alloc::boxed::Box<super::super::super::SubmitTeamMessage>,
+                ),
             }
             impl ::buffa::Oneof for Command {}
             impl From<super::super::super::CreateAssignmentRequest> for Command {
@@ -71361,6 +71036,28 @@ pub mod __buffa {
                     Self::Some(Command::from(v))
                 }
             }
+            impl From<super::super::super::TeamMessageRequest> for Command {
+                fn from(v: super::super::super::TeamMessageRequest) -> Self {
+                    Self::ReadMessage(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::TeamMessageRequest>
+            for ::core::option::Option<Command> {
+                fn from(v: super::super::super::TeamMessageRequest) -> Self {
+                    Self::Some(Command::from(v))
+                }
+            }
+            impl From<super::super::super::SubmitTeamMessage> for Command {
+                fn from(v: super::super::super::SubmitTeamMessage) -> Self {
+                    Self::SubmitMessage(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::SubmitTeamMessage>
+            for ::core::option::Option<Command> {
+                fn from(v: super::super::super::SubmitTeamMessage) -> Self {
+                    Self::Some(Command::from(v))
+                }
+            }
         }
         pub mod wait_report_visit_result {
             #[allow(unused_imports)]
@@ -71422,6 +71119,9 @@ pub mod __buffa {
                 ),
                 WaitBatch(
                     ::buffa::alloc::boxed::Box<super::super::super::WaitReportBatch>,
+                ),
+                Message(
+                    ::buffa::alloc::boxed::Box<super::super::super::TeamMessageResponse>,
                 ),
             }
             impl ::buffa::Oneof for Result {}
@@ -71502,6 +71202,17 @@ pub mod __buffa {
                     Self::Some(Result::from(v))
                 }
             }
+            impl From<super::super::super::TeamMessageResponse> for Result {
+                fn from(v: super::super::super::TeamMessageResponse) -> Self {
+                    Self::Message(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::TeamMessageResponse>
+            for ::core::option::Option<Result> {
+                fn from(v: super::super::super::TeamMessageResponse) -> Self {
+                    Self::Some(Result::from(v))
+                }
+            }
         }
     }
 }
@@ -71529,10 +71240,6 @@ pub use self::__buffa::view::ReadTeamMessageOwnedView;
 pub use self::__buffa::view::TeamMessageResponseView;
 #[doc(inline)]
 pub use self::__buffa::view::TeamMessageResponseOwnedView;
-#[doc(inline)]
-pub use self::__buffa::view::TeamMessagePreparedView;
-#[doc(inline)]
-pub use self::__buffa::view::TeamMessagePreparedOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::TeamMessageReceiptView;
 #[doc(inline)]
@@ -72186,14 +71893,6 @@ pub type OwnedInspectWorkerEnrollmentRequestView = ::buffa::view::OwnedView<
 pub type OwnedInspectWorkerEnrollmentResponseView = ::buffa::view::OwnedView<
     __buffa::view::InspectWorkerEnrollmentResponseView<'static>,
 >;
-///Shorthand for `OwnedView<TeamMessageRequestView<'static>>`.
-pub type OwnedTeamMessageRequestView = ::buffa::view::OwnedView<
-    __buffa::view::TeamMessageRequestView<'static>,
->;
-///Shorthand for `OwnedView<TeamMessageResponseView<'static>>`.
-pub type OwnedTeamMessageResponseView = ::buffa::view::OwnedView<
-    __buffa::view::TeamMessageResponseView<'static>,
->;
 ///Shorthand for `OwnedView<StartRunRequestView<'static>>`.
 pub type OwnedStartRunRequestView = ::buffa::view::OwnedView<
     __buffa::view::StartRunRequestView<'static>,
@@ -72845,38 +72544,6 @@ impl ::connectrpc::Encodable<InspectWorkerEnrollmentResponse>
 for ::buffa::view::OwnedView<
     __buffa::view::InspectWorkerEnrollmentResponseView<'static>,
 > {
-    fn encode(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
-    }
-    /// An `OwnedView` still holds the buffer it was decoded from, so
-    /// its large fields can be handed to the response body by
-    /// reference count instead of copied. The bare view impl above
-    /// cannot do this: it has borrows but no buffer to name.
-    fn encode_segments(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body_segments(
-            self.reborrow(),
-            self.bytes(),
-            codec,
-        )
-    }
-}
-impl ::connectrpc::Encodable<TeamMessageResponse>
-for __buffa::view::TeamMessageResponseView<'_> {
-    fn encode(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body(self, codec)
-    }
-}
-impl ::connectrpc::Encodable<TeamMessageResponse>
-for ::buffa::view::OwnedView<__buffa::view::TeamMessageResponseView<'static>> {
     fn encode(
         &self,
         codec: ::connectrpc::CodecFormat,
@@ -74277,12 +73944,6 @@ pub const WORKER_SERVICE_INSPECT_WORKER_ENROLLMENT_SPEC: ::connectrpc::Spec = ::
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
-/// Static [`Spec`](::connectrpc::Spec) for the `TeamMessage` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
-pub const WORKER_SERVICE_TEAM_MESSAGE_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
-        "/azami.v1.WorkerService/TeamMessage",
-        ::connectrpc::StreamType::Unary,
-    )
-    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
 /// Streams Deliveries to Workers and accepts Receipts and observations.
 ///
 /// # Implementing handlers
@@ -74635,26 +74296,6 @@ pub trait WorkerService: ::std::marker::Send + ::std::marker::Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 InspectWorkerEnrollmentResponse,
-            > + ::std::marker::Send + use<'a, Self>,
-        >,
-    > + ::std::marker::Send;
-    /// Requires a verified Member credential in addition to the Worker bearer.
-    ///
-    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
-    ///
-    /// `request` is borrowed from the request body and is valid for the
-    /// duration of the call; message fields are read directly on it
-    /// (zero-copy). The response cannot borrow from `request` — use
-    /// `.to_owned_message()` (or copy the specific fields) for anything
-    /// returned, stored, or moved into `tokio::spawn`.
-    fn team_message<'a>(
-        &'a self,
-        ctx: ::connectrpc::RequestContext,
-        request: ::connectrpc::ServiceRequest<'_, TeamMessageRequest>,
-    ) -> impl ::std::future::Future<
-        Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<
-                TeamMessageResponse,
             > + ::std::marker::Send + use<'a, Self>,
         >,
     > + ::std::marker::Send;
@@ -75066,31 +74707,6 @@ impl<S: WorkerService> WorkerServiceExt for S {
                 },
             )
             .with_spec(WORKER_SERVICE_INSPECT_WORKER_ENROLLMENT_SPEC)
-            .route_view(
-                WORKER_SERVICE_SERVICE_NAME,
-                "TeamMessage",
-                {
-                    let svc = ::std::sync::Arc::clone(&self);
-                    ::connectrpc::view_handler_fn(move |
-                        ctx,
-                        req: ::buffa::view::OwnedView<
-                            __buffa::view::TeamMessageRequestView<'static>,
-                        >,
-                        format|
-                    {
-                        let svc = ::std::sync::Arc::clone(&svc);
-                        async move {
-                            let sreq = ::connectrpc::ServiceRequest::<
-                                TeamMessageRequest,
-                            >::from_parts(req.reborrow(), req.bytes());
-                            svc.team_message(ctx, sreq)
-                                .await?
-                                .encode::<TeamMessageResponse>(format)
-                        }
-                    })
-                },
-            )
-            .with_spec(WORKER_SERVICE_TEAM_MESSAGE_SPEC)
     }
 }
 /// Type-inference marker used by [`Router::add_service`](::connectrpc::Router::add_service).
@@ -75233,12 +74849,6 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
                 ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(WORKER_SERVICE_INSPECT_WORKER_ENROLLMENT_SPEC),
-                )
-            }
-            "TeamMessage" => {
-                ::std::option::Option::Some(
-                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
-                        .with_spec(WORKER_SERVICE_TEAM_MESSAGE_SPEC),
                 )
             }
             _ => ::std::option::Option::None,
@@ -75507,24 +75117,6 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
                     svc.inspect_worker_enrollment(ctx, req)
                         .await?
                         .encode::<InspectWorkerEnrollmentResponse>(format)
-                })
-            }
-            "TeamMessage" => {
-                let svc = ::std::sync::Arc::clone(&self.inner);
-                ::std::boxed::Box::pin(async move {
-                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
-                        TeamMessageRequest,
-                    >(request.encoded()?, format)?;
-                    let req: __buffa::view::TeamMessageRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
-                        &body,
-                        ctx.decode_options(),
-                    )?;
-                    let req = ::connectrpc::ServiceRequest::<
-                        TeamMessageRequest,
-                    >::from_parts(&req, &body);
-                    svc.team_message(ctx, req)
-                        .await?
-                        .encode::<TeamMessageResponse>(format)
                 })
             }
             _ => ::connectrpc::dispatcher::codegen::unimplemented_unary(path),
@@ -76293,43 +75885,6 @@ where
                 &self.transport,
                 &self.config,
                 WORKER_SERVICE_INSPECT_WORKER_ENROLLMENT_SPEC
-                    .with_origin(::connectrpc::SpecOrigin::Client),
-                request,
-                options,
-            )
-            .await
-    }
-    /// Call the TeamMessage RPC. Sends a request to /azami.v1.WorkerService/TeamMessage.
-    pub async fn team_message(
-        &self,
-        request: TeamMessageRequest,
-    ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<__buffa::view::TeamMessageResponseView<'static>>,
-        >,
-        ::connectrpc::ConnectError,
-    > {
-        self.team_message_with_options(
-                request,
-                ::connectrpc::client::CallOptions::default(),
-            )
-            .await
-    }
-    /// Call the TeamMessage RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
-    pub async fn team_message_with_options(
-        &self,
-        request: TeamMessageRequest,
-        options: ::connectrpc::client::CallOptions,
-    ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<__buffa::view::TeamMessageResponseView<'static>>,
-        >,
-        ::connectrpc::ConnectError,
-    > {
-        ::connectrpc::client::call_unary(
-                &self.transport,
-                &self.config,
-                WORKER_SERVICE_TEAM_MESSAGE_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

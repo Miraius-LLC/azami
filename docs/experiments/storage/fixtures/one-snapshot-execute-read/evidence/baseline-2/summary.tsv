@@ -1,0 +1,9 @@
+COHORT base-1.txt
+case	ok	attempted	median_ms	max_ms	connections	RPC/HTTP	SQL_logged	SQL_with_BEGIN	history_reads	history_rows	writer_locks	failures
+task-wait	12	12	103.01	162.33	1	4	19	24	5	59085–59470	2	-
+task-read	12	12	82.77	128.40	1	2	16	20	4	47268–47576	2	-
+member-show	12	12	80.56	142.19	1	2	12	15	3	35448–35682	2	-
+team-show	12	12	80.19	120.86	1	2	10	13	3	35448–35682	0	-
+member-show-scoped	12	12	78.19	150.27	1	2	12	15	3	35451–35682	2	-
+task-list	12	12	65.46	93.32	1	2	12	15	3	35451–35682	2	-
+version	12	12	9.18	36.35	0	0	0	0	0	0	0	-

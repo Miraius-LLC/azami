@@ -1,0 +1,8 @@
+012a0699cb063f81f28203f14e0f303cfb32812c24aa40aa196ea2cb38fd8b21  compare.sh
+24d79d922630cbe30ca7386b3767c03341b6bfef017370395f2f8d961b9f6763  instrument.ts
+d7647fbe1982a88fbde7d1454cdec52f1a84bf96b61482d47e56b92faefc7068  profile.rs
+e4dbfff1e04bfad62bf2b996ad846df65c85fac564514d66b50af511d7e124e2  summarize-profile.ts
+f15576e06ec824202cf6fd14143a6789bf9dd476cc06146220843fee35f8672a  ../../../cli/fixtures/all-commands-census/instrument.ts
+e50504c9b24ca14eec44209b2a3c63c399ea8de541ad058bb2adbe169d55262a  ../../../cli/fixtures/all-commands-census/run.sh
+dc2163e91d9bd93f0ee0b0377a023c5c381275666ab88161d2512d3dd68fa620  capture-scoped-json.ts
+df6d40272700e9e47a1c33afb2d3e8c201e83023fc92dc907316cc48434c6d73  compare-scoped-json.ts
