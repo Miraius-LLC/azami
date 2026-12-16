@@ -77,83 +77,97 @@ The CLI can use a local managed context hint from the child environment to
 ask the Worker to resolve its own launch. Verify the actual caller as a
 process in that live child context before using the existing seat lookup.
 The hint is not a credential. Worker observations, Member entry and native
-routes all read the same verified binding. Integrate at the existing host
-composition: managed targets use the parent source, and existing targets
-can continue using Herdr. An explicitly managed context that fails proof
+routes all read the same verified binding. Integrate at the existing host composition. Start the managed Worker's
+local registration and initial observation with no Herdr setting, socket
+or initial snapshot. When managed context is present the CLI resolves it
+before requiring any Herdr setting or environment variable. Existing targets
+continue to use Herdr when configured. An explicitly managed context that fails proof
 returns a managed diagnostic. It never triggers a fallback.
 
-### 3. Keep startup proof and current admission distinct
+### 3. Require provider-owned admission against the current attachment
 
-Observe child exit and connection loss immediately. Publish removal of the
-verified binding on loss of proof or continuity. A Worker reconnect can
-reuse a live binding only after verifying uninterrupted parent and launch
-continuity. If continuity is unknown, require a new placement from a
-verified launch. An old ID cannot restore it after a clear, resume, or an
-observed session change even if Claude returns to the same ID.
+Use the synchronous `SessionStart` startup event only to prove that the
+chosen UUID belongs to the owned launch. Claude's hook contract allows
+clear and resume to proceed after a SessionStart failure. Its reporting
+order does not order native input or an Azami Ledger write.
+[Claude Code hook exit contract](https://code.claude.com/docs/en/hooks#exit-code-2-behavior-per-event)
 
-A valid startup report does not prove the current in-process session at
-the moment of native input. Reuse the existing native socket, before-write
-checks and input admission. Require a session-aware admission at the local
-provider boundary. The initial adapter should verify that its pinned
-Claude build enforces the expected session on the socket or that its
-synchronous session-transition hook withdraws old admission before
-Claude can accept input for the changed session. In the hook case, the
-transition must exclude old input through submission and cannot proceed
-on a missing or timed-out fence. Test both orderings around manual
-`/clear` and `/resume`, including an old ID returning, and race a Member
-command in the same gap. A socket peer match and a post-hoc Receipt
-cannot replace that check. If the installed provider cannot enforce it,
-the managed path stays ineligible for that input or Member authority.
-The first end-to-end release requires a provider build that passes both
-checks. The existing native routes for other targets remain independent.
+The required boundary is the same in both paths: a provider-owned
+admission for the exact current attachment generation, serialized with
+clear and resume inside the runtime. It binds parent, live launch, native
+session, and a non-reusable attachment generation. A UUID returning after
+a switch never restores the previous generation. The provider can refuse
+if it is switching, unavailable, or unable to enforce the order.
 
-### 4. Use one authorized restart and the existing Role transfer
+- **Native input.** Obtain the conditional provider admission at final
+  enqueue, after the existing Ledger input admission. If clear or resume
+  already won, the runtime refuses before any input enters the session.
+  Use the existing definitive non-submission evidence only for proven
+  refusal before sending. Any partial or unknown result keeps the old
+  attempt and uses existing Receipt reconciliation.
+- **Member Execute.** Prepare may mint a proof for that generation, but
+  Execute must obtain a current admission again and compare its launch,
+  binding and placement under the Ledger writer fence. Hold the provider
+  admission through the commit or rollback boundary, or use the runtime's
+  equivalent atomic conditional commit. A later session change cannot
+  overtake an accepted commit. A session change that won first leaves zero
+  Ledger writes for the old proof. Losing the admission or connection must
+  deny the pending commit. Timeout cannot allow the runtime to switch while
+  a stale write still has authority to commit. Do not hold an admission
+  across Prepare and Execute, user input or other unbounded work.
 
-`azami member restart MEMBER --fresh [--team TEAM]` is the sole
-coordinator lifecycle command for this slice. Use the current verified
-coordinator seat to select the Team. Require a different Member by ID and
-the explicit `--fresh` opt-in. No Operator form. The new conversation gets
-a successor Member ID in the same Role through the existing `Transfer`
-operation with zero Tasks; `member move` currently changes the Role of
-the same Member and requires its original binding. Preserve the historical
-Member and its records.
+These are required runtime semantics, not a claim that stock Claude Code
+already exposes the necessary primitives. The prototype must first prove a
+supported API supplies this boundary in the real TUI. A separate read of
+the current UUID, a socket peer PID and a later hook notification cannot
+substitute for it. If a build cannot meet both admissions while preserving
+normal manual operation, leave managed seating, Member authority and
+Delivery disabled for that build. The parent and PTY experiments can
+proceed independently. The user keeps ordinary clear and resume.
 
-On admission, record a Command ID and pin Team, coordinator placement,
-target Member and placement, target Node, parent ID, exited launch and
-the intended successor UUID. Validate the existing seating preconditions
-and reserve the original placement in the same writer transaction, against
-another restart and new Task or Delivery admission to that placement.
-Permit existing reports, Receipts and read-only checks during that gap.
-The target Worker receives one typed, authorized request on the existing
-authenticated Worker connection. The parent compares the exact old launch,
-its own child-exit observation, and the request ID before claiming the right
-to start once. The request carries intent, never arbitrary argv or text.
+Observe child exit or parent loss and withdraw authority on loss of
+continuity. Revalidate the same live parent and launch when reconnecting.
+Never revive a retired attachment from a delayed hook, stale proof or
+return to the previous UUID.
 
-After startup the Worker reports current proof and native route readiness
-separately. At the seating write use the current coordinator authority,
-Worker enrollment, old placement and existing work and input predicates.
-Commit a transfer only against the selected old placement and a still
-verified replacement. Current observations never select a different parent
-or session on retry. During the gap, attempts and late Receipts stay bound
-to the old input admission. A permitted late Receipt can settle that
-attempt; it cannot grant the new Member work. No fresh native input goes
-to the successor until the transfer and route verification both succeeded.
+### 4. Store one restart reservation in the Server
 
-Use the existing Command ID result for the completed transfer. To inspect
-an uncertain result, `azami member restart MEMBER --command-id ID --team TEAM`
-is lookup only, with no `--fresh` and no dispatch side effect. Inspect with
-the original actor and Team and recheck current authority before returning
-any result. The only additional outcome state is the pending restart pinned to the placement,
-with one start claim in the parent for the duration of its lifetime.
-Keep enough reservation and outcome evidence to reconcile Server or
-Worker reconnects. No durable queue or generic jobs API is needed. Treat
-an absent parent or uncertain start as no permission to send a new
-start. A different ID cannot start again from a consumed exit. Never
-infer non-submission from process exit, expiry, or an RPC timeout. If
-the old operation cannot complete, the coordinator can use existing
-seating controls to retire that placement and explicitly seat a
-different verified target subject to the ordinary work and input rules.
-Keep the old reservation from authorizing a delayed start or transfer.
+`azami member restart MEMBER --fresh` selects the Team from a verified
+coordinator seat. Use `--team` only to disambiguate. Its help says it opens
+a new conversation after the person has exited Claude. The target is a
+different current Member with no open Tasks or unsettled Delivery input.
+The command does not repair an externally replaced session or recover
+seats after machine reboot. A successful restart places a new Member in
+the same Role through existing Transfer with an empty Task handover.
+
+Allocate the Command ID before the first network request and expose it
+even when a reply is lost. Persist one Server reservation with that ID,
+pinning Team, coordinator placement, target placement, Worker, parent,
+exited launch and successor UUID. The reservation, claim, invalidation,
+and seating commit use the same writer fence as Task and Delivery
+admission. No write or late RPC can recreate a retired reservation.
+The parent consumes at most one live authorization for its exact exited
+child. A delayed start message must claim the reservation before spawning.
+
+| Server phase | Transition and admission rules |
+| --- | --- |
+| Reserved | While prerequisites are current, hold new Task and Delivery input for the old placement. A claim rechecks the original coordinator, active Team, Worker enrollment, unchanged target placement and live parent with observed child exit. A competing write that commits before reservation is evaluated as existing work or input. |
+| Closed before claim | Coordinator replacement, target placement edit, Team end, Node revocation, parent loss or expiration closes the unclaimed reservation and releases its hold in the writer transaction. A later claim is refused. Only current, normally eligible placements can receive new work. |
+| Claimed | Exactly one claim commits before spawn. Keep the hold while the placement is current and the operation is unresolved. The same ID can observe the outcome but cannot grant another spawn. A worker or Server disconnect alone is no proof the child did not start. |
+| Closed after claim | Recheck authority and placement at seating. Coordinator replacement cancels authority to transfer, and retains the hold on an otherwise current old placement until definitive no-start, a validated unseated disposition, or its explicit retirement. A target placement edit, Team end or Node revocation closes the pending transfer and retires its hold without re-enabling old input. Parent loss closes permission to transfer and holds any still-current old placement pending inspection or deliberate retirement. Preserve uncertain start evidence in every case. A child known to have started without current authority is shown as unseated and returned to the person. |
+| Seated | Compare current coordinator and Worker authority, expected old placement, live startup proof and Task and Delivery predicates before committing the one existing Role transfer. Record result and close the reservation in the same transaction. New Delivery requires the replacement's verified native route. |
+
+If closure wins before claim, send no start. If claim wins, a child may
+exist after authority changes; it cannot be seated through that claim.
+Do not kill it or start again. If a claimed no-start is definitively
+confirmed, close it and remove the hold. The current coordinator can
+inspect the pending or terminal outcome for their Team even if the
+original coordinator left. Use `azami member restart MEMBER --command-id ID --team TEAM` for read-only inspection. The parser rejects combining it with
+`--fresh` and the explicit inspection cannot dispatch an effect. For a
+blocking uncertain outcome, the current coordinator can use existing
+seating controls to retire the old placement, after the usual Task and
+input checks. That retires the hold without classifying the old start or
+Delivery as never sent. There is no new supervisor service or queue.
 
 ### 5. Report the last verified phase
 
@@ -187,9 +201,8 @@ contents out of CLI output and logs.
 
 The launcher is opt-in. Existing seats and Worker's Herdr integration keep
 their path. Roll out the Server and Worker support before enabling the
-launcher entry in Herdr. Use the existing Role transfer record and
-transaction guarantees. If persisting a pending restart requires a storage
-change, give it an explicit migration policy; do not overload a Delivery
-or change a historical Event's meaning. When removing a trial build,
+launcher entry in Herdr. Use the existing Role transfer record and transaction guarantees.
+Persist the restart reservation with an explicit migration policy and
+preserve the meaning of historical Events and Delivery evidence. When removing a trial build,
 finish or inspect pending outcomes first. A previous build cannot infer
 authority for a managed launch from its Herdr pane metadata.
