@@ -647,6 +647,12 @@ your own verified seat when needed. Use `azami message read` for the mailbox
 or `azami message read MESSAGE_ID` for one Message. Reading can place the body
 in your terminal or agent transcript.
 
+Use `azami message write --all` to notify the other active coordinators
+under the same Operator. `--all` is short for `--all-coordinators`.
+With `--operator`, the audience includes all eligible coordinators
+owned by that Operator. The receipt reports the recorded count and each
+recipient's notice state. Include a reply address in the body if needed.
+
 If a write's outcome is uncertain, run the supplied lookup command with the
 original Command ID and standard input redirected from `/dev/null`. A lookup
 reports the recorded or pending outcome without resubmitting the body.

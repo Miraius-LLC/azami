@@ -18,8 +18,14 @@ pub enum MessageCommand {
 #[derive(Args)]
 pub struct MessageWriteArgs {
     /// Choose a Team name or ID, coordinator, or member with --member.
-    #[arg(value_name = "DESTINATION", required_unless_present = "command_id")]
+    #[arg(value_name = "DESTINATION", required_unless_present_any = ["command_id", "all_coordinators"])]
     pub destination: Option<String>,
+    /// Send to the active coordinators.
+    #[arg(long, visible_alias = "all", conflicts_with_all = ["destination", "member", "command_id"])]
+    pub all_coordinators: bool,
+    /// Use the Operator credential.
+    #[arg(long, conflicts_with_all = ["team", "destination", "member"])]
+    pub operator: bool,
     /// Choose the acting Team by name or ID.
     #[arg(long, value_name = "TEAM")]
     pub team: Option<String>,
@@ -27,7 +33,7 @@ pub struct MessageWriteArgs {
     #[arg(long, value_name = "MEMBER", requires = "destination")]
     pub member: Option<String>,
     /// Check an earlier write. Use the original Team ID and redirect stdin from the null device.
-    #[arg(long, requires = "team", conflicts_with_all = ["destination", "member"])]
+    #[arg(long, conflicts_with_all = ["destination", "member"])]
     pub command_id: Option<String>,
 }
 
@@ -55,7 +61,11 @@ impl MessageCommand {
                     Some("coordinator") => args.member.is_none(),
                     Some("member") => args.member.as_deref().is_some_and(identifier),
                     Some(team) => args.member.is_none() && team_selector(team),
-                    None => args.command_id.as_deref().is_some_and(identifier),
+                    None => {
+                        args.all_coordinators
+                            || (args.team.is_some() || args.operator)
+                                && args.command_id.as_deref().is_some_and(identifier)
+                    }
                 };
                 if !valid {
                     return Err(message_failure(
@@ -114,6 +124,12 @@ impl MessageFailure {
             Error::Source => ("message_source_seat_required", false, 6),
             Error::DestinationUnavailable => ("message_destination_unavailable", false, 5),
             Error::DestinationChanged => ("message_destination_changed", false, 5),
+            Error::AudienceLimit => ("message_audience_limit", false, 5),
+            Error::EmptyAudience => ("message_audience_empty", false, 5),
+            Error::AnnouncementExpired => ("message_announcement_expired", false, 5),
+            Error::AnnouncementResponseTooLarge => {
+                ("message_announcement_response_too_large", false, 5)
+            }
             Error::Conflict => ("ledger_command_conflict", false, 5),
             Error::Unknown => ("client_outcome_unknown", false, 9),
             Error::OutcomeUnavailable => ("message_outcome_unavailable", false, 9),
@@ -150,6 +166,10 @@ impl MessageFailure {
             Error::Source => "cli-message-source-required",
             Error::DestinationUnavailable => "cli-message-destination-unavailable",
             Error::DestinationChanged => "cli-message-destination-changed",
+            Error::AudienceLimit => "cli-message-audience-limit",
+            Error::EmptyAudience => "cli-message-audience-empty",
+            Error::AnnouncementExpired => "cli-message-announcement-expired",
+            Error::AnnouncementResponseTooLarge => "cli-message-announcement-response-too-large",
             Error::Conflict => "cli-message-conflict",
             Error::Unknown => "cli-message-unknown",
             Error::OutcomeUnavailable => "cli-message-unavailable-outcome",
@@ -168,7 +188,30 @@ impl MessageFailure {
             Error::Connection(_) if self.lookup => "cli-message-lookup-connection",
             Error::Connection(_) => "cli-message-connection",
         };
-        let message = render(language, key, &[("seconds", MessageValue::Text(&seconds))]);
+        let advice = if matches!(
+            self.error,
+            Error::AudienceLimit | Error::AnnouncementResponseTooLarge
+        ) {
+            render(
+                language,
+                if self.next.ends_with("--operator") {
+                    "cli-message-announcement-relay"
+                } else {
+                    "cli-message-announcement-individual"
+                },
+                &[],
+            )
+        } else {
+            String::new()
+        };
+        let message = render(
+            language,
+            key,
+            &[
+                ("seconds", MessageValue::Text(&seconds)),
+                ("advice", MessageValue::Text(&advice)),
+            ],
+        );
         if self.team_address
             && matches!(
                 self.error,

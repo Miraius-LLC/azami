@@ -12,6 +12,7 @@
 New sends use bounded stdin. The destination flag conflicts with a
 positional destination, `--member`, and `--command-id`. Operator mode
 accepts announcement send and lookup and has no source Team selector.
+`--all` is the short spelling of `--all-coordinators`.
 Default to the verified seat and use `--team` to disambiguate. Check
 arguments before reading stdin or connecting. Keep the selected authority
 on refusal.

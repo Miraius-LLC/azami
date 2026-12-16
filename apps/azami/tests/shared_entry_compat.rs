@@ -1636,6 +1636,125 @@ async fn message_reads_and_lookup_use_shared_entry() {
 }
 
 #[tokio::test]
+async fn coordinator_announcements_use_shared_entry() {
+    check_announcement_entry(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_coordinator_announcements_use_shared_entry() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ANNOUNCEMENT_URL").unwrap();
+    check_announcement_entry(Some(&url)).await;
+}
+
+async fn check_announcement_entry(database: Option<&str>) {
+    const DESTINATION: &str = "run:announcement-peer";
+    const TEXT: &str = "Fixture maintenance announcement";
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let pane = operator
+        .read_picker_view(Default::default())
+        .await
+        .unwrap()
+        .panes
+        .into_iter()
+        .find(|entry| entry.pane.pane_id == REVIEW_PANE)
+        .unwrap();
+    let node = pane.node_id.clone();
+    operator
+        .start_run(StartRunRequest {
+            team_name: "announcement-peer".into(),
+            command_id: "announcement-peer".into(),
+            formation_toml:
+                "version = 1\nid = 'peer'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n".into(),
+            initial_seats: vec![SeatAdd {
+                role_id: "lead".into(),
+                member_id: "peer".into(),
+                target: SeatTarget {
+                    node_id: node,
+                    pane_id: REVIEW_PANE.into(),
+                    session_id: pane.pane.session.session_id.clone(),
+                    binding_revision: pane.binding_revision.unwrap(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let trace = fixture.trace.as_ref().unwrap();
+    for (is_operator, expected) in [(false, vec![DESTINATION]), (true, vec![DESTINATION, TEAM])] {
+        let mut args = vec!["message", "write", "--all"];
+        if is_operator {
+            args.push("--operator");
+        } else {
+            args.extend(["--team", TEAM]);
+        }
+        trace.take();
+        trace.take_requests();
+        let (status, result) = fixture
+            .invoke_from(binary, PANE, &args, Some(TEXT), is_operator)
+            .await;
+        assert!(status.success(), "{result}");
+        let counts = trace.take_requests();
+        assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+        assert_eq!(counts, (1, 2));
+        println!(
+            "ANNOUNCEMENT_ENTRY,{},{},{},{}",
+            if database.is_some() {
+                "postgres"
+            } else {
+                "sqlite"
+            },
+            if is_operator {
+                "operator"
+            } else {
+                "coordinator"
+            },
+            counts.0,
+            counts.1
+        );
+        let result = &result["result"];
+        let recipients = result["recipients"].as_array().unwrap();
+        let teams: Vec<_> = recipients
+            .iter()
+            .map(|row| row["team_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(teams, expected);
+        assert_eq!(result["recorded"], teams.len());
+        let id = result["command_id"].as_str().unwrap();
+        let mut lookup = vec!["message", "write", "--command-id", id];
+        if is_operator {
+            lookup.push("--operator");
+        } else {
+            lookup.extend(["--team", TEAM]);
+        }
+        let (status, receipt) = fixture
+            .invoke_from(binary, PANE, &lookup, None, is_operator)
+            .await;
+        assert!(status.success(), "{receipt}");
+        assert_eq!(receipt["result"]["recorded"], teams.len());
+        let message = format!("message:{id}");
+        let value = successful_member(
+            &fixture,
+            binary,
+            REVIEW_PANE,
+            &["message", "read", &message, "--team", DESTINATION],
+            None,
+        )
+        .await;
+        assert_eq!(value["result"]["messages"][0]["body"], TEXT);
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_message_reads_and_lookup_use_shared_entry() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL").unwrap();

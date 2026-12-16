@@ -983,3 +983,15 @@ herdr-picker-coordinator-prompt =
 herdr-picker-unknown = Team creation is unconfirmed
 herdr-picker-unknown-next = Check this Team ID before creating another Team.
 herdr-picker-unknown-help = Enter check original result  ·  Esc close
+
+cli-message-audience-limit = No Messages recorded. The audience exceeds 64 active Teams or 32 eligible coordinators. { $advice }
+cli-message-announcement-recorded = Messages recorded: { $count }
+cli-message-operator = Operator
+cli-message-announcement-relay = Ask a coordinator to relay it.
+cli-message-announcement-individual = Send to individual Teams after checking the list.
+worker-team-message-operator = From Operator
+worker-team-announcement = Announcement for { $member } on { $run }.
+    { $command }
+cli-message-audience-empty = No Messages recorded. No other eligible coordinator is available.
+cli-message-announcement-expired = No Messages recorded. The preparation expired and was closed. Check the audience before writing again.
+cli-message-announcement-response-too-large = No Messages recorded. The receipt exceeds the connection limit. { $advice }

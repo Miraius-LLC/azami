@@ -5,7 +5,8 @@ use azami_formation::message::{
 };
 use azami_protocol::{
     azami::v1::{
-        ReadTeamMessage, TeamMessageItem, TeamMessagePage, TeamMessagePending, TeamMessageReceipt,
+        CoordinatorAnnouncementReceipt, CoordinatorAnnouncementRecipient, ReadTeamMessage,
+        TeamMessageItem, TeamMessagePage, TeamMessagePending, TeamMessageReceipt,
         TeamMessageRefusal, TeamMessageResponse, execute_formation_entry_request::Command,
         prepare_team_message::Destination, team_message_request::Action,
         team_message_response::Result as WireResult,
@@ -15,19 +16,25 @@ use azami_protocol::{
 use azami_storage::{
     LedgerError,
     messages::{
-        MessageDestination, MessageError, MessageOutcome, MessageRead, MessageReceipt,
-        MessageScope, MessageWriteReceipt,
+        AnnouncementReceipt, AnnouncementScope, MessageAuthor, MessageDestination, MessageError,
+        MessageOutcome, MessageRead, MessageReceipt, MessageScope, MessageWriteReceipt,
     },
 };
 use sha2::{Digest as _, Sha256};
 
-use super::{formation_entry::PreparedEntry, *};
+use super::{
+    formation_entry::{OperatorEntry, PreparedEntry},
+    *,
+};
 
 pub(super) fn message_destination(
     destination: Option<Destination>,
 ) -> Result<MessageDestination, ConnectError> {
     match destination {
         Some(Destination::OwnCoordinator(true)) => Ok(MessageRoute::OwnCoordinator.into()),
+        Some(Destination::AllCoordinators(true)) => Ok(MessageDestination::AllCoordinators {
+            response_limit: connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
+        }),
         Some(Destination::CoordinatorTeamId(team)) if team_id(&team) => {
             Ok(MessageRoute::TeamCoordinator(RunId(team)).into())
         }
@@ -87,17 +94,83 @@ impl WorkerTransport {
                 if proof.request.command_id.as_deref() != Some(request.command_id.as_str()) {
                     return Err(invalid_input());
                 }
-                let receipt = self
-                    .storage
-                    .submit_entry_message(scope, &request.command_id, &request.body, consume)
-                    .await;
+                let receipt = if proof.request.announcement {
+                    self.storage
+                        .submit_announcement(
+                            AnnouncementScope::Member(scope),
+                            &request.command_id,
+                            &request.body,
+                            consume,
+                        )
+                        .await
+                        .map(wire_announcement)
+                } else {
+                    self.storage
+                        .submit_entry_message(scope, &request.command_id, &request.body, consume)
+                        .await
+                        .map(|receipt| WireResult::Recorded(Box::new(wire_write_receipt(receipt))))
+                };
                 if matches!(&receipt, Err(MessageError::Source)) {
                     // Source verification can fail before the writer spends the proof.
                     let _ = consume();
                 }
-                WireResult::Recorded(Box::new(wire_write_receipt(
-                    receipt.map_err(message_error)?,
-                )))
+                receipt.map_err(message_error)?
+            }
+            _ => return Err(invalid_input()),
+        };
+        Ok(TeamMessageResponse {
+            result: Some(result),
+            ..Default::default()
+        })
+    }
+
+    pub(super) async fn execute_operator_message(
+        &self,
+        command: Command,
+        proof: &OperatorEntry,
+        token: &str,
+    ) -> Result<TeamMessageResponse, ConnectError> {
+        use azami_protocol::formation_entry::Route;
+
+        let consume = || self.consume_operator_entry_proof(proof, token);
+        let result = match command {
+            Command::ReadMessage(request) if proof.request.route == Route::MessageRead => {
+                if proof.request.payload_digest != Intent::MessageRead(&request).payload_digest() {
+                    return Err(invalid_input());
+                }
+                let Some(Action::Lookup(lookup)) = request.action else {
+                    return Err(invalid_input());
+                };
+                if !identifier(&lookup.command_id) {
+                    return Err(invalid_input());
+                }
+                let outcome = self
+                    .storage
+                    .lookup_operator_announcement(&proof.operator, &lookup.command_id)
+                    .await;
+                consume().map_err(|error| message_error(error.into()))?;
+                wire_outcome(outcome.map_err(message_error)?)?
+            }
+            Command::SubmitMessage(request) if proof.request.route == Route::MessageWrite => {
+                if request.body.len() > MESSAGE_BODY_LIMIT
+                    || proof.request.command_id.as_deref() != Some(&request.command_id)
+                    || proof.request.payload_digest
+                        != Intent::MessageWrite(Sha256::digest(&request.body).into())
+                            .payload_digest()
+                {
+                    return Err(invalid_input());
+                }
+                wire_announcement(
+                    self.storage
+                        .submit_announcement(
+                            AnnouncementScope::Operator(&proof.operator),
+                            &request.command_id,
+                            &request.body,
+                            consume,
+                        )
+                        .await
+                        .map_err(message_error)?,
+                )
             }
             _ => return Err(invalid_input()),
         };
@@ -117,25 +190,12 @@ impl WorkerTransport {
                 if !identifier(&request.command_id) {
                     return Err(invalid_input());
                 }
-                match self
-                    .storage
-                    .lookup_message(scope, &request.command_id)
-                    .await
-                    .map_err(message_error)?
-                {
-                    MessageOutcome::Recorded(receipt) => {
-                        WireResult::Recorded(Box::new(wire_write_receipt(receipt)))
-                    }
-                    MessageOutcome::Pending { remaining_ms } => {
-                        WireResult::Pending(Box::new(TeamMessagePending {
-                            remaining_ms: remaining_ms.max(0) as u64,
-                            ..Default::default()
-                        }))
-                    }
-                    MessageOutcome::Unavailable => {
-                        return Err(message_error(MessageError::OutcomeUnavailable));
-                    }
-                }
+                wire_outcome(
+                    self.storage
+                        .lookup_message(scope, &request.command_id)
+                        .await
+                        .map_err(message_error)?,
+                )?
             }
             Action::Read(request) => {
                 WireResult::Page(Box::new(self.read_team_messages(scope, *request).await?))
@@ -199,14 +259,51 @@ fn wire_write_receipt(write: MessageWriteReceipt) -> TeamMessageReceipt {
     receipt
 }
 
+fn wire_outcome(outcome: MessageOutcome) -> Result<WireResult, ConnectError> {
+    Ok(match outcome {
+        MessageOutcome::Recorded(receipt) => {
+            WireResult::Recorded(Box::new(wire_write_receipt(receipt)))
+        }
+        MessageOutcome::Announcement(receipt) => wire_announcement(receipt),
+        MessageOutcome::Pending { remaining_ms } => {
+            WireResult::Pending(Box::new(TeamMessagePending {
+                remaining_ms: remaining_ms.max(0) as u64,
+                ..Default::default()
+            }))
+        }
+        MessageOutcome::Unavailable => return Err(message_error(MessageError::OutcomeUnavailable)),
+    })
+}
+
+fn wire_announcement(receipt: AnnouncementReceipt) -> WireResult {
+    WireResult::Announcement(Box::new(CoordinatorAnnouncementReceipt {
+        recipients: receipt
+            .recipients
+            .into_iter()
+            .map(|recipient| CoordinatorAnnouncementRecipient {
+                team_id: recipient.endpoint.team.0,
+                member_id: recipient.endpoint.member.0,
+                notice_state: recipient.notice_state.into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }))
+}
+
 fn wire_receipt(receipt: MessageReceipt) -> TeamMessageReceipt {
+    let (source_team_id, source_member_id, operator_sender) = match receipt.source {
+        MessageAuthor::Member(endpoint) => (endpoint.team.0, endpoint.member.0, false),
+        MessageAuthor::Operator => (String::new(), String::new(), true),
+    };
     TeamMessageReceipt {
         message_id: receipt.id,
-        source_team_id: receipt.source.team.0,
-        source_member_id: receipt.source.member.0,
+        source_team_id,
+        source_member_id,
         recipient_team_id: receipt.recipient.team.0,
         recipient_member_id: receipt.recipient.member.0,
         accepted_unix_ms: receipt.accepted_ms,
+        operator_sender,
         ..Default::default()
     }
 }
@@ -244,6 +341,14 @@ pub(super) fn message_error(error: MessageError) -> ConnectError {
         }
         MessageError::DestinationChanged => {
             ConnectError::failed_precondition("message_destination_changed")
+        }
+        MessageError::AudienceLimit => ConnectError::failed_precondition("message_audience_limit"),
+        MessageError::EmptyAudience => ConnectError::failed_precondition("message_audience_empty"),
+        MessageError::AnnouncementExpired => {
+            ConnectError::failed_precondition("message_announcement_expired")
+        }
+        MessageError::AnnouncementResponseTooLarge => {
+            ConnectError::failed_precondition("message_announcement_response_too_large")
         }
         MessageError::Conflict => ConnectError::failed_precondition("ledger_command_conflict"),
         MessageError::OutcomeUnavailable => {

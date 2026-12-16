@@ -198,7 +198,7 @@ fn message_needs_lookup(error: MessageCallError) -> bool {
     )
 }
 
-async fn submit_message(
+pub(super) async fn submit_message(
     proof: PreparedFormationEntry,
     command: WireCommand,
 ) -> Result<MessageResult, MessageCallError> {
@@ -208,7 +208,9 @@ async fn submit_message(
         .map_err(MessageCallError::from_shared)?
     {
         WireResult::Message(message) => match message.result {
-            Some(result @ MessageResult::Recorded(_)) => Ok(result),
+            Some(result @ (MessageResult::Recorded(_) | MessageResult::Announcement(_))) => {
+                Ok(result)
+            }
             _ => Err(MessageCallError::Unknown),
         },
         _ => Err(MessageCallError::Unknown),
@@ -236,7 +238,9 @@ async fn recover_message(
         .map_err(|_| Error::Unknown)?;
     match outcome {
         Ok(WireResult::Message(message)) => match message.result {
-            Some(result @ MessageResult::Recorded(_)) => return Ok(result),
+            Some(result @ (MessageResult::Recorded(_) | MessageResult::Announcement(_))) => {
+                return Ok(result);
+            }
             Some(MessageResult::Pending(_)) => {}
             _ => return Err(Error::Unknown),
         },

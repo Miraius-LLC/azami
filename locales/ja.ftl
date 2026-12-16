@@ -983,3 +983,15 @@ herdr-picker-coordinator-prompt =
 herdr-picker-unknown = チームの作成結果を確認できません
 herdr-picker-unknown-next = 別のチームを作る前に、このチーム ID を確認してください。
 herdr-picker-unknown-help = Enter 元の結果を確認  ·  Esc 閉じる
+
+cli-message-audience-limit = 記録は0件です。稼働中の Team が64件、または着席済みの司令塔が32人を超えています。{ $advice }
+cli-message-announcement-recorded = メッセージを { $count } 件記録しました。
+cli-message-operator = Operator
+cli-message-announcement-relay = 司令塔に中継を頼んでください。
+cli-message-announcement-individual = 一覧で確認し、Team ごとに送ってください。
+worker-team-message-operator = 送信元 Operator
+worker-team-announcement = { $run } の { $member } 宛てのお知らせです。
+    { $command }
+cli-message-audience-empty = 記録は0件です。お知らせを受け取れるほかの司令塔がいません。
+cli-message-announcement-expired = 記録は0件です。準備は期限切れで閉じました。書き直す前に宛先を確認してください。
+cli-message-announcement-response-too-large = 記録は0件です。結果が通信の上限を超えます。{ $advice }
