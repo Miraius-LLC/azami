@@ -8,12 +8,14 @@ another Member discards continuity the coordinator needs.
 
 ## What Changes
 
-- Add explicit `azami member rebind MEMBER TARGET` for the current
-  coordinator to bind the same Member to a verified replacement session
-  on the same enrolled Node.
-- Preserve the Member ID, Role, Task IDs and history. Only provably
-  unsubmitted Task input can receive a new Delivery. Keep uncertain or
-  accepted input on its original Delivery and show the continuation path.
+- Add explicit `azami member rebind MEMBER TARGET [--team TEAM]` for
+  the current coordinator. The picker confirms the exact existing
+  placement and the replacement binding on the same enrolled Node.
+- Preserve the Member ID, Role, Task IDs and history. A replacement
+  Delivery stays in the original lineage and requires definitive
+  non-submission recorded for the prior admission. Keep uncertain
+  or accepted input on its original Delivery and show the continuation
+  path.
 - Reuse an existing verified Worker route for Claude Code or Codex. This
   proposal covers seating after an agent has already started.
 
