@@ -37,6 +37,7 @@ pub struct RestartArgs {
     #[arg(long)]
     pub team: Option<String>,
     /// Open a fresh conversation and seat a new Member in the same Role.
+    /// Without a verified Worker observation, only local launch is available.
     #[arg(
         long,
         required_unless_present = "command_id",

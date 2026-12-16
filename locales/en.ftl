@@ -1022,11 +1022,11 @@ cli-message-announcement-expired = No Messages recorded. The preparation expired
 cli-message-announcement-response-too-large = No Messages recorded. The receipt exceeds the connection limit. { $advice }
 
 cli-command-agent = Launch an interactive agent in this terminal.
-cli-command-agent-run = Launch Claude Code under Azami in this terminal.
+cli-command-agent-run = Launch Claude Code under Azami in this terminal. Without a verified Worker observation, only local launch is available.
 cli-error-agent-launch-failed = Azami could not run the managed agent.
 cli-error-managed-restart-pending = This seat has a pending managed restart. Inspect its outcome before giving the seat more work.
 cli-service-managed-restart-reserved = Fresh restart reserved. Inspect this command to follow its progress.
-cli-service-managed-restart-claimed = The terminal claimed the restart. Inspect this command to confirm the outcome.
+cli-service-managed-restart-claimed = The terminal claimed the restart. Inspect this command to confirm the outcome. If the parent process is gone, inspect this same Command ID and use azami member delete to retire the old seat if the result is still uncertain.
 cli-service-managed-restart-seated = A new conversation is seated in the original Role.
 cli-service-managed-restart-unseated = Azami could not verify a new seat after the restart. Inspect the terminal and Team.
 cli-service-managed-restart-closed = The reservation closed before another conversation could start.

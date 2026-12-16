@@ -3373,35 +3373,18 @@ async fn project_command(
     task_delivery: bool,
 ) -> Result<Run, LedgerError> {
     let run = &first.event.run;
-    let rows = if let RunTransition::IssueTask { by, task } = &first.event.transition {
-        let (rows, holds) = managed_restart::history_with_holds(
+    let (rows, holds) = if let RunTransition::IssueTask { task, .. } = &first.event.transition {
+        managed_restart::history_with_holds(
             transaction,
             run,
             managed_restart::HoldSubject::Member(&task.member),
         )
-        .await?;
-        if !holds.is_empty() {
-            let projection = Run::replay(
-                &rows
-                    .iter()
-                    .map(|row| row.entry.event.clone())
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(|_| LedgerError::InvalidEvent)?;
-            if projection.occupant(&projection.start_facts().definition.coordinator) == Some(by) {
-                managed_restart::reject_held_seat(
-                    transaction,
-                    &projection,
-                    &rows,
-                    &task.member,
-                    holds,
-                )
-                .await?;
-            }
-        }
-        rows
+        .await?
     } else {
-        read_run_events_through(transaction.connection(), run, i64::MAX).await?
+        (
+            read_run_events_through(transaction.connection(), run, i64::MAX).await?,
+            Vec::new(),
+        )
     };
     let admissions = match (&write, &first.event.transition) {
         (
@@ -3449,7 +3432,22 @@ async fn project_command(
             }),
         _ => None,
     };
-    let mut history: Vec<_> = rows.into_iter().map(|row| row.entry.event).collect();
+    let (mut history, held_projection) = if !holds.is_empty()
+        && let RunTransition::IssueTask { by, task } = &first.event.transition
+    {
+        let history = rows
+            .iter()
+            .map(|row| row.entry.event.clone())
+            .collect::<Vec<_>>();
+        let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+        if projection.occupant(&projection.start_facts().definition.coordinator) == Some(by) {
+            managed_restart::reject_held_seat(transaction, &projection, &rows, &task.member, holds)
+                .await?;
+        }
+        (history, Some(projection))
+    } else {
+        (rows.into_iter().map(|row| row.entry.event).collect(), None)
+    };
     if entries.len() == 1
         && matches!(
             first.event.transition,
@@ -3466,7 +3464,10 @@ async fn project_command(
             close_lease,
             ..
         } => {
-            let mut projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+            let mut projection = match held_projection {
+                Some(projection) => projection,
+                None => Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?,
+            };
             require_member_binding(
                 &projection,
                 first.actor.member.as_ref(),
@@ -6256,3 +6257,41 @@ mod release_contract;
 mod delivery_scan_tests;
 #[cfg(test)]
 mod member_discovery_tests;
+
+/// Command metadata supplied by the server after authenticating the caller
+/// and authorizing access to the repository.
+/// The actor is derived from that authenticated identity.
+pub struct SeatingCommand<'a> {
+    pub run: &'a RunId,
+    pub command_id: &'a str,
+    pub occurred_at: i64,
+    pub actor: &'a SeatingActor,
+}
+
+/// Build the canonical event batch for a seating command.
+pub fn seating_entries(
+    command: &SeatingCommand<'_>,
+    header: RunTransition,
+    changes: impl IntoIterator<Item = RunTransition>,
+) -> Vec<NewLedgerEvent> {
+    std::iter::once(header)
+        .chain(changes)
+        .enumerate()
+        .map(|(index, transition)| NewLedgerEvent {
+            event_id: format!("seating:{}:{index}", command.command_id),
+            occurred_at: command.occurred_at,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: match command.actor {
+                SeatingActor::EnrolledWorker { node_id } => Some(node_id.clone()),
+                _ => None,
+            },
+            command_id: Some(command.command_id.to_owned()),
+            causation_id: None,
+            event: RunEvent {
+                run: command.run.clone(),
+                transition,
+            },
+        })
+        .collect()
+}

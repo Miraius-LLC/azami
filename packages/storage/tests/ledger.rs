@@ -3146,7 +3146,9 @@ async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
 
 #[tokio::test]
 async fn managed_restart_claim_is_single_and_transfer_retires_old_seat() {
-    managed_restart_contract(Fixture::new().await).await;
+    let fixture = Fixture::new().await;
+    let path = fixture._directory.path().join("ledger.sqlite");
+    managed_restart_contract(fixture, &format!("sqlite://{}", path.display())).await;
 }
 
 #[tokio::test]
@@ -3164,15 +3166,18 @@ async fn postgres_managed_restart_claim_is_single_and_transfer_retires_old_seat(
         .append_pair("options", "-csearch_path=azami_managed_restart_test");
     let storage = Storage::connect(isolated.as_str()).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
-    managed_restart_contract(Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await)
-        .await;
+    managed_restart_contract(
+        Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await,
+        isolated.as_str(),
+    )
+    .await;
     sqlx::query("DROP SCHEMA azami_managed_restart_test CASCADE")
         .execute(&mut control)
         .await
         .unwrap();
 }
 
-async fn managed_restart_contract(f: Fixture) {
+async fn managed_restart_contract(f: Fixture, database: &str) {
     use azami_storage::managed_restart::{ExitedLaunch, RestartIntent};
     let origin = "https://fixture.invalid";
     let token = [2; 32];
@@ -3198,7 +3203,36 @@ async fn managed_restart_contract(f: Fixture) {
         successor_session: "replacement-session",
         successor_member: "replacement",
     };
-    let actor = (&f.run, &f.lead, &f.lead_binding);
+    let actor = (&f.run, &f.lead, &f.lead_binding, (origin, &token));
+    let previous_placement = f
+        .storage
+        .with_member_entry(
+            azami_storage::MemberEntryQuery {
+                binding: &f.worker_binding,
+                team: Some(&f.run),
+                team_name: None,
+                authorize: None,
+                allow_ended_coordinator: false,
+                infer_task: false,
+            },
+            (origin, &token),
+            |mut seats| Ok(seats.pop().unwrap()),
+        )
+        .await
+        .unwrap();
+    let previous_scope = azami_storage::MemberReadScope {
+        placement: &previous_placement,
+        binding: &f.worker_binding,
+        credential: (origin, &token),
+        confirm_live: &|| Ok(()),
+        proof_access: Some(azami_storage::MemberEntryAccess::ReadSnapshot),
+    };
+    assert!(
+        f.storage
+            .read_member_entry_history(&f.run, previous_scope)
+            .await
+            .is_ok()
+    );
     let replacement = SeatBinding {
         session_id: "replacement-provider-binding".into(),
         ..f.worker_binding.clone()
@@ -3211,7 +3245,7 @@ async fn managed_restart_contract(f: Fixture) {
                 actor,
                 Some(intent()),
                 |_| Err(LedgerError::ManagedParentUnavailable),
-                || Ok(()),
+                |_| Ok(()),
             )
             .await,
         Err(LedgerError::ManagedParentUnavailable)
@@ -3224,7 +3258,7 @@ async fn managed_restart_contract(f: Fixture) {
             actor,
             Some(intent()),
             |_| Ok(launch.clone()),
-            || Ok(()),
+            |_| Ok(()),
         )
         .await
         .unwrap()
@@ -3233,12 +3267,28 @@ async fn managed_restart_contract(f: Fixture) {
     assert!(matches!(
         f.storage
             .managed_restart_request(
+                "different-parent",
+                &f.worker,
+                actor,
+                Some(intent()),
+                |_| Ok(ExitedLaunch {
+                    parent: "different-parent".into(),
+                    ..launch.clone()
+                }),
+                |_| Ok(()),
+            )
+            .await,
+        Err(LedgerError::CommandConflict)
+    ));
+    assert!(matches!(
+        f.storage
+            .managed_restart_request(
                 "restart",
                 &f.worker,
-                (&f.run, &f.worker, &f.worker_binding),
+                (&f.run, &f.worker, &f.worker_binding, (origin, &token)),
                 None,
                 |_| Err(LedgerError::ManagedParentUnavailable),
-                || Ok(()),
+                |_| Ok(()),
             )
             .await,
         Err(LedgerError::RunActorRequired)
@@ -3251,7 +3301,7 @@ async fn managed_restart_contract(f: Fixture) {
             actor,
             Some(intent()),
             |_| Ok(launch.clone()),
-            || Ok(()),
+            |_| Ok(()),
         )
         .await
         .unwrap()
@@ -3265,7 +3315,7 @@ async fn managed_restart_contract(f: Fixture) {
                 actor,
                 Some(intent()),
                 |_| Ok(launch.clone()),
-                || Ok(()),
+                |_| Ok(()),
             )
             .await,
         Err(LedgerError::CommandConflict)
@@ -3277,6 +3327,47 @@ async fn managed_restart_contract(f: Fixture) {
         Err(LedgerError::ManagedRestartPending)
     );
 
+    let expire = "UPDATE azami_managed_restarts SET expires_at = 0 WHERE command_id = 'restart'";
+    if database.starts_with("sqlite:") {
+        let mut connection = SqliteConnection::connect(database).await.unwrap();
+        sqlx::query(expire).execute(&mut connection).await.unwrap();
+    } else {
+        let mut connection = PgConnection::connect(database).await.unwrap();
+        sqlx::query(expire).execute(&mut connection).await.unwrap();
+    }
+
+    assert_eq!(
+        f.storage
+            .managed_restart_request(
+                "restart",
+                &f.worker,
+                actor,
+                None,
+                |_| Ok(launch.clone()),
+                |_| Ok(())
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .phase,
+        "closed"
+    );
+    assert_eq!(
+        f.storage
+            .managed_restart_request(
+                "renewed",
+                &f.worker,
+                actor,
+                Some(intent()),
+                |_| Ok(launch.clone()),
+                |_| Ok(())
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .phase,
+        "reserved"
+    );
     let claimed = f
         .storage
         .claim_managed_restart("node", (origin, &token), &launch, |_, _| async { Some(()) })
@@ -3284,6 +3375,20 @@ async fn managed_restart_contract(f: Fixture) {
         .unwrap()
         .unwrap();
     assert_eq!(claimed.phase, "claimed");
+    assert_eq!(claimed.command_id, "renewed");
+    assert!(matches!(
+        f.storage
+            .managed_restart_request(
+                "after-claim",
+                &f.worker,
+                actor,
+                Some(intent()),
+                |_| Ok(launch.clone()),
+                |_| Ok(())
+            )
+            .await,
+        Err(LedgerError::CommandConflict)
+    ));
     assert!(
         f.storage
             .claim_managed_restart("node", (origin, &token), &launch, |_, _| async { Some(()) })
@@ -3296,7 +3401,7 @@ async fn managed_restart_contract(f: Fixture) {
         .complete_managed_restart(
             "node",
             (origin, &token),
-            ("restart", &launch),
+            ("renewed", &launch),
             (&replacement, "replacement-session"),
             |_| async { Err::<(), _>(LedgerError::TargetSessionIneligible) },
         )
@@ -3310,19 +3415,25 @@ async fn managed_restart_contract(f: Fixture) {
         .complete_managed_restart(
             "node",
             (origin, &token),
-            ("restart", &launch),
+            ("renewed", &launch),
             (&replacement, "replacement-session"),
             |_| async { Ok(()) },
         )
         .await
         .unwrap();
     assert_eq!(completed.phase, "seated");
+    assert!(matches!(
+        f.storage
+            .read_member_entry_history(&f.run, previous_scope)
+            .await,
+        Err(LedgerError::FormationPreparationRejected)
+    ));
     let repeated = f
         .storage
         .complete_managed_restart(
             "node",
             (origin, &token),
-            ("restart", &launch),
+            ("renewed", &launch),
             (&replacement, "replacement-session"),
             |_| async { Err::<(), _>(LedgerError::CommandConflict) },
         )
@@ -3334,8 +3445,9 @@ async fn managed_restart_contract(f: Fixture) {
         .finish_managed_restart_unseated(
             "node",
             (origin, &token),
-            ("restart", &launch, "replacement-session"),
+            ("renewed", &launch, "replacement-session"),
             false,
+            || true,
         )
         .await
         .unwrap();

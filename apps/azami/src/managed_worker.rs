@@ -523,14 +523,14 @@ fn same_user(stream: &UnixStream) -> bool {
         .is_ok_and(|peer| peer.uid() == nix::unistd::Uid::effective().as_raw())
 }
 
-struct Socket {
+pub(crate) struct Socket {
     listener: UnixListener,
     path: PathBuf,
 }
 
 impl Socket {
     // The legacy receipt socket lock already excludes a competing host.
-    fn bind(path: PathBuf) -> Result<Self, Error> {
+    pub(crate) fn bind(path: PathBuf) -> Result<Self, Error> {
         match path.symlink_metadata() {
             Ok(meta)
                 if meta.file_type().is_socket()
@@ -548,7 +548,7 @@ impl Socket {
         Ok(result)
     }
 
-    async fn accept(&self) -> Result<UnixStream, Error> {
+    pub(crate) async fn accept(&self) -> Result<UnixStream, Error> {
         let (stream, _) = self.listener.accept().await?;
         if !same_user(&stream) {
             return Err(Error::Protocol);

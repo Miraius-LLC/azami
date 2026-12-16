@@ -28,7 +28,11 @@ impl RequestedEntry {
     fn spends_write_proof_on_refusal(route: Route) -> bool {
         matches!(
             route,
-            Route::TaskClose | Route::TaskCancel | Route::TeamRename | Route::TeamClose
+            Route::TaskClose
+                | Route::TaskCancel
+                | Route::TeamRename
+                | Route::TeamClose
+                | Route::MemberRestart
         )
     }
 
@@ -82,7 +86,8 @@ impl RequestedEntry {
             | Route::TaskCancel
             | Route::TeamRename
             | Route::TeamClose
-            | Route::TaskWaitOpen => true,
+            | Route::TaskWaitOpen
+            | Route::MemberRestart => true,
         }
     }
 }
@@ -99,7 +104,7 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             .and_then(Route::from_code)
             .ok_or(EntryError::InvalidScope)?;
         let valid_target_count = match route {
-            Route::TaskCreate | Route::TaskClose | Route::TaskCancel => {
+            Route::TaskCreate | Route::TaskClose | Route::TaskCancel | Route::MemberRestart => {
                 request.target_ids.len() == 1
             }
             Route::TaskRead | Route::TaskWrite => request.target_ids.len() <= 1,
@@ -845,7 +850,8 @@ fn operation_authorized(
         | Route::TaskClose
         | Route::TaskCancel
         | Route::TeamRename
-        | Route::TeamClose => true,
+        | Route::TeamClose
+        | Route::MemberRestart => true,
     }
 }
 
@@ -1209,6 +1215,21 @@ impl WorkerTransport {
         };
 
         match command {
+            WireCommand::RestartMember(request) => {
+                pending.check_write(
+                    &request.team_id,
+                    &request.command_id,
+                    Some(&request.member_id),
+                    Intent::MemberRestart {
+                        member: &request.member_id,
+                        fresh: request.fresh,
+                    },
+                )?;
+                let response = self
+                    .request_managed_restart(pending, placement, token, *request)
+                    .await?;
+                Ok(WireResult::ManagedRestart(Box::new(response)))
+            }
             WireCommand::RenameTeam(request) => {
                 pending.check_write(
                     &request.team_id,

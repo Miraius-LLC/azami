@@ -4,10 +4,15 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Read as _, Write as _},
     os::{fd::AsFd as _, unix::process::CommandExt as _},
+    path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
-use azami_client::{ManagedClaudePhase, ManagedRestartStatus, ReportManagedClaudeRequest};
+use azami_client::{
+    Client, ManagedClaudePhase, ManagedLaunchWatch, ManagedRestartStatus,
+    ReportManagedClaudeRequest,
+};
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask};
 use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
@@ -16,9 +21,11 @@ use rustix::{
 };
 use serde::Deserialize;
 use tokio::{
-    io::AsyncReadExt as _,
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{UnixListener, UnixStream},
     process::{Child, Command},
+    sync::Mutex,
+    task::JoinSet,
     time::{Instant, timeout, timeout_at},
 };
 use uuid::Uuid;
@@ -295,86 +302,265 @@ fn parent_pid(process: i32) -> Option<i32> {
         .ok()
 }
 
+fn relay_socket(receipt: &Path) -> PathBuf {
+    receipt.with_file_name("claude.sock")
+}
+
+async fn read_frame<M: buffa::Message>(stream: &mut UnixStream) -> io::Result<M> {
+    let size = stream.read_u32().await? as usize;
+    if size == 0 || size > 16_384 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = vec![0; size];
+    stream.read_exact(&mut bytes).await?;
+    M::decode_from_slice(&bytes).map_err(io::Error::other)
+}
+
+async fn write_frame(stream: &mut UnixStream, message: &impl buffa::Message) -> io::Result<()> {
+    let bytes = message.encode_to_vec();
+    stream
+        .write_u32(u32::try_from(bytes.len()).map_err(io::Error::other)?)
+        .await?;
+    stream.write_all(&bytes).await
+}
+
+pub(crate) fn worker_relay(
+    receipt: &Path,
+    client: &Client,
+    host: Arc<dyn azami_plugin::WorkerHost>,
+) -> Option<JoinSet<()>> {
+    let listener = crate::managed_worker::Socket::bind(relay_socket(receipt)).ok()?;
+    let client = client.clone();
+    let mut relay = JoinSet::new();
+    relay.spawn(async move {
+        let mut parents = JoinSet::new();
+        loop {
+            tokio::select! {
+                result = listener.accept() => {
+                    if let Ok(stream) = result {
+                        let client = client.clone();
+                        let host = Arc::clone(&host);
+                        parents.spawn(async move { let _ = relay_parent(stream, client, host.as_ref()).await; });
+                    }
+                }
+                _ = parents.join_next(), if !parents.is_empty() => {}
+            }
+        }
+    });
+    Some(relay)
+}
+
+async fn parent_disconnected(stream: &UnixStream) -> io::Result<()> {
+    loop {
+        stream.readable().await?;
+        match stream.try_read(&mut [0]) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Ok(0) => return Ok(()),
+            Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+async fn relay_parent(
+    mut stream: UnixStream,
+    client: Client,
+    host: &dyn azami_plugin::WorkerHost,
+) -> io::Result<()> {
+    let first = read_frame::<ReportManagedClaudeRequest>(&mut stream).await?;
+    if first.phase.as_known() != Some(ManagedClaudePhase::Running) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut request = first.clone();
+    let mut running: Option<(String, String)> = None;
+    let mut claimed: Option<ManagedRestartStatus> = None;
+    let mut watch: Option<ManagedLaunchWatch> = None;
+    let mut channel = None;
+    loop {
+        let phase = request.phase.as_known();
+        if request.parent_id != first.parent_id || request.pane_id != first.pane_id {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let previous = running.as_ref();
+        let matches_claim = claimed.as_ref().is_some_and(|claim| {
+            claim.command_id == request.command_id
+                && claim.successor_session_id == request.session_id
+        });
+        match phase {
+            Some(ManagedClaudePhase::Running) => {}
+            Some(ManagedClaudePhase::Exited)
+                if previous.is_some_and(|(uuid, _)| uuid == &request.session_id) => {}
+            Some(
+                ManagedClaudePhase::Started
+                | ManagedClaudePhase::NoStart
+                | ManagedClaudePhase::Unseated,
+            ) if matches_claim => {}
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+        request.exited_session_id =
+            previous.map_or_else(String::new, |(_, binding)| binding.clone());
+        let response = tokio::select! {
+            biased;
+            // There is at most one outstanding frame. Readability during
+            // reporting means EOF or a protocol violation.
+            disconnected = parent_disconnected(&stream) => return disconnected,
+            response = async {
+                request.binding_session_id = match phase {
+                    Some(ManagedClaudePhase::Running | ManagedClaudePhase::Started) => {
+                        let identity = timeout(Duration::from_millis(500), host.native_sessions()).await
+                            .ok().and_then(Result::ok).and_then(|identities| {
+                                identities.into_iter().find(|identity| identity.target.0 == request.pane_id
+                                    && identity.id == request.session_id && identity.agent_label == "claude")
+                            });
+                        let Some(identity) = identity else {
+                            return Some(ManagedRestartStatus { phase: "unobserved".into(), ..Default::default() });
+                        };
+                        identity.binding.0
+                    }
+                    _ => request.exited_session_id.clone(),
+                };
+                if channel.is_none() {
+                    channel = client.managed_launch_channel().await.ok();
+                }
+                let client = channel.as_ref()?;
+                if watch.is_none() {
+                    watch = client.watch(first.clone()).await.ok();
+                }
+                let current = watch.as_mut()?;
+                request.parent_connection.clone_from(&current.connection);
+                tokio::select! {
+                    biased;
+                    () = current.closed() => None,
+                    response = client.report(request.clone()) => response.ok(),
+                }
+            } => response,
+        };
+        if let Some(response) = &response {
+            match response.phase.as_str() {
+                "running" if phase == Some(ManagedClaudePhase::Running) => {
+                    running = Some((
+                        request.session_id.clone(),
+                        request.binding_session_id.clone(),
+                    ));
+                }
+                "claimed" if phase == Some(ManagedClaudePhase::Exited) => {
+                    claimed = Some(response.clone())
+                }
+                _ => {}
+            }
+        } else {
+            watch = None;
+            channel = None;
+        }
+        write_frame(
+            &mut stream,
+            &response.unwrap_or_else(|| ManagedRestartStatus {
+                phase: "unobserved".into(),
+                ..Default::default()
+            }),
+        )
+        .await?;
+        request = loop {
+            // Dropping a lost Server stream does not drop the verified local
+            // parent. The next frame opens a new Server subscription.
+            if let Some(current) = watch.as_mut() {
+                // Poll liveness before reading the next request, without
+                // cancelling a partially read local frame.
+                tokio::select! {
+                    biased;
+                    () = current.closed() => {
+                        watch = None;
+                        channel = None;
+                        continue;
+                    }
+                    ready = stream.readable() => ready?,
+                }
+            }
+            break read_frame(&mut stream).await?;
+        };
+    }
+}
+
 struct ManagedTerminal {
-    client: azami_client::ManagedLaunchChannel,
-    host: Box<dyn azami_plugin::WorkerHost>,
+    stream: Mutex<Option<UnixStream>>,
     pane: azami_plugin::TargetId,
     parent_id: String,
 }
 
 impl ManagedTerminal {
     async fn connect() -> Option<Self> {
-        let config = crate::MemberConfiguration::capture().ok()?;
-        let settings = config.resolve().ok()?;
-        let origin = settings.server_url.as_ref()?.value.as_str();
-        let client = crate::enrolled_worker_client(origin, 1500).ok()?;
+        let pane = std::env::var("HERDR_PANE_ID")
+            .ok()
+            .filter(|pane| !pane.is_empty())?;
+        let receipt = azami_worker::hook_receipts::socket_path().ok()?;
+        let stream = UnixStream::connect(relay_socket(&receipt)).await.ok()?;
+        if !stream
+            .peer_cred()
+            .is_ok_and(|peer| peer.uid() == nix::unistd::Uid::effective().as_raw())
+        {
+            return None;
+        }
         Some(Self {
-            client: client.managed_launch_channel().await.ok()?,
-            host: Box::new(crate::member_host(&settings).ok()?),
-            pane: config.pane,
+            stream: Mutex::new(Some(stream)),
+            pane: azami_plugin::TargetId(pane),
             parent_id: Uuid::new_v4().to_string(),
         })
     }
 
     async fn report(
         &self,
-        session: &ObservedLaunch,
+        session: Uuid,
         phase: ManagedClaudePhase,
         claim: Option<&Claim>,
     ) -> Option<ManagedRestartStatus> {
-        self.client
-            .report(ReportManagedClaudeRequest {
-                pane_id: self.pane.0.clone(),
-                parent_id: self.parent_id.clone(),
-                session_id: session.uuid.to_string(),
-                binding_session_id: session.binding.clone(),
-                phase: phase.into(),
-                command_id: claim.map_or_else(String::new, |claim| claim.command.clone()),
-                exited_session_id: claim
-                    .map_or_else(String::new, |claim| claim.exited_binding.clone()),
-                ..Default::default()
-            })
-            .await
-            .ok()
+        let mut stream = self.stream.lock().await;
+        let peer = stream.as_mut()?;
+        let exchange = timeout(Duration::from_secs(6), async {
+            write_frame(
+                peer,
+                &ReportManagedClaudeRequest {
+                    pane_id: self.pane.0.clone(),
+                    parent_id: self.parent_id.clone(),
+                    session_id: session.to_string(),
+                    phase: phase.into(),
+                    command_id: claim.map_or_else(String::new, |claim| claim.command.clone()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+            read_frame::<ManagedRestartStatus>(peer).await
+        })
+        .await;
+        if !matches!(exchange, Ok(Ok(_))) {
+            // A later frame cannot consume a response from an unknown claim.
+            *stream = None;
+        }
+        exchange.ok()?.ok()
     }
 
-    async fn register_running(&self, uuid: Uuid, claim: Option<&Claim>) -> Option<ObservedLaunch> {
-        let until = Instant::now() + STARTUP_BUDGET;
-        timeout_at(until, async {
-            let uuid_text = uuid.to_string();
+    async fn register_running(&self, uuid: Uuid, claim: Option<&Claim>) -> Option<Uuid> {
+        timeout(STARTUP_BUDGET, async {
             let mut transferred = claim.is_none();
             loop {
-                if let Ok(identities) = self.host.native_sessions().await
-                    && let Some(identity) = identities.into_iter().find(|identity| {
-                        identity.target == self.pane
-                            && identity.id == uuid_text
-                            && identity.agent_label == "claude"
-                    })
-                {
-                    let launch = ObservedLaunch {
-                        uuid,
-                        binding: identity.binding.0,
-                    };
-                    if !transferred {
-                        match self
-                            .report(&launch, ManagedClaudePhase::Started, claim)
-                            .await
-                            .as_ref()
-                            .map(|response| response.phase.as_str())
-                        {
-                            Some("seated") => transferred = true,
-                            Some("unseated") => return None,
-                            _ => {}
-                        }
-                    }
-                    if transferred
-                        && self
-                            .report(&launch, ManagedClaudePhase::Running, None)
-                            .await
-                            .is_some_and(|response| response.phase == "running")
+                if !transferred {
+                    match self
+                        .report(uuid, ManagedClaudePhase::Started, claim)
+                        .await
+                        .as_ref()
+                        .map(|response| response.phase.as_str())
                     {
-                        return Some(launch);
+                        Some("seated") => transferred = true,
+                        Some("unseated") => return None,
+                        _ => {}
                     }
+                }
+                if transferred
+                    && self
+                        .report(uuid, ManagedClaudePhase::Running, None)
+                        .await
+                        .is_some_and(|response| response.phase == "running")
+                {
+                    return Some(uuid);
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
@@ -384,7 +570,7 @@ impl ManagedTerminal {
         .flatten()
     }
 
-    async fn await_claim(&self, exited: &ObservedLaunch) -> Claim {
+    async fn await_claim(&self, exited: Uuid) -> Claim {
         loop {
             if let Some(response) = self.report(exited, ManagedClaudePhase::Exited, None).await
                 && response.phase == "claimed"
@@ -392,10 +578,9 @@ impl ManagedTerminal {
                     Uuid::parse_str(&response.successor_session_id),
                     Uuid::parse_str(&response.command_id),
                 )
-                && successor != exited.uuid
+                && successor != exited
             {
                 return Claim {
-                    exited_binding: exited.binding.clone(),
                     successor,
                     command: response.command_id,
                 };
@@ -405,23 +590,13 @@ impl ManagedTerminal {
     }
 
     async fn unseated(&self, claim: &Claim, phase: ManagedClaudePhase) {
-        let launch = ObservedLaunch {
-            uuid: claim.successor,
-            binding: claim.exited_binding.clone(),
-        };
-        self.report(&launch, phase, Some(claim)).await;
+        self.report(claim.successor, phase, Some(claim)).await;
     }
 }
 
 struct Claim {
-    exited_binding: String,
     successor: Uuid,
     command: String,
-}
-
-struct ObservedLaunch {
-    uuid: Uuid,
-    binding: String,
 }
 
 pub async fn run() -> Result<(), LaunchError> {
@@ -492,7 +667,7 @@ pub async fn run() -> Result<(), LaunchError> {
         claim = tokio::select! {
             biased;
             _ = interrupt.recv() => return Ok(()),
-            claim = managed.await_claim(&registered) => Some(claim),
+            claim = managed.await_claim(registered) => Some(claim),
         };
     }
 }
@@ -513,26 +688,36 @@ pub(super) async fn request_restart(
     if Uuid::parse_str(&command).is_err() || args.member.is_empty() {
         return Err(Failure::InvalidArguments);
     }
-    let mut actor = MemberArgs {
+    let selector = MemberArgs {
         run: args.team.unwrap_or_default(),
         as_member: String::new(),
     };
-    crate::resolve_member_selection(&mut actor, binding).await?;
-    let client = crate::configured_member_client(&actor, binding).await?;
+    let (actor, proof) = crate::formation_entry::prepare_managed_restart(
+        &selector,
+        &args.member,
+        &command,
+        args.fresh,
+        binding,
+    )
+    .await?;
     let inspect = format!(
         "azami member restart {} --command-id={} --team={}",
         quote_shell_word(&args.member),
         quote_shell_word(&command),
         quote_shell_word(&actor.run),
     );
-    let response = client
-        .request_managed_restart(RequestManagedRestartRequest {
+    use azami_client::formation_entry::{
+        execute_formation_entry_request::Command as WireCommand,
+        execute_formation_entry_response::Result as WireResult,
+    };
+    let result = proof
+        .execute(WireCommand::from(RequestManagedRestartRequest {
             command_id: command.clone(),
             team_id: actor.run.clone(),
             member_id: args.member.clone(),
             fresh: args.fresh,
             ..Default::default()
-        })
+        }))
         .await
         .map_err(|error| {
             Failure::RunWrite {
@@ -543,8 +728,17 @@ pub(super) async fn request_restart(
             }
             .for_member(&actor)
         })?;
+    let WireResult::ManagedRestart(response) = result else {
+        return Err(
+            Failure::MemberConnection(azami_client::ClientError::ProtocolIncompatible)
+                .for_member(&actor),
+        );
+    };
+    let next: Vec<_> = matches!(response.phase.as_str(), "reserved" | "claimed")
+        .then_some(inspect.as_str())
+        .into_iter()
+        .collect();
     if json {
-        let next = matches!(response.phase.as_str(), "reserved" | "claimed").then_some(&inspect);
         return azami_cli::write_json(output, &serde_json::json!({
             "actor": {"mode": "member", "team_id": actor.run, "member_id": actor.as_member},
             "result": {
@@ -554,7 +748,8 @@ pub(super) async fn request_restart(
                 "phase": response.phase,
                 "successor_member_id": (!response.successor_member_id.is_empty()).then_some(response.successor_member_id),
                 "role_id": (!response.role_id.is_empty()).then_some(response.role_id),
-                "next_commands": next.into_iter().collect::<Vec<_>>(),
+                "next_commands": next,
+                "message": service_message(language, &format!("managed-restart-{}", response.phase)),
             }
         })).map_err(Failure::OutputFailed);
     }
@@ -576,8 +771,8 @@ pub(super) async fn request_restart(
         )
         .map_err(Failure::OutputFailed)?;
     }
-    if matches!(response.phase.as_str(), "reserved" | "claimed") {
-        writeln!(output, "{inspect}").map_err(Failure::OutputFailed)?;
+    for command in next {
+        writeln!(output, "{command}").map_err(Failure::OutputFailed)?;
     }
     Ok(())
 }

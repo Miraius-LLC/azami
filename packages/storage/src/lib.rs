@@ -29,6 +29,7 @@ pub use ledger::write_secrets::contains_ledger_secret;
 pub use ledger::{
     ActiveMemberSeat, CancellationOffer, DeliveryRecoveryCandidate, DeliveryReoffer, LedgerActor,
     LedgerCommandResult, LedgerError, LedgerEvent, MessageNoticeOffer, NewLedgerEvent,
+    SeatingCommand, seating_entries,
 };
 #[doc(hidden)]
 pub use postgres::{PostgresTestTargetError, test_postgres_url};

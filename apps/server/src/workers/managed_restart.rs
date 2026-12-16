@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    sync::Weak,
     time::{Duration, Instant},
 };
 
@@ -18,11 +19,17 @@ const EXIT_LEASE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(super) struct ManagedLaunches {
-    by_pane: HashMap<(String, String), Launch>,
+    by_pane: HashMap<(String, String), ParentConnection>,
+}
+
+struct ParentConnection {
+    parent: String,
+    id: String,
+    live: Weak<()>,
+    launch: Option<Launch>,
 }
 
 struct Launch {
-    parent: String,
     session: String,
     exited_at: Option<Instant>,
 }
@@ -30,9 +37,14 @@ struct Launch {
 impl ManagedLaunches {
     fn exited(&self, binding: &SeatBinding) -> Result<ExitedLaunch, LedgerError> {
         let key = (binding.node_id.clone(), binding.pane_id.clone());
-        let launch = self
+        let connection = self
             .by_pane
             .get(&key)
+            .filter(|connection| connection.live.strong_count() != 0)
+            .ok_or(LedgerError::ManagedParentUnavailable)?;
+        let launch = connection
+            .launch
+            .as_ref()
             .filter(|launch| launch.session == binding.session_id)
             .ok_or(LedgerError::ManagedParentUnavailable)?;
         let exited = launch.exited_at.ok_or(LedgerError::ManagedChildRunning)?;
@@ -40,7 +52,7 @@ impl ManagedLaunches {
             return Err(LedgerError::ManagedParentUnavailable);
         }
         Ok(ExitedLaunch {
-            parent: launch.parent.clone(),
+            parent: connection.parent.clone(),
             session: launch.session.clone(),
         })
     }
@@ -73,38 +85,16 @@ fn status(saved: RestartReservation) -> ManagedRestartStatus {
 impl WorkerTransport {
     pub(super) async fn request_managed_restart(
         &self,
-        ctx: RequestContext,
+        pending: &super::formation_entry::PreparedEntry,
+        placement: &azami_storage::MemberPlacement,
+        proof: &str,
         request: RequestManagedRestartRequest,
     ) -> Result<ManagedRestartStatus, ConnectError> {
-        if Uuid::parse_str(&request.command_id).is_err()
-            || request.member_id.is_empty()
-            || request.member_id.chars().any(char::is_control)
-        {
+        if Uuid::parse_str(&request.command_id).is_err() {
             return Err(ConnectError::invalid_argument("invalid_arguments"));
         }
-        let RunPrincipal::Member {
-            run,
-            member,
-            binding,
-            ..
-        } = self
-            .authenticate_member(ctx.headers(), false)
-            .await
-            .map_err(MemberAuthFailure::rpc_error)?
-        else {
-            return Err(ConnectError::permission_denied("run_actor_required"));
-        };
-        if !request.team_id.is_empty() && request.team_id != run.0 {
-            return Err(ConnectError::permission_denied("run_actor_required"));
-        }
-        let (origin, _) = request_credential(&ctx)?;
-        let seat = MemberBinding {
-            run_id: run.0.clone(),
-            member_id: member.0.clone(),
-            node_id: binding.node_id.clone(),
-            pane_id: binding.pane_id.clone(),
-            session_id: binding.session_id.clone(),
-        };
+        let seat = &placement.seat;
+        let origin = pending.origin.as_str();
         let successor_session = Uuid::new_v4().to_string();
         let successor_member = format!("member-{}", Uuid::new_v4());
         let target = MemberId(request.member_id);
@@ -113,7 +103,12 @@ impl WorkerTransport {
             .managed_restart_request(
                 &request.command_id,
                 &target,
-                (&run, &member, &binding),
+                (
+                    &seat.run,
+                    &seat.member,
+                    &pending.binding,
+                    (origin, &pending.worker_digest),
+                ),
                 request.fresh.then_some(RestartIntent {
                     origin,
                     successor_session: &successor_session,
@@ -125,16 +120,19 @@ impl WorkerTransport {
                         .expect("managed launch registry")
                         .exited(binding)
                 },
-                || {
-                    self.recheck_member_credential(ctx.headers(), &seat)
-                        .then_some(())
-                        .ok_or(LedgerError::RunActorRequired)
+                |current| {
+                    if current != placement.event_id {
+                        return Err(LedgerError::FormationPreparationRejected);
+                    }
+                    self.confirm_entry_live(pending)?;
+                    self.consume_entry_proof(pending, proof)
+                        .map_err(|_| LedgerError::FormationPreparationRejected)
                 },
             )
             .await
             .map_err(ledger_error)?;
         let mut response = saved.map_or_else(|| phase("missing"), status);
-        response.team_id = run.0;
+        response.team_id = seat.run.0.clone();
         response.member_id = target.0;
         response.command_id = request.command_id;
         Ok(response)
@@ -152,6 +150,48 @@ impl WorkerTransport {
                 .then(|| (generation.to_owned(), pane.revision.opaque_token()))
             })
             .flatten()
+    }
+
+    pub(super) async fn watch_managed_claude(
+        &self,
+        ctx: RequestContext,
+        request: ReportManagedClaudeRequest,
+    ) -> ServiceResult<ServiceStream<impl Encodable<ManagedRestartStatus> + Send + use<>>> {
+        use futures_util::StreamExt as _;
+
+        if request.pane_id.is_empty() || Uuid::parse_str(&request.parent_id).is_err() {
+            return Err(ConnectError::invalid_argument("invalid_arguments"));
+        }
+        let node = self.authenticate(&ctx).await?;
+        let id = Uuid::new_v4().to_string();
+        let live = Arc::new(());
+        let mut parents = self
+            .managed_launches
+            .lock()
+            .expect("managed launch registry");
+        parents
+            .by_pane
+            .retain(|_, connection| connection.live.strong_count() != 0);
+        parents.by_pane.insert(
+            (node, request.pane_id),
+            ParentConnection {
+                parent: request.parent_id,
+                id: id.clone(),
+                live: Arc::downgrade(&live),
+                launch: None,
+            },
+        );
+        let stream = futures_util::stream::once(async move {
+            Ok(ManagedRestartStatus {
+                parent_connection: id,
+                ..Default::default()
+            })
+        })
+        .chain(futures_util::stream::once(async move {
+            let _live = live;
+            std::future::pending::<Result<ManagedRestartStatus, ConnectError>>().await
+        }));
+        Response::ok(Box::pin(stream) as ServiceStream<_>)
     }
 
     pub(super) async fn report_managed_claude(
@@ -178,6 +218,22 @@ impl WorkerTransport {
             parent: request.parent_id,
             session: binding.session_id.clone(),
         };
+        let is_current = |connection: &ParentConnection| {
+            connection.parent == key.parent
+                && connection.id == request.parent_connection
+                && connection.live.strong_count() != 0
+        };
+        let parent_live = || {
+            self.managed_launches
+                .lock()
+                .expect("managed launch registry")
+                .by_pane
+                .get(&pane)
+                .is_some_and(is_current)
+        };
+        if !parent_live() {
+            return Ok(phase("unobserved"));
+        }
         match request.phase.as_known() {
             Some(ManagedClaudePhase::Running) => {
                 if self.managed_claude_revision(&binding).is_none() {
@@ -187,20 +243,22 @@ impl WorkerTransport {
                     .managed_launches
                     .lock()
                     .expect("managed launch registry");
-                let launch = launches.by_pane.entry(pane).or_insert_with(|| Launch {
-                    parent: key.parent.clone(),
+                let Some(connection) = launches
+                    .by_pane
+                    .get_mut(&pane)
+                    .filter(|entry| is_current(entry))
+                else {
+                    return Ok(phase("unobserved"));
+                };
+                if connection.launch.as_ref().is_some_and(|launch| {
+                    launch.session == key.session && launch.exited_at.is_some()
+                }) {
+                    return Ok(phase("unobserved"));
+                }
+                connection.launch = Some(Launch {
                     session: key.session.clone(),
                     exited_at: None,
                 });
-                if launch.session != key.session {
-                    *launch = Launch {
-                        parent: key.parent,
-                        session: key.session,
-                        exited_at: None,
-                    };
-                } else if launch.parent != key.parent || launch.exited_at.is_some() {
-                    return Ok(phase("unobserved"));
-                }
                 Ok(phase("running"))
             }
             Some(ManagedClaudePhase::Exited) => {
@@ -209,12 +267,24 @@ impl WorkerTransport {
                         .managed_launches
                         .lock()
                         .expect("managed launch registry");
-                    let Some(launch) = launches.by_pane.get_mut(&pane).filter(|launch| {
-                        launch.parent == key.parent && launch.session == key.session
-                    }) else {
+                    let Some(connection) = launches
+                        .by_pane
+                        .get_mut(&pane)
+                        .filter(|entry| is_current(entry))
+                    else {
                         return Ok(phase("unobserved"));
                     };
-                    launch.exited_at = Some(Instant::now());
+                    if connection
+                        .launch
+                        .as_ref()
+                        .is_some_and(|launch| launch.session != key.session)
+                    {
+                        return Ok(phase("unobserved"));
+                    }
+                    connection.launch = Some(Launch {
+                        session: key.session.clone(),
+                        exited_at: Some(Instant::now()),
+                    });
                 }
                 let saved = self
                     .storage
@@ -224,7 +294,8 @@ impl WorkerTransport {
                         let binding = &binding;
                         async move {
                             let guard = self.connections.create_observations.read().await;
-                            (discovery_revision(&self.connections, &coordinator).is_some()
+                            (parent_live()
+                                && discovery_revision(&self.connections, &coordinator).is_some()
                                 && self
                                     .managed_launches
                                     .lock()
@@ -260,7 +331,7 @@ impl WorkerTransport {
                     return Ok(phase("unobserved"));
                 };
                 let original = ExitedLaunch {
-                    parent: key.parent,
+                    parent: key.parent.clone(),
                     session: request.exited_session_id,
                 };
                 let observed_binding = &binding;
@@ -273,8 +344,9 @@ impl WorkerTransport {
                         (&binding, &request.session_id),
                         |coordinator| async move {
                             let guard = self.connections.create_observations.read().await;
-                            (self.managed_claude_revision(observed_binding).as_ref()
-                                == Some(&revision)
+                            (parent_live()
+                                && self.managed_claude_revision(observed_binding).as_ref()
+                                    == Some(&revision)
                                 && discovery_revision(&self.connections, &coordinator).is_some())
                             .then_some(guard)
                             .ok_or(LedgerError::TargetSessionIneligible)
@@ -286,7 +358,7 @@ impl WorkerTransport {
             }
             Some(ManagedClaudePhase::NoStart | ManagedClaudePhase::Unseated) => {
                 let original = ExitedLaunch {
-                    parent: key.parent,
+                    parent: key.parent.clone(),
                     session: request.exited_session_id,
                 };
                 self.storage
@@ -295,6 +367,7 @@ impl WorkerTransport {
                         (origin, &digest),
                         (&request.command_id, &original, &request.session_id),
                         request.phase.as_known() == Some(ManagedClaudePhase::NoStart),
+                        parent_live,
                     )
                     .await
                     .map(status)

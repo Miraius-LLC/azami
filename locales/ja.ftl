@@ -1022,11 +1022,11 @@ cli-message-announcement-expired = 記録は0件です。準備は期限切れ�
 cli-message-announcement-response-too-large = 記録は0件です。結果が通信の上限を超えます。{ $advice }
 
 cli-command-agent = この端末で対話型エージェントを起動します。
-cli-command-agent-run = この端末で Azami の管理下に Claude Code を起動します。
+cli-command-agent-run = この端末で Azami の管理下に Claude Code を起動します。 Worker が現在の会話を確認できない場合は起動のみです。
 cli-error-agent-launch-failed = Azami が管理するエージェントを起動できませんでした。
 cli-error-managed-restart-pending = この席の再起動が保留中です。新しい仕事を渡す前に結果を照会してください。
 cli-service-managed-restart-reserved = 新しい会話への再起動を予約しました。このコマンドを照会すると進み具合が分かります。
-cli-service-managed-restart-claimed = 端末が再起動を引き受けました。このコマンドを照会して結果を確認してください。
+cli-service-managed-restart-claimed = 端末が再起動を引き受けました。このコマンドを照会して結果を確認してください。 親プロセスを失った場合は同じ Command ID で照会し、結果が不明のままなら azami member delete で旧い席を退役できます。
 cli-service-managed-restart-seated = 新しい会話が元の Role の席に着きました。
 cli-service-managed-restart-unseated = 再起動後の新しい席を確認できませんでした。端末と Team を確認してください。
 cli-service-managed-restart-closed = 新しい会話が始まる前に予約を閉じました。

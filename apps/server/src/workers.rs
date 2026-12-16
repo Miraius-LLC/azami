@@ -668,16 +668,16 @@ impl EnrollmentService for WorkerTransport {
 }
 
 impl WorkerService for WorkerTransport {
-    async fn request_managed_restart<'a>(
-        &'a self,
+    async fn watch_managed_claude(
+        &self,
         ctx: RequestContext,
-        request: ServiceRequest<'_, azami_protocol::azami::v1::RequestManagedRestartRequest>,
+        request: ServiceRequest<'_, azami_protocol::azami::v1::ReportManagedClaudeRequest>,
     ) -> ServiceResult<
-        impl Encodable<azami_protocol::azami::v1::ManagedRestartStatus> + Send + use<'a>,
+        ServiceStream<
+            impl Encodable<azami_protocol::azami::v1::ManagedRestartStatus> + Send + use<>,
+        >,
     > {
-        WorkerTransport::request_managed_restart(self, ctx, request.to_owned_message())
-            .await
-            .map(Response::new)
+        WorkerTransport::watch_managed_claude(self, ctx, request.to_owned_message()).await
     }
 
     async fn report_managed_claude<'a>(

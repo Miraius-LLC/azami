@@ -27,6 +27,7 @@ pub enum Route {
     TeamRename = 15,
     TeamClose = 16,
     TaskWaitOpen = 17,
+    MemberRestart = 18,
 }
 
 /// How the Server resolves the caller, independently of any target.
@@ -60,6 +61,7 @@ impl Route {
             Self::TeamRename,
             Self::TeamClose,
             Self::TaskWaitOpen,
+            Self::MemberRestart,
         ]
         .into_iter()
         .find(|route| *route as u8 == code)
@@ -144,6 +146,10 @@ pub enum Intent<'a> {
         name: &'a str,
     },
     TeamClose,
+    MemberRestart {
+        member: &'a str,
+        fresh: bool,
+    },
 }
 
 impl<'a> Intent<'a> {
@@ -168,6 +174,7 @@ impl<'a> Intent<'a> {
             Self::TaskCancel { .. } => Route::TaskCancel,
             Self::TeamRename { .. } => Route::TeamRename,
             Self::TeamClose => Route::TeamClose,
+            Self::MemberRestart { .. } => Route::MemberRestart,
         }
     }
 
@@ -175,7 +182,10 @@ impl<'a> Intent<'a> {
     #[must_use]
     pub fn targets(self) -> Targets<'a> {
         match self {
-            Self::TaskCreate { recipient, .. } => Targets::Recipient(recipient),
+            Self::TaskCreate { recipient, .. }
+            | Self::MemberRestart {
+                member: recipient, ..
+            } => Targets::Recipient(recipient),
             Self::TaskWrite { task, .. } | Self::TaskRead { task, .. } => {
                 Targets::Task(task.filter(|task| !task.is_empty()))
             }
@@ -230,6 +240,7 @@ impl<'a> Intent<'a> {
             Self::MessageWrite(body) => hash_field(&mut digest, &body),
             Self::TaskCancel { reason, .. } => hash_field(&mut digest, reason.as_bytes()),
             Self::TeamRename { name } => hash_field(&mut digest, name.as_bytes()),
+            Self::MemberRestart { fresh, .. } => digest.update([u8::from(fresh)]),
             _ => {}
         }
         digest.finalize().into()
@@ -304,7 +315,8 @@ mod tests {
         assert_eq!(Route::from_code(15), Some(Route::TeamRename));
         assert_eq!(Route::from_code(16), Some(Route::TeamClose));
         assert_eq!(Route::from_code(17), Some(Route::TaskWaitOpen));
-        assert_eq!(Route::from_code(18), None);
+        assert_eq!(Route::from_code(18), Some(Route::MemberRestart));
+        assert_eq!(Route::from_code(19), None);
         assert_eq!(Route::TeamShow.authority(true), Some(Authority::Operator));
         assert_eq!(
             Route::MemberShow.authority(false),
@@ -336,6 +348,7 @@ mod tests {
             (15, FormationEntryRoute::TeamRename),
             (16, FormationEntryRoute::TeamClose),
             (17, FormationEntryRoute::TaskWaitOpen),
+            (18, FormationEntryRoute::MemberRestart),
         ] {
             assert_eq!(route as i32, number);
         }
