@@ -21,6 +21,8 @@ pub enum Route {
     MessageWrite = 9,
     TaskClose = 10,
     TaskCancel = 11,
+    TeamRename = 12,
+    TeamClose = 13,
 }
 
 /// How the Server resolves the caller, independently of any target.
@@ -48,6 +50,8 @@ impl Route {
             Self::MessageWrite,
             Self::TaskClose,
             Self::TaskCancel,
+            Self::TeamRename,
+            Self::TeamClose,
         ]
         .into_iter()
         .find(|route| *route as u8 == code)
@@ -119,6 +123,10 @@ pub enum Intent<'a> {
         task: &'a str,
         reason: &'a str,
     },
+    TeamRename {
+        name: &'a str,
+    },
+    TeamClose,
 }
 
 impl<'a> Intent<'a> {
@@ -137,6 +145,8 @@ impl<'a> Intent<'a> {
             Self::MessageWrite(_) => Route::MessageWrite,
             Self::TaskClose { .. } => Route::TaskClose,
             Self::TaskCancel { .. } => Route::TaskCancel,
+            Self::TeamRename { .. } => Route::TeamRename,
+            Self::TeamClose => Route::TeamClose,
         }
     }
 
@@ -197,6 +207,7 @@ impl<'a> Intent<'a> {
             Self::MessageRead(request) => hash_field(&mut digest, &request.encode_to_vec()),
             Self::MessageWrite(body) => hash_field(&mut digest, &body),
             Self::TaskCancel { reason, .. } => hash_field(&mut digest, reason.as_bytes()),
+            Self::TeamRename { name } => hash_field(&mut digest, name.as_bytes()),
             _ => {}
         }
         digest.finalize().into()
@@ -264,7 +275,9 @@ mod tests {
         assert_eq!(Route::from_code(0), None);
         assert_eq!(Route::from_code(10), Some(Route::TaskClose));
         assert_eq!(Route::from_code(11), Some(Route::TaskCancel));
-        assert_eq!(Route::from_code(12), None);
+        assert_eq!(Route::from_code(12), Some(Route::TeamRename));
+        assert_eq!(Route::from_code(13), Some(Route::TeamClose));
+        assert_eq!(Route::from_code(14), None);
         assert_eq!(Route::TeamShow.authority(true), Some(Authority::Operator));
         assert_eq!(
             Route::MemberShow.authority(false),

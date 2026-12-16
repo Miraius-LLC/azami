@@ -205,6 +205,8 @@ service FormationService {
   // Validate a TOML Formation and start a Run when it is valid.
   rpc StartRun(StartRunRequest) returns (StartRunResponse);
 
+  // Keep legacy Member credential acceptance through the migration release.
+  // Retire that authority in release N+1 per ADR 0003. Operator calls remain.
   rpc RenameTeam(RenameTeamRequest) returns (RenameTeamResponse);
 
   // Create a bounded Assignment and schedule its Message for Delivery.
@@ -221,6 +223,8 @@ service FormationService {
   rpc ApplySeatingPlan(ApplySeatingPlanRequest) returns (ApplySeatingPlanResponse);
 
   // End a Run once the lifecycle permits closure.
+  // Keep legacy Member credential acceptance through the migration release.
+  // Retire that authority in release N+1 per ADR 0003. Operator calls remain.
   rpc EndRun(EndRunRequest) returns (EndRunResponse);
 
   // Record an unknown input outcome once the admission has expired.
@@ -1427,6 +1431,8 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_MESSAGE_WRITE = 9;
   FORMATION_ENTRY_ROUTE_TASK_CLOSE = 10;
   FORMATION_ENTRY_ROUTE_TASK_CANCEL = 11;
+  FORMATION_ENTRY_ROUTE_TEAM_RENAME = 12;
+  FORMATION_ENTRY_ROUTE_TEAM_CLOSE = 13;
 }
 
 message PrepareFormationEntryRequest {
@@ -1476,6 +1482,8 @@ message ExecuteFormationEntryRequest {
     SubmitTeamMessage submit_message = 9;
     CloseAssignmentRequest close_task = 10;
     CancelAssignmentRequest cancel_task = 11;
+    RenameTeamRequest rename_team = 12;
+    EndRunRequest close_team = 13;
   }
 }
 
@@ -1536,5 +1544,7 @@ message ExecuteFormationEntryResponse {
     TeamMessageResponse message = 8;
     CloseAssignmentResponse closed_task = 9;
     CancelAssignmentResponse canceled_task = 10;
+    RenameTeamResponse renamed_team = 11;
+    EndRunResponse closed_team = 12;
   }
 }

@@ -763,6 +763,19 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
     ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.end_with_entry(command, principal, None).await
+    }
+
+    /// Close a Team with optional prepared Member admission.
+    ///
+    /// # Errors
+    /// Returns a typed authorization, Team state, or ledger failure.
+    pub async fn end_with_entry(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        admission: Option<MemberWriteAdmission<'_>>,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
         let actor = self
             .authorize_command(command, principal, RunIntent::End)
             .await?;
@@ -773,7 +786,7 @@ impl RunLifecycle {
         let entry = command.event(RunTransition::End, &actor, expected);
         Ok(self
             .storage
-            .append_run_end(&entry, &actor, expected)
+            .append_run_end_with_admission(&entry, &actor, expected, admission)
             .await?)
     }
 

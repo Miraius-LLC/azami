@@ -116,8 +116,8 @@ async fn prepare_entry(
                 _ => Failure::MemberConnection(error),
             }
         })?;
-    if prepared.is_some() {
-        if let (Some(message), Some(proof)) = (message, &prepared) {
+    if let Some(proof) = &prepared {
+        if let Some(message) = message {
             let id = &proof.scope.message_command_id;
             if id.is_empty()
                 || id.chars().any(char::is_control)
@@ -127,13 +127,23 @@ async fn prepare_entry(
             }
             *message.accepted = Some((self::actor(proof)?, id.clone()));
         }
-        let (_, current) = tokio::time::timeout_at(
-            deadline,
-            observe_member_connection(&configuration.pane, &configuration.resolve()?),
-        )
-        .await
-        .map_err(|_| Failure::MemberPreparationTimedOut)??;
-        verify_selected_binding(Some(&selected), &current)?;
+        let recheck = async {
+            let (_, current) = tokio::time::timeout_at(
+                deadline,
+                observe_member_connection(&configuration.pane, &configuration.resolve()?),
+            )
+            .await
+            .map_err(|_| Failure::MemberPreparationTimedOut)??;
+            verify_selected_binding(Some(&selected), &current)
+        };
+        if let Err(error) = recheck.await {
+            return Err(match intent {
+                Intent::TeamRename { .. } | Intent::TeamClose => {
+                    error.for_member(&self::actor(proof)?)
+                }
+                _ => error,
+            });
+        }
     }
     Ok(prepared)
 }
@@ -466,6 +476,108 @@ async fn complete_task(
             .for_member(&selected)
         })?;
     Ok((selected, id.to_owned(), result))
+}
+
+pub(super) async fn dispatch_team_mutation(
+    command: &Command,
+    binding: &mut Option<MemberConnectionBinding>,
+    json: bool,
+    language: Language,
+) -> Result<bool, Failure> {
+    use azami_cli::RunSubcommand;
+
+    let Command::Run { action } = command else {
+        return Ok(false);
+    };
+    let Some(selector) = action.member_actor() else {
+        return Ok(false);
+    };
+    if action.unconfirmed_target().is_some() {
+        return Ok(false);
+    }
+    let (intent, id, request) = match action {
+        RunSubcommand::Rename {
+            name, command_id, ..
+        } => {
+            action.validate_proposed_name()?;
+            (
+                Intent::TeamRename { name },
+                command_id.clone(),
+                WireCommand::from(azami_client::RenameTeamRequest {
+                    team_id: selector.run.clone(),
+                    command_id: command_id.clone(),
+                    name: name.clone(),
+                    ..Default::default()
+                }),
+            )
+        }
+        RunSubcommand::End { command_id, .. } => {
+            let id = azami_cli::team_close_command_id(command_id.as_deref());
+            let request = azami_client::EndRunRequest {
+                run_id: selector.run.clone(),
+                command_id: id.clone(),
+                ..Default::default()
+            };
+            (Intent::TeamClose, id, request.into())
+        }
+        _ => return Ok(false),
+    };
+    let rename = matches!(intent, Intent::TeamRename { .. });
+    let prepared = prepare(&selector, intent, Some(&id), false, binding, deadline()?)
+        .await
+        .map_err(|error| match error.report().code {
+            "member_selection_no_match" if rename => Failure::TeamRenameAuthorityLost {
+                inspect: azami_cli::team_inspection_command(&selector.run, true),
+            },
+            "member_selection_no_match" => Failure::SelectedActor {
+                mode: "member",
+                error: Box::new(Failure::ExplicitTeamSeatUnavailable {
+                    inspect: format!(
+                        "azami team show --operator --team {}",
+                        azami_cli::quote_shell_word(&selector.run)
+                    ),
+                }),
+            },
+            _ => error,
+        })?
+        .ok_or_else(incompatible)?;
+    let selected = actor(&prepared)?;
+    let result = prepared.execute(request).await.map_err(|error| {
+        if rename {
+            azami_cli::team_rename_failure(error, &selected.run, &id, false)
+        } else {
+            azami_cli::team_close_failure(error, &selected.run, &id)
+        }
+        .for_member(&selected)
+    })?;
+    let mut output = Vec::new();
+    let recorded = match result {
+        WireResult::RenamedTeam(result) if rename => Some(azami_cli::write_team_rename_result(
+            &mut output,
+            *result,
+            id,
+            false,
+            json,
+            language,
+        )?),
+        WireResult::ClosedTeam(result) if !rename => {
+            azami_cli::write_run_end_result(&mut output, &result.run_id, &id, json, language)?;
+            None
+        }
+        _ => return Err(incompatible().for_member(&selected)),
+    };
+    std::io::stdout()
+        .lock()
+        .write_all(&output)
+        .map_err(|error| {
+            let error = Failure::OutputFailed(error);
+            match &recorded {
+                Some(recorded) => recorded.output_failure(error),
+                None => error,
+            }
+            .for_member(&selected)
+        })?;
+    Ok(true)
 }
 
 pub(super) async fn dispatch_single_task(

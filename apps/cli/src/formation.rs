@@ -131,15 +131,83 @@ pub async fn end_run(client: &Client, run: String, command_id: &str) -> Result<S
         })
         .await
         .map(|reply| reply.run_id)
-        .map_err(|error| Failure::RunEnd {
-            error,
-            inspect_command: status_command(&run),
-            retry_command: format!(
-                "azami team close --team={} --command-id={}",
-                quote_shell_word(&run),
-                quote_shell_word(command_id)
-            ),
-        })
+        .map_err(|error| team_close_failure(error, &run, command_id))
+}
+
+/// Keep the immutable Team and command ID in Team close recovery guidance.
+pub fn team_close_failure(error: ClientError, run: &str, command_id: &str) -> Failure {
+    Failure::RunEnd {
+        error,
+        inspect_command: status_command(run),
+        retry_command: format!(
+            "azami team close --team={} --command-id={}",
+            quote_shell_word(run),
+            quote_shell_word(command_id)
+        ),
+    }
+}
+
+/// Use the supplied command ID for retry, or create one before dispatch.
+pub fn team_close_command_id(command_id: Option<&str>) -> String {
+    command_id.map_or_else(|| new_command_id("end"), str::to_owned)
+}
+
+/// Explain Team rename failure without losing the original Team or command.
+pub fn team_rename_failure(
+    error: ClientError,
+    run: &str,
+    command_id: &str,
+    operator: bool,
+) -> Failure {
+    if !operator
+        && matches!(
+            error.code(),
+            "run_ended"
+                | "seat_binding_changed"
+                | "run_actor_required"
+                | "client_member_credential_rejected"
+        )
+    {
+        return Failure::TeamRenameAuthorityLost {
+            inspect: team_inspection_command(run, true),
+        };
+    }
+    Failure::RunWrite {
+        error,
+        subcommand: "rename",
+        inspect_command: Some(status_command(run)),
+        command_id: Some(command_id.to_owned()),
+    }
+}
+
+/// Render a recorded Team rename with its original command ID.
+///
+/// # Errors
+/// Returns recovery guidance if the write committed but output failed.
+pub fn write_team_rename_result(
+    output: impl Write,
+    result: azami_client::RenameTeamResponse,
+    command_id: String,
+    operator: bool,
+    json: bool,
+    language: Language,
+) -> Result<RecordedWrite, Failure> {
+    let recorded = RecordedWrite {
+        summary_key: "cli-run-renamed",
+        inspect: team_inspection_command(&result.team_id, operator),
+        recorded_id: result.team_id,
+        command_id,
+    };
+    write_named_team_result(
+        output,
+        &recorded.recorded_id,
+        &result.team_name,
+        &recorded.command_id,
+        json,
+        language,
+    )
+    .map_err(|error| recorded.output_failure(error))?;
+    Ok(recorded)
 }
 
 /// Write the successful result using the selected terminal language or JSON.
@@ -3275,7 +3343,6 @@ impl RunSubcommand {
                 azami_formation::TeamName::parse(&name).map_err(|_| Failure::TeamNameInvalid {
                     subcommand: "rename",
                 })?;
-                let inspect = status_command(&run);
                 let result = client
                     .rename_team(azami_client::RenameTeamRequest {
                         team_id: run.clone(),
@@ -3284,43 +3351,11 @@ impl RunSubcommand {
                         ..Default::default()
                     })
                     .await
-                    .map_err(|error| {
-                        if !operator
-                            && matches!(
-                                error.code(),
-                                "run_ended"
-                                    | "seat_binding_changed"
-                                    | "run_actor_required"
-                                    | "client_member_credential_rejected"
-                            )
-                        {
-                            return Failure::TeamRenameAuthorityLost {
-                                inspect: team_inspection_command(&run, true),
-                            };
-                        }
-                        Failure::RunWrite {
-                            error,
-                            subcommand: "rename",
-                            inspect_command: Some(inspect),
-                            command_id: Some(command_id.clone()),
-                        }
-                    })?;
-                let recorded = RecordedWrite {
-                    summary_key: "cli-run-renamed",
-                    inspect: team_inspection_command(&result.team_id, operator),
-                    recorded_id: result.team_id,
-                    command_id,
-                };
-                write_named_team_result(
-                    output,
-                    &recorded.recorded_id,
-                    &result.team_name,
-                    &recorded.command_id,
-                    json,
-                    language,
+                    .map_err(|error| team_rename_failure(error, &run, &command_id, operator))?;
+                return write_team_rename_result(
+                    output, result, command_id, operator, json, language,
                 )
-                .map_err(|error| recorded.output_failure(error))?;
-                return Ok(Some(recorded));
+                .map(Some);
             }
             Self::Seat {
                 run,
@@ -3400,7 +3435,7 @@ impl RunSubcommand {
             Self::End {
                 run, command_id, ..
             } => {
-                let id = command_id.unwrap_or_else(|| new_command_id("end"));
+                let id = team_close_command_id(command_id.as_deref());
                 (
                     end_run(client, run.ok_or(Failure::InvalidArguments)?, &id).await?,
                     id,

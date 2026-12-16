@@ -415,13 +415,38 @@ async fn rename_team(
     request: RenameTeamRequest,
 ) -> ServiceResult<RenameTeamResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
+    rename_team_with_authority(
+        lifecycle,
+        &principal,
+        request,
+        || confirm_role_add_actor(&principal, &context),
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn rename_team_with_authority(
+    lifecycle: &RunLifecycle,
+    principal: &RunPrincipal,
+    request: RenameTeamRequest,
+    confirm_live: impl Fn() -> Result<(), LedgerError> + Send,
+    prepared: Option<(&str, azami_storage::MemberWriteAdmission<'_>)>,
+) -> ServiceResult<RenameTeamResponse> {
     let run = explicit_team_id(request.team_id)?;
     let name = azami_formation::TeamName::parse(&request.name)
         .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
     let recorded = lifecycle
-        .rename_team(&principal, &run, &request.command_id, now()?, &name, || {
-            confirm_role_add_actor(&principal, &context)
-        })
+        .rename_team_with_entry(
+            principal,
+            &RunCommand {
+                run: &run,
+                command_id: &request.command_id,
+                occurred_at: now()?,
+            },
+            &name,
+            confirm_live,
+            prepared,
+        )
         .await
         .map_err(ledger_error)?;
     Ok(Response::new(RenameTeamResponse {
@@ -1294,15 +1319,25 @@ async fn end_run(
     request: EndRunRequest,
 ) -> ServiceResult<EndRunResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
+    end_run_with_authority(lifecycle, &principal, request, None).await
+}
+
+pub(crate) async fn end_run_with_authority(
+    lifecycle: &RunLifecycle,
+    principal: &RunPrincipal,
+    request: EndRunRequest,
+    admission: Option<azami_storage::MemberWriteAdmission<'_>>,
+) -> ServiceResult<EndRunResponse> {
     let run = explicit_team_id(request.run_id)?;
     lifecycle
-        .end(
+        .end_with_entry(
             &RunCommand {
                 run: &run,
                 command_id: &request.command_id,
                 occurred_at: now()?,
             },
-            &principal,
+            principal,
+            admission,
         )
         .await
         .map_err(command_error)?;

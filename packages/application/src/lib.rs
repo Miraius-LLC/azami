@@ -272,6 +272,37 @@ impl RunLifecycle {
         name: &azami_formation::TeamName,
         confirm_live: impl Fn() -> Result<(), LedgerError> + Send,
     ) -> Result<azami_formation::TeamName, LedgerError> {
+        self.rename_team_with_entry(
+            principal,
+            &RunCommand {
+                run,
+                command_id,
+                occurred_at,
+            },
+            name,
+            confirm_live,
+            None,
+        )
+        .await
+    }
+
+    /// Rename with an optional prepared placement and its writer admission.
+    ///
+    /// # Errors
+    /// Rejects stale seats, invalid intent, and occupied names.
+    pub async fn rename_team_with_entry(
+        &self,
+        principal: &RunPrincipal,
+        command: &RunCommand<'_>,
+        name: &azami_formation::TeamName,
+        confirm_live: impl Fn() -> Result<(), LedgerError> + Send,
+        prepared: Option<(&str, azami_storage::MemberWriteAdmission<'_>)>,
+    ) -> Result<azami_formation::TeamName, LedgerError> {
+        let RunCommand {
+            run,
+            command_id,
+            occurred_at,
+        } = *command;
         principal
             .check_run_scope(run)
             .map_err(|_| LedgerError::RunActorRequired)?;
@@ -297,7 +328,10 @@ impl RunLifecycle {
             ),
             RunPrincipal::Worker => return Err(LedgerError::RunActorRequired),
         };
-        let event_id = if let Some(binding) = binding {
+        let (prepared_event, admission) = prepared.unzip();
+        let event_id = if let Some(prepared_event) = prepared_event {
+            Some(prepared_event.to_owned())
+        } else if let Some(binding) = binding {
             confirm_live()?;
             Some(
                 self.storage
@@ -308,7 +342,7 @@ impl RunLifecycle {
             None
         };
         self.storage
-            .rename_team(
+            .rename_team_with_admission(
                 azami_storage::TeamRename {
                     run,
                     command_id,
@@ -318,6 +352,7 @@ impl RunLifecycle {
                     member: binding.zip(event_id.as_deref()),
                 },
                 confirm_live,
+                admission,
             )
             .await
     }

@@ -730,6 +730,21 @@ impl Storage {
         actor: &SeatingActor,
         expected: Option<&SeatBinding>,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_run_end_with_admission(entry, actor, expected, None)
+            .await
+    }
+
+    /// End a Team under the writer fence with a prepared Member admission.
+    ///
+    /// # Errors
+    /// Rejects invalid authority, unresolved input, or a failed write.
+    pub async fn append_run_end_with_admission(
+        &self,
+        entry: &NewLedgerEvent,
+        actor: &SeatingActor,
+        expected: Option<&SeatBinding>,
+        admission: Option<MemberWriteAdmission<'_>>,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         if entry.event.transition != RunTransition::End
             || !matches!(
                 (actor, expected),
@@ -742,13 +757,16 @@ impl Storage {
         {
             return Err(LedgerError::InvalidEvent);
         }
-        self.write_command(
+        append_command_with_admission(
+            self,
             std::slice::from_ref(entry),
             CommandWrite::End {
                 actor,
                 expected,
                 confirm_lease: None,
             },
+            || Ok(()),
+            admission,
         )
         .await
     }

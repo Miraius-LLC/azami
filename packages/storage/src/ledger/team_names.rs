@@ -119,11 +119,35 @@ impl Storage {
         request: TeamRename<'_>,
         confirm_live: impl Fn() -> Result<(), LedgerError> + Send,
     ) -> Result<TeamName, LedgerError> {
+        self.rename_team_with_admission(request, confirm_live, None)
+            .await
+    }
+
+    /// Rename with the proof admitted under the Team name writer fence.
+    ///
+    /// # Errors
+    /// Rejects invalid authority, occupied names, and failed writes.
+    pub async fn rename_team_with_admission(
+        &self,
+        request: TeamRename<'_>,
+        confirm_live: impl Fn() -> Result<(), LedgerError> + Send,
+        admission: Option<MemberWriteAdmission<'_>>,
+    ) -> Result<TeamName, LedgerError> {
         if request.command_id.trim().is_empty() {
             return Err(LedgerError::InvalidCommand);
         }
         let mut tx = self.begin_ledger_write().await?;
+        let confirm_live = || {
+            confirm_live()?;
+            if let Some(admission) = &admission {
+                (admission.confirm_live)()?;
+            }
+            Ok(())
+        };
         let outcome = async {
+            if let Some(admission) = &admission {
+                admit_member_write_in_transaction(&mut tx, admission).await?;
+            }
             let rows = read_run_events_through(tx.connection(), request.run, i64::MAX).await?;
             if rows.is_empty() {
                 return Err(LedgerError::RunActorRequired);
