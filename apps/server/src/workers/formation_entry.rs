@@ -28,7 +28,11 @@ impl RequestedEntry {
     fn spends_write_proof_on_refusal(route: Route) -> bool {
         matches!(
             route,
-            Route::TaskClose | Route::TaskCancel | Route::TeamRename | Route::TeamClose
+            Route::TaskClose
+                | Route::TaskCancel
+                | Route::TeamRename
+                | Route::TeamClose
+                | Route::MemberRebind
         )
     }
 
@@ -70,6 +74,7 @@ impl RequestedEntry {
                     task: &TaskId(task.clone()),
                 })
             }),
+            Route::MemberRebind | Route::MemberRebindPreview => permits(RunIntent::Seat),
             Route::TaskList
             | Route::MemberShow
             | Route::TeamShow
@@ -99,9 +104,11 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             .and_then(Route::from_code)
             .ok_or(EntryError::InvalidScope)?;
         let valid_target_count = match route {
-            Route::TaskCreate | Route::TaskClose | Route::TaskCancel => {
-                request.target_ids.len() == 1
-            }
+            Route::TaskCreate
+            | Route::TaskClose
+            | Route::TaskCancel
+            | Route::MemberRebind
+            | Route::MemberRebindPreview => request.target_ids.len() == 1,
             Route::TaskRead | Route::TaskWrite => request.target_ids.len() <= 1,
             Route::TaskWait => !request.target_ids.is_empty(),
             _ => request.target_ids.is_empty(),
@@ -353,6 +360,7 @@ fn placement_access(route: Route) -> MemberEntryAccess {
         | Route::TeamList
         | Route::MemberList
         | Route::PaneList
+        | Route::MemberRebindPreview
         | Route::TaskWaitOpen => MemberEntryAccess::ReadSnapshot,
         _ => MemberEntryAccess::WriterFence,
     }
@@ -831,6 +839,7 @@ fn operation_authorized(
                 .is_ok()
         }),
         Route::TaskWaitOpen => permits(RunIntent::CloseTask),
+        Route::MemberRebind | Route::MemberRebindPreview => permits(RunIntent::Seat),
         Route::TaskList => permits(RunIntent::Inbox {
             recipient: &seat.member,
         }),
@@ -1209,6 +1218,19 @@ impl WorkerTransport {
         };
 
         match command {
+            WireCommand::RebindMember(request) => {
+                pending.check_write(
+                    &request.team_id,
+                    &request.command_id,
+                    Some(&request.member_id),
+                    Intent::MemberRebind {
+                        member: &request.member_id,
+                        target: &request.target,
+                    },
+                )?;
+                let result = self.execute_rebind(*request, placement, admission).await?;
+                Ok(WireResult::MemberRebound(Box::new(result)))
+            }
             WireCommand::RenameTeam(request) => {
                 pending.check_write(
                     &request.team_id,
@@ -1565,6 +1587,26 @@ impl WorkerTransport {
             scope
         };
         let result = match command {
+            WireCommand::PreviewMemberRebind(request) if route == Route::MemberRebindPreview => {
+                let [placement] = pending.placements.as_slice() else {
+                    return Err(EntryError::InvalidScope.rpc_error());
+                };
+                pending.check_payload(Intent::MemberRebindPreview {
+                    member: &request.member_id,
+                })?;
+                if placement.seat.run.0 != request.team_id
+                    || pending.request.targets.as_slice() != [request.member_id.as_str()]
+                {
+                    return Err(EntryError::Rejected.rpc_error());
+                }
+                self.consume_prepared_read(&pending, token).await?;
+                let result = self
+                    .preview_rebind(placement, request.member_id)
+                    .await
+                    .map_err(super::rebind::rebind_error)?;
+                live().map_err(super::rebind::rebind_error)?;
+                WireResult::MemberRebindPreview(Box::new(result))
+            }
             WireCommand::ReadTask(request) if route == Route::TaskRead => {
                 let after = report_page_position(&request.page_token)?;
                 pending.check_payload(Intent::TaskRead {
@@ -2115,7 +2157,7 @@ fn preparation_storage_error(error: LedgerError) -> ConnectError {
     }
 }
 
-fn entry_storage_error(error: LedgerError) -> ConnectError {
+pub(super) fn entry_storage_error(error: LedgerError) -> ConnectError {
     match error {
         LedgerError::CommitUnknown => unknown_command_outcome(),
         LedgerError::SeatBindingChanged => super::member_binding_rejected(),

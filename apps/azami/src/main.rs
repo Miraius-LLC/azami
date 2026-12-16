@@ -578,6 +578,10 @@ async fn run_with_context(
     let mut binding = None;
     let mut report_input = None;
     #[cfg(unix)]
+    if let Command::Member(azami_cli::member_current::MemberCommand::Rebind(args)) = &command {
+        return formation_entry::rebind_member(args, &mut binding, json, language).await;
+    }
+    #[cfg(unix)]
     if formation_entry::dispatch_team_mutation(&command, &mut binding, json, language).await? {
         return Ok(());
     }
@@ -957,6 +961,9 @@ async fn run_command(
                 language,
             )
             .await
+        }
+        Command::Member(azami_cli::member_current::MemberCommand::Rebind(_)) => {
+            Err(Failure::InvalidArguments)
         }
         Command::Task(TaskCommand::Wait(args)) => {
             run_task_wait(

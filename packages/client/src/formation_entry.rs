@@ -17,10 +17,10 @@ pub use azami_protocol::formation_entry::{
 
 pub use azami_protocol::azami::v1::{
     ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, FormationEntryActor, OpenTaskWait,
-    PrepareFormationEntryRequest, PrepareFormationEntryResponse, ReadOpenTaskWait,
-    ReadWaitReportBatch, WaitReportBatch, WaitReportRejection, WaitReportVisit,
-    WaitReportVisitResult, execute_formation_entry_request, execute_formation_entry_response,
-    wait_report_visit_result,
+    PrepareFormationEntryRequest, PrepareFormationEntryResponse, PreviewMemberRebind,
+    ReadOpenTaskWait, ReadWaitReportBatch, RebindMember, WaitReportBatch, WaitReportRejection,
+    WaitReportVisit, WaitReportVisitResult, execute_formation_entry_request,
+    execute_formation_entry_response, wait_report_visit_result,
 };
 
 tokio::task_local! {
@@ -361,7 +361,10 @@ impl PreparedFormationEntry {
                     || completion
                     || matches!(
                         command,
-                        Command::CreateTask(_) | Command::RenameTeam(_) | Command::CloseTeam(_)
+                        Command::CreateTask(_)
+                            | Command::RenameTeam(_)
+                            | Command::CloseTeam(_)
+                            | Command::RebindMember(_)
                     ));
         let reply = retry_unavailable(self.deadline, async |deadline| {
             let options = call_options(&self.bearer, deadline)?

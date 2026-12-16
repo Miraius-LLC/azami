@@ -20,7 +20,8 @@ authority for this command.
 ## Confirm a specific old and new placement
 
 Use `azami member rebind MEMBER TARGET [--team TEAM]`. The coordinator's
-existing picker read displays the Team, Member, Role, old placement,
+read-only `azami member rebind MEMBER [--team TEAM]` preview uses the
+existing picker observations. It displays the Team, Member, Role, old placement,
 and the candidate Node, target, optional label and short session
 identifier. It supplies an opaque `TARGET` reference for the confirmed
 tuple: immutable Team ID, Member ID, old placement Event, and exact

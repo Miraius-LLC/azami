@@ -29,6 +29,7 @@ pub(super) enum GatedEventKind {
     MemberUnseated,
     MemberTransferred,
     MemberReseated,
+    MemberRebound,
     AssignmentHandedOverByOperator,
     AssignmentCanceled,
     // Delivery codecs extend schema version 1 without a database migration.
@@ -41,6 +42,7 @@ pub(super) enum GatedEventKind {
     MessageNoticeRetryScheduled,
     CancellationNoticeUnsupported,
     DeliverySuccessorRegistered,
+    DeliveryReboundRegistered,
     DeliveryRecoveryObserved,
     DeliverySessionBound,
     DeliveryReceiptRecorded,
@@ -54,7 +56,7 @@ pub(super) enum GatedEventKind {
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 29] = [
+    const ALL: [Self; 31] = [
         Self::RunStartedWithCommunication,
         Self::RunStartedWithName,
         Self::TeamRenamed,
@@ -65,6 +67,7 @@ impl GatedEventKind {
         Self::MemberUnseated,
         Self::MemberTransferred,
         Self::MemberReseated,
+        Self::MemberRebound,
         Self::AssignmentHandedOverByOperator,
         Self::AssignmentCanceled,
         Self::DeliveryRegistered,
@@ -74,6 +77,7 @@ impl GatedEventKind {
         Self::MessageNoticeRetryScheduled,
         Self::CancellationNoticeUnsupported,
         Self::DeliverySuccessorRegistered,
+        Self::DeliveryReboundRegistered,
         Self::DeliveryRecoveryObserved,
         Self::DeliverySessionBound,
         Self::DeliveryReceiptRecorded,
@@ -98,9 +102,11 @@ impl GatedEventKind {
             Self::MemberUnseated => "member_unseated",
             Self::MemberTransferred => "member_transferred",
             Self::MemberReseated => "member_reseated",
+            Self::MemberRebound => "member_rebound",
             Self::AssignmentHandedOverByOperator => "assignment_handed_over_by_operator",
             Self::AssignmentCanceled => "assignment_canceled",
             Self::DeliverySuccessorRegistered => "delivery_successor_registered",
+            Self::DeliveryReboundRegistered => "delivery_rebound_registered",
             Self::DeliveryRecoveryObserved => "delivery_recovery_observed",
             Self::CancellationNoticeUnsupported => "cancellation_notice_unsupported",
             Self::CancellationNoticeRegistered => "cancellation_notice_registered",

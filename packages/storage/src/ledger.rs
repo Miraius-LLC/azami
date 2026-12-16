@@ -23,6 +23,7 @@ use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_
 mod cancellation;
 pub use cancellation::CancellationOffer;
 mod enrolled_seats;
+pub(super) mod rebind;
 use enrolled_seats::occupied_panes;
 pub use message_notices::MessageNoticeOffer;
 mod recovery;
@@ -2002,7 +2003,7 @@ async fn delivery_run_for_node(
     node_id: &str,
 ) -> Result<Option<RunId>, LedgerError> {
     const DESTINATION_RUN: &str = "SELECT run_id FROM azami_ledger_events
-        WHERE event_id = $1 AND (event_type = $2 OR event_type = 'delivery_successor_registered' OR event_type = 'cancellation_notice_registered' OR event_type = 'message_notice_registered') AND node_id = $3";
+        WHERE event_id = $1 AND (event_type = $2 OR event_type = 'delivery_successor_registered' OR event_type = 'delivery_rebound_registered' OR event_type = 'cancellation_notice_registered' OR event_type = 'message_notice_registered') AND node_id = $3";
     let kind = GatedEventKind::DeliveryRegistered.name();
     match connection {
         LedgerConnection::Sqlite(connection) => {
@@ -2045,6 +2046,9 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskI
         RunTransition::RegisterDeliverySuccessor { .. } => {
             (GatedEventKind::DeliverySuccessorRegistered.name(), None)
         }
+        RunTransition::RegisterReboundDelivery { .. } => {
+            (GatedEventKind::DeliveryReboundRegistered.name(), None)
+        }
         RunTransition::RecordDeliveryRecovery { .. } => {
             (GatedEventKind::DeliveryRecoveryObserved.name(), None)
         }
@@ -2057,6 +2061,7 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskI
             (GatedEventKind::RunStartedWithCommunication.name(), None)
         }
         RunTransition::TeamRenamed { .. } => (GatedEventKind::TeamRenamed.name(), None),
+        RunTransition::MemberRebound { .. } => (GatedEventKind::MemberRebound.name(), None),
         RunTransition::RolesAdded { .. } => (GatedEventKind::RunRolesAdded.name(), None),
         RunTransition::SeatingPlanApplied { .. } => {
             (GatedEventKind::SeatingPlanApplied.name(), None)
@@ -2134,6 +2139,7 @@ fn requires_lifecycle_actor(transition: &RunTransition) -> bool {
             transition,
             RunTransition::End
                 | RunTransition::TeamRenamed { .. }
+                | RunTransition::MemberRebound { .. }
                 | RunTransition::AbandonDeliveryInput { .. }
                 | RunTransition::CancelTask { .. }
                 | RunTransition::RegisterCancellationNotice { .. }
@@ -2169,6 +2175,11 @@ fn delivery_envelope_matches(
         RunTransition::RegisterDeliverySuccessor { delivery, .. } => {
             event_id == delivery.0 && node_id.is_some()
         }
+        RunTransition::RegisterReboundDelivery {
+            delivery,
+            destination,
+            ..
+        } => event_id == delivery.0 && node_id == Some(destination.node_id.as_str()),
         RunTransition::RecordDeliveryRecovery { .. } => node_id.is_some(),
         RunTransition::RecordDeliveryReceipt { receipt, .. } => {
             receipt.event_id == event_id
@@ -2422,6 +2433,7 @@ async fn append(
         RunTransition::RecordOperatorMessage { .. } => Ok("{}".to_owned()),
         RunTransition::RetryMessageNotice { .. } => message_notices::encode_retry(transition),
         RunTransition::RegisterDeliverySuccessor { .. }
+        | RunTransition::RegisterReboundDelivery { .. }
         | RunTransition::RecordDeliveryRecovery { .. } => recovery::encode(transition),
         RunTransition::DeferDelivery {
             delivery,
@@ -3999,7 +4011,9 @@ impl EventRow {
             cancellation::decode(&self.transition)
         } else if matches!(
             self.event_type.as_str(),
-            "delivery_successor_registered" | "delivery_recovery_observed"
+            "delivery_successor_registered"
+                | "delivery_recovery_observed"
+                | "delivery_rebound_registered"
         ) {
             recovery::decode(&self.transition)
         } else {

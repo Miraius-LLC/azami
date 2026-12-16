@@ -35,7 +35,7 @@ macro_rules! histories_sql {
                  SELECT 1 FROM azami_ledger_events AS seat
                  JOIN targets ON targets.node_id = ", $node, " AND targets.pane_id = ", $pane, "
                  WHERE seat.run_id = active.run_id
-                   AND seat.event_type IN ('member_seated_with_actor', 'member_transferred', 'member_reseated')
+                   AND seat.event_type IN ('member_seated_with_actor', 'member_transferred', 'member_reseated', 'member_rebound')
              )
          )
          ORDER BY run_id, sequence"

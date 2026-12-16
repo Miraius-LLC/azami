@@ -13,6 +13,11 @@ enum RecoveryEvent {
         delivery: String,
         predecessor: String,
     },
+    Rebound {
+        delivery: String,
+        predecessor: String,
+        destination: v1::Binding,
+    },
     Observed {
         delivery: String,
         outcome: DeliveryRecoveryOutcome,
@@ -27,6 +32,15 @@ pub(super) fn encode(transition: &RunTransition) -> serde_json::Result<String> {
         } => RecoveryEvent::Successor {
             delivery: delivery.0.clone(),
             predecessor: predecessor.0.clone(),
+        },
+        RunTransition::RegisterReboundDelivery {
+            delivery,
+            predecessor,
+            destination,
+        } => RecoveryEvent::Rebound {
+            delivery: delivery.0.clone(),
+            predecessor: predecessor.0.clone(),
+            destination: destination.into(),
         },
         RunTransition::RecordDeliveryRecovery { delivery, outcome } => RecoveryEvent::Observed {
             delivery: delivery.0.clone(),
@@ -45,6 +59,15 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
         } => RunTransition::RegisterDeliverySuccessor {
             delivery: DeliveryId(delivery),
             predecessor: DeliveryId(predecessor),
+        },
+        RecoveryEvent::Rebound {
+            delivery,
+            predecessor,
+            destination,
+        } => RunTransition::RegisterReboundDelivery {
+            delivery: DeliveryId(delivery),
+            predecessor: DeliveryId(predecessor),
+            destination: destination.into(),
         },
         RecoveryEvent::Observed { delivery, outcome } => RunTransition::RecordDeliveryRecovery {
             delivery: DeliveryId(delivery),
@@ -74,7 +97,7 @@ impl Storage {
     ) -> Result<(i64, Vec<DeliveryRecoveryCandidate>), LedgerError> {
         let mut tx = self.begin_ledger_read().await?;
         let result = async {
-            const SQL: &str = "SELECT sequence, run_id, event_id FROM azami_ledger_events WHERE node_id = $1 AND sequence > $2 AND event_type IN ('delivery_registered', 'delivery_successor_registered') ORDER BY sequence LIMIT 32";
+            const SQL: &str = "SELECT sequence, run_id, event_id FROM azami_ledger_events WHERE node_id = $1 AND sequence > $2 AND event_type IN ('delivery_registered', 'delivery_successor_registered', 'delivery_rebound_registered') ORDER BY sequence LIMIT 32";
             let rows: Vec<(i64, String, String)> = match tx.connection() {
                 LedgerConnection::Sqlite(c) => sqlx::query_as(SQL).bind(node).bind(after).fetch_all(c).await,
                 LedgerConnection::Postgres(c) => sqlx::query_as(SQL).bind(node).bind(after).fetch_all(c).await,

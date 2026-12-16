@@ -138,7 +138,8 @@ impl Run {
             }
             None => self.open_task(task_id)?,
         };
-        if task.generation != state.task_generation
+        if state.retired
+            || task.generation != state.task_generation
             || self.seat_bindings.get(&task.task.member) != Some(&state.destination)
         {
             return Err(TransitionError::InvalidDeliveryDestination);

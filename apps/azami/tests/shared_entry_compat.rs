@@ -955,6 +955,15 @@ fn start_fake_herdr_with_gate(
     gate: Option<CredentialGate>,
     session_source: &'static str,
 ) -> tokio::task::JoinHandle<()> {
+    start_fake_herdr_with_reviewer(socket, gate, session_source, "review-session")
+}
+
+fn start_fake_herdr_with_reviewer(
+    socket: &Path,
+    gate: Option<CredentialGate>,
+    session_source: &'static str,
+    review_session: &'static str,
+) -> tokio::task::JoinHandle<()> {
     let listener = UnixListener::bind(socket).unwrap();
     let gate = Arc::new(Mutex::new(gate));
     tokio::spawn(async move {
@@ -986,8 +995,8 @@ fn start_fake_herdr_with_gate(
                         }
                         serde_json::json!({"type":"session_snapshot","snapshot":{"panes":[
                             {"pane_id":PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"fixture-session"}},
-                            {"pane_id":REVIEW_PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"review-session"}},
-                            {"pane_id":SUCCESSOR_PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"successor-session"}}
+                            {"pane_id":REVIEW_PANE,"label":(review_session != "review-session").then_some("duplicate"),"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":review_session}},
+                            {"pane_id":SUCCESSOR_PANE,"label":(review_session != "review-session").then_some("duplicate"),"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"successor-session"}}
                         ]}})
                     }
                     _ => return, // No native session is attached to the fake panes.
@@ -4757,4 +4766,351 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
+}
+
+#[tokio::test]
+async fn sqlite_member_rebind_retains_tasks_and_private_messages() {
+    check_member_rebind(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+async fn postgres_member_rebind_retains_tasks_and_private_messages() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_MEMBER_REBIND_URL").unwrap();
+    check_member_rebind(Some(&url)).await;
+}
+
+async fn check_member_rebind(database: Option<&str>) {
+    use azami_formation::RunTransition;
+
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
+    let storage = Arc::new(
+        azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap(),
+    );
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let (message, _) = seed_message(&fixture, binary).await;
+    let read = ["message", "read", &message, "--team", TEAM];
+    assert!(
+        successful_member(&fixture, binary, REVIEW_PANE, &read, None)
+            .await
+            .to_string()
+            .contains(MESSAGE_BODY)
+    );
+    let preview = ["member", "rebind", "reviewer", "--team", TEAM];
+    let live = successful_member(&fixture, binary, PANE, &preview, None).await;
+    assert_eq!(live["result"]["candidates"], serde_json::json!([]));
+    let denied = fixture
+        .invoke_from(binary, REVIEW_PANE, &preview, None, false)
+        .await;
+    assert_eq!(denied.0.code(), Some(6));
+
+    stop(&mut worker).await;
+    herdr.abort();
+    let _ = herdr.await;
+    std::fs::remove_file(&fixture.socket).unwrap();
+    let replacement =
+        start_fake_herdr_with_reviewer(&fixture.socket, None, "fixture", "review-replacement");
+    let (mut worker, mut seats) = start_worker(&fixture, binary, &operator).await;
+    let (observed, observations) = timeout(Duration::from_secs(5), async {
+        loop {
+            let view = operator
+                .read_picker_view(azami_client::ReadPickerViewRequest::default())
+                .await
+                .unwrap();
+            if let Some(current) = view.panes.iter().find(|view| {
+                view.pane.pane_id == REVIEW_PANE
+                    && view.binding_revision.is_some()
+                    && view.pane.session.session_id.contains("review-replacement")
+            }) {
+                return (current.clone(), view.panes);
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for seat in &mut seats {
+        let current = observations
+            .iter()
+            .find(|current| current.pane.pane_id == seat.target.pane_id)
+            .unwrap();
+        seat.target = SeatTarget {
+            node_id: current.node_id.clone(),
+            pane_id: current.pane.pane_id.clone(),
+            session_id: current.pane.session.session_id.clone(),
+            binding_revision: current.binding_revision.clone().unwrap(),
+            ..Default::default()
+        }
+        .into();
+    }
+
+    let before = successful_member(&fixture, binary, PANE, &preview, None).await;
+    assert!(!before.to_string().contains(MESSAGE_BODY));
+    let candidates = before["result"]["candidates"].as_array().unwrap();
+    assert_eq!(
+        candidates
+            .iter()
+            .filter(|candidate| candidate["label"] == "duplicate")
+            .count(),
+        2
+    );
+    let target = candidates
+        .iter()
+        .find(|candidate| candidate["target_id"] == SUCCESSOR_PANE)
+        .unwrap()["target"]
+        .as_str()
+        .unwrap();
+    let wrong = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["member", "rebind", "leader", target, "--team", TEAM],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(wrong.1["code"], "target_session_ineligible");
+    let other_team = operator.start_run(StartRunRequest {
+        team_name: "rebind-reference-scope".into(),
+        command_id: "rebind-reference-scope".into(),
+        formation_toml: "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
+        initial_seats: seats,
+        ..Default::default()
+    }).await.unwrap();
+    let wrong_team = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &[
+                "member",
+                "rebind",
+                "reviewer",
+                target,
+                "--team",
+                &other_team.run_id,
+            ],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(wrong_team.1["code"], "target_session_ineligible");
+    seed_rebind_non_submission(&storage).await;
+    let mut apply = [
+        "member",
+        "rebind",
+        "reviewer",
+        target,
+        "--team",
+        TEAM,
+        "--command-id",
+        "fixture-rebind",
+    ];
+    stop(&mut worker).await;
+    let (mut worker, _) = start_worker_after(&fixture, binary, &operator, Some(&observed)).await;
+    let stale = fixture.invoke_from(binary, PANE, &apply, None, false).await;
+    assert_eq!(stale.1["code"], "target_session_ineligible", "{}", stale.1);
+    assert!(
+        !history(&storage)
+            .await
+            .iter()
+            .any(|row| { row.entry.command_id.as_deref() == Some("fixture-rebind") })
+    );
+    let current = successful_member(&fixture, binary, PANE, &preview, None).await;
+    apply[3] = current["result"]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["target_id"] == SUCCESSOR_PANE)
+        .unwrap()["target"]
+        .as_str()
+        .unwrap();
+    assert_ne!(apply[3], target);
+    let restored = successful_member(&fixture, binary, PANE, &apply, None).await;
+    assert_eq!(restored["result"]["restored"]["member_id"], "reviewer");
+    assert_eq!(restored["result"]["restored"]["target_id"], SUCCESSOR_PANE);
+    assert_eq!(
+        restored["result"]["unsent_task_ids"],
+        serde_json::json!(["task:matrix-task"])
+    );
+    assert!(
+        restored["result"]["next_commands"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("azami task list --team ")
+    );
+    assert_eq!(
+        successful_member(&fixture, binary, PANE, &apply, None).await,
+        restored
+    );
+    let mut old_placement = apply;
+    old_placement[7] = "fresh-command-with-old-reference";
+    let changed = fixture
+        .invoke_from(binary, PANE, &old_placement, None, false)
+        .await;
+    assert_eq!(changed.1["code"], "seat_binding_changed");
+    let inventory = successful_member(&fixture, binary, SUCCESSOR_PANE, &["pane", "list"], None)
+        .await
+        .to_string();
+    assert!(!inventory.contains("binding_revision"));
+    assert!(!inventory.contains("rebind-v1-"));
+    let text = fixture_command(fixture.directory.path(), binary)
+        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .env("HERDR_PANE_ID", PANE)
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+        .args(["--lang", "ja"])
+        .args(apply)
+        .output()
+        .await
+        .unwrap();
+    assert!(text.status.success(), "{text:?}");
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("立て直した席"));
+    assert!(text.contains("task:matrix-task"));
+    assert!(text.contains("azami task list --team "));
+    let report = successful_member(&fixture, binary, SUCCESSOR_PANE, WRITE, Some(REPORT)).await;
+    assert_eq!(report["result"]["report_id"], "report:matrix-report");
+    assert!(
+        successful_member(&fixture, binary, SUCCESSOR_PANE, &read, None)
+            .await
+            .to_string()
+            .contains(MESSAGE_BODY)
+    );
+    let old = fixture
+        .invoke_from(binary, REVIEW_PANE, &read, None, false)
+        .await;
+    assert!(!old.0.success());
+    let rows = history(&storage).await;
+    assert_eq!(
+        rows.iter()
+            .filter(|row| matches!(
+                row.entry.event.transition,
+                RunTransition::MemberRebound { .. }
+            ))
+            .count(),
+        1
+    );
+    let rebound = rows
+        .iter()
+        .filter_map(|row| match &row.entry.event.transition {
+            RunTransition::RegisterReboundDelivery {
+                predecessor,
+                destination,
+                ..
+            } => Some((
+                predecessor.0.as_str(),
+                destination.pane_id.as_str(),
+                row.entry.causation_id.as_deref(),
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rebound,
+        [(
+            "delivery:fixture-non-submission",
+            SUCCESSOR_PANE,
+            Some("member-rebind:fixture-rebind")
+        )]
+    );
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    replacement.abort();
+}
+
+async fn seed_rebind_non_submission(storage: &Arc<azami_storage::Storage>) {
+    use azami_application::{DeliveryCommand, RunCommand, RunLifecycle, RunPrincipal};
+    use azami_formation::{
+        DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputBinding,
+        DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
+        DeliveryNonSubmissionReport, MemberId, RoleId, RunId, Task, TaskId,
+    };
+
+    let lifecycle = RunLifecycle::new(Arc::clone(storage));
+    let team = RunId(TEAM.into());
+    let leader = MemberId("leader".into());
+    let reviewer = MemberId("reviewer".into());
+    let projection = lifecycle.load_run(&team).await.unwrap().unwrap();
+    let binding = projection.seat_binding(&reviewer).unwrap();
+    let id = "fixture-non-submission";
+    lifecycle
+        .create_task_with_fenced_delivery(
+            &RunCommand {
+                run: &team,
+                command_id: id,
+                occurred_at: 1,
+            },
+            &RunPrincipal::Member {
+                run: team.clone(),
+                member: leader.clone(),
+                role: RoleId("lead".into()),
+                binding: projection.seat_binding(&leader).unwrap().clone(),
+            },
+            Task {
+                id: TaskId(format!("task:{id}")),
+                member: reviewer,
+                summary: "Fixture with definitive non-submission".into(),
+                touching: vec![],
+                acceptance: vec!["Report the result".into()],
+            },
+            |_, _| Ok(("fixture-offer".into(), true)),
+        )
+        .await
+        .unwrap();
+    let delivery = DeliveryId(format!("delivery:{id}"));
+    let command = DeliveryCommand {
+        command_id: "fixture-non-submission-hook",
+        delivery: &delivery,
+        occurred_at: 2,
+    };
+    let bound = lifecycle
+        .bind_delivery_session_for_offer(
+            &binding.node_id,
+            &command,
+            DeliveryHookEvidence {
+                session_id: binding.session_id.clone(),
+                token_digest: [7; 32],
+            },
+            Some("old-native-session".into()),
+            Some("fixture-offer"),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    let admission = storage
+        .append_delivery_input_admission(
+            &delivery,
+            &binding.node_id,
+            DeliveryInputBinding {
+                generation: "fixture-offer",
+                expected_session_id: &binding.session_id,
+                bind_event_id: &bound,
+            },
+            (10_000, 0),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    lifecycle
+        .defer_delivery(
+            &binding.node_id,
+            &command,
+            "fixture-offer",
+            DeliveryDeferralReason::NoEligibleNativeRoute,
+            Some(DeliveryNonSubmissionReport {
+                admission_event_id: Some(&admission),
+                details: DeliveryNonSubmission {
+                    route: DeliveryNativeRoute::SessionQueue,
+                    reason: DeliveryNonSubmissionReason::RejectedBeforeInput,
+                },
+            }),
+        )
+        .await
+        .unwrap();
 }
