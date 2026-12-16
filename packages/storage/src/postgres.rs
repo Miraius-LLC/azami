@@ -117,7 +117,11 @@ mod target_tests {
     #[test]
     #[ignore = "preflight for cargo xtask check --postgres"]
     fn check_postgres_test_targets() -> Result<(), String> {
-        const REQUIRED: &[&str] = &["AZAMI_TEST_POSTGRES_URL", FORMATION_MIGRATION_TEST_URL];
+        const REQUIRED: &[&str] = &[
+            "AZAMI_TEST_POSTGRES_URL",
+            FORMATION_MIGRATION_TEST_URL,
+            "AZAMI_TEST_POSTGRES_COORDINATOR_REBIND_URL",
+        ];
         const OPTIONAL: &[&str] = &[
             "AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL",
             "AZAMI_TEST_POSTGRES_REPORT_E2E_URL",
