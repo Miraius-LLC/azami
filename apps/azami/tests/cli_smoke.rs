@@ -4177,10 +4177,14 @@ mod worker_connection {
         let _subscriber =
             tracing::subscriber::set_default(tracing_subscriber::registry().with(sql.clone()));
 
-        fixture.directory.write(
-            "formation.toml",
-            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'verify'\n",
-        );
+        let mut formation =
+            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'verify'\n"
+                .to_owned();
+        let test_pending_seats = popup.is_none();
+        if test_pending_seats {
+            formation.push_str("[[roles]]\nid = 'observe'\n");
+        }
+        fixture.directory.write("formation.toml", &formation);
         let server = fixture.start().await;
         let operator =
             Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
@@ -4218,6 +4222,7 @@ mod worker_connection {
                     ("verify-pane", "verify desk", verification_session),
                 ]
                 .into_iter()
+                .chain(test_pending_seats.then_some(("observe-pane", "observer desk", None)))
                 .map(|(pane, label, session)| ObservedPane {
                     pane_id: pane.into(),
                     label: Some(label.into()),
@@ -4337,7 +4342,12 @@ mod worker_connection {
             "pending-team",
             "pending-initial-seat",
             false,
-            &["--seat", "verify=verify-member@verify desk"],
+            &[
+                "--seat",
+                "verify=verify-member@verify desk",
+                "--seat",
+                "observe=observe-member@observer desk",
+            ],
         )
         .await
         .unwrap();
@@ -4346,8 +4356,8 @@ mod worker_connection {
         assert_eq!(error["code"], "seat_identity_pending");
         assert_eq!(error["recovery_action"], "interact_with_agent");
         let message = error["message"].as_str().unwrap();
-        assert!(message.contains("Role “verify”") && message.contains("pane “verify desk”"));
-        assert!(message.contains("Ask the person using that pane"));
+        assert!(message.contains("“verify” @ “verify desk”, “observe” @ “observer desk”"));
+        assert!(message.contains("finish its first turn"));
         assert!(!message.contains("lead desk"));
         let absent = operator
             .read_run_status(azami_client::ReadRunStatusRequest {
