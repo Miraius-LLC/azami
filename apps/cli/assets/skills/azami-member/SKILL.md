@@ -7,11 +7,13 @@ disable-model-invocation: true
 
 # Work on an Azami Task
 
-Use this skill for Azami Tasks. If you have no verified seat, ask to be seated. Never seek Operator credentials or switch to `--operator`.
+Ask to be seated if needed. Never seek Operator credentials or switch to `--operator`.
+
+Communicate with agents only through Azami Messages and Tasks, and never send pane input with `herdr agent prompt`, `herdr pane send-text`, or similar commands.
 
 ## Confirm before working
 
-Read `azami task list --json` with the delivered Team context for the original request, allowed paths and acceptance. Check cancellations with `azami task list --all`. Page in the same Team and view. Use the exact Team, Member and Task IDs from Azami.
+Use `azami task list --json` in the delivered Team to check the request, allowed paths and acceptance. Check cancellations with `azami task list --all`. Keep the Team and view when paging. Use exact IDs from Azami.
 
 If identity is unclear, use `azami member show` and match the delivered IDs to a verified seat. Use `--team` if needed, then the intended pane if still ambiguous. `--member` selects a target. Keep to scope and approval limits; leave other Members' files alone. Report dependencies and wait for coordination. No manual receipt is needed.
 
@@ -42,4 +44,4 @@ When canceled, stop planning the Task and reports; refresh task list. A notice c
 
 On failure, follow the error and next_commands. Inspect recorded state before retrying uncertain writes; preserve command ID, body and context when recovery permits. Do not create replacement work or switch authority. Use `azami task write --help` for installed syntax.
 
-Use the requested language. This skill grants no extra permission to send Messages or edit files. Pin continuing work with `--team`. For missing work inspect task list, member show and team show, then ask your coordinator. Refer unresolved delivery to a human; change services only with authorization. After losing guidance, reload with `azami skills show member`.
+Use the requested language. Stay within Message and edit permissions. Pin work with `--team`. If work is missing, check task list, member show and team show, then ask your coordinator. Refer unresolved delivery to a human. Change services only with authorization. Reload guidance with `azami skills show member`.
