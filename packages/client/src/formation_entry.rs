@@ -316,7 +316,12 @@ impl PreparedFormationEntry {
         let message_submit = matches!(command, Command::SubmitMessage(_));
         let write = message_submit
             || !self.reconcile_only
-                && (report || completion || matches!(command, Command::CreateTask(_)));
+                && (report
+                    || completion
+                    || matches!(
+                        command,
+                        Command::CreateTask(_) | Command::RenameTeam(_) | Command::CloseTeam(_)
+                    ));
         let reply = retry_unavailable(self.deadline, async |deadline| {
             let options = call_options(&self.bearer, deadline)?
                 .with_header(FORMATION_PREPARATION_HEADER, self.proof.clone());

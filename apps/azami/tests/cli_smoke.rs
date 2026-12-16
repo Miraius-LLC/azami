@@ -7105,14 +7105,12 @@ mod worker_connection {
             assert!(empty.contains(field), "{empty}");
         }
 
-        // Discovery verifies the old session. Before dispatch, move the same
-        // pane to a different session while retaining the selected Run/Member.
-        // The pending write must stop before credential preparation.
+        // Prepare verifies the old session. Pause the local recheck before
+        // Execute, then move the pane while retaining the selected Team and
+        // Member. The prepared close must never reach the writer.
         let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
         let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
         snapshot_replies.lock().unwrap().extend([
-            SnapshotReply::Reply,
-            SnapshotReply::Reply,
             SnapshotReply::Reply,
             SnapshotReply::Pause(reached_tx, resume_rx),
         ]);
@@ -7154,9 +7152,16 @@ mod worker_connection {
                 let rejected = pending_end.take().unwrap().await.unwrap();
                 assert_eq!(rejected.status.code(), Some(15), "{rejected:?}");
                 let error: serde_json::Value = serde_json::from_slice(&rejected.stderr).unwrap();
+                assert_eq!(error["code"], "client_member_credential_rejected");
                 assert_eq!(error["actor"]["team_id"], run);
                 assert_eq!(error["actor"]["member_id"], "leader");
                 assert_eq!(error["actor"]["selection"], "selected");
+                assert!(
+                    source_history()
+                        .await
+                        .iter()
+                        .all(|event| { event.entry.command_id.as_deref() != Some("must-not-end") })
+                );
                 replacement_active.store(false, std::sync::atomic::Ordering::SeqCst);
             }
         }

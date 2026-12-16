@@ -42,9 +42,10 @@ pub use formation::{
     RunSubcommand, TaskReportsArgs, end_run, enrolled_create_id, enrolled_create_source,
     list_member_panes, list_panes, lookup_enrolled_create, member_client, operator_client,
     read_enrolled_panes, read_report_input, submit_enrolled_create, task_completion_failure,
-    team_inspection_command, write_member_status, write_prepared_member_status,
-    write_run_end_result, write_run_status, write_task_create_result, write_task_report_result,
-    write_task_reports,
+    team_close_command_id, team_close_failure, team_inspection_command, team_rename_failure,
+    write_member_status, write_prepared_member_status, write_run_end_result, write_run_status,
+    write_task_create_result, write_task_report_result, write_task_reports,
+    write_team_rename_result,
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};

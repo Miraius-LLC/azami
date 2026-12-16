@@ -490,6 +490,8 @@ const PATHS: &[&str] = &[
     "FormationService/CreateAssignment",
     "FormationService/CloseAssignment",
     "FormationService/CancelAssignment",
+    "FormationService/RenameTeam",
+    "FormationService/EndRun",
     "FormationService/SubmitReport",
     "FormationService/ListAssignmentReports",
 ];
@@ -1775,6 +1777,128 @@ async fn postgres_message_reads_and_lookup_use_shared_entry() {
     } else {
         check_message_reads(Some(&url)).await;
     }
+}
+
+#[tokio::test]
+async fn team_mutations_use_shared_entry() {
+    check_team_mutations(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_team_mutations_use_shared_entry() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL").unwrap();
+    check_team_mutations(Some(&url)).await;
+}
+
+async fn check_team_mutations(database: Option<&str>) {
+    let candidate = Path::new(CURRENT);
+    let baseline = std::env::var_os("AZAMI_TEST_TEAM_MUTATION_BASELINE").map(PathBuf::from);
+    if let Some(old) = baseline.as_deref() {
+        let old_database = database.map(|_| {
+            azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_TEAM_MUTATION_BASELINE_URL")
+                .unwrap()
+        });
+        assert!(old_database.is_none() || old_database.as_deref() != database);
+        team_mutation_samples(old, old, old_database.as_deref(), "old", 2).await;
+    }
+    team_mutation_samples(candidate, candidate, database, "new", 2).await;
+    if database.is_none()
+        && let Some(old) = baseline.as_deref()
+    {
+        team_mutation_samples(candidate, old, None, "preceding-cli", 1).await;
+    }
+}
+
+async fn team_mutation_samples(
+    server: &Path,
+    cli: &Path,
+    database: Option<&str>,
+    arm: &str,
+    samples: usize,
+) {
+    let mut fixture = Fixture::start_with_database(server, false, database, true).await;
+    let herdr = start_fake_herdr(&fixture.socket);
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    register_worker(&fixture, &operator).await;
+    let (mut worker, seats) = start_worker(&fixture, server, &operator).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+
+    for sample in 0..samples {
+        let seed = format!("team-mutation-{sample}");
+        let team = azami_formation::RunId(azami_client::start_run_id(&seed));
+        let name = format!("renamed-mutation-{sample}");
+        operator
+            .start_run(StartRunRequest {
+                team_name: seed.clone(),
+                command_id: seed,
+                formation_toml: "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
+                initial_seats: seats.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        for (operation, legacy_rpc) in [
+            ("rename", "FormationService/RenameTeam"),
+            ("close", "FormationService/EndRun"),
+        ] {
+            let id = format!("team-mutation-{operation}-{sample}");
+            let mut args = vec!["team", operation, "--team", &team.0, "--command-id", &id];
+            if operation == "rename" {
+                args.extend(["--name", &name]);
+            }
+            trace.take_all();
+            trace.take_requests();
+            let result = successful_member(&fixture, cli, PANE, &args, None).await;
+            let paths = trace.take_all();
+            let counts = trace.take_requests();
+            assert_eq!(result["result"]["team_id"], team.0);
+            assert_eq!(result["result"]["command_id"], id);
+            if operation == "rename" {
+                assert_eq!(result["result"]["team_name"], name);
+            }
+            if arm == "new" {
+                assert_eq!(paths, [PREPARE_ENTRY, EXECUTE_ENTRY]);
+                assert_eq!(counts, (1, 2));
+                if operation == "rename" {
+                    let retry = successful_member(&fixture, cli, PANE, &args, None).await;
+                    assert_eq!(retry["result"], result["result"]);
+                }
+            } else {
+                assert!(paths.contains(&EXCHANGE_CREDENTIAL));
+                assert!(paths.contains(&legacy_rpc));
+            }
+            let entries = storage.read_run_events(&team).await.unwrap();
+            let committed = entries.iter().filter(|event| {
+                event.entry.command_id.as_deref() == Some(id.as_str())
+                    && matches!(
+                        (operation, &event.entry.event.transition),
+                        ("rename", azami_formation::RunTransition::TeamRenamed { .. })
+                            | ("close", azami_formation::RunTransition::End)
+                    )
+            });
+            assert_eq!(committed.count(), 1);
+            println!(
+                "TEAM_MUTATION_SAMPLE,{},{arm},{sample},{operation},{},{},{}",
+                if database.is_some() {
+                    "postgres"
+                } else {
+                    "sqlite"
+                },
+                counts.0,
+                counts.1,
+                paths.join("|"),
+            );
+        }
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
 }
 
 async fn compare_message_sends(baseline: &Path, baseline_url: &str, candidate_url: &str) {
