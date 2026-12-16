@@ -817,11 +817,11 @@ impl WorkerTransport {
                     self.prepared_report_page(&pending, *request).await?,
                 )),
                 WireCommand::ReadOpenWait(request) => WireResult::OpenWait(Box::new(
-                    self.read_open_task_wait(reader, origin, &digest, pending, *request)
+                    self.read_open_task_wait(reader, &digest, pending, *request)
                         .await?,
                 )),
                 WireCommand::ReadWaitBatch(request) => WireResult::WaitBatch(Box::new(
-                    self.read_wait_batch(reader, origin, &digest, pending, *request)
+                    self.read_wait_batch(reader, &digest, pending, *request)
                         .await?,
                 )),
                 _ => return Err(EntryError::InvalidScope.rpc_error()),
@@ -1328,7 +1328,6 @@ impl WorkerTransport {
     async fn read_wait_batch(
         &self,
         reader: &str,
-        origin: &str,
         digest: &[u8; 32],
         pending: PreparedEntry,
         request: azami_protocol::azami::v1::ReadWaitReportBatch,
@@ -1340,25 +1339,23 @@ impl WorkerTransport {
         } else {
             0
         };
-        let mut first = Some(pending);
         let request = &request;
-        let (mut batch, held) = self.hold_report_read(&request.team_id, hold,
-            |task| request.visits.iter().any(|visit| visit.task_id == task),
-            || {
-                let first = first.take();
-                async move {
-                let pending = match first {
-                    Some(pending) => pending,
-                    None => self.wait_reader(reader, origin, digest).await?,
-                };
-                let batch = self.prepared_wait_batch(&pending, request).await?;
-                let idle = batch.visits.len() == request.visits.len() && batch.visits.iter().all(|visit| {
-                    matches!(&visit.outcome, Some(Outcome::Page(page)) if page.reports.is_empty() && page.next_page_token.is_empty())
-                });
-                Ok((batch, idle))
-                }
-            },
-        ).await?;
+        let (mut batch, held) = self
+            .hold_report_read(
+                reader,
+                digest,
+                pending,
+                hold,
+                |task| request.visits.iter().any(|visit| visit.task_id == task),
+                |pending| async move {
+                    let batch = self.prepared_wait_batch(&pending, request).await?;
+                    let idle = batch.visits.len() == request.visits.len() && batch.visits.iter().all(|visit| {
+                        matches!(&visit.outcome, Some(Outcome::Page(page)) if page.reports.is_empty() && page.next_page_token.is_empty())
+                    });
+                    Ok((batch, idle))
+                },
+            )
+            .await?;
         batch.held = held;
         Ok(batch)
     }
@@ -1366,69 +1363,50 @@ impl WorkerTransport {
     async fn read_open_task_wait(
         &self,
         reader: &str,
-        origin: &str,
         digest: &[u8; 32],
         pending: PreparedEntry,
         request: azami_protocol::azami::v1::ReadOpenTaskWait,
     ) -> Result<azami_protocol::azami::v1::OpenTaskWait, ConnectError> {
         use azami_protocol::azami::v1::OpenTaskWait;
 
-        let [placement] = pending.placements.as_slice() else {
-            return Err(EntryError::Rejected.rpc_error());
-        };
         if pending.request.route != Route::TaskWaitOpen || request.after < 0 {
             return Err(EntryError::InvalidScope.rpc_error());
         }
-        let team = placement.seat.run.clone();
-        let mut first = Some(pending);
-        let team = &team;
         let request = &request;
         let (mut response, held) = self
             .hold_report_read(
-                &team.0,
+                reader,
+                digest,
+                pending,
                 request.hold_ms,
                 |_| true,
-                || {
-                    let first = first.take();
-                    async move {
-                        let pending = match first {
-                            Some(pending) => pending,
-                            None => self.wait_reader(reader, origin, digest).await?,
-                        };
-                        let [placement] = pending.placements.as_slice() else {
-                            return Err(EntryError::Rejected.rpc_error());
-                        };
-                        let live = || self.confirm_wait_observation(&pending);
-                        let (has_open_tasks, matched) = self
-                            .lifecycle
-                            .read_open_task_wait(
-                                &prepared_principal(&pending, placement),
-                                team,
-                                request.after,
-                                request.progress,
-                                read_scope(&pending, placement, &live),
-                            )
-                            .await
-                            .map_err(crate::formation_reads::read_error)?;
-                        live().map_err(wait_observation_error)?;
-                        let mut response = OpenTaskWait {
-                            has_open_tasks,
-                            ..Default::default()
-                        };
-                        let idle = matched.is_none();
-                        if let Some((task, entry, predecessor)) = matched {
-                            let page = azami_application::TaskReportPage {
-                                entries: vec![entry],
-                                next_after: None,
-                            };
-                            response.report = crate::formation_reads::report_page(task, page, 1)?
-                                .reports
-                                .pop()
-                                .into();
-                            response.previous_sequence = predecessor.unsigned_abs();
-                        }
-                        Ok((response, idle))
+                |pending| async move {
+                    let [placement] = pending.placements.as_slice() else {
+                        return Err(EntryError::Rejected.rpc_error());
+                    };
+                    let live = || self.confirm_wait_observation(&pending);
+                    let (has_open_tasks, matched) = self
+                        .lifecycle
+                        .read_open_task_wait(
+                            &prepared_principal(&pending, placement),
+                            &placement.seat.run,
+                            request.after,
+                            request.progress,
+                            read_scope(&pending, placement, &live),
+                        )
+                        .await
+                        .map_err(crate::formation_reads::read_error)?;
+                    live().map_err(wait_observation_error)?;
+                    let mut response = OpenTaskWait {
+                        has_open_tasks,
+                        ..Default::default()
+                    };
+                    let idle = matched.is_none();
+                    if let Some((task, entry, predecessor)) = matched {
+                        response.report = crate::formation_reads::wire_report(&task, entry)?.into();
+                        response.previous_sequence = predecessor.unsigned_abs();
                     }
+                    Ok((response, idle))
                 },
             )
             .await?;
@@ -1438,10 +1416,12 @@ impl WorkerTransport {
 
     async fn hold_report_read<T, F>(
         &self,
-        team: &str,
+        reader: &str,
+        digest: &[u8; 32],
+        pending: PreparedEntry,
         hold_ms: u32,
         relevant: impl Fn(&str) -> bool,
-        mut read: impl FnMut() -> F,
+        read: impl Fn(PreparedEntry) -> F,
     ) -> Result<(T, bool), ConnectError>
     where
         F: std::future::Future<Output = Result<(T, bool), ConnectError>> + Send,
@@ -1451,10 +1431,15 @@ impl WorkerTransport {
             .then(|| self.connections.report_wait_slots.try_acquire().ok())
             .flatten()
         else {
-            return read().await.map(|(result, _)| (result, false));
+            return read(pending).await.map(|(result, _)| (result, false));
         };
+        let team = pending
+            .placements
+            .first()
+            .map_or("", |placement| placement.seat.run.0.as_str());
         let mut commits = self.connections.subscribe_reports(team);
         let until = tokio::time::Instant::now() + std::time::Duration::from_millis(hold_ms.into());
+        let origin = pending.origin.clone();
         let mut phase = self.server_phase.clone();
         let quiescing = async {
             if let Some(phase) = &mut phase {
@@ -1466,7 +1451,7 @@ impl WorkerTransport {
             }
         };
         let hold_read = async {
-            let (mut result, mut idle) = read().await?;
+            let (mut result, mut idle) = read(pending).await?;
             while idle {
                 let recheck = async {
                     while let Ok(task) = commits.recv().await {
@@ -1474,7 +1459,8 @@ impl WorkerTransport {
                             break;
                         }
                     }
-                    read().await
+                    let pending = self.wait_reader(reader, &origin, digest).await?;
+                    read(pending).await
                 };
                 match tokio::time::timeout_at(until, recheck).await {
                     Ok(next) => (result, idle) = next?,

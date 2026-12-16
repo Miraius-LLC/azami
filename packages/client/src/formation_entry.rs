@@ -408,13 +408,7 @@ impl PreparedReportReader {
         mut request: ReadWaitReportBatch,
         deadline: Instant,
     ) -> Result<WaitReportBatch, ClientError> {
-        let hold = Duration::from_millis(request.hold_ms.into());
-        if hold + Duration::from_millis(100) > self.owner.unary_budget {
-            request.hold_ms = 0;
-        }
-        // The invocation deadline cancels the last read. Shortening its hold
-        // would cause another snapshot just before the same deadline.
-        let deadline = deadline.min(deadline_after(self.owner.unary_budget)?);
+        let deadline = self.held_read_deadline(&mut request.hold_ms, deadline)?;
         match self.read_command(Command::from(request), deadline).await? {
             WireResult::WaitBatch(batch) => Ok(*batch),
             _ => Err(ClientError::ProtocolIncompatible),
@@ -429,16 +423,25 @@ impl PreparedReportReader {
         mut request: azami_protocol::azami::v1::ReadOpenTaskWait,
         deadline: Instant,
     ) -> Result<azami_protocol::azami::v1::OpenTaskWait, ClientError> {
-        if Duration::from_millis(request.hold_ms.into()) + Duration::from_millis(100)
-            > self.owner.unary_budget
-        {
-            request.hold_ms = 0;
-        }
-        let deadline = deadline.min(deadline_after(self.owner.unary_budget)?);
+        let deadline = self.held_read_deadline(&mut request.hold_ms, deadline)?;
         match self.read_command(Command::from(request), deadline).await? {
             WireResult::OpenWait(response) => Ok(*response),
             _ => Err(ClientError::ProtocolIncompatible),
         }
+    }
+
+    fn held_read_deadline(
+        &self,
+        hold_ms: &mut u32,
+        deadline: Instant,
+    ) -> Result<Instant, ClientError> {
+        let hold = Duration::from_millis((*hold_ms).into());
+        if hold + Duration::from_millis(100) > self.owner.unary_budget {
+            *hold_ms = 0;
+        }
+        // The invocation deadline cancels the last read. Shortening its hold
+        // would cause another snapshot just before the same deadline.
+        Ok(deadline.min(deadline_after(self.owner.unary_budget)?))
     }
 
     async fn read_command(
