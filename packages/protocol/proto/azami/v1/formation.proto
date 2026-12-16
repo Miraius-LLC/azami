@@ -100,6 +100,7 @@ message PrepareTeamMessage {
     string coordinator_team_id = 2;
     string own_member_id = 3;
     string coordinator_team_name = 5;
+    bool all_coordinators = 18;
   }
   bytes body_sha256 = 4 [debug_redact = true];
 }
@@ -123,6 +124,7 @@ message TeamMessageResponse {
     TeamMessageReceipt recorded = 2;
     TeamMessagePending pending = 3;
     TeamMessagePage page = 4;
+    CoordinatorAnnouncementReceipt announcement = 19;
   }
 }
 
@@ -134,6 +136,17 @@ message TeamMessageReceipt {
   string recipient_member_id = 5;
   int64 accepted_unix_ms = 6;
   string notice_state = 7;
+  bool operator_sender = 20;
+}
+
+message CoordinatorAnnouncementReceipt {
+  repeated CoordinatorAnnouncementRecipient recipients = 1;
+}
+
+message CoordinatorAnnouncementRecipient {
+  string team_id = 1;
+  string member_id = 2;
+  string notice_state = 3;
 }
 
 message TeamMessagePending { uint64 remaining_ms = 1; }
@@ -567,6 +580,8 @@ message Message {
   // Recorded sender, present on a private Team Message notice.
   string source_team_id = 3;
   string source_member_id = 4;
+  bool operator_sender = 21;
+  bool announcement = 22;
 }
 
 // The evidenced stages of one Delivery. These are separate from Assignment
@@ -1458,6 +1473,7 @@ message PrepareFormationEntryRequest {
   bool reconcile_only = 9;
   optional string team_name = 10;
   PrepareTeamMessage message_write = 11;
+  bool operator_message = 23;
 }
 
 message FormationEntryActor {

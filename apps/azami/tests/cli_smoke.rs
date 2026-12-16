@@ -5233,7 +5233,8 @@ mod worker_connection {
     #[test]
     #[ignore = "requires a dedicated disposable PostgreSQL database"]
     fn postgres_coordinators_discover_send_and_read_a_private_team_message() {
-        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL").unwrap();
+        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ANNOUNCEMENT_NATIVE_URL")
+            .unwrap();
         run_team_message_fixture(Some(url));
     }
 
@@ -6533,6 +6534,53 @@ mod worker_connection {
                 assert_eq!(mailbox["result"]["messages"][0]["source_team_id"], target);
                 assert_eq!(mailbox["result"]["messages"][0]["body"], REPLY);
                 println!("reply ({language_flag}): {}", reply.trim());
+                const ANNOUNCEMENT: &str = "Scheduled maintenance fixture";
+                for (args, operator_sender, count) in [
+                    (&["message", "write", "--all", "--team", run][..], false, 1),
+                    (&["message", "write", "--all", "--operator"][..], true, 2),
+                ] {
+                    let output = invoke("lead-pane", args, Some(ANNOUNCEMENT)).await.unwrap();
+                    assert!(output.status.success(), "{output:?}");
+                    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                    assert_eq!(result["result"]["recorded"], count);
+                    let (_, offer) = timeout(Duration::from_secs(8), observed.recv())
+                        .await
+                        .expect("announcement reaches target Worker")
+                        .unwrap();
+                    assert_eq!((&*offer.run_id, &*offer.member_id), (target, "target-lead"));
+                    let message = offer.message.as_option().unwrap();
+                    assert!(message.announcement && message.body.is_empty());
+                    assert_eq!(message.operator_sender, operator_sender);
+                    let (mut peer, _) = timeout(Duration::from_secs(5), listener.accept())
+                        .await
+                        .expect("announcement reaches the native Claude socket")
+                        .unwrap();
+                    let mut notice = Vec::new();
+                    timeout(Duration::from_secs(5), peer.read_to_end(&mut notice))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let native: serde_json::Value = serde_json::from_slice(&notice).unwrap();
+                    let rendered = native["message"]["content"].as_str().unwrap();
+                    assert_eq!(native["session_id"], MessageFixtureHost::NATIVE_ID);
+                    assert!(rendered.contains("azami message read"));
+                    assert!(!rendered.contains("Reply by Message") && !rendered.contains("返信"));
+                    assert!(!rendered.contains(ANNOUNCEMENT));
+                    assert_eq!(rendered.contains("Operator"), operator_sender);
+                    let mail = invoke_seated(
+                        "work-a-pane",
+                        &["message", "read", &message.message_id, "--team", target],
+                    )
+                    .await
+                    .unwrap();
+                    assert!(mail.status.success(), "{mail:?}");
+                    let mail: serde_json::Value = serde_json::from_slice(&mail.stdout).unwrap();
+                    assert_eq!(mail["result"]["messages"][0]["body"], ANNOUNCEMENT);
+                    assert_eq!(
+                        mail["result"]["messages"][0]["source_mode"] == "operator",
+                        operator_sender
+                    );
+                }
                 stop.send(()).unwrap();
             });
             let (worker_result, ()) = tokio::join!(worker_task, exercise);
@@ -6562,7 +6610,7 @@ mod worker_connection {
                     )
                 })
                 .collect();
-            assert_eq!(reservations.len(), 2);
+            assert_eq!(reservations.len(), 4);
             assert!(reservations[1].entry.occurred_at >= retry_at);
             let count_events = async |team: &str, notice: bool| {
                 storage

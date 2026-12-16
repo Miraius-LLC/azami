@@ -532,7 +532,7 @@ async fn sqlite_applies_team_naming_migration_on_an_existing_ledger() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(history, 10);
+    assert_eq!(history, 11);
     let allocated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM azami_active_team_names")
         .fetch_one(&pool)
         .await

@@ -811,6 +811,7 @@ cli-example-message-write =
     位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。
     送信: cat message.txt | azami message write target --team source
     保存した宛先や、名前が coordinator または member の Team には Team ID を使います。cat message.txt | azami message write run:target --team run:source
+    自分以外の全司令塔へ: azami message write --all < notice.txt（Operator は --operator を足すと全員に送れます）。
     着席中の Member は、同じ稼働中の Team の別の着席 Member に送れます。cat reply.txt | azami message write member --team run:source --member MEMBER_ID
     宛先の ID は azami member list --team run:source で確認できます。返信には azami message read に表示される送信元 ID を使えます。
     送信結果の照合: azami message write --team run:source --command-id COMMAND </dev/null
@@ -872,6 +873,16 @@ cli-message-notice-received = Worker が窓への受け渡しを確認しまし�
 cli-message-notice-turn-started = 窓で会話が始まった記録があります。
 cli-message-notice-unknown = 窓への入力は許可されましたが、受け渡しは未確認です。
 cli-message-notice-unavailable = 通知の記録を確認できません。
+cli-message-notice-short-pending = 通知待ち
+cli-message-notice-short-capacity = 枠不足
+cli-message-notice-short-expired = 期限切れ
+cli-message-notice-short-suppressed = 席変更
+cli-message-notice-short-deferred = 保留
+cli-message-notice-short-received = 引き渡し済み
+cli-message-notice-short-turn-started = ターン開始済み
+cli-message-notice-short-unknown = 未確認
+cli-message-notice-short-unavailable = 記録なし
+cli-message-announcement-read = 受信者は確認済みの席で azami message read を実行できます。
 cli-message-body-missing = 台帳にメッセージの記録はありますが、保存期限前の本文が見つかりません。Server の管理者に台帳とバックアップの確認を依頼してください。
 cli-message-recorded-output = Server はメッセージを記録しましたが、標準出力に受領結果を書けませんでした。案内の照合コマンドで、再送せずに受領結果を確認してください。
 cli-error-invalid-team-selector = 稼働中の Team の正確な名前か、run: で始まる不変の Team ID を指定してください。
@@ -996,3 +1007,15 @@ herdr-picker-coordinator-prompt =
 herdr-picker-unknown = チームの作成結果を確認できません
 herdr-picker-unknown-next = 別のチームを作る前に、このチーム ID を確認してください。
 herdr-picker-unknown-help = Enter 元の結果を確認  ·  Esc 閉じる
+
+cli-message-audience-limit = 記録は0件です。稼働中の Team が64件、または着席済みの司令塔が32人を超えています。{ $advice }
+cli-message-announcement-recorded = メッセージを { $count } 件記録しました。
+cli-message-operator = Operator
+cli-message-announcement-relay = 司令塔に中継を頼んでください。
+cli-message-announcement-individual = 一覧で確認し、Team ごとに送ってください。
+worker-team-message-operator = 送信元 Operator
+worker-team-announcement = { $run } の { $member } 宛てのお知らせです。
+    { $command }
+cli-message-audience-empty = 記録は0件です。お知らせを受け取れる司令塔がいません。
+cli-message-announcement-expired = 記録は0件です。準備は期限切れで閉じました。書き直す前に宛先を確認してください。
+cli-message-announcement-response-too-large = 記録は0件です。結果が通信の上限を超えます。{ $advice }

@@ -811,6 +811,7 @@ cli-example-message-write =
     Pass the recipient Team name or ID as the positional argument. --team selects your own source Team.
     Send: cat message.txt | azami message write target --team source
     Use a Team ID for a saved address or a Team named coordinator or member: cat message.txt | azami message write run:target --team run:source
+    All coordinators except yourself: azami message write --all < notice.txt (add --operator to include every coordinator).
     Any seated Member can send to another seated Member on the same active Team: cat reply.txt | azami message write member --team run:source --member MEMBER_ID
     Use azami member list --team run:source to find recipient IDs, or use the sender ID shown by azami message read for a reply.
     Check a previous write: azami message write --team run:source --command-id COMMAND </dev/null
@@ -872,6 +873,16 @@ cli-message-notice-received = The Worker confirmed handoff.
 cli-message-notice-turn-started = The pane reported that a turn started.
 cli-message-notice-unknown = Native input was authorized and handoff is unconfirmed.
 cli-message-notice-unavailable = No notice evidence is available.
+cli-message-notice-short-pending = Pending
+cli-message-notice-short-capacity = Queue full
+cli-message-notice-short-expired = Expired
+cli-message-notice-short-suppressed = Seat changed
+cli-message-notice-short-deferred = Deferred
+cli-message-notice-short-received = Handed off
+cli-message-notice-short-turn-started = Turn started
+cli-message-notice-short-unknown = Unconfirmed
+cli-message-notice-short-unavailable = No record
+cli-message-announcement-read = Recipients can use azami message read from their verified seat.
 cli-message-body-missing = The ledger contains the Message record, but its body is missing before the retention deadline. Ask the Server operator to check the ledger and its backup.
 cli-message-recorded-output = The Server recorded the Message, but its receipt could not be written to standard output. Use the lookup command to recover the receipt without sending again.
 cli-error-invalid-team-selector = Use an exact active Team name or an immutable Team ID beginning with run:.
@@ -996,3 +1007,15 @@ herdr-picker-coordinator-prompt =
 herdr-picker-unknown = Team creation is unconfirmed
 herdr-picker-unknown-next = Check this Team ID before creating another Team.
 herdr-picker-unknown-help = Enter check original result  ·  Esc close
+
+cli-message-audience-limit = No Messages recorded. The audience exceeds 64 active Teams or 32 eligible coordinators. { $advice }
+cli-message-announcement-recorded = Messages recorded: { $count }
+cli-message-operator = Operator
+cli-message-announcement-relay = Ask a coordinator to relay it.
+cli-message-announcement-individual = Send to individual Teams after checking the list.
+worker-team-message-operator = From Operator
+worker-team-announcement = Announcement for { $member } on { $run }.
+    { $command }
+cli-message-audience-empty = No Messages recorded. No eligible coordinator is available.
+cli-message-announcement-expired = No Messages recorded. The preparation expired and was closed. Check the audience before writing again.
+cli-message-announcement-response-too-large = No Messages recorded. The receipt exceeds the connection limit. { $advice }

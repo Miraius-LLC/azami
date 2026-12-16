@@ -102,6 +102,8 @@ impl DeliveryRecovery {
                     message_id: offer.message_id,
                     source_team_id: offer.source_team_id,
                     source_member_id: offer.source_member_id,
+                    operator_sender: offer.operator_sender,
+                    announcement: offer.announcement,
                     ..Default::default()
                 }
                 .into(),

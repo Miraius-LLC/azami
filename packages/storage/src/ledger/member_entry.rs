@@ -107,6 +107,7 @@ impl Storage {
                 transaction,
                 query,
                 credential,
+                false,
                 |run, placement| {
                     if !authorized(run, placement) {
                         unauthorized
@@ -146,13 +147,23 @@ pub(super) async fn read_member_placements(
     query: MemberEntryQuery<'_>,
     credential: (&str, &[u8; 32]),
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
-    read_member_placements_inspecting(&mut transaction.0, query, credential, |_, _| {}).await
+    read_member_placements_inspecting(&mut transaction.0, query, credential, false, |_, _| {}).await
+}
+
+pub(super) async fn read_active_member_placements(
+    transaction: &mut LedgerWriteTx,
+    query: MemberEntryQuery<'_>,
+    credential: (&str, &[u8; 32]),
+    inspect: impl FnMut(&Run, &MemberPlacement) + Send,
+) -> Result<Vec<MemberPlacement>, LedgerError> {
+    read_member_placements_inspecting(&mut transaction.0, query, credential, true, inspect).await
 }
 
 pub(super) async fn read_member_placements_inspecting(
     transaction: &mut LedgerTransaction,
     query: MemberEntryQuery<'_>,
     (origin, digest): (&str, &[u8; 32]),
+    active_only: bool,
     mut inspect: impl FnMut(&Run, &MemberPlacement) + Send,
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
     crate::workers::require_worker_on_connection(
@@ -168,6 +179,7 @@ pub(super) async fn read_member_placements_inspecting(
         transaction.connection(),
         query.team,
         query.team_name,
+        active_only,
         |history| {
             let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
             let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
