@@ -14,8 +14,10 @@ destination (`domain/formation/src/run/recovery.rs:39–199`).
 Recover after local clear, exit and relaunch, or machine reboot while
 preserving the Member, Role and work. The current coordinator confirms
 the replacement. Process control and recovering the coordinator's own
-lost seat are outside this change. Operator credentials confer no
-authority for this command.
+lost seat are outside this change. Ordinary Member rebind uses
+coordinator authority. The
+[separate coordinator recovery change](../recover-coordinator-seat/design.md)
+defines a narrow owning-Operator intent for a stale coordinator.
 
 ## Confirm a specific old and new placement
 
