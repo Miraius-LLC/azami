@@ -542,7 +542,10 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::ReportInput,
         Failure::MemberPreparationTimedOut,
         Failure::InvalidSeatingSelection { subcommand: "seat" },
-        Failure::SeatingIdentityPending { subcommand: "seat" },
+        Failure::SeatingIdentityPending {
+            subcommand: "seat",
+            seats: "“reviewer” @ “Review pane”".into(),
+        },
         Failure::MissingFormationServerOrigin,
         Failure::InvalidConfiguration {
             diagnostic: "setting".into(),
