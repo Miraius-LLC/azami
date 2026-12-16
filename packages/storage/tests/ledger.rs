@@ -190,6 +190,19 @@ const PRE_NAMING_GENERATION: &str = "CREATE TABLE azami_ledger_compatibility (
     );
     INSERT INTO azami_ledger_compatibility VALUES (1, 1);";
 
+const PRE_NAMING_ASSIGNMENT: &str = r#"
+    INSERT INTO azami_ledger_events
+        (event_id, run_id, assignment_id, event_type, schema_version, occurred_at,
+         actor_member_id, actor_role_id, actor_session_id, command_id, transition)
+    VALUES ('assign', 'run:pre-naming-team', 'assignment', 'assignment_issued', 1, 1,
+            'lead', 'coordinator', 'session-lead', 'assign',
+            '{"issue_assignment":{"by":"lead","assignment":{"id":"assignment","member":"worker",
+             "summary":"Check the example","touching":[],"acceptance":["The example runs"]}}}');
+    INSERT INTO azami_ledger_command_results
+        (command_id, run_id, first_sequence, last_sequence)
+    SELECT command_id, run_id, sequence, sequence FROM azami_ledger_events WHERE event_id = 'assign';
+"#;
+
 async fn resume_active_team_from_develop_ledger(url: &str) {
     let previous = Storage::connect(url).await.unwrap();
     let f = Fixture::with_run(
@@ -199,10 +212,21 @@ async fn resume_active_team_from_develop_ledger(url: &str) {
     )
     .await;
     let reader = f.storage.register_ledger_reader().await.unwrap();
-    f.storage
-        .append_bound_member_command(&f.create_task(), &f.lead_binding)
-        .await
-        .unwrap();
+    // Seed the keyed Event with the previous writer's envelope before the
+    // restart table exists. The current writer requires the migrated schema.
+    if url.starts_with("sqlite:") {
+        let mut old = SqliteConnection::connect(url).await.unwrap();
+        sqlx::raw_sql(PRE_NAMING_ASSIGNMENT)
+            .execute(&mut old)
+            .await
+            .unwrap();
+    } else {
+        let mut old = PgConnection::connect(url).await.unwrap();
+        sqlx::raw_sql(PRE_NAMING_ASSIGNMENT)
+            .execute(&mut old)
+            .await
+            .unwrap();
+    }
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     let task = TaskId("assignment".into());
     let report = f.event(
