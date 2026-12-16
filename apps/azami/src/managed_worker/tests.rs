@@ -389,13 +389,16 @@ fn new_child_defaults_to_v1_for_old_hosts() {
 }
 
 #[tokio::test]
-async fn previous_child_protocol_forwards_ordinary_receipts_and_retains_late_ones() {
+async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
+    const LATE_LIMIT: usize = 64;
     let fixture = Fixture::new();
     let (mut current, mut peer) = fixture.child();
     let identity = current.identity.clone().unwrap();
-    fixture
-        .save_receipt_for("test-delivery", "retired-session")
-        .await;
+    for index in 0..LATE_LIMIT {
+        fixture
+            .save_receipt_for(&format!("late-{index}"), "retired-session")
+            .await;
+    }
     fixture.save_receipt_for("ordinary", "test-session").await;
     let candidate = &fixture.plan.executable;
     std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -429,35 +432,105 @@ async fn previous_child_protocol_forwards_ordinary_receipts_and_retains_late_one
             .await
             .is_err()
     );
-    current.detach(&fixture.receipts);
+    std::fs::write(
+        candidate,
+        format!("#!/bin/sh\nprintf 'azami-managed-worker:{CHILD_VERSION}\\n'\n"),
+    )
+    .unwrap();
+    let mut child = Some(current);
+    let mut recovery = None;
+    let (installer, _client) = UnixStream::pair().unwrap();
+    let request = Install {
+        version: HOST_VERSION,
+        host_pid: std::process::id(),
+        target: fingerprint(candidate).unwrap(),
+        inspect: false,
+    };
+    let reason = WorkerRetirementReason::PendingEvidence;
+    let (result, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            activate(request, &installer, &mut child, &mut recovery, &activation),
+            async {
+                let ToChild::Prepare { transition, .. } = recv(&mut peer).await.unwrap() else {
+                    panic!("expected the candidate to reach preparation");
+                };
+                send(
+                    &mut peer,
+                    &FromChild::Prepared {
+                        transition: transition.clone(),
+                        ok: true,
+                        refusal: None,
+                    },
+                )
+                .await
+                .unwrap();
+                let ToChild::Commit {
+                    transition: committed,
+                } = recv(&mut peer).await.unwrap()
+                else {
+                    panic!("expected the candidate to reach commit");
+                };
+                assert_eq!(transition, committed);
+                send(
+                    &mut peer,
+                    &FromChild::Retired {
+                        transition,
+                        outcome: RetirementOutcome::Released,
+                        refusal: Some(reason),
+                    },
+                )
+                .await
+                .unwrap();
+            }
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        result.unwrap(),
+        InstallResult::RetirementRefused {
+            reason,
+            released: true
+        }
+    );
+    child.unwrap().detach(&fixture.receipts);
+
     let (mut replacement, mut peer) = fixture.child();
-    let (sent, ()) = tokio::join!(forward_one(&mut replacement, &activation, false), async {
-        let frame: ToChild = recv(&mut peer).await.unwrap();
-        let ToChild::Receipt {
-            attempt,
-            generation,
-            receipt,
-        } = frame
-        else {
-            panic!("expected the parked receipt");
-        };
-        let request = receipt.into_request();
-        assert!(request.require_input_admission);
-        assert_eq!(request.command_id, "hook-turn-started:test-delivery");
-        send(
-            &mut peer,
-            &FromChild::Receipt {
+    for index in 0..LATE_LIMIT {
+        let (sent, ()) = tokio::join!(forward_one(&mut replacement, &activation, false), async {
+            let ToChild::Receipt {
                 attempt,
                 generation,
-                command: request.command_id,
-                settlement: ReceiptSettlement::Accepted,
-            },
-        )
-        .await
-        .unwrap();
-    });
-    assert!(sent.unwrap());
-    assert!(fixture.receipts.claim(&identity).unwrap().is_none());
+                receipt,
+            } = recv(&mut peer).await.unwrap()
+            else {
+                panic!("expected the parked receipt");
+            };
+            let request = receipt.into_request();
+            assert!(request.require_input_admission);
+            assert_eq!(
+                request.command_id,
+                format!("hook-turn-started:late-{index}")
+            );
+            send(
+                &mut peer,
+                &FromChild::Receipt {
+                    attempt,
+                    generation,
+                    command: request.command_id,
+                    settlement: ReceiptSettlement::Accepted,
+                },
+            )
+            .await
+            .unwrap();
+        });
+        assert!(sent.unwrap());
+    }
+    assert!(
+        !forward_one(&mut replacement, &activation, false)
+            .await
+            .unwrap()
+    );
 }
 
 struct Provider;
