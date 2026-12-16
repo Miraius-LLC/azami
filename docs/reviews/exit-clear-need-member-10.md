@@ -2,6 +2,7 @@
 
 ## Recommendation
 
+Define Azami's terminal-independent parent and seating contract first.
 Build the opt-in launcher and explicit seating path for Claude Code. It is
 needed when a coordinator must stop an agent without entering text, keep the
 pane, and start a clean conversation that can be addressed before its first
@@ -41,9 +42,14 @@ current session. Reuse the Worker and the existing Node/pane/session
 binding (`domain/formation/src/run/seating.rs:30–36`). An opaque ID for a
 managed terminal can fill the pane field if it is stable for that parent
 and never reused across parents. A fresh child changes the session field.
-Keep this seam small. A Herdr-first seating integration may qualify the
-feature sooner while the same parent remains usable locally in tmux or a
-plain terminal.
+Keep this seam small. The parent owns launch, stop, fresh restart, and
+proof of the current launch. Seat authorization belongs to Azami. Herdr
+implements an adapter on top of that contract. It may host the first
+end-to-end acceptance run. Qualify the parent and proof with Herdr absent
+as well, so Herdr metadata cannot become an implicit requirement. A
+successful run in Herdr establishes interactive behavior for that host.
+Validate tmux and plain terminals before declaring their seated workflow
+supported.
 
 Draft admission does not belong to either launcher or plugin. The
 tested Herdr API supplies neither an authoritative Claude composer
