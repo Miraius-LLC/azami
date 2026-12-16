@@ -90,9 +90,14 @@ impl WorkerTransport {
                 let receipt = self
                     .storage
                     .submit_entry_message(scope, &request.command_id, &request.body, consume)
-                    .await
-                    .map_err(message_error)?;
-                WireResult::Recorded(Box::new(wire_write_receipt(receipt)))
+                    .await;
+                if matches!(&receipt, Err(MessageError::Source)) {
+                    // Source verification can fail before the writer spends the proof.
+                    let _ = consume();
+                }
+                WireResult::Recorded(Box::new(wire_write_receipt(
+                    receipt.map_err(message_error)?,
+                )))
             }
             _ => return Err(invalid_input()),
         };

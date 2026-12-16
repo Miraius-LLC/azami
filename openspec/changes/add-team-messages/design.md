@@ -217,11 +217,10 @@ retry the fresh preparation within the original invocation deadline.
 
 Proof preparation does not fetch the body or disclose a receipt. Message
 uses the shared Worker bearer and Formation proof. Preserve Message's
-typed refusals and redaction. Keep the existing bounded 4 MiB shared
-Connect request envelope, including space for JSON escaping and
-metadata. This preserves valid requests on the existing Task routes.
-Check the 16 KiB decoded Message body before storage dispatch and
-retain the 64 KiB Report body limit.
+typed refusals and redaction. The shared Connect transport caps the
+request envelope at 4 MiB, including JSON escaping and metadata. After
+decoding the request, Execute checks the 16 KiB Message body limit
+before calling storage. Task Reports retain their 64 KiB body limit.
 
 Reuse bounded Server maintenance to close expired preparations by removing
 their open records. Run the sweep on startup and at least every 30 seconds
@@ -349,7 +348,8 @@ recorded. This change uses verified native routes only.
 
 | Limit | Initial policy |
 | --- | --- |
-| Body | 16 KiB UTF-8, nonblank. Enforce at stdin and Server ingress before buffering beyond the bound. |
+| Shared request envelope | 4 MiB at the Connect transport. |
+| Message body | 16 KiB UTF-8, nonblank. The CLI bounds stdin and the Server checks decoded bytes before calling storage. |
 | Stored bodies | At most 1 GiB per Server and 64 MiB per recipient Team and Member. Count persisted UTF-8 bytes, including expired bodies until deletion. These are logical body limits, independent of database overhead. |
 | Accepted writes | Up to 20 per sender and 60 per recipient in a rolling minute per Server, using immutable Team and Member keys and Server time. |
 | Read pages | 20 by default, 50 maximum, scoped to one authenticated inbox. |
