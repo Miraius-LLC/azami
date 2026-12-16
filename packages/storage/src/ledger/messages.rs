@@ -928,45 +928,8 @@ impl Storage {
                 Err(MessageError::Source) => return Ok(MessageOutcome::Unavailable),
                 Err(error) => return Err(error),
             };
-            if let Some(row) = recorded(&mut tx, command).await? {
-                if row.announcement != 0 {
-                    let outcome = announcements::lookup_recorded(
-                        &mut tx,
-                        &announcements::Sender::Member(actor.clone()),
-                        row,
-                    )
-                    .await?;
-                    (scope.confirm_live)(&actor)?;
-                    return Ok(outcome);
-                }
-                let intent = decode_intent(&row.intent)?;
-                if intent.source == actor {
-                    let notice = message_notices::state(&mut tx, command).await?;
-                    (scope.confirm_live)(&actor)?;
-                    return Ok(MessageOutcome::Recorded(receipt(
-                        &row.command_id,
-                        row.accepted_ms,
-                        intent,
-                        notice,
-                    )));
-                }
-            } else if let Some(row) = preparation(&mut tx, command).await? {
-                let remaining_ms = row.deadline_ms - transaction_time_ms(&mut tx).await?;
-                if remaining_ms > 0
-                    && (if row.announcement == 0 {
-                        decode_intent(&row.intent)?.source == actor
-                    } else {
-                        announcements::matches_preparation(
-                            &row,
-                            &announcements::Sender::Member(actor.clone()),
-                        )?
-                    })
-                {
-                    (scope.confirm_live)(&actor)?;
-                    return Ok(MessageOutcome::Pending { remaining_ms });
-                }
-            }
-            Ok(MessageOutcome::Unavailable)
+            let sender = announcements::Sender::Member(actor.clone());
+            lookup_outcome(&mut tx, command, &sender, || (scope.confirm_live)(&actor)).await
         }
         .await;
         tx.complete(result.is_ok()).await?;
@@ -996,6 +959,49 @@ impl Storage {
         .await;
         finish(tx, result, false).await
     }
+}
+
+// Announcement records use the original sender even when a recipient has left.
+async fn lookup_outcome(
+    tx: &mut LedgerTransaction,
+    command: &str,
+    sender: &announcements::Sender,
+    confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
+) -> Result<MessageOutcome, MessageError> {
+    use announcements::Sender;
+
+    if let Some(row) = recorded(tx, command).await? {
+        if row.announcement != 0 {
+            let outcome = announcements::lookup_recorded(tx, sender, row).await?;
+            confirm()?;
+            return Ok(outcome);
+        }
+        if let Sender::Member(actor) = sender {
+            let intent = decode_intent(&row.intent)?;
+            if &intent.source == actor {
+                let notice = message_notices::state(tx, command).await?;
+                confirm()?;
+                return Ok(MessageOutcome::Recorded(receipt(
+                    &row.command_id,
+                    row.accepted_ms,
+                    intent,
+                    notice,
+                )));
+            }
+        }
+    } else if let Some(row) = preparation(tx, command).await? {
+        let matches = || announcements::matching_digest(row.announcement, &row.intent, sender);
+        let operator = matches!(sender, Sender::Operator(_));
+        if operator && matches()?.is_none() {
+            return Ok(MessageOutcome::Unavailable);
+        }
+        let remaining_ms = row.deadline_ms - transaction_time_ms(tx).await?;
+        if remaining_ms > 0 && (operator || matches()?.is_some()) {
+            confirm()?;
+            return Ok(MessageOutcome::Pending { remaining_ms });
+        }
+    }
+    Ok(MessageOutcome::Unavailable)
 }
 
 async fn close_submission(

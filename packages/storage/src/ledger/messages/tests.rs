@@ -375,6 +375,13 @@ async fn contract(storage: Storage) {
             .unwrap(),
         MessageOutcome::Unavailable
     );
+    assert_eq!(
+        storage
+            .lookup_operator_announcement("owner", &prepared.command_id)
+            .await
+            .unwrap(),
+        MessageOutcome::Unavailable
+    );
     let checks = AtomicUsize::new(0);
     let fail_after_insert = |_: &MessagePlacement| {
         if checks.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -435,6 +442,13 @@ async fn contract(storage: Storage) {
         ),
     );
     let first_write = first.unwrap();
+    assert_eq!(
+        storage
+            .lookup_operator_announcement("owner", &prepared.command_id)
+            .await
+            .unwrap(),
+        MessageOutcome::Unavailable
+    );
     assert_eq!(first_write.notice_state, "pending");
     assert_eq!(replay.unwrap(), first_write);
     let first = first_write.receipt.clone();
