@@ -150,6 +150,32 @@ Delivery returned `assignment_already_closed`. The input, admission,
 and Receipt counts for the original Task remained one each. The trial
 exited successfully, and the disposable processes stopped.
 
+### Final observation revision
+
+Ran the isolated native trial once on clean merge `a5495195`, which
+includes observation revision `093a9680`, with Claude Code 2.1.348 and
+Herdr 0.9.5. The Worker received no immediate SessionStart forwarding.
+Both fresh requests with the same Command ID succeeded after the
+manual exit. The Ledger recorded one reservation and one Transfer,
+335 ms after Herdr acknowledged the successor startup. Herdr's pane
+still reported the original UUID. The verified successor was the
+foreground child of the original launcher in the same terminal.
+Ordinary Execute selected the new Member, and its Task produced one
+matching input, one admission, and one correlated Receipt.
+
+After the original UUID resumed, the Server rejected Execute with the
+saved proof about five seconds after issuance, rejected a new Prepare
+with `member_pane_unseated`, and refused another admission for the old
+Delivery with `assignment_already_closed`. The old Task's input,
+admission, and Receipt counts stayed at one each. The trial exited 0,
+and its disposable processes stopped.
+
+| Check | Result |
+| --- | --- |
+| `cargo xtask check --postgres` | Exit 1. The first run stopped at Clippy on the merged test iterator. After the test-only correction in `d24b165e`, Clippy passed. The workspace run stopped after 115 passes and one failure in `managed_claude_live_parent_can_claim_after_server_replacement`. The synthetic child had no Claude PID registration or native socket peer, so the relay returned `unobserved` where the fixture expected `running`. The PostgreSQL target preflight passed, but the command did not reach its PostgreSQL test phase or documentation tests. |
+| PostgreSQL test selection run directly | Exit 0. All 53 selected tests passed on a separate disposable PostgreSQL 19.0 instance, using the same Nextest profile, ignored-test selection, and `postgres_` filter as the workspace command. The workspace command's inventory comparison was unexecuted. |
+| `cargo xtask check-plugin-compatibility` | Exit 0 after the test-only correction. The compatibility check reported 208 passes and 71 skipped checks. |
+
 ## Isolated native trial
 
 Used Claude Code 2.1.348, Herdr 0.9.5, a disposable Azami Server
