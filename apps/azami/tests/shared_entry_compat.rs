@@ -1074,19 +1074,13 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
         command
     };
     let list = ["task", "list", "--team", TEAM];
-    let commands = [&["member", "show", "--team", TEAM][..], &list, CREATE];
+    let commands = [&["member", "show", "--team", TEAM][..], &list, CREATE].into_iter();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let commands = commands
-        .into_iter()
-        .chain([&["member", "restart", "reviewer", "--fresh", "--team", TEAM][..]]);
+    let commands =
+        commands.chain([&["member", "restart", "reviewer", "--fresh", "--team", TEAM][..]]);
     for (session, args) in ["other-session", "fixture-session"]
         .into_iter()
-        .flat_map(|session| {
-            commands
-                .clone()
-                .into_iter()
-                .map(move |args| (session, args))
-        })
+        .flat_map(|session| commands.clone().map(move |args| (session, args)))
     {
         let output = member_command(session, args).output().await.unwrap();
         assert_eq!(output.status.code(), Some(15), "{args:?}: {output:?}");
