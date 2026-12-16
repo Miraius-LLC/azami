@@ -1222,7 +1222,14 @@ impl WorkerService for WorkerTransport {
             ));
         }
         use azami_protocol::azami::v1::DeliveryDeferralReason as WireReason;
+        use azami_protocol::azami::v1::DeliveryWaitingDetail as Detail;
         let reason = match request.reason.as_known() {
+            Some(WireReason::WorkerUnavailable)
+                if request.waiting_detail.as_known() == Some(Detail::WorkerMaintenance)
+                    && request.notice_retry_attempt == 0 =>
+            {
+                DeliveryDeferralReason::WorkerMaintenance
+            }
             Some(WireReason::NoEligibleNativeRoute) => {
                 DeliveryDeferralReason::NoEligibleNativeRoute
             }
@@ -1283,7 +1290,6 @@ impl WorkerService for WorkerTransport {
         };
         // Details report earlier route selection only. An older server ignores
         // the additive field and records the same base reason.
-        use azami_protocol::azami::v1::DeliveryWaitingDetail as Detail;
         let reason = if reason == DeliveryDeferralReason::NoEligibleNativeRoute
             && non_submission.is_none()
         {
@@ -1484,6 +1490,7 @@ fn delivery_receipt_error(error: DeliveryReceiptError) -> ConnectError {
             LedgerError::DeliveryTransition(_)
             | LedgerError::EventKindUnavailable
             | LedgerError::DeliveryObservationUnavailable
+            | LedgerError::DeliveryWorkerMaintenance
             | LedgerError::WorkerDeliveryConnectionExpired => {
                 ConnectError::failed_precondition(error.code())
             }

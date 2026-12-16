@@ -305,13 +305,14 @@ impl ClaudeReconciliation {
                 .get(id)
                 .and_then(|pane| pane.session.as_ref())
                 .map(|session| &session.id);
-            let evidence = tokio::time::timeout_at(
-                deadline.min(Instant::now() + PANE_BUDGET),
-                resolve(socket, pane, prior),
-            )
-            .await
-            .ok()
-            .flatten();
+            let pane_deadline = Instant::now() + PANE_BUDGET;
+            let evidence =
+                tokio::time::timeout_at(deadline.min(pane_deadline), resolve(socket, pane, prior))
+                    .await;
+            if !discovering && evidence.is_err() && deadline < pane_deadline {
+                self.known_cursor = Some(id.clone());
+            }
+            let evidence = evidence.ok().flatten();
             if let Some(evidence) = evidence
                 && (!evidence.continuity_only
                     || cold
@@ -1333,7 +1334,13 @@ mod tests {
             continuity_only: false,
         };
 
-        for expected in ["pane-1", "pane-3", "pane-8"] {
+        for expected in [
+            Some("pane-1"),
+            Some("pane-3"),
+            Some("pane-5"),
+            None,
+            Some("pane-8"),
+        ] {
             let mut refreshed = raw.clone();
             let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
             // Charge snapshot collection to the same clock as the pane checks.
@@ -1359,11 +1366,44 @@ mod tests {
                 )
                 .await;
             assert_eq!(Instant::now(), deadline);
-            assert!(refreshed[expected].session.is_some());
             assert!(refreshed["pane-0"].session.is_none());
-            assert_eq!(refreshed["pane-8"].session.is_some(), expected == "pane-8");
-            assert_eq!(refreshed["pane-1"].session.is_some(), expected == "pane-1");
-            assert_eq!(refreshed["pane-5"].session.is_some(), expected == "pane-3");
+            let observed: Vec<_> = refreshed
+                .iter()
+                .filter(|(_, pane)| pane.session.is_some())
+                .map(|(id, _)| id.as_str())
+                .collect();
+            assert_eq!(observed, expected.into_iter().collect::<Vec<_>>());
+            previous = refreshed;
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(start_paused = true)]
+    async fn the_last_pane_interrupted_by_the_refresh_deadline_starts_next() {
+        let raw = claude_panes(2);
+        let mut previous = Panes::new();
+        let mut state = ClaudeReconciliation::default();
+        for expected in ["pane-0", "pane-1"] {
+            let mut refreshed = raw.clone();
+            state
+                .reconcile(
+                    Path::new("unused"),
+                    &mut refreshed,
+                    &previous,
+                    Instant::now() + Duration::from_millis(250),
+                    |_, pane, _| {
+                        let delay = if pane.target.0 == "pane-0" { 100 } else { 200 };
+                        Box::pin(async move {
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                            Some(ClaudeEvidence {
+                                process: (1, std::num::NonZeroU64::MIN),
+                                continuity_only: false,
+                            })
+                        })
+                    },
+                )
+                .await;
+            assert!(refreshed[expected].session.is_some());
             previous = refreshed;
         }
     }

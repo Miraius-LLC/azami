@@ -131,6 +131,7 @@ pub(crate) fn delivery_refused(error: &ClientError) -> bool {
 pub enum OfferDeferralReason {
     NoEligibleRoute,
     ObservationUnavailable,
+    WorkerMaintenance,
     BindingChanged,
     AtCapacity,
     PayloadTooLarge,
@@ -162,6 +163,7 @@ fn deferral_request(
         OfferDeferralReason::ObservationUnavailable => {
             DeliveryDeferralReason::ObservationUnavailable
         }
+        OfferDeferralReason::WorkerMaintenance => DeliveryDeferralReason::WorkerUnavailable,
         OfferDeferralReason::BindingChanged => DeliveryDeferralReason::BindingChanged,
         OfferDeferralReason::AtCapacity => DeliveryDeferralReason::WorkerAtCapacity,
         OfferDeferralReason::PayloadTooLarge => DeliveryDeferralReason::PayloadTooLarge,
@@ -184,6 +186,11 @@ fn deferral_request(
         },
         delivery_id: offer.delivery_id,
         reason: reason.into(),
+        waiting_detail: if reason == DeliveryDeferralReason::WorkerUnavailable {
+            DeliveryWaitingDetail::WorkerMaintenance.into()
+        } else {
+            Default::default()
+        },
         ..Default::default()
     })
 }
@@ -1140,15 +1147,34 @@ pub mod native_input {
                 AdmissionStep::BindSession,
                 until(deadline, worker.bind_delivery_session(bind)).await,
             )?;
+            let begin = async || {
+                worker
+                    .begin_delivery_input(&offer.delivery_id, &binding.0, &event)
+                    .await
+            };
+            let mut retry_delay = Duration::from_millis(100);
+            let result = loop {
+                let result = until(deadline, begin()).await;
+                if !matches!(result, Some(Err(error))
+                    if offer.notice_attempt != 0 && error.code() == "delivery_observation_unavailable")
+                {
+                    break result;
+                }
+                // This refusal rolls back admission. The notice cannot unbind
+                // for reoffer, so keep the same bind and deadline.
+                if until(deadline, tokio::time::sleep(retry_delay))
+                    .await
+                    .is_none()
+                {
+                    break None;
+                }
+                retry_delay = (retry_delay * 2).min(Duration::from_millis(500));
+            };
             check_admission(
                 &catalog.messages,
                 &offer.run_id,
                 AdmissionStep::BeginInput,
-                until(
-                    deadline,
-                    worker.begin_delivery_input(&offer.delivery_id, &binding.0, &event),
-                )
-                .await,
+                result,
             )
         };
         match route_delivery(gate, &selected, route, request, admission).await {
@@ -1176,6 +1202,15 @@ pub mod native_input {
                 OfferDeferralReason::ObservationUnavailable
                     .report(worker, offer)
                     .await
+            }
+            Err(error) if error.code() == "delivery_worker_maintenance" => {
+                // Only work offers can recover through a deferred successor.
+                if offer.purpose.as_known() == Some(azami_client::DeliveryPurpose::Work) {
+                    OfferDeferralReason::WorkerMaintenance
+                        .report(worker, offer)
+                        .await?;
+                }
+                Ok(())
             }
             Err(error) if delivery_refused(&error) => Ok(()),
             Err(error) => Err(error),
@@ -1246,9 +1281,11 @@ pub mod native_input {
                     InputOutcome::AlreadyRecorded
                 }
                 Self::Rpc(error)
-                    if error.code() == "delivery_observation_unavailable"
-                        || (delivery_refused(error)
-                            && error.code() != "delivery_input_already_admitted") =>
+                    if matches!(
+                        error.code(),
+                        "delivery_observation_unavailable" | "delivery_worker_maintenance"
+                    ) || (delivery_refused(error)
+                        && error.code() != "delivery_input_already_admitted") =>
                 {
                     InputOutcome::RefusedBeforeInput
                 }

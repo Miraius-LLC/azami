@@ -1094,7 +1094,7 @@ impl ConnectedWorker {
         .await
     }
 
-    /// Consume the sole admission for a bound Delivery. This RPC is never retried.
+    /// Request the sole admission for a bound Delivery in a single RPC attempt.
     /// A missing response leaves the Delivery for reconciliation.
     pub async fn begin_delivery_input(
         &self,
@@ -2617,6 +2617,7 @@ fn delivery_rpc_error(error: ConnectError) -> ClientError {
             Some("delivery_invalid_transition") => "delivery_invalid_transition",
             Some("delivery_destination_changed") => "delivery_destination_changed",
             Some("delivery_observation_unavailable") => "delivery_observation_unavailable",
+            Some("delivery_worker_maintenance") => "delivery_worker_maintenance",
             Some("delivery_receipt_evidence_invalid") => "delivery_receipt_evidence_invalid",
             Some("delivery_outcome_recorded") => "delivery_outcome_recorded",
             Some("assignment_already_closed") => "assignment_already_closed",

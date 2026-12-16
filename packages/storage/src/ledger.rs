@@ -305,6 +305,7 @@ pub enum LedgerError {
     FormationPreparationRejected,
     MemberObservationUnavailable,
     DeliveryObservationUnavailable,
+    DeliveryWorkerMaintenance,
     WorkerCredentialRejected,
     WorkerDeliveryConnectionExpired,
     RunEnded,
@@ -342,6 +343,7 @@ impl LedgerError {
             Self::FormationPreparationRejected => "formation_preparation_rejected",
             Self::MemberObservationUnavailable => "member_observation_unavailable",
             Self::DeliveryObservationUnavailable => "delivery_observation_unavailable",
+            Self::DeliveryWorkerMaintenance => "delivery_worker_maintenance",
             Self::WorkerCredentialRejected => "worker_credential_rejected",
             Self::WorkerDeliveryConnectionExpired => "worker_delivery_connection_expired",
             Self::RunEnded => "run_ended",
@@ -427,6 +429,9 @@ impl std::fmt::Display for LedgerError {
             Self::DeliveryObservationUnavailable => f.write_str(
                 "The current Delivery destination observation is temporarily unavailable.",
             ),
+            Self::DeliveryWorkerMaintenance => {
+                f.write_str("The Worker is preparing for retirement.")
+            }
             Self::WorkerCredentialRejected => f.write_str("Worker credential rejected."),
             Self::WorkerDeliveryConnectionExpired => {
                 f.write_str("The Worker delivery subscription is no longer current.")

@@ -445,13 +445,10 @@ impl WorkerConnections {
         let mut nodes = self.nodes();
         let connection = current(&mut nodes, &destination.node_id, generation)
             .map_err(|_| LedgerError::WorkerDeliveryConnectionExpired)?;
-        if connection
+        let paused = connection
             .retirement
             .as_ref()
-            .is_some_and(|pause| pause.active(Instant::now()))
-        {
-            return Err(changed());
-        }
+            .is_some_and(|pause| pause.active(Instant::now()));
         let projection = &nodes
             .get(&destination.node_id)
             .ok_or_else(changed)?
@@ -459,14 +456,17 @@ impl WorkerConnections {
         if projection.input_observation_pending(&destination.pane_id) {
             return Err(LedgerError::DeliveryObservationUnavailable);
         }
-        projection
+        let revision = projection
             .current_input_binding_revision(
                 &destination.node_id,
                 &destination.pane_id,
                 &destination.session_id,
             )
-            .cloned()
-            .ok_or_else(changed)
+            .ok_or_else(changed)?;
+        if paused {
+            return Err(LedgerError::DeliveryWorkerMaintenance);
+        }
+        Ok(revision.clone())
     }
 
     #[cfg(test)]
