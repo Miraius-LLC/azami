@@ -99,6 +99,14 @@ SHALL be English. Status and next commands SHALL be language-independent.
 - **AND** guidance reuses the existing `cli-error-seat-identity-pending` message to start the intended agent if needed, complete one turn there, and refresh seating
 - **AND** `next_commands` contains `azami pane list`
 
+#### Scenario: Identify a pending seat in a Team creation request
+
+- **GIVEN** a requested Role targets a uniquely labeled, current, vacant pane whose session identity is pending
+- **WHEN** the CLI validates the initial seating for `azami team create`
+- **THEN** it identifies the Role and pane label and explains that the pane's user must finish its first agent turn before retrying
+- **AND** it submits neither a partial Team creation nor any input to the pane
+- **AND** enrolled creation may diagnose pending identity only within its authorized vacant-pane view
+
 #### Scenario: Do not present stale evidence as current readiness
 
 - **GIVEN** a pane's freshness is stale, including a row retaining a revision or a pending-identity issue

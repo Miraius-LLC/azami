@@ -2557,7 +2557,11 @@ impl SeatSelection {
     ) -> Result<SeatAdd, Failure> {
         let target = target_by_label(view, &self.label).map_err(|error| match error {
             TargetSelectionError::Invalid => Failure::InvalidSeatingSelection { subcommand },
-            TargetSelectionError::IdentityPending => Failure::SeatingIdentityPending { subcommand },
+            TargetSelectionError::IdentityPending => Failure::SeatingIdentityPending {
+                subcommand,
+                role: escape_terminal_text(&self.role, false),
+                label: escape_terminal_text(&self.label, false),
+            },
             TargetSelectionError::Stale => Failure::SeatingObservationStale { subcommand },
         })?;
         let session_id = target
@@ -4370,7 +4374,15 @@ mod tests {
             assert_eq!(report.recovery_action, Some("interact_with_agent"));
             let json = serde_json::to_value(&report).unwrap();
             assert_eq!(json["recovery_action"], "interact_with_agent");
-            assert!(report.message.contains("Complete one turn there"));
+            assert!(report.message.contains("Role “reviewer”"));
+            assert!(report.message.contains("pane “Codex”"));
+            assert!(report.message.contains("Ask the person using that pane"));
+            assert!(
+                failure
+                    .terminal_report(Language::Japanese)
+                    .message
+                    .contains("最初のやり取りを終えてもらってください")
+            );
         }
 
         view.panes[0].freshness = ObservationFreshness::Stale.into();
