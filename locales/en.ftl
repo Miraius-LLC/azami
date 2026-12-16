@@ -1037,3 +1037,7 @@ cli-member-rebind-unsent = Tasks whose input was kept without resending
 cli-member-rebind-continue = From the restored Member's seat, read its Tasks with
 cli-error-member-rebind-ineligible = The replacement could not be verified. The previous session may still be active, or the selected placement or observation changed. Preview the current candidates again.
 cli-error-member-rebind-unknown = The outcome of Command ID { $command } is unconfirmed. Inspect the Team's recorded seat before submitting another recovery.
+cli-member-rebind-owner-preview = The replacement session will receive this coordinator's Team management authority and access to unexpired private Messages.
+cli-member-rebind-messages = From the restored coordinator's seat, read retained private Messages with
+cli-member-rebind-owner-no-candidates = No verified replacement is available on the same target. Wait for the Worker to verify the current local session, then run this preview again.
+cli-error-coordinator-recovery-needs-owner = If the coordinator lost its seat, ask the Operator who owns the Team to recover it with member rebind --operator.

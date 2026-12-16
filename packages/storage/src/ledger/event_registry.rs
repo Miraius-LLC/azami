@@ -30,6 +30,7 @@ pub(super) enum GatedEventKind {
     MemberTransferred,
     MemberReseated,
     MemberRebound,
+    MessageNoticeRebound,
     AssignmentHandedOverByOperator,
     AssignmentCanceled,
     // Delivery codecs extend schema version 1 without a database migration.
@@ -56,7 +57,7 @@ pub(super) enum GatedEventKind {
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 31] = [
+    const ALL: [Self; 32] = [
         Self::RunStartedWithCommunication,
         Self::RunStartedWithName,
         Self::TeamRenamed,
@@ -68,6 +69,7 @@ impl GatedEventKind {
         Self::MemberTransferred,
         Self::MemberReseated,
         Self::MemberRebound,
+        Self::MessageNoticeRebound,
         Self::AssignmentHandedOverByOperator,
         Self::AssignmentCanceled,
         Self::DeliveryRegistered,
@@ -103,6 +105,7 @@ impl GatedEventKind {
             Self::MemberTransferred => "member_transferred",
             Self::MemberReseated => "member_reseated",
             Self::MemberRebound => "member_rebound",
+            Self::MessageNoticeRebound => "message_notice_rebound",
             Self::AssignmentHandedOverByOperator => "assignment_handed_over_by_operator",
             Self::AssignmentCanceled => "assignment_canceled",
             Self::DeliverySuccessorRegistered => "delivery_successor_registered",

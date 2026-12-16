@@ -107,6 +107,7 @@ jobs:
           AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_task_completion
           AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_team_mutation
           AZAMI_TEST_POSTGRES_MEMBER_REBIND_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_member_rebind
+          AZAMI_TEST_POSTGRES_COORDINATOR_REBIND_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_coordinator_rebind
           AZAMI_TEST_POSTGRES_ANNOUNCEMENT_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_announcement
           AZAMI_TEST_POSTGRES_ANNOUNCEMENT_NATIVE_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_announcement_native
           COMPILER_CACHE_KEY: ${{ steps.compiler-cache.outputs.cache-primary-key }}

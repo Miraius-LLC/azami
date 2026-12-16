@@ -1037,3 +1037,7 @@ cli-member-rebind-unsent = 入力を送り直さなかった Task
 cli-member-rebind-continue = 立て直した Member の席から Task を確認してください
 cli-error-member-rebind-ineligible = 新しい席を確かめられませんでした。元の会話がまだ動いているか、選んだ席や観測が変わりました。現在の候補を表示し直してください。
 cli-error-member-rebind-unknown = Command ID { $command } の結果は未確認です。もう一度立て直す前に、Team に記録された席を確かめてください。
+cli-member-rebind-owner-preview = 新しい会話に、この司令塔のチーム管理権限と、有効期限内の非公開 Message を読む権限が移ります。
+cli-member-rebind-messages = 立て直した司令塔の席から、保持されている非公開 Message を確認してください
+cli-member-rebind-owner-no-candidates = 同じ窓に確認済みの候補がありません。Worker が現在のローカル会話を確かめてから、候補を表示し直してください。
+cli-error-coordinator-recovery-needs-owner = 司令塔が席を失った場合は、そのチームを所有する Operator に member rebind --operator での復旧を頼んでください。

@@ -832,6 +832,7 @@ async fn contract(storage: Storage) {
     );
     notice_scan_restores_each_team_once(&storage).await;
     announcement_contract(&storage).await;
+    coordinator_notice_rebind_preserves_schedule(&storage).await;
 }
 
 async fn announcement_contract(storage: &Storage) {
@@ -1925,4 +1926,280 @@ async fn message_name_upgrade(storage: Storage, through: i64, naming: i64) {
         received.body.as_deref(),
         Some("Reply to the retained Team by ID")
     );
+}
+
+async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
+    use crate::{MemberRebind, RebindAuthority};
+    use azami_formation::{
+        DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, DeliveryReceiptRecord,
+        DeliveryReceiptSource, DeliveryReceiptStage,
+    };
+
+    let node = "node-coordinator-rebind";
+    worker(storage, node, 3).await;
+    let [lead, member] = seed_team(storage, "run:rebound-notices", "owner", node, 3).await;
+    let pending = send(storage, &member, MessageRoute::OwnCoordinator, "Pending").await;
+    let expired = send(storage, &member, MessageRoute::OwnCoordinator, "Expired").await;
+    let bodyless = send(storage, &member, MessageRoute::OwnCoordinator, "Bodyless").await;
+    let admitted = send(storage, &member, MessageRoute::OwnCoordinator, "Admitted").await;
+    let delivery = |message: &MessageReceipt| DeliveryId(format!("delivery:{}", message.id));
+    let pending_id = delivery(&pending);
+    let admitted_id = delivery(&admitted);
+    let offers = storage
+        .message_notice_candidates(node, "old-generation")
+        .await
+        .unwrap();
+    let offer = offers
+        .iter()
+        .find(|offer| offer.delivery == pending_id)
+        .unwrap();
+    assert!(
+        storage
+            .reserve_message_notice(offer, "old-generation", (ORIGIN, &member.digest), || Ok(()))
+            .await
+            .unwrap()
+    );
+    storage
+        .retry_message_notice(
+            &pending_id,
+            ("node-a", "old-generation"),
+            1,
+            (ORIGIN, &member.digest),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+
+    let team = lead.team();
+    let evidence = DeliveryHookEvidence {
+        session_id: lead.binding.session_id.clone(),
+        token_digest: [19; 32],
+    };
+    let fixture_event = |id: &str, transition| NewLedgerEvent {
+        event_id: id.into(),
+        occurred_at: 5,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: Some(lead.binding.node_id.clone()),
+        command_id: Some(id.into()),
+        causation_id: Some(admitted_id.0.clone()),
+        event: RunEvent {
+            run: team.clone(),
+            transition,
+        },
+    };
+    let admitted_offer = offers
+        .iter()
+        .find(|offer| offer.delivery == admitted_id)
+        .unwrap();
+    assert!(
+        storage
+            .reserve_message_notice(
+                admitted_offer,
+                "old-generation",
+                (ORIGIN, &member.digest),
+                || Ok(())
+            )
+            .await
+            .unwrap()
+    );
+    let bind = fixture_event(
+        &format!("worker-bind:{}:old-generation:1", admitted_id.0),
+        RunTransition::BindDeliverySession {
+            delivery: admitted_id.clone(),
+            evidence: evidence.clone(),
+            native_session_id: Some("fixture-native-session".into()),
+        },
+    );
+    storage
+        .append_worker_delivery_evidence_for_offer(&bind, Some("old-generation"), || Ok(()))
+        .await
+        .unwrap();
+    assert!(
+        storage
+            .append_delivery_input_admission(
+                &admitted_id,
+                &lead.binding.node_id,
+                DeliveryInputBinding {
+                    generation: "old-generation",
+                    expected_session_id: &lead.binding.session_id,
+                    bind_event_id: &bind.event_id,
+                },
+                (1_000, 0),
+                || Ok(()),
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    for (sql, arg) in [
+        (
+            "UPDATE azami_message_notices SET deadline_ms = 1 WHERE delivery_id = $1",
+            delivery(&expired).0,
+        ),
+        (
+            "DELETE FROM azami_message_bodies WHERE sequence IN (SELECT m.sequence FROM azami_messages m JOIN azami_message_notices n USING (command_id) WHERE n.delivery_id = $1)",
+            delivery(&bodyless).0,
+        ),
+    ] {
+        execute!(&mut tx, |connection| sqlx::query(sql)
+            .bind(&arg)
+            .execute(connection))
+        .unwrap();
+    }
+    tx.finish(Ok(())).await.unwrap();
+
+    let recipient = &lead.placement.seat.member;
+    let destination = SeatBinding {
+        session_id: "replacement".into(),
+        ..lead.binding.clone()
+    };
+    assert!(matches!(
+        storage
+            .read_rebind_placement(&team, &RebindAuthority::Owner("another-owner"), recipient)
+            .await,
+        Err(LedgerError::RunActorRequired)
+    ));
+    let (before, _) = storage
+        .read_rebind_placement(&team, &RebindAuthority::Owner("owner"), recipient)
+        .await
+        .unwrap();
+    let retry = before.message_notice_attempt(&pending_id).unwrap();
+    assert_eq!(retry.0, 2);
+    let command = |command_id| MemberRebind {
+        run: &team,
+        member: recipient,
+        previous_placement: &lead.placement.event_id,
+        destination: &destination,
+        binding_revision: "replacement-revision",
+        command_id,
+        occurred_at: 10,
+    };
+    assert!(matches!(
+        storage
+            .rebind_member(
+                command("rejected-rebind"),
+                RebindAuthority::Owner("owner"),
+                async |_| Ok(((), Err(LedgerError::TargetSessionIneligible)))
+            )
+            .await,
+        Err(LedgerError::TargetSessionIneligible)
+    ));
+    let before = storage.read_run_events(&team).await.unwrap();
+    assert!(!before.iter().any(|row| matches!(
+        row.entry.event.transition,
+        RunTransition::MemberRebound { .. }
+    )));
+    let outcome = storage
+        .rebind_member(
+            command("confirmed-rebind"),
+            RebindAuthority::Owner("owner"),
+            async |_| Ok(((), Ok(()))),
+        )
+        .await
+        .unwrap();
+    let rows = storage.read_run_events(&team).await.unwrap();
+    let handoffs: Vec<_> = rows
+        .iter()
+        .filter_map(|row| match &row.entry.event.transition {
+            RunTransition::RebindMessageNotice {
+                delivery,
+                predecessor,
+                ..
+            } => Some((delivery, predecessor)),
+            _ => None,
+        })
+        .collect();
+    let [(successor, predecessor)] = handoffs.as_slice() else {
+        panic!("exactly one notice remains eligible");
+    };
+    assert_eq!(*predecessor, &pending_id);
+    assert_eq!(
+        outcome.projection.message_notice_attempt(successor),
+        Some(retry)
+    );
+    assert_eq!(
+        outcome.projection.message_notice_destination(successor),
+        Some(&destination)
+    );
+    assert!(
+        !storage
+            .reserve_message_notice(offer, "stale-generation", (ORIGIN, &member.digest), || Ok(
+                ()
+            ))
+            .await
+            .unwrap()
+    );
+    let late = fixture_event(
+        "late-original-notice-receipt",
+        RunTransition::RecordDeliveryReceipt {
+            delivery: admitted_id.clone(),
+            receipt: DeliveryReceiptRecord {
+                event_id: "late-original-notice-receipt".into(),
+                occurred_at: 5,
+                source_at: None,
+                stage: DeliveryReceiptStage::TurnStarted,
+                source: DeliveryReceiptSource::AgentHook,
+                after_run_end: false,
+            },
+            hook_evidence: Some(DeliveryHookEvidence {
+                session_id: "fixture-native-session".into(),
+                ..evidence
+            }),
+        },
+    );
+    storage
+        .append_worker_delivery_evidence_for_offer(&late, Some("old-generation"), || Ok(()))
+        .await
+        .unwrap();
+    let current = Run::replay(
+        &storage
+            .read_run_events(&team)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.entry.event)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert_eq!(current.delivery_receipts(&admitted_id).len(), 1);
+    assert!(current.delivery_receipts(successor).is_empty());
+
+    storage.sweep_messages().await.unwrap();
+    assert_eq!(
+        storage
+            .recorded_owner_rebind(&team, recipient, "owner", "confirmed-rebind")
+            .await
+            .unwrap()
+            .projection
+            .message_notice_attempt(successor),
+        Some(retry)
+    );
+    assert!(matches!(
+        storage
+            .recorded_owner_rebind(&team, recipient, "another-owner", "confirmed-rebind")
+            .await,
+        Err(LedgerError::RunActorRequired)
+    ));
+    let (_, current_event) = storage
+        .read_rebind_placement(&team, &RebindAuthority::Owner("owner"), recipient)
+        .await
+        .unwrap();
+    storage.revoke_worker_registration(node).await.unwrap();
+    assert!(matches!(
+        storage
+            .rebind_member(
+                MemberRebind {
+                    previous_placement: &current_event,
+                    destination: &lead.binding,
+                    ..command("revoked-node")
+                },
+                RebindAuthority::Owner("owner"),
+                async |_| Ok(((), Ok(())))
+            )
+            .await,
+        Err(LedgerError::TargetSessionIneligible)
+    ));
 }

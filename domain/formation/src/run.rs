@@ -330,6 +330,11 @@ pub enum RunTransition {
         delivery: DeliveryId,
         predecessor: DeliveryId,
     },
+    RebindMessageNotice {
+        delivery: DeliveryId,
+        predecessor: DeliveryId,
+        destination: SeatBinding,
+    },
     RegisterReboundDelivery {
         delivery: DeliveryId,
         predecessor: DeliveryId,
@@ -422,6 +427,7 @@ impl RunTransition {
             | Self::RecordOperatorMessage { .. }
             | Self::RetryMessageNotice { .. }
             | Self::RegisterDeliverySuccessor { .. }
+            | Self::RebindMessageNotice { .. }
             | Self::RegisterReboundDelivery { .. }
             | Self::MemberRebound { .. }
             | Self::RecordDeliveryRecovery { .. }
@@ -909,6 +915,11 @@ impl Run {
                 delivery,
                 predecessor,
             } => self.register_delivery_successor(delivery, predecessor),
+            RunTransition::RebindMessageNotice {
+                delivery,
+                predecessor,
+                destination,
+            } => self.rebind_message_notice(delivery, predecessor, destination),
             RunTransition::RegisterReboundDelivery {
                 delivery,
                 predecessor,
@@ -1541,6 +1552,47 @@ impl TaskState {
 }
 
 impl Run {
+    /// Whether the current notice can be fenced without invalidating admitted input.
+    pub fn can_rebind_message_notice(&self, delivery: &DeliveryId, old: &SeatBinding) -> bool {
+        self.message_notice_destination(delivery) == Some(old)
+            && self.deliveries[delivery].input.is_none()
+    }
+
+    fn rebind_message_notice(
+        &mut self,
+        delivery: &DeliveryId,
+        predecessor: &DeliveryId,
+        destination: &SeatBinding,
+    ) -> Result<(), TransitionError> {
+        let member = self
+            .message_notices
+            .get(predecessor)
+            .ok_or(TransitionError::InvalidDeliveryDestination)?
+            .clone();
+        let previous = &self.deliveries[predecessor];
+        if !previous.retired
+            || previous.input.is_some()
+            || previous.successor.is_some()
+            || previous.destination.node_id != destination.node_id
+            || previous.destination.pane_id != destination.pane_id
+        {
+            return Err(TransitionError::InvalidDeliveryDestination);
+        }
+        let retry = previous.notice_retry;
+        self.register_message_notice(delivery, &member, destination)?;
+        let next = self
+            .deliveries
+            .get_mut(delivery)
+            .expect("registered notice");
+        next.notice_retry = retry;
+        next.predecessor = Some(predecessor.clone());
+        self.deliveries
+            .get_mut(predecessor)
+            .expect("previous notice")
+            .successor = Some(delivery.clone());
+        Ok(())
+    }
+
     fn register_message_notice(
         &mut self,
         delivery: &DeliveryId,

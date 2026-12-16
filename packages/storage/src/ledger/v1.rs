@@ -515,6 +515,7 @@ impl TryFrom<&RunTransition> for Payload {
             | RunTransition::RegisterMessageNotice { .. }
             | RunTransition::RetryMessageNotice { .. }
             | RunTransition::RegisterDeliverySuccessor { .. }
+            | RunTransition::RebindMessageNotice { .. }
             | RunTransition::RegisterReboundDelivery { .. }
             | RunTransition::RecordDeliveryRecovery { .. } => {
                 return Err(serde::ser::Error::custom(
