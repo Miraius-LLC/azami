@@ -158,7 +158,7 @@ pub(super) async fn read_status_with_entry(
     entry: Option<azami_storage::MemberReadScope<'_>>,
 ) -> ServiceResult<ReadRunStatusResponse> {
     if request.message_recipients_only {
-        if request.team_name.is_some() || entry.is_some() {
+        if request.team_name.is_some() {
             return Err(ConnectError::invalid_argument("invalid_arguments"));
         }
         let id = run_id(request.run_id)?;
@@ -713,18 +713,17 @@ async fn list_active_teams(
     request: azami_protocol::azami::v1::ListActiveTeamsRequest,
 ) -> ServiceResult<azami_protocol::azami::v1::ListActiveTeamsResponse> {
     let principal = principal_from_request_extensions(&ctx)?;
+    let limit = team_directory_limit(&request)?;
     let directory = lifecycle
         .read_team_directory(principal, request.machine_id.as_deref())
         .await
         .map_err(|error| read_error(ReadRunError::Load(error)))?;
-    Response::ok(team_directory_response(directory, &request)?)
+    Response::ok(team_directory_response(directory, &request, limit)?)
 }
 
-pub(crate) fn team_directory_response(
-    directory: azami_application::TeamDirectory,
+pub(crate) fn team_directory_limit(
     request: &azami_protocol::azami::v1::ListActiveTeamsRequest,
-) -> Result<azami_protocol::azami::v1::ListActiveTeamsResponse, ConnectError> {
-    use azami_protocol::azami::v1::{ActiveTeam, ListActiveTeamsResponse};
+) -> Result<usize, ConnectError> {
     let limit = match request.page_size {
         0 => 50,
         1..=100 => request.page_size as usize,
@@ -737,6 +736,15 @@ pub(crate) fn team_directory_response(
     {
         return Err(DirectoryInputError::InvalidRequest.rpc_error());
     }
+    Ok(limit)
+}
+
+pub(crate) fn team_directory_response(
+    directory: azami_application::TeamDirectory,
+    request: &azami_protocol::azami::v1::ListActiveTeamsRequest,
+    limit: usize,
+) -> Result<azami_protocol::azami::v1::ListActiveTeamsResponse, ConnectError> {
+    use azami_protocol::azami::v1::{ActiveTeam, ListActiveTeamsResponse};
     let (entries, next_page_token) = directory_page(directory, request, limit)?;
     Ok(ListActiveTeamsResponse {
         teams: entries

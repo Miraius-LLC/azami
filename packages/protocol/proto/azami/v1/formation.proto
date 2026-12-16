@@ -1334,7 +1334,8 @@ message DiscoverMemberSeatsResponse {
 
 // Deliberately separate from the coordinator's full picker projection.
 message ListMemberPanesRequest {
-  string run_id = 1;
+  reserved 1;
+  reserved "run_id";
 }
 
 message ListMemberPanesResponse {

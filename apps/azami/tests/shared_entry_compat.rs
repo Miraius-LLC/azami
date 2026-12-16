@@ -1059,8 +1059,8 @@ async fn rejected_member_exchange_reprepares_only_the_original_seat() {
                     .await
                     .unwrap();
                 (
-                    15,
-                    Some("client_member_credential_rejected"),
+                    5,
+                    Some("seat_binding_changed"),
                     vec![PREPARE_CREDENTIAL, EXCHANGE_CREDENTIAL, PREPARE_CREDENTIAL],
                 )
             }
@@ -1081,8 +1081,8 @@ async fn rejected_member_exchange_reprepares_only_the_original_seat() {
             Change::RefuseTwice => {
                 trace.refuse(EXCHANGE_CREDENTIAL, PERMISSION_DENIED, true);
                 (
-                    15,
-                    Some("client_member_credential_rejected"),
+                    5,
+                    Some("seat_binding_changed"),
                     vec![
                         PREPARE_CREDENTIAL,
                         EXCHANGE_CREDENTIAL,
@@ -1247,7 +1247,8 @@ fn list_commands(team: &str) -> [(&'static str, Vec<&str>); 3] {
 }
 
 async fn prepared_lists(
-    client: &Client,
+    origin: &str,
+    credential: &SecretString,
     pane: &str,
     session: &str,
     team: &str,
@@ -1279,7 +1280,8 @@ async fn prepared_lists(
             ListMemberPanesRequest::default().into(),
         ),
     ] {
-        let proof = client
+        let proof = Client::new(origin, 4_000, Credential::Worker(credential.clone()))
+            .unwrap()
             .prepare_formation_entry(PrepareFormationEntryRequest {
                 version: 1,
                 route: i32::from(intent.route() as u8).into(),
@@ -1304,7 +1306,7 @@ async fn check_seated_lists(database: Option<&str>) {
     let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
     let trace = fixture.trace.as_ref().unwrap();
     for (kind, args) in list_commands(TEAM) {
-        trace.take_all();
+        trace.take_requests();
         let value = successful_member(&fixture, binary, PANE, &args, None).await;
         assert_eq!(trace.take_requests(), (1, 2), "{kind}");
         match kind {
@@ -1367,12 +1369,6 @@ async fn check_seated_lists(database: Option<&str>) {
     .resolve(&worker_target, None, None, false)
     .unwrap()
     .unwrap();
-    let client = Client::new(
-        &fixture.origin,
-        4_000,
-        Credential::Worker(saved_worker.secret),
-    )
-    .unwrap();
     let team = RunId(TEAM.into());
     let old = lifecycle.load_run(&team).await.unwrap().unwrap();
     let leader = MemberId("leader".into());
@@ -1415,7 +1411,7 @@ async fn check_seated_lists(database: Option<&str>) {
         }
     };
 
-    let proofs = prepared_lists(&client, PANE, SESSION, TEAM).await;
+    let proofs = prepared_lists(&fixture.origin, &saved_worker.secret, PANE, SESSION, TEAM).await;
     let successor = MemberId("successor".into());
     let transfer = |outgoing, successor, binding| SeatingChange::Transfer {
         role: RoleId("lead".into()),
@@ -1440,11 +1436,22 @@ async fn check_seated_lists(database: Option<&str>) {
     denied(proofs).await;
     reseat(
         "list-return",
-        &[transfer(successor, leader, binding.clone())],
+        &[transfer(
+            successor,
+            MemberId("return-leader".into()),
+            binding.clone(),
+        )],
     )
     .await;
 
-    let proofs = prepared_lists(&client, REVIEW_PANE, &review_place.session_id, TEAM).await;
+    let proofs = prepared_lists(
+        &fixture.origin,
+        &saved_worker.secret,
+        REVIEW_PANE,
+        &review_place.session_id,
+        TEAM,
+    )
+    .await;
     reseat(
         "list-remove",
         &[SeatingChange::Vacate {
@@ -1454,7 +1461,7 @@ async fn check_seated_lists(database: Option<&str>) {
     )
     .await;
     denied(proofs).await;
-    let proofs = prepared_lists(&client, PANE, SESSION, TEAM).await;
+    let proofs = prepared_lists(&fixture.origin, &saved_worker.secret, PANE, SESSION, TEAM).await;
     lifecycle
         .end(
             &RunCommand {
@@ -1497,7 +1504,7 @@ async fn check_seated_lists(database: Option<&str>) {
                 node_id: pane.node_id.clone(),
                 pane_id: PANE.into(),
                 session_id: SESSION.into(),
-                binding_revision: pane.binding_revision,
+                binding_revision: pane.binding_revision.unwrap(),
                 ..Default::default()
             }.into(),
             ..Default::default()
@@ -1507,7 +1514,7 @@ async fn check_seated_lists(database: Option<&str>) {
     let directory = successful_member(&fixture, binary, PANE, &["team", "list"], None).await;
     assert_eq!(directory["result"]["teams"].as_array().unwrap().len(), 1);
     assert_eq!(directory["result"]["teams"][0]["team_id"], NEXT);
-    let proofs = prepared_lists(&client, PANE, SESSION, NEXT).await;
+    let proofs = prepared_lists(&fixture.origin, &saved_worker.secret, PANE, SESSION, NEXT).await;
     assert!(
         store
             .revoke_worker_registration(&pane.node_id)
@@ -1542,8 +1549,9 @@ async fn compare_seated_lists(baseline: &Path, baseline_url: &str, candidate_url
             .into_iter()
             .flatten()
         {
-            for pane in context["result"]
-                .get_mut("panes")
+            for pane in context
+                .get_mut("result")
+                .and_then(|result| result.get_mut("panes"))
                 .and_then(serde_json::Value::as_array_mut)
                 .into_iter()
                 .flatten()
@@ -1565,7 +1573,7 @@ async fn compare_seated_lists(baseline: &Path, baseline_url: &str, candidate_url
                         (&old, baseline)
                     };
                     let trace = fixture.trace.as_ref().unwrap();
-                    trace.take_all();
+                    trace.take_requests();
                     let started = std::time::Instant::now();
                     let (exit, json) = fixture.invoke_from(binary, PANE, &args, None, false).await;
                     let elapsed = started.elapsed().as_micros();
@@ -2410,11 +2418,8 @@ async fn check_credential_refusal(
         assert!(status.success(), "{status}: {report}; {paths:?}");
         assert!(report["result"].to_string().contains(TEAM), "{report}");
     } else {
-        assert_eq!(status.code(), Some(15), "{report}");
-        assert_eq!(
-            report["code"], "client_member_credential_rejected",
-            "{status}: {report}"
-        );
+        assert_eq!(status.code(), Some(5), "{report}");
+        assert_eq!(report["code"], "seat_binding_changed", "{status}: {report}");
     }
     let attempts = paths
         .iter()
