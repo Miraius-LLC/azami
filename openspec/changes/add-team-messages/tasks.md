@@ -93,6 +93,13 @@
 
 ## 4. Integrated verification
 
+- [x] Move Message read and explicit Command ID lookup to shared Formation
+  entry. Verify one connection and two RPCs, seat revocation, recovery
+  across replacement, and no writes during lookup.
+- [x] Follow-up: move new Message sends to shared entry and remove the
+  dedicated RPC and header. Verify one connection and two RPCs, no
+  reservation on proof issuance failure, no new reservation after the ID
+  is known, and the Message and Report byte limits.
 - [ ] 4.1 Exercise seated Member to coordinator, coordinator to Member, and
   cross-Node coordinator to coordinator through matching CLI, Server and
   Worker builds. For cross-Node delivery, assert a distinctive test body

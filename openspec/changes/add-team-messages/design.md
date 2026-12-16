@@ -185,6 +185,44 @@ and cannot create or reopen one. A committed write consumes the
 preparation in the same transaction as its receipt. The minting path
 must never intentionally reuse an ID.
 
+### Shared Formation transport
+
+Use Prepare and Execute on one transport for inbox
+reads, exact reads and explicit Command ID lookup. Preparation selects
+the verified active seat and binds the read intent. Execution calls the
+existing authorized read snapshot. Explicit lookup never submits a
+Message.
+
+Prepare and Execute use one transport for fresh sends. Prepare
+selects the acting seat and creates the existing durable Message
+preparation in one writer transaction. It verifies the Worker
+registration, placement Event and live observation in that transaction.
+Reuse the existing destination resolution and quota checks on that
+transaction. Roll back the preparation if proof cannot be issued.
+The CLI rechecks the local pane and session after the reply and before
+sending the body. If it stops here, the unused reservation expires under
+the existing caps, deadline and sweep. No cancellation RPC is needed.
+
+Execute classifies Submit as a write and consumes its proof inside the
+submission transaction at the authorization boundary. Pin the first
+received Command ID. All subsequent operations use that ID and the
+existing preparation or receipt. Reissuing proof cannot insert a
+reservation, extend its deadline or resolve the destination again. After
+possible dispatch, reconcile by lookup. A pending lookup permits at
+most one resubmission by the invocation holding the original body.
+Pending is not proof of non-dispatch. The existing writer fence and
+intent check make resubmitting that ID safe. Missing or expired rows and
+lost seat authority stop recovery. Before receiving an ID, the CLI may
+retry the fresh preparation within the original invocation deadline.
+
+Proof preparation does not fetch the body or disclose a receipt. Message
+uses the shared Worker bearer and Formation proof. Preserve Message's
+typed refusals and redaction. Keep the existing bounded 4 MiB shared
+Connect request envelope, including space for JSON escaping and
+metadata. This preserves valid requests on the existing Task routes.
+Check the 16 KiB decoded Message body before storage dispatch and
+retain the 64 KiB Report body limit.
+
 Reuse bounded Server maintenance to close expired preparations by removing
 their open records. Run the sweep on startup and at least every 30 seconds
 while the Server is healthy. Scan by earliest deadline. Closure and submission
