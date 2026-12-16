@@ -109,6 +109,31 @@ reported `unobserved` instead of `running`. The test that rejects Member
 commands without foreground evidence passed. The fixture processes
 were stopped.
 
+### Repeat without immediate startup forwarding to the Worker
+
+Ran the isolated native trial on clean merge `c5e3fbcf`, which includes
+observation revision `d32ec4c6`. Kept the launcher's private startup
+hook, the normal Herdr startup hook, and the prompt Receipt hook. The
+fixture had no hook forwarding SessionStart to the Azami Worker.
+
+Both fresh requests with the same Command ID succeeded and produced one
+reservation and one Transfer. The raw Herdr pane UUID stayed at the
+original value. The Transfer used the verified successor UUID and was
+recorded 596 ms after the local hook proxy saw Herdr acknowledge the
+successor startup, within the 15-second registration budget. The
+successor was foreground in the original terminal and was a direct
+child of the original launcher. Ordinary `member show` selected the
+new Member. Its Task produced one matching transcript input, one
+admission, and one correlated `turn_started` Receipt.
+
+After manually resuming the original UUID, the Server rejected the
+saved proof about six seconds after issuance, within its 30-second
+lifetime. It also rejected a new Prepare because the binding was no
+longer current and refused another admission for the settled Delivery.
+There was no additional matching input, admission, or Receipt. The
+native trial exited successfully and its fixture processes stopped.
+The synthetic unexpired-proof regression was not rerun.
+
 ## Isolated native trial
 
 Used Claude Code 2.1.348, Herdr 0.9.5, a disposable Azami Server
