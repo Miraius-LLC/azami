@@ -1014,7 +1014,8 @@ impl WorkerTransport {
             .team
             .as_ref()
             .map(|team| RunId(team.clone()));
-        self.storage
+        let result = self
+            .storage
             .with_member_entry_authority(
                 MemberEntryQuery {
                     binding: &pending.binding,
@@ -1044,16 +1045,38 @@ impl WorkerTransport {
                 | LedgerError::InvalidEvent
                 | LedgerError::UnsupportedSchemaVersion(_) => EntryError::Rejected.rpc_error(),
                 _ => super::registry_unavailable(),
-            })
+            });
+        self.finish_prepared_read(pending, token, result)
+    }
+
+    pub(super) fn consume_entry_proof(
+        &self,
+        scope: &PreparedEntry,
+        token: &str,
+    ) -> Result<(), EntryError> {
+        self.formation_preparations
+            .lock()
+            .expect("Formation preparation mutex")
+            .consume(token, scope, Instant::now())
     }
 
     fn consume_read_proof(&self, current: &PreparedEntry, token: &str) -> Result<(), LedgerError> {
         self.confirm_entry_live(current)?;
-        self.formation_preparations
-            .lock()
-            .expect("Formation preparation mutex")
-            .consume(token, current, Instant::now())
+        self.consume_entry_proof(current, token)
             .map_err(|_| LedgerError::SeatBindingChanged)
+    }
+
+    fn finish_prepared_read<T>(
+        &self,
+        pending: &PreparedEntry,
+        token: &str,
+        result: Result<T, ConnectError>,
+    ) -> Result<T, ConnectError> {
+        if result.is_err() {
+            // The read can fail before reaching the authority callback that spends the proof.
+            let _ = self.consume_entry_proof(pending, token);
+        }
+        result
     }
 
     async fn execute_prepared_read(
@@ -1127,7 +1150,8 @@ impl WorkerTransport {
                         request,
                         Some(view_scope(placement)),
                     )
-                    .await?;
+                    .await;
+                    let response = self.finish_prepared_read(&pending, token, response)?;
                     contexts.push(response.body);
                 }
                 self.confirm_entry_live(&pending)
@@ -1155,7 +1179,8 @@ impl WorkerTransport {
                         request,
                         Some(view_scope(placement)),
                     )
-                    .await?;
+                    .await;
+                    let response = self.finish_prepared_read(&pending, token, response)?;
                     contexts.push(response.body);
                 }
                 self.confirm_entry_live(&pending)
@@ -1989,6 +2014,30 @@ mod tests {
             panic!("expected the selected Team's inbox");
         };
         assert_eq!(inboxes.contexts.len(), 1);
+
+        let (pending, proof) = prepare(list, Some(&lead)).await;
+        let invalid = transport
+            .execute_prepared_read(
+                WireCommand::from(ReadInboxRequest {
+                    run_id: lead.0.clone(),
+                    open_only: true,
+                    after_sequence: 1,
+                    ..Default::default()
+                }),
+                pending.clone(),
+                proof.expose_secret(),
+            )
+            .await
+            .expect_err("an obsolete cursor must be rejected");
+        assert_eq!(invalid.message.as_deref(), Some("invalid_task_list_cursor"));
+        let reused = transport
+            .execute_prepared_read(list_command(lead.0.clone()), pending, proof.expose_secret())
+            .await
+            .expect_err("the failed read must spend the proof");
+        assert_eq!(
+            reused.message.as_deref(),
+            Some("formation_preparation_rejected")
+        );
 
         let (pending_list, list_proof) = prepare(list, Some(&lead)).await;
         let (pending_show, show_proof) = prepare(Intent::TeamShow, Some(&lead)).await;
