@@ -13,9 +13,9 @@ another Member discards continuity the coordinator needs.
   placement and the replacement binding on the same enrolled Node.
 - Preserve the Member ID, Role, Task IDs and history. A replacement
   Delivery stays in the original lineage and requires definitive
-  non-submission recorded for the prior admission. Keep uncertain
-  or accepted input on its original Delivery and show the continuation
-  path.
+  non-submission recorded for the head's exact admission. Retire old
+  offers without discarding their evidence. Show how to continue a Task
+  whose input was not resent.
 - Reuse an existing verified Worker route for Claude Code or Codex. This
   proposal covers seating after an agent has already started.
 
