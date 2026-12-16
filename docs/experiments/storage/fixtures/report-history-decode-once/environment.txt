@@ -1,0 +1,6 @@
+Local development machine, release profile, one test thread
+Darwin 27.3.0 arm64
+Logical CPUs: 18
+rustc 1.100.1 (20ddd0171 2026-11-25)
+One-minute load: 16.14
+Test executable SHA-256: d64c4070bf407aff1c3e0ad4ee9ee07523d81ab2b26f205cc375a255f1d03a47
