@@ -154,7 +154,10 @@ its greeting. A v1 host or child continues to handle ordinary Receipts.
 The host forwards admission-required Receipts only to a v2 child, and
 leaves them queued while a v1 child runs. Older hosts leave the separate
 late Receipt spool in place on rollback. A compatible host can forward
-those Receipts after restart using the original Command ID. Retire the v1
+those Receipts after restart using the original Command ID. If a v1 host
+saved another Receipt with that ID, coalesce only matching evidence.
+Settle a distinct Receipt independently and preserve both rejection records
+if the Server rejects both. Retire the v1
 control shape only after the v2 rollout is complete. If evidence contradicts a recorded
 definitive non-submission, retain the existing rejection and diagnosis.
 A late Receipt cannot acknowledge a successor, reopen old input, or

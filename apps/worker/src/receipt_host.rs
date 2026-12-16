@@ -10,7 +10,7 @@ use crate::{
     connection::{PendingHookReceipt, ReceiptSubmission, classify_receipt_submission},
     hook_receipts::{
         Listener, MAX_PENDING_RECEIPTS, ReceiptStore, acknowledge_intake, log_intake_failure,
-        receipt_delivery_id, validate_intake,
+        receipt_delivery_id, same_receipt_evidence, validate_intake,
     },
     native_input::HookReceiptValidationError,
 };
@@ -195,11 +195,7 @@ impl ReceiptHost {
             .expect("receipt host queue")
             .pending
             .iter()
-            .any(|item| {
-                item.request.command_id == request.command_id
-                    && item.request.receipt == request.receipt
-                    && item.request.hook_evidence == request.hook_evidence
-            });
+            .any(|item| same_receipt_evidence(&item.request, &request));
         if saved {
             acknowledge_intake(&mut peer).await;
             return Ok(());
@@ -304,24 +300,24 @@ impl ReceiptHost {
         let mut queue = self.queue.lock().expect("receipt host queue");
         if queue.child.as_ref() != Some(&claim.child)
             || !queue.claim.as_ref().is_some_and(|active| {
-                active.attempt == claim.attempt
-                    && active.request.command_id == claim.request.command_id
+                active.attempt == claim.attempt && active.request == claim.request
             })
         {
             return Err(ReceiptHostError::StaleClaim);
         }
         if settlement != ReceiptSettlement::Retained {
-            let id = &claim.request.command_id;
             queue
                 .store
-                .settle(id, settlement == ReceiptSettlement::Rejected)
+                .settle(&claim.request, settlement == ReceiptSettlement::Rejected)
                 .map_err(ReceiptHostError::Store)?;
-            queue.pending.retain(|item| item.request.command_id != *id);
+            queue
+                .pending
+                .retain(|item| !same_receipt_evidence(&item.request, &claim.request));
         } else {
             let index = queue
                 .pending
                 .iter()
-                .position(|item| item.request.command_id == claim.request.command_id)
+                .position(|item| item.request == claim.request)
                 .ok_or(ReceiptHostError::StaleClaim)?;
             let mut item = queue.pending.remove(index);
             item.defer(Instant::now());
