@@ -25,7 +25,11 @@ delivery metadata or issuance evidence.
 
 An omitted target list selects a typed all-open mode on the existing prepared
 wait path. The wire contract adds a Prepare route and Execute request and
-response variants. The explicit route retains its wire tags and behavior.
+response variants. The first Execute consumes the preparation and returns the
+first snapshot with the scoped reader headers. An available Report thus needs
+only Prepare and Execute. An idle snapshot records the open-set status and the
+reader continues with the same hold and deadline as explicit waits. The explicit
+route retains its wire tags and behavior.
 A Server without the new route directs callers to explicit waits or a Server
 upgrade. Explicit empty IDs remain invalid. Resolve the Team using the
 ordinary seat selector and pin its immutable ID, Member and placement. Each

@@ -249,6 +249,19 @@ impl PreparedFormationEntry {
         self,
         expected_placement: Option<&str>,
     ) -> Result<PreparedReportReader, ClientError> {
+        self.start_report_reader(expected_placement, None)
+            .await
+            .map(|(reader, _)| reader)
+    }
+
+    /// Open a reader and optionally return its first all-open snapshot.
+    /// # Errors
+    /// Returns typed authority, read or transport failures.
+    pub async fn start_report_reader(
+        self,
+        expected_placement: Option<&str>,
+        open_wait: Option<ReadOpenTaskWait>,
+    ) -> Result<(PreparedReportReader, Option<OpenTaskWait>), ClientError> {
         let [actor] = self.scope.actors.as_slice() else {
             return Err(ClientError::ProtocolIncompatible);
         };
@@ -261,12 +274,17 @@ impl PreparedFormationEntry {
         let placement_event_id = actor.placement_event_id.clone();
         // Count from before the open RPC so transit time cannot extend the lifetime.
         let started = Instant::now();
-        let (headers, result) = self
-            .send(Command::from(OpenPreparedReportReader::default()))
-            .await?;
-        if !matches!(result, WireResult::ReportReader(_)) {
-            return Err(ClientError::ProtocolIncompatible);
-        }
+        let read_open = open_wait.is_some();
+        let command = open_wait.map_or_else(
+            || Command::from(OpenPreparedReportReader::default()),
+            Command::from,
+        );
+        let (headers, result) = self.send(command).await?;
+        let first = match result {
+            WireResult::OpenWait(first) if read_open => Some(*first),
+            WireResult::ReportReader(_) if !read_open => None,
+            _ => return Err(ClientError::ProtocolIncompatible),
+        };
         let reader = protected_header(&headers, FORMATION_REPORT_READER_HEADER)?;
         let expires_at = headers
             .get(FORMATION_REPORT_READER_TTL_HEADER)
@@ -280,16 +298,19 @@ impl PreparedFormationEntry {
                     .ok_or(ClientError::ProtocolIncompatible)
             })
             .transpose()?;
-        Ok(PreparedReportReader {
-            owner: self.owner,
-            client: self.client,
-            bearer: self.bearer,
-            reader,
-            issuer: self.issuer,
-            response_failed: self.response_failed,
-            placement_event_id,
-            expires_at,
-        })
+        Ok((
+            PreparedReportReader {
+                owner: self.owner,
+                client: self.client,
+                bearer: self.bearer,
+                reader,
+                issuer: self.issuer,
+                response_failed: self.response_failed,
+                placement_event_id,
+                expires_at,
+            },
+            first,
+        ))
     }
 
     async fn send(&self, command: Command) -> Result<(http::HeaderMap, WireResult), ClientError> {

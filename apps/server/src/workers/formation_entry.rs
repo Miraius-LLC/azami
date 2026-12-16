@@ -1274,10 +1274,22 @@ impl WorkerTransport {
                     ..Default::default()
                 }))
             }
-            WireCommand::OpenReportReader(_)
-                if matches!(route, Route::TaskWait | Route::TaskWaitOpen) =>
+            command
+                if matches!(
+                    (&command, route),
+                    (
+                        WireCommand::OpenReportReader(_),
+                        Route::TaskWait | Route::TaskWaitOpen
+                    ) | (WireCommand::ReadOpenWait(_), Route::TaskWaitOpen)
+                ) =>
             {
                 self.consume_prepared_read(&pending, token).await?;
+                let result = match command {
+                    WireCommand::ReadOpenWait(request) => WireResult::OpenWait(Box::new(
+                        self.open_wait_snapshot(&pending, &request).await?,
+                    )),
+                    _ => WireResult::ReportReader(Box::default()),
+                };
                 let lifetime = self.lifetimes.member_credential();
                 let reader = self
                     .formation_preparations
@@ -1289,7 +1301,7 @@ impl WorkerTransport {
                     .map_err(|_| EntryError::Unavailable.rpc_error())?;
                 header.set_sensitive(true);
                 return Ok(Response::new(ExecuteFormationEntryResponse {
-                    result: Some(WireResult::ReportReader(Box::default())),
+                    result: Some(result),
                     ..Default::default()
                 })
                 .with_header(azami_protocol::FORMATION_REPORT_READER_HEADER, header)
@@ -1367,11 +1379,6 @@ impl WorkerTransport {
         pending: PreparedEntry,
         request: azami_protocol::azami::v1::ReadOpenTaskWait,
     ) -> Result<azami_protocol::azami::v1::OpenTaskWait, ConnectError> {
-        use azami_protocol::azami::v1::OpenTaskWait;
-
-        if pending.request.route != Route::TaskWaitOpen || request.after < 0 {
-            return Err(EntryError::InvalidScope.rpc_error());
-        }
         let request = &request;
         let (mut response, held) = self
             .hold_report_read(
@@ -1381,36 +1388,48 @@ impl WorkerTransport {
                 request.hold_ms,
                 |_| true,
                 |pending| async move {
-                    let [placement] = pending.placements.as_slice() else {
-                        return Err(EntryError::Rejected.rpc_error());
-                    };
-                    let live = || self.confirm_wait_observation(&pending);
-                    let (has_open_tasks, matched) = self
-                        .lifecycle
-                        .read_open_task_wait(
-                            &prepared_principal(&pending, placement),
-                            &placement.seat.run,
-                            request.after,
-                            request.progress,
-                            read_scope(&pending, placement, &live),
-                        )
-                        .await
-                        .map_err(crate::formation_reads::read_error)?;
-                    live().map_err(wait_observation_error)?;
-                    let mut response = OpenTaskWait {
-                        has_open_tasks,
-                        ..Default::default()
-                    };
-                    let idle = matched.is_none();
-                    if let Some((task, entry, predecessor)) = matched {
-                        response.report = crate::formation_reads::wire_report(&task, entry)?.into();
-                        response.previous_sequence = predecessor.unsigned_abs();
-                    }
+                    let response = self.open_wait_snapshot(&pending, request).await?;
+                    let idle = response.report.as_option().is_none();
                     Ok((response, idle))
                 },
             )
             .await?;
         response.held = held;
+        Ok(response)
+    }
+
+    async fn open_wait_snapshot(
+        &self,
+        pending: &PreparedEntry,
+        request: &azami_protocol::azami::v1::ReadOpenTaskWait,
+    ) -> Result<azami_protocol::azami::v1::OpenTaskWait, ConnectError> {
+        if pending.request.route != Route::TaskWaitOpen || request.after < 0 {
+            return Err(EntryError::InvalidScope.rpc_error());
+        }
+        let [placement] = pending.placements.as_slice() else {
+            return Err(EntryError::Rejected.rpc_error());
+        };
+        let live = || self.confirm_wait_observation(pending);
+        let (has_open_tasks, matched) = self
+            .lifecycle
+            .read_open_task_wait(
+                &prepared_principal(pending, placement),
+                &placement.seat.run,
+                request.after,
+                request.progress,
+                read_scope(pending, placement, &live),
+            )
+            .await
+            .map_err(crate::formation_reads::read_error)?;
+        live().map_err(wait_observation_error)?;
+        let mut response = azami_protocol::azami::v1::OpenTaskWait {
+            has_open_tasks,
+            ..Default::default()
+        };
+        if let Some((task, entry, predecessor)) = matched {
+            response.report = crate::formation_reads::wire_report(&task, entry)?.into();
+            response.previous_sequence = predecessor.unsigned_abs();
+        }
         Ok(response)
     }
 

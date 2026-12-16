@@ -53,6 +53,12 @@ eligible Tasks independent of the explicit batch bound and return at most one
 Report with its authorized body or explicit availability outcome. Wait
 SHALL reuse the bounded hold, fallback, cancellation and replacement behavior.
 
+#### Scenario: Read an existing match while opening the reader
+
+- **WHEN** the first all-open snapshot contains a matching Report
+- **THEN** the Execute that opens the reader returns the Report and its body or availability outcome
+- **AND** the invocation uses one successful Prepare and one successful Execute for that read
+
 #### Scenario: Work is issued while an empty wait is open
 
 - **WHEN** a coordinator waits with zero open Tasks and a Task added during the wait receives a qualifying Report
