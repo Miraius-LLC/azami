@@ -66,16 +66,15 @@ impl TaskWaitArgs {
         } else {
             "azami task list"
         };
-        Failure::OpenTaskWaitTimeout {
+        let list = if self.actor.run.is_empty() {
+            list.to_owned()
+        } else {
+            format!("{list} --team={}", quote_shell_word(&self.actor.run))
+        };
+        self.open_wait_failure(Failure::TaskWaitTimeout {
             command: self.open_wait_command(self.after.as_deref(), json),
-            list: if self.actor.run.is_empty() {
-                list.to_owned()
-            } else {
-                format!("{list} --team={}", quote_shell_word(&self.actor.run))
-            },
-            has_open,
-            cursor: self.after.clone(),
-        }
+            open: Some((has_open, list)),
+        })
     }
 
     pub fn open_wait_failure(&self, error: Failure) -> Failure {
@@ -639,6 +638,27 @@ mod tests {
             assert_eq!(report.exit_code, 7);
             assert!(report.message.contains(empty), "{report:?}");
             assert_eq!(report.next_commands.len(), 2);
+            output = Vec::new();
+            args.write_open_match(reply(ReportKind::Result), &mut output, true, language)
+                .unwrap();
+            let result: serde_json::Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(
+                result["result"]["next_commands"][0],
+                "azami task close 'task:a' --team='run:test'"
+            );
+            assert!(result["result"].get("unconfirmed_task_ids").is_none());
+            let cursor = result["result"]["next_cursor"].as_str().unwrap();
+            args.after = Some(cursor.to_owned());
+            let timeout = args.open_wait_timeout(Some(true), true);
+            let report = timeout.terminal_report(language);
+            assert!(report.retry_safe);
+            assert_eq!(report.next_cursor, Some(cursor));
+            assert!(report.next_commands[0].contains(cursor));
+            assert_eq!(
+                report.next_commands[1],
+                "azami --json task list --team='run:test'"
+            );
+            args.after = None;
         }
         args.progress = true;
         let mut output = Vec::new();
@@ -655,6 +675,10 @@ mod tests {
         assert_eq!(result["next_commands"].as_array().unwrap().len(), 1);
         args.after = Some(result["next_cursor"].as_str().unwrap().to_owned());
         assert_eq!(args.open_wait_after(&args.actor).unwrap(), 18);
+        let rejected = args.open_wait_failure(Failure::OpenTaskWaitCoordinator);
+        let failure = rejected.report();
+        assert_eq!(failure.code, "team_actor_required");
+        assert_eq!(failure.next_cursor, args.after.as_deref());
         args.progress = false;
         assert!(matches!(
             args.open_wait_after(&args.actor),
@@ -956,9 +980,7 @@ mod tests {
             TaskWaitState::new(args),
             Err(Failure::OpenTaskWaitCursor)
         ));
-        let failure = waiting.failure(Failure::TaskWaitTimeout {
-            command: waiting.repeat_command(),
-        });
+        let failure = waiting.failure(Failure::task_wait_timeout(waiting.repeat_command()));
         let report = failure.report();
         assert_eq!(report.code, "task_wait_timeout");
         assert_eq!(report.exit_code, 7);

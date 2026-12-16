@@ -956,85 +956,101 @@ pub(super) async fn wait_reader(
     binding: &mut Option<MemberConnectionBinding>,
     expected_placement: Option<&str>,
     wait_deadline: Instant,
-) -> Result<
-    Option<(
-        MemberArgs,
-        azami_client::formation_entry::PreparedReportReader,
-        Option<azami_client::formation_entry::OpenTaskWait>,
-    )>,
-    Failure,
-> {
-    let deadline = super::wait_preparation_deadline(wait_deadline)?;
-    let intent = if args.tasks.is_empty() {
+) -> Result<Option<(MemberArgs, azami_client::formation_entry::ReportWaitStart)>, Failure> {
+    let open = args.tasks.is_empty();
+    let first = open && expected_placement.is_none();
+    let intent = if open {
         Intent::TaskWaitOpen
     } else {
         Intent::TaskWait { tasks: &args.tasks }
     };
-    let Some(mut prepared) = prepare(&args.actor, intent, None, false, binding, deadline)
-        .await
-        .map_err(|error| match error {
-            Failure::MemberConnection(ClientError::ProtocolIncompatible)
-                if args.tasks.is_empty() =>
+    let mut selected = args.actor.clone();
+    let mut pinned = None::<(Vec<_>, Vec<String>)>;
+    let mut retry = super::TaskWaitPolling::new(1);
+    while Instant::now() < wait_deadline {
+        let deadline = super::wait_preparation_deadline(wait_deadline)?;
+        let attempt = async {
+            let Some(prepared) = prepare(&selected, intent, None, false, binding, deadline).await?
+            else {
+                return if pinned.is_some() {
+                    Err(incompatible())
+                } else {
+                    Ok(None)
+                };
+            };
+            let current = actor(&prepared)?;
+            if let Some((actors, targets)) = &pinned {
+                if !same_seats(&prepared.scope.actors, actors)
+                    || &prepared.scope.target_ids != targets
+                {
+                    return Err(Failure::MemberConnection(ClientError::MemberBinding(
+                        MemberBindingFailure::BindingChanged,
+                    )));
+                }
+            } else {
+                if (!selected.run.is_empty()
+                    && !team_selector_is_name(&selected.run)
+                    && selected.run != current.run)
+                    || (!selected.as_member.is_empty() && selected.as_member != current.as_member)
+                {
+                    return Err(Failure::MemberConnection(
+                        ClientError::MemberCredentialRejected,
+                    ));
+                }
+                if !prepared.scope.capabilities.iter().any(|capability| {
+                    capability == azami_client::formation_entry::WAIT_BATCH_CAPABILITY
+                }) {
+                    return Err(incompatible());
+                }
+                selected = current;
+                pinned = Some((
+                    prepared.scope.actors.clone(),
+                    prepared.scope.target_ids.clone(),
+                ));
+            }
+            let request = if first {
+                Some(azami_client::formation_entry::ReadOpenTaskWait {
+                    after: args.open_wait_after(&selected)?,
+                    progress: args.progress,
+                    ..Default::default()
+                })
+            } else {
+                None
+            };
+            prepared
+                .start_report_reader(expected_placement, request)
+                .await
+                .map(Some)
+                .map_err(Failure::MemberConnection)
+        }
+        .await;
+        match attempt {
+            Ok(start) => return Ok(start.map(|start| (selected, start))),
+            Err(Failure::MemberConnection(ClientError::ProtocolIncompatible)) if open => {
+                return Err(Failure::OpenTaskWaitUnsupported);
+            }
+            Err(Failure::MemberConnection(error))
+                if open && error.code() == "run_actor_required" =>
             {
-                Failure::OpenTaskWaitUnsupported
-            }
-            error => error,
-        })?
-    else {
-        return Ok(None);
-    };
-    let selected = actor(&prepared)?;
-    let first = if args.tasks.is_empty() && expected_placement.is_none() {
-        Some(azami_client::formation_entry::ReadOpenTaskWait {
-            after: args.open_wait_after(&selected)?,
-            progress: args.progress,
-            ..Default::default()
-        })
-    } else {
-        None
-    };
-    if (!args.actor.run.is_empty()
-        && !team_selector_is_name(&args.actor.run)
-        && args.actor.run != selected.run)
-        || (!args.actor.as_member.is_empty() && args.actor.as_member != selected.as_member)
-    {
-        return Err(Failure::MemberConnection(
-            ClientError::MemberCredentialRejected,
-        ));
-    }
-    if !prepared
-        .scope
-        .capabilities
-        .iter()
-        .any(|capability| capability == azami_client::formation_entry::WAIT_BATCH_CAPABILITY)
-    {
-        return Err(incompatible());
-    }
-    let pinned = prepared.scope.actors.clone();
-    let targets = prepared.scope.target_ids.clone();
-    loop {
-        match prepared
-            .start_report_reader(expected_placement, first.clone())
-            .await
-        {
-            Ok((reader, first)) => return Ok(Some((selected, reader, first))),
-            Err(ClientError::FormationIssuerChanged | ClientError::Unavailable) => {}
-            Err(ClientError::DeadlineExceeded) if first.is_some() && deadline == wait_deadline => {
-                return Err(args.open_wait_timeout(None, false));
-            }
-            Err(error) if args.tasks.is_empty() && error.code() == "run_actor_required" => {
                 return Err(Failure::OpenTaskWaitCoordinator);
             }
-            Err(error) => return Err(Failure::MemberConnection(error)),
+            Err(Failure::MemberConnection(
+                ClientError::FormationIssuerChanged | ClientError::Unavailable,
+            )) if pinned.is_some() => {}
+            Err(
+                Failure::MemberPreparationTimedOut
+                | Failure::MemberConnection(ClientError::DeadlineExceeded | ClientError::Unavailable),
+            ) if first => {}
+            Err(error) => return Err(error),
         }
-        let next = prepare(&selected, intent, None, false, binding, deadline).await?;
-        prepared = next.ok_or_else(incompatible)?;
-        if !same_seats(&prepared.scope.actors, &pinned) || prepared.scope.target_ids != targets {
-            return Err(Failure::MemberConnection(ClientError::MemberBinding(
-                MemberBindingFailure::BindingChanged,
-            )));
+        if first {
+            tokio::time::sleep_until((Instant::now() + retry.delay(false)).min(wait_deadline))
+                .await;
         }
     }
+    Err(Failure::task_wait_timeout(
+        args.open_wait_command(args.after.as_deref(), false),
+    ))
 }
 
 pub(super) fn write_prepared_scoped_read(

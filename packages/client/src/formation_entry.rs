@@ -62,6 +62,12 @@ pub struct PreparedFormationEntry {
     deadline: Instant,
 }
 
+/// Initial wait outcome. Only continuing waits carry a reader.
+pub enum ReportWaitStart {
+    Match(Box<OpenTaskWait>),
+    Reader(Box<PreparedReportReader>, Option<bool>),
+}
+
 /// Reusable only for report pages in this wait's prepared scope.
 pub struct PreparedReportReader {
     owner: Client,
@@ -249,9 +255,10 @@ impl PreparedFormationEntry {
         self,
         expected_placement: Option<&str>,
     ) -> Result<PreparedReportReader, ClientError> {
-        self.start_report_reader(expected_placement, None)
-            .await
-            .map(|(reader, _)| reader)
+        match self.start_report_reader(expected_placement, None).await? {
+            ReportWaitStart::Reader(reader, _) => Ok(*reader),
+            ReportWaitStart::Match(_) => Err(ClientError::ProtocolIncompatible),
+        }
     }
 
     /// Open a reader and optionally return its first all-open snapshot.
@@ -261,7 +268,7 @@ impl PreparedFormationEntry {
         self,
         expected_placement: Option<&str>,
         open_wait: Option<ReadOpenTaskWait>,
-    ) -> Result<(PreparedReportReader, Option<OpenTaskWait>), ClientError> {
+    ) -> Result<ReportWaitStart, ClientError> {
         let [actor] = self.scope.actors.as_slice() else {
             return Err(ClientError::ProtocolIncompatible);
         };
@@ -281,7 +288,12 @@ impl PreparedFormationEntry {
         );
         let (headers, result) = self.send(command).await?;
         let first = match result {
-            WireResult::OpenWait(first) if read_open => Some(*first),
+            WireResult::OpenWait(first) if read_open => {
+                if first.report.as_option().is_some() {
+                    return Ok(ReportWaitStart::Match(first));
+                }
+                Some(first.has_open_tasks)
+            }
             WireResult::ReportReader(_) if !read_open => None,
             _ => return Err(ClientError::ProtocolIncompatible),
         };
@@ -298,8 +310,8 @@ impl PreparedFormationEntry {
                     .ok_or(ClientError::ProtocolIncompatible)
             })
             .transpose()?;
-        Ok((
-            PreparedReportReader {
+        Ok(ReportWaitStart::Reader(
+            Box::new(PreparedReportReader {
                 owner: self.owner,
                 client: self.client,
                 bearer: self.bearer,
@@ -308,7 +320,7 @@ impl PreparedFormationEntry {
                 response_failed: self.response_failed,
                 placement_event_id,
                 expires_at,
-            },
+            }),
             first,
         ))
     }
@@ -426,43 +438,47 @@ impl PreparedReportReader {
     /// Returns request-wide transport, authority or protocol errors.
     pub async fn read_batch_until(
         &self,
-        mut request: ReadWaitReportBatch,
+        request: ReadWaitReportBatch,
         deadline: Instant,
     ) -> Result<WaitReportBatch, ClientError> {
-        let deadline = self.held_read_deadline(&mut request.hold_ms, deadline)?;
-        match self.read_command(Command::from(request), deadline).await? {
+        match self.read_wait(Command::from(request), deadline).await? {
             WireResult::WaitBatch(batch) => Ok(*batch),
             _ => Err(ClientError::ProtocolIncompatible),
         }
     }
 
-    /// Wait for one Report across all readable open Tasks.
+    /// Read a wait command under the pinned Report authority.
     /// # Errors
-    /// Returns the typed read or transport failure.
-    pub async fn read_open_wait(
+    /// Returns request-wide transport, authority or protocol failures.
+    pub async fn read_wait(
         &self,
-        mut request: azami_protocol::azami::v1::ReadOpenTaskWait,
+        mut command: Command,
         deadline: Instant,
-    ) -> Result<azami_protocol::azami::v1::OpenTaskWait, ClientError> {
-        let deadline = self.held_read_deadline(&mut request.hold_ms, deadline)?;
-        match self.read_command(Command::from(request), deadline).await? {
-            WireResult::OpenWait(response) => Ok(*response),
-            _ => Err(ClientError::ProtocolIncompatible),
-        }
-    }
-
-    fn held_read_deadline(
-        &self,
-        hold_ms: &mut u32,
-        deadline: Instant,
-    ) -> Result<Instant, ClientError> {
+    ) -> Result<WireResult, ClientError> {
+        let hold_ms = match &mut command {
+            Command::ReadWaitBatch(request) => &mut request.hold_ms,
+            Command::ReadOpenWait(request) => &mut request.hold_ms,
+            Command::ReadTask(_) => {
+                return self
+                    .read_command(
+                        command,
+                        deadline.min(deadline_after(self.owner.unary_budget)?),
+                    )
+                    .await;
+            }
+            _ => return Err(ClientError::ProtocolIncompatible),
+        };
         let hold = Duration::from_millis((*hold_ms).into());
         if hold + Duration::from_millis(100) > self.owner.unary_budget {
             *hold_ms = 0;
         }
         // The invocation deadline cancels the last read. Shortening its hold
         // would cause another snapshot just before the same deadline.
-        Ok(deadline.min(deadline_after(self.owner.unary_budget)?))
+        self.read_command(
+            command,
+            deadline.min(deadline_after(self.owner.unary_budget)?),
+        )
+        .await
     }
 
     async fn read_command(

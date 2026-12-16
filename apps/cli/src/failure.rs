@@ -107,14 +107,9 @@ pub enum Failure {
     Service(ServiceFailure),
     TaskWaitTimeout {
         command: String,
+        open: Option<(Option<bool>, String)>,
     },
     TaskWaitInterrupted,
-    OpenTaskWaitTimeout {
-        command: String,
-        list: String,
-        has_open: Option<bool>,
-        cursor: Option<String>,
-    },
     OpenTaskWaitCoordinator,
     OpenTaskWaitCursor,
     OpenTaskWaitUnsupported,
@@ -406,6 +401,13 @@ impl FailureReport<'_> {
 }
 
 impl Failure {
+    pub fn task_wait_timeout(command: String) -> Self {
+        Self::TaskWaitTimeout {
+            command,
+            open: None,
+        }
+    }
+
     /// Keep explicit Operator authority in recovery commands for Team operations.
     pub fn for_operator(mut self) -> Self {
         match &mut self {
@@ -668,9 +670,6 @@ impl Failure {
             Self::TaskWaitContext { .. }
             | Self::SelectedActor { .. }
             | Self::SelectedMember { .. } => unreachable!(),
-            Self::OpenTaskWaitTimeout { command, .. } => {
-                ("task_wait_timeout", true, command.as_str(), 7)
-            }
             Self::OpenTaskWaitCoordinator => {
                 ("team_actor_required", false, "azami task wait --help", 6)
             }
@@ -681,7 +680,9 @@ impl Failure {
                 "azami task wait --help",
                 13,
             ),
-            Self::TaskWaitTimeout { command } => ("task_wait_timeout", true, command.as_str(), 7),
+            Self::TaskWaitTimeout { command, .. } => {
+                ("task_wait_timeout", true, command.as_str(), 7)
+            }
             Self::TaskWaitInterrupted => {
                 ("task_wait_interrupted", true, "azami task wait --help", 130)
             }
@@ -1134,10 +1135,7 @@ impl Failure {
         FailureReport {
             actor: None,
             observed_progress: None,
-            next_cursor: match self {
-                Self::OpenTaskWaitTimeout { cursor, .. } => cursor.as_deref(),
-                _ => None,
-            },
+            next_cursor: None,
             failed_task_id: None,
             code,
             log_code,
@@ -1150,7 +1148,10 @@ impl Failure {
             },
             retry_safe,
             next_commands: match self {
-                Self::OpenTaskWaitTimeout { list, .. } => vec![next_command, list],
+                Self::TaskWaitTimeout {
+                    open: Some((_, list)),
+                    ..
+                } => vec![next_command, list],
                 Self::Message(_) if next_command.is_empty() => Vec::new(),
                 Self::WorkerEnrollmentInterrupted | Self::WorkerEnrollmentOutcomeUnknown => {
                     vec![next_command, "azami worker recover --help"]
@@ -1252,7 +1253,10 @@ impl Failure {
             return member_binding_guidance(stage).1.to_owned();
         }
         match self {
-            Self::OpenTaskWaitTimeout { has_open, .. } => match has_open {
+            Self::TaskWaitTimeout {
+                open: Some((has_open, _)),
+                ..
+            } => match has_open {
                 Some(false) => "cli-task-wait-timeout-empty",
                 Some(true) => "cli-task-wait-timeout-open",
                 None => "cli-task-wait-timeout-unchecked",

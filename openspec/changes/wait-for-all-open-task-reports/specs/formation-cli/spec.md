@@ -56,8 +56,14 @@ SHALL reuse the bounded hold, fallback, cancellation and replacement behavior.
 #### Scenario: Read an existing match while opening the reader
 
 - **WHEN** the first all-open snapshot contains a matching Report
-- **THEN** the Execute that opens the reader returns the Report and its body or availability outcome
+- **THEN** the initial Execute returns the Report and its body or availability outcome without allocating a reader, even when all reader slots are occupied
 - **AND** the invocation uses one successful Prepare and one successful Execute for that read
+
+#### Scenario: An initial unary deadline expires before the wait deadline
+
+- **WHEN** an initial wait request times out but the overall wait still has time
+- **THEN** wait prepares again within the original deadline and keeps any verified seat pinned
+- **AND** a definitive authority refusal ends the wait immediately
 
 #### Scenario: Work is issued while an empty wait is open
 

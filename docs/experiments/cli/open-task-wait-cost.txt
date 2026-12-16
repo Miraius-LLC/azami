@@ -1,0 +1,18 @@
+First fixture run (before polling-driver cleanup)
+OPEN_WAIT_COST idle-explicit 5 23 18
+OPEN_WAIT_COST idle-explicit 5 23 18
+OPEN_WAIT_COST idle-explicit 5 23 18
+OPEN_WAIT_COST idle-open 5 25 24
+OPEN_WAIT_COST populated-explicit 4 24 117
+OPEN_WAIT_COST populated-explicit 4 24 117
+OPEN_WAIT_COST populated-explicit 4 24 117
+OPEN_WAIT_COST populated-open 2 18 78
+Final fixture run (after polling-driver cleanup)
+OPEN_WAIT_COST idle-explicit 5 23 18
+OPEN_WAIT_COST idle-explicit 5 23 18
+OPEN_WAIT_COST idle-explicit 5 23 18
+OPEN_WAIT_COST idle-open 5 25 24
+OPEN_WAIT_COST populated-explicit 4 24 117
+OPEN_WAIT_COST populated-explicit 4 24 117
+OPEN_WAIT_COST populated-explicit 4 24 117
+OPEN_WAIT_COST populated-open 2 18 78
