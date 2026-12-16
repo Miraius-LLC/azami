@@ -31,6 +31,12 @@ the verified foreground identity over conflicting provider metadata.
 - **WHEN** the first snapshot after restart independently corroborates the same foreground and registered session as the provider
 - **THEN** Azami can verify the existing matching seat while withholding fresh seating and input until full evidence is available
 
+#### Scenario: Verification runs out of time after a stable snapshot
+
+- **WHEN** local verification reaches the deadline shared with snapshot collection
+- **THEN** the Worker publishes the evidence it obtained and withholds unchecked identities from seating
+- **AND** the next refresh resumes the interrupted rotation of known panes
+
 ### Requirement: Keep session observation separate from seat authorization
 
 An observation SHALL NOT create or move a seat, grant
@@ -50,3 +56,9 @@ strength of the session observation.
 - **WHEN** the current coordinator restores a Member seat or the owning Operator restores the displaced coordinator seat through the respective recovery flow
 - **THEN** any eligible Delivery follows the existing recovery and Receipt rules from that confirmed placement
 - **AND** expired notices and Deliveries with unknown input outcomes are not resent
+
+#### Scenario: Observation becomes incomplete after an offer
+
+- **WHEN** the current target temporarily lacks full observation at BeginInput
+- **THEN** the Server refuses without committing input admission and the Worker records an observation deferral
+- **AND** once matching full observation returns, an eligible Delivery can recover on the same Worker generation
