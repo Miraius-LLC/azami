@@ -40,6 +40,12 @@ The explicit write is the confirmation, with no extra approval step.
 Use the existing Operator authentication flow and omit credentials from
 the command text and output.
 
+Use the owner-only recovery intent for issuing the picker confirmation
+reference, executing recovery and reconciling the original Command ID.
+At each entry point verify that the authenticated Operator currently owns
+the Team. The general Seat authorization also grants access to a seated
+coordinator and therefore cannot authorize any of these three operations.
+
 The operator form targets the active Team's recorded coordinator only.
 It requires the same enrolled Node and opaque TargetId, a current
 complete observation of a verified different session, and evidence
@@ -79,7 +85,7 @@ loses the response, use the original Command ID and the existing
 read-only outcome inspection, with current owner authorization.
 The confirmation never mints a Member credential.
 
-## Preserve pending Message notices
+## Carry forward the current pending Message notice
 
 The seat change is authoritative even when no native route is
 ready. Preserve the original Message body, ID, Team and Member.
@@ -89,36 +95,48 @@ the logical recipient stays the same. See
 `packages/storage/src/ledger/message_notices.rs:304–328,411–506`
 and `domain/formation/src/run.rs:1547–1551`.
 
-The companion probe observed a changed recipient session with the
-original placement still recorded. Both Message write and same-ID
-lookup reported a recorded Message and a pending notice. The Ledger
-had no offer reservation because the old binding check stopped the
-scanner before the Worker saw the notice. Use this as the recovery
-fixture. Pending output alone is insufficient evidence for replay.
-Confirm the prior admission state in the writer.
+The notice projection has one row per Message write Command ID. Normal
+registration creates that row, and sweep can suppress it once its
+Delivery no longer matches the recorded placement. In the shared
+rebind writer, identify the eligible rows **before changing the
+placement**. For each row, resolve the Delivery ID it currently points
+to against the still-current old placement and the same logical
+recipient. Require a pending row, an unelapsed deadline by the database
+clock, a retained Message body and durable evidence that the current
+Delivery has no input admission. Each earlier handoff has already fenced
+its predecessor before admission. A reserved offer can be fenced if it
+has no admission.
 
-In the rebind write, fence the old notice and carry an eligible
-pending body-free pointer forward to a new Delivery ID for the exact
-replacement, correlated with the original notice and same Message.
-Use the existing notice queue slot and original deadline. Require the
-original notice to be unexpired, the Message body still available,
-and durable evidence in the writer that the old notice had no
-input admission. A prior offer without admission can be fenced.
-Admission to the old notice and carrying it forward compete under
-the same writer. If admission wins, the original outcome stays
-with the old Delivery and the rebind cannot send it again.
+In that same transaction, fence the old Delivery against new offers and
+admission, append a fresh body-free Delivery for the verified new binding
+linked to its predecessor, and update just the Delivery reference on the
+existing notice row. The update must still match the Message Command ID,
+old Delivery ID and pending row. Commit this with the placement change.
+Preserve the row's original deadline and capacity slot, and carry the
+remaining attempt budget and retry schedule forward. Keep old Events
+and evidence. Ordinary notice registration is not used for a handoff.
+A scan that saw a prior pointer may still present an old offer.
+Reservation and admission must recheck the pointer and fence under
+the shared writer. If admission wins first, the notice stays with that
+Delivery. Sweep can only see the old placement with its old pointer or
+the new placement with the committed pointer for an eligible notice.
 
 The existing scanner, binding check, input admission and native
 Receipt route send the replacement when ready. Preserve its old
-notice history and original five-minute deadline. Repeated recovery, restart
-or scanning can schedule only the single current attempt. An expired
-or capacity-skipped notice, a notice with accepted or uncertain input,
+notice history and original five-minute deadline. In an A→B→C recovery,
+each write considers the current pointer. If B has no admission, delayed
+offers for A or B cannot gain admission and C can receive at most one
+input for that Message. If A or B has admission, no successor is issued.
+On a lost COMMIT reply, inspect the original rebind Command ID with
+current owner authority. Placement and notice handoffs share its
+durable outcome. Inspection does not repeat the write.
+An expired or capacity-skipped notice, a notice with accepted or uncertain input,
 or an ended Team supplies no replacement notice. A late Receipt stays
 on its original Delivery. No Task, cancellation notice or private body
 is copied or sent by this notice-specific rule. Existing Task
-recovery follows the common rebind rules. The result points the new
-coordinator to `azami message read` for retained Messages even when
-there is no recoverable notice.
+recovery follows the common rebind rules. The result tells the
+coordinator to run `azami message read` from the restored Member seat
+for retained Messages even when there is no recoverable notice.
 
 The companion held-notice work separates committed Message storage
 from current notice state in the sender's receipt and read-only
@@ -135,9 +153,14 @@ retire the original notice and schedule a replacement for the new
 binding. Once that write commits, seeing the retired binding again
 cannot reoffer its old notice. A read-only lookup reports the current notice without
 changing its destination or creating a retry. Keep raw recipient
-binding details out of the receipt. Preserve the remaining capacity,
-expiry and retry bounds. Confirm these two cases independently against
-the companion held-notice results before implementing the integration.
+binding details out of the receipt. The companion held-notice probe
+(`7f79ee1e`) observed a recorded Message with a pending notice and no
+offer during a binding mismatch. On SQLite and PostgreSQL, restoring
+the original binding before expiry reoffered the same Delivery ID and
+reached a test socket. Without a Receipt its outcome stayed uncertain.
+With a different binding, the original offer stayed blocked. This
+evidence covers the ordinary path. The explicit handoff needs its own
+verification.
 
 ## Terminal-independent contract
 
@@ -163,3 +186,39 @@ unverified rather than assuming the visible conversation is current.
 This proposal does not assert that the shipped Herdr-dependent CLI
 can already seat from a plain terminal, or add a strict runtime lock
 around live clear and resume.
+
+### Remote Control acceptance
+
+Before shipping, switch a real Claude Code session with
+`/remote-control` in an isolated, eligible environment. Capture the
+same enrolled Node, opaque target and foreground process (including
+its process generation) before and after, and distinguish the newly
+current local Claude session ID from a remote-control identifier.
+Verify that the Operator picker sees the fresh, routable observation
+and that the owner can rebind the same Member to it. Then Execute a
+normal Member command and get one matching native Receipt on that
+binding. A simulated session replacement or Codex fixture covers a
+separate test.
+
+[The native mismatch investigation](../../../docs/research/native-session-mismatch.md)
+found a Herdr observation that disagreed with the Claude registry
+record for the same foreground process. If the real switch leaves
+the observation stale, correct the source at the Worker/provider
+observation boundary and publish the ordinary revised binding.
+Check runtime-owned native session evidence against the live foreground
+process and native route. The picker, caller binding and native input
+must agree on that observation. If the provider cannot verify the new
+session, or current sources disagree, refuse the seat and native input.
+Tell the Operator to wait for the Worker to verify the current
+session, then refresh the picker. The contract stays provider-neutral
+and the first real Remote Control trial can use Herdr.
+
+An isolated macOS probe with Claude Code 2.1.348 and an empty
+configuration exited with code 1 for `claude remote-control`, which
+required sign-in. In the real TUI on a disposable PTY, with a synthetic
+API key and a loopback API stub, `/remote-control` reported that it
+needed a Claude subscription. The probe saw one startup session, an
+unchanged native socket and zero requests to the model stub. Neither
+probe changed the session. Worker observation of the new ID and the
+subsequent Execute and Receipt remain unverified.
+[Claude Code Remote Control requirements](https://code.claude.com/docs/en/remote-control#requirements).

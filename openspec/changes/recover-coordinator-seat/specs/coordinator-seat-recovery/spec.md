@@ -9,21 +9,20 @@ Member identity, work and the evidence of earlier notice attempts.
 
 The owning Operator SHALL be able to recover a stale coordinator
 with `member rebind MEMBER TARGET --team TEAM-ID --operator`.
-The confirmed tuple SHALL pin the existing coordinator placement and
-the replacement session on the same enrolled Node and target.
-The verified new session SHALL retain the Member and Role with
-a new placement Event. Worker enrollment alone SHALL NOT grant
-the right to recover an existing coordinator.
+The owner-only intent SHALL require the current owning Operator to
+issue the confirmation reference, execute recovery or reconcile its
+outcome. The reference SHALL pin the coordinator placement and verified
+replacement binding on the same enrolled Node and target.
 
 #### Scenario: The coordinator loses their session
 
 - **WHEN** the owning Operator confirms the exact tuple and the Worker still verifies the new session and stale old binding
-- **THEN** the coordinator regains the same Member ID and Role, with its Tasks and retained Messages
+- **THEN** a new placement Event preserves the Member ID and Role, with its Tasks and retained Messages
 - **AND** an old proof or a returning old session ID cannot recover the retired authority
 
 #### Scenario: A Worker or unauthorized actor requests recovery
 
-- **WHEN** a Worker credential, a Member without the required authority, or an Operator of a different Team attempts discovery or recovery
+- **WHEN** a Worker credential, a seated Member credential including a current coordinator, or an Operator of a different Team attempts to obtain a reference, execute recovery or reconcile its outcome
 - **THEN** the request is denied without disclosing the target or changing the seat
 - **AND** the CLI does not switch identity or assume authority from the same Node or target
 
@@ -52,21 +51,46 @@ verify that binding and resolve the caller to it.
 - **THEN** authorized recovery, seated Member commands and native notices can use the same verification and Receipt path
 - **AND** a provider that lacks current proof leaves the binding unverified
 
+#### Scenario: Claude Code switches through Remote Control
+
+- **WHEN** real Claude Code switches through `/remote-control` in an isolated environment on the same Node, target and foreground process
+- **THEN** the picker verifies the newly current local session and the owning Operator can recover the same Member
+- **AND** the restored seat can Execute a normal Member command and a native delivery returns one matching Receipt on the verified binding
+
+#### Scenario: A provider observation is stale after the switch
+
+- **WHEN** the Worker lacks current session evidence or the observed session disagrees with the verified runtime or route
+- **THEN** recovery and native input are refused
+- **AND** the Operator is told to wait for a verified Worker observation and refresh the picker
+
 ### Requirement: Carry forward only eligible pending Message notices
 
-After rebind, the Server SHALL offer an eligible pending body-free
-notice to the verified new binding using the existing notice queue.
-It SHALL preserve the Message ID, expiry and logical recipient.
-The old destination SHALL be fenced in the rebind write.
-Only an unexpired notice with no prior input admission can receive
-a replacement. An old Receipt SHALL remain correlated to its original
-Delivery.
+The shared writer SHALL check the sole notice row for the Message
+Command ID and its current Delivery against the old placement before
+changing it. Only a pending, unexpired notice with a retained body and
+durable evidence of no admission qualifies. The placement change SHALL
+atomically fence that Delivery, append one linked body-free Delivery for
+the new binding and advance the same notice row from the checked
+Delivery to its successor.
 
 #### Scenario: A notice is pending while the coordinator is unseated
 
 - **WHEN** rebind wins before the original notice receives input admission
 - **THEN** the original notice cannot take input and one correlated replacement can be offered at the current binding when ready
-- **AND** repeating the rebind or scanner neither extends the deadline nor adds another Message or pending slot
+- **AND** the Message ID, recipient, deadline, capacity slot, remaining retry budget and schedule are preserved
+- **AND** old Events and Receipts remain with their original Delivery
+
+#### Scenario: A coordinator changes sessions twice before notice admission
+
+- **WHEN** A rebinds to B and B rebinds to C while the notice is still eligible
+- **THEN** each write advances the same row from its current Delivery and fences its predecessor
+- **AND** delayed offers for A or B cannot obtain admission and the notice can reach C at most once
+
+#### Scenario: The recovery COMMIT reply is lost
+
+- **WHEN** the owning Operator inspects the original recovery Command ID after a lost COMMIT reply
+- **THEN** the durable outcome determines the placement and its handoffs
+- **AND** reconciliation and a later scan do not add another handoff or admit a retired offer
 
 #### Scenario: The original binding returns before or after rebind
 
@@ -76,9 +100,9 @@ Delivery.
 
 #### Scenario: Input might already have reached the old session
 
-- **WHEN** the original notice already has input admission, its outcome is uncertain, or it has expired or was skipped for capacity
+- **WHEN** the current notice has input admission or uncertain input, it has expired, its Message body is gone, or the notice was skipped for capacity
 - **THEN** rebind does not submit it again
-- **AND** the recovered coordinator can inspect retained Messages with `azami message read`
+- **AND** the coordinator can inspect any retained Messages with `azami message read` from the restored Member seat
 
 #### Scenario: Sender inspects a held notice before and after recovery
 

@@ -16,10 +16,14 @@ coordinator identity without recreating the Team or its Tasks.
   shared rebind write. An enrolled Worker supplies observations and
   cannot on its own assume an existing coordinator's authority.
 - Resume eligible pending, body-free Message notices through the
-  existing delivery path. Preserve original Message IDs and keep
-  earlier or uncertain input attached to its original attempt.
+  existing delivery path. In the rebind write, check the old placement,
+  fence the old Delivery and advance the existing notice reference.
+  Preserve original Message IDs, deadlines and queue slots. Keep earlier
+  or uncertain input attached to its original attempt.
 - Define the contract in Worker targets and bindings so Claude Code
   and Codex can use a supported provider independently of Herdr.
+  Verify recovery after a real Claude Code Remote Control switch
+  before shipping.
 
 ## Capabilities
 
