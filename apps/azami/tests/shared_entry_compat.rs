@@ -71,6 +71,7 @@ impl Fixture {
         std::fs::create_dir_all(path.join("runtime")).unwrap();
         let configuration = path.join("server.toml");
         let database = path.join("fixture.sqlite");
+        let initialize_sqlite = database_url.is_none() && binary == Path::new(CURRENT);
         let database_url = database_url.map_or_else(
             || format!("sqlite://{}?mode=rwc", database.display()),
             str::to_owned,
@@ -101,6 +102,16 @@ impl Fixture {
         )
         .unwrap();
         let socket = path.join("herdr.sock");
+        if initialize_sqlite {
+            // These compatibility tests exercise command routing and restart,
+            // so prepare the empty Ledger before the Server's startup budget starts.
+            azami_storage::Storage::open_ledger(
+                &database_url,
+                azami_storage::MigrationMode::Explicit,
+            )
+            .await
+            .expect("fixture Ledger migration");
+        }
         drop((api, health));
         let server = Self::spawn(path, binary, release, health_address).await;
         Self {

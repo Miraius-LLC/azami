@@ -5107,14 +5107,16 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
-        member_report_contract(
-            ServerFixture::new("member-commands"),
-            Addition::Vacant,
-            None,
-        )
-        .await;
+    #[test]
+    fn coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
+        run_member_report_fixture(async || {
+            member_report_contract(
+                ServerFixture::new("member-commands"),
+                Addition::Vacant,
+                None,
+            )
+            .await;
+        });
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -5133,37 +5135,43 @@ mod worker_connection {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn run_team_message_fixture(database_url: Option<String>) {
-        // The in-process fixture nests the real Worker and native adapter futures
-        // beneath a server harness on the same debug-build test thread.
+        run_member_report_fixture(async move || {
+            use tracing_subscriber::prelude::*;
+            let name = if database_url.is_some() {
+                "team-message-pg"
+            } else {
+                "team-message-sqlite"
+            };
+            let _subscriber = database_url.is_some().then(|| {
+                tracing::subscriber::set_default(
+                    tracing_subscriber::registry().with(SqlExchanges::default()),
+                )
+            });
+            member_report_contract(
+                ServerFixture::with_database_url(name, database_url.as_deref()),
+                Addition::Messages,
+                None,
+            )
+            .await;
+        });
+    }
+
+    #[cfg(unix)]
+    fn run_member_report_fixture(run: impl AsyncFnOnce() + Send + 'static) {
+        // The large debug future must leave room for panic unwinding.
         std::thread::Builder::new()
-            .name("team-message-fixture".into())
+            .name("member-report-fixture".into())
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
-                use tracing_subscriber::prelude::*;
-                let name = if database_url.is_some() {
-                    "team-message-pg"
-                } else {
-                    "team-message-sqlite"
-                };
-                let subscriber = database_url.is_some().then(|| {
-                    tracing::subscriber::set_default(
-                        tracing_subscriber::registry().with(SqlExchanges::default()),
-                    )
-                });
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .unwrap()
-                    .block_on(member_report_contract(
-                        ServerFixture::with_database_url(name, database_url.as_deref()),
-                        Addition::Messages,
-                        None,
-                    ));
-                drop(subscriber);
+                    .block_on(run());
             })
             .unwrap()
             .join()
-            .unwrap();
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     }
 
     #[cfg(unix)]
@@ -5452,14 +5460,16 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn coordinator_creates_four_roles_while_work_is_active() {
-        member_report_contract(
-            ServerFixture::new("stage-b-member-add"),
-            Addition::New,
-            None,
-        )
-        .await;
+    #[test]
+    fn coordinator_creates_four_roles_while_work_is_active() {
+        run_member_report_fixture(async || {
+            member_report_contract(
+                ServerFixture::new("stage-b-member-add"),
+                Addition::New,
+                None,
+            )
+            .await;
+        });
     }
 
     #[cfg(unix)]

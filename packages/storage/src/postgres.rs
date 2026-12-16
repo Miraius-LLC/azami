@@ -489,10 +489,19 @@ mod tests {
             .expect("The PostgreSQL storage tests need a validated disposable database URL.");
         let options: PgConnectOptions = url.parse().expect("Expected a PostgreSQL URL");
         let setup = super::connect(&url).await.unwrap();
-        sqlx::raw_sql("CREATE SCHEMA azami_schema_fresh; CREATE SCHEMA azami_schema_upgrade")
+        // Separate schemas still share the database-wide migration and Ledger
+        // writer locks. Keep this startup-budget check off the shared CI database.
+        sqlx::query("CREATE DATABASE azami_formation_migration")
             .execute(&setup)
             .await
             .unwrap();
+        let options = options.database("azami_formation_migration");
+        let mut schema_setup = PgConnection::connect_with(&options).await.unwrap();
+        sqlx::raw_sql("CREATE SCHEMA azami_schema_fresh; CREATE SCHEMA azami_schema_upgrade")
+            .execute(&mut schema_setup)
+            .await
+            .unwrap();
+        schema_setup.close().await.unwrap();
 
         let fresh = schema_pool(&options, "azami_schema_fresh").await;
         let upgrade = schema_pool(&options, "azami_schema_upgrade").await;
@@ -590,6 +599,12 @@ mod tests {
             migrate_with(&upgrade, &baseline, startup()).await,
             Err(MigrationFailure::IncompatibleGeneration)
         );
+        fresh.close().await;
+        upgrade.close().await;
+        sqlx::query("DROP DATABASE azami_formation_migration")
+            .execute(&setup)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
