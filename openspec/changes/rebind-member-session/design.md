@@ -148,7 +148,11 @@ queue can be acknowledged from that queue. For new intake following a
 successful observation with no matching session, retain the evidence with
 a requirement for Server-side admission verification. Forward it only on
 a connection advertising that verification. An ambiguous or unavailable
-observation still fails intake. If evidence contradicts a recorded
+observation still fails intake. The managed Worker verifies the delivery child's
+local protocol before activation. Upgrade or roll back the host and child
+together across this protocol boundary. Admission-required Receipts use a
+separate spool format that older hosts leave in place. A compatible host
+can forward them after restart, preserving the original Command ID. If evidence contradicts a recorded
 definitive non-submission, retain the existing rejection and diagnosis.
 A late Receipt cannot acknowledge a successor, reopen old input, or
 authorize any resend. Leave cancellation and private Message notices
