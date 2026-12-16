@@ -47,7 +47,7 @@ impl AnnouncementScope<'_> {
         match self {
             Self::Member(scope) => {
                 let (team, _, actor) = source(tx, scope).await?;
-                let owner = coordinator_owner(&team, &actor)?.to_owned();
+                let owner = coordinator_owner(&team, &actor.role)?.to_owned();
                 Ok((Sender::Member(actor), owner))
             }
             Self::Operator(operator) => {
@@ -90,11 +90,11 @@ fn decode(value: &str) -> Result<Intent, MessageError> {
     serde_json::from_str(value).map_err(|_| MessageError::Storage)
 }
 
-fn coordinator_owner<'a>(
+pub(super) fn coordinator_owner<'a>(
     team: &'a super::Run,
-    actor: &MessagePlacement,
+    role: &azami_formation::RoleId,
 ) -> Result<&'a str, MessageError> {
-    if team.is_ended() || team.start_facts().definition.coordinator != actor.role {
+    if team.is_ended() || &team.start_facts().definition.coordinator != role {
         return Err(MessageError::Source);
     }
     team.operator_id().ok_or(MessageError::Source)
@@ -200,20 +200,7 @@ async fn registered_nodes(
     Ok(registered.into_iter().collect())
 }
 
-pub(super) async fn reserve_member(
-    tx: &mut LedgerWriteTx,
-    actor: MessagePlacement,
-    body: [u8; 32],
-    response_limit: usize,
-) -> Result<String, MessageError> {
-    let (team, _) = load_team(&mut tx.0, &actor.endpoint.team)
-        .await?
-        .ok_or(MessageError::Source)?;
-    let owner = coordinator_owner(&team, &actor)?;
-    reserve(tx, Sender::Member(actor), owner, body, response_limit).await
-}
-
-async fn reserve(
+pub(super) async fn reserve(
     tx: &mut LedgerWriteTx,
     sender: Sender,
     owner: &str,
@@ -223,8 +210,9 @@ async fn reserve(
     let candidates = active_candidates(&mut tx.0, owner).await?;
     let mut seats = Vec::new();
     for team in candidates {
-        if let Some(seat) = coordinator(&mut tx.0, &RunId(team), owner).await?
-            && !matches!(&sender, Sender::Member(actor) if actor == &seat.0)
+        let team = RunId(team);
+        if !matches!(&sender, Sender::Member(actor) if actor.endpoint.team == team)
+            && let Some(seat) = coordinator(&mut tx.0, &team, owner).await?
         {
             seats.push(seat);
         }

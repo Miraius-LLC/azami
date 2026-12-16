@@ -435,17 +435,22 @@ fn message_metadata_json(receipt: &TeamMessageReceipt) -> Value {
     result
 }
 
-fn notice_label(state: &str) -> &'static str {
-    match state {
-        "pending" => "cli-message-notice-pending",
-        "skipped_capacity" => "cli-message-notice-capacity",
-        "expired" => "cli-message-notice-expired",
-        "suppressed" => "cli-message-notice-suppressed",
-        "deferred" => "cli-message-notice-deferred",
-        "received" => "cli-message-notice-received",
-        "turn_started" => "cli-message-notice-turn-started",
-        "input_unknown" => "cli-message-notice-unknown",
-        _ => "cli-message-notice-unavailable",
+fn notice_label(state: &str, short: bool) -> String {
+    let state = match state {
+        "pending" => "pending",
+        "skipped_capacity" => "capacity",
+        "expired" => "expired",
+        "suppressed" => "suppressed",
+        "deferred" => "deferred",
+        "received" => "received",
+        "turn_started" => "turn-started",
+        "input_unknown" => "unknown",
+        _ => "unavailable",
+    };
+    if short {
+        format!("cli-message-notice-short-{state}")
+    } else {
+        format!("cli-message-notice-{state}")
     }
 }
 
@@ -457,56 +462,74 @@ fn write_announcement(
     recovery: String,
 ) -> Result<(), Failure> {
     let mut output = io::stdout().lock();
-    let result = (|| {
-        if json {
-            let recipients: Vec<_> = receipt
-                .recipients
-                .iter()
-                .map(|recipient| {
-                    json!({
-                        "team_id": recipient.team_id, "member_id": recipient.member_id,
-                        "notice_state": recipient.notice_state,
-                    })
+    render_announcement(&mut output, receipt, json, language, command, &recovery)
+        .and_then(|()| output.flush())
+        .map_err(|error| Failure::MessageRecordedOutput {
+            next: recovery,
+            error,
+        })
+}
+
+fn render_announcement(
+    mut output: impl Write,
+    receipt: &CoordinatorAnnouncementReceipt,
+    json: bool,
+    language: Language,
+    command: &str,
+    recovery: &str,
+) -> io::Result<()> {
+    if json {
+        let recipients: Vec<_> = receipt
+            .recipients
+            .iter()
+            .map(|recipient| {
+                json!({
+                    "team_id": recipient.team_id, "member_id": recipient.member_id,
+                    "notice_state": recipient.notice_state,
                 })
-                .collect();
-            write_json(
-                &mut output,
-                &json!({"result": {
-                    "command_id": command, "recorded": recipients.len(), "recipients": recipients,
-                }}),
+            })
+            .collect();
+        write_json(
+            &mut output,
+            &json!({"result": {
+                "command_id": command, "recorded": recipients.len(), "recipients": recipients,
+            }}),
+        )?;
+    } else {
+        let count = receipt.recipients.len().to_string();
+        writeln!(
+            output,
+            "{}",
+            render(
+                language,
+                "cli-message-announcement-recorded",
+                &[("count", azami_i18n::MessageValue::Text(&count))]
+            )
+        )?;
+        for recipient in &receipt.recipients {
+            writeln!(
+                output,
+                "{} / {}: {}",
+                recipient.team_id.escape_debug(),
+                recipient.member_id.escape_debug(),
+                render(language, &notice_label(&recipient.notice_state, true), &[])
             )?;
-        } else {
-            let count = receipt.recipients.len().to_string();
+        }
+        if receipt.recipients.iter().any(|recipient| {
+            !matches!(
+                recipient.notice_state.as_str(),
+                "pending" | "received" | "turn_started"
+            )
+        }) {
             writeln!(
                 output,
                 "{}",
-                render(
-                    language,
-                    "cli-message-announcement-recorded",
-                    &[("count", azami_i18n::MessageValue::Text(&count))]
-                )
-            )?;
-            for recipient in &receipt.recipients {
-                writeln!(
-                    output,
-                    "{} / {}: {}",
-                    recipient.team_id.escape_debug(),
-                    recipient.member_id.escape_debug(),
-                    render(language, notice_label(&recipient.notice_state), &[])
-                )?;
-            }
-            writeln!(
-                output,
-                "{}\n{recovery}",
-                render(language, "cli-message-recipient-can-read", &[])
+                render(language, "cli-message-announcement-read", &[])
             )?;
         }
-        output.flush()
-    })();
-    result.map_err(|error| Failure::MessageRecordedOutput {
-        next: recovery,
-        error,
-    })
+        writeln!(output, "{recovery}")?;
+    }
+    Ok(())
 }
 
 fn write_receipt(
@@ -531,7 +554,7 @@ fn write_receipt(
             receipt.recipient_team_id.escape_debug(),
             receipt.recipient_member_id.escape_debug(),
             render(language, "cli-message-notice", &[]),
-            render(language, notice_label(&receipt.notice_state), &[]),
+            render(language, &notice_label(&receipt.notice_state, false), &[]),
             render(language, "cli-message-recipient-can-read", &[]),
             recovery,
         )
@@ -657,6 +680,54 @@ mod tests {
             ),
             "{output}"
         );
+    }
+
+    #[test]
+    fn announcement_text_uses_short_states_and_one_read_hint() {
+        let command = "message-write-fixture";
+        let lookup = lookup_command("run:fixture", command);
+        for (language, received, deferred) in [
+            (Language::English, "Handed off", "Deferred"),
+            (Language::Japanese, "引き渡し済み", "保留"),
+        ] {
+            for states in [
+                ["received", "pending", "turn_started"],
+                ["received", "deferred", "expired"],
+            ] {
+                let mut receipt = CoordinatorAnnouncementReceipt::default();
+                receipt
+                    .recipients
+                    .resize_with(states.len(), Default::default);
+                for (index, (recipient, state)) in
+                    receipt.recipients.iter_mut().zip(states).enumerate()
+                {
+                    recipient.team_id = format!("run:fixture-{index}");
+                    recipient.member_id = "lead".into();
+                    recipient.notice_state = state.into();
+                }
+                let mut output = Vec::new();
+                render_announcement(&mut output, &receipt, false, language, command, &lookup)
+                    .unwrap();
+                let output = String::from_utf8(output).unwrap();
+                assert!(
+                    output
+                        .lines()
+                        .any(|line| line == format!("run:fixture-0 / lead: {received}"))
+                );
+                assert_eq!(
+                    output.matches("azami message read").count(),
+                    usize::from(states[1] == "deferred")
+                );
+                if states[1] == "deferred" {
+                    assert!(
+                        output
+                            .lines()
+                            .any(|line| line == format!("run:fixture-1 / lead: {deferred}"))
+                    );
+                }
+                assert_eq!(output.lines().last(), Some(lookup.as_str()));
+            }
+        }
     }
 
     #[test]

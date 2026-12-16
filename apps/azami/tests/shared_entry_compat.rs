@@ -522,6 +522,7 @@ enum RpcFault {
     Refuse(Refusal),
     Interrupted,
     LostCommittedReply,
+    LostCommittedRefusal,
 }
 
 #[derive(Clone, Copy)]
@@ -537,6 +538,7 @@ struct RpcTrace {
     paths: Arc<Mutex<Vec<&'static str>>>,
     requests: Arc<Mutex<Vec<(usize, &'static str)>>>,
     execute_pause: Arc<Mutex<Option<ExecutePause>>>,
+    refused_command: Arc<Mutex<Option<String>>>,
     response_sizes: Arc<Mutex<Vec<usize>>>,
     measure_responses: Arc<std::sync::atomic::AtomicBool>,
     refusal: Arc<Mutex<VecDeque<RefusalInjection>>>,
@@ -558,6 +560,8 @@ impl RpcTrace {
         let accepted = Arc::clone(&requests);
         let execute_pause = Arc::new(Mutex::new(None::<ExecutePause>));
         let pause = Arc::clone(&execute_pause);
+        let refused_command = Arc::new(Mutex::new(None));
+        let command = Arc::clone(&refused_command);
         let refusal = Arc::new(Mutex::new(VecDeque::<RefusalInjection>::new()));
         let refused = Arc::clone(&refusal);
         let response_sizes = Arc::new(Mutex::new(Vec::new()));
@@ -571,6 +575,7 @@ impl RpcTrace {
                 let observations = Arc::clone(&observations);
                 let accepted = Arc::clone(&accepted);
                 let pause = Arc::clone(&pause);
+                let command = Arc::clone(&command);
                 let refused = Arc::clone(&refused);
                 let sizes = measure
                     .load(std::sync::atomic::Ordering::Relaxed)
@@ -634,11 +639,33 @@ impl RpcTrace {
                                     };
                                     if let Some(fault) = refusal {
                                         let _ = inject.send(fault);
-                                        if !matches!(fault, RpcFault::LostCommittedReply) {
-                                            return Ok(());
+                                        match fault {
+                                            RpcFault::LostCommittedReply => {
+                                                server_write.write_all(&buffer[..size]).await?;
+                                                tokio::io::copy(&mut front_read, &mut server_write)
+                                                    .await?;
+                                            }
+                                            RpcFault::LostCommittedRefusal => {
+                                                let mut request = tail;
+                                                server_write.write_all(&buffer[..size]).await?;
+                                                loop {
+                                                    let size = front_read.read(&mut buffer).await?;
+                                                    if size == 0 {
+                                                        break;
+                                                    }
+                                                    server_write.write_all(&buffer[..size]).await?;
+                                                    request.extend_from_slice(&buffer[..size]);
+                                                }
+                                                let prefix = b"message-write-";
+                                                let id = request.windows(prefix.len() + 64)
+                                                    .find(|part| part.starts_with(prefix)
+                                                        && part[prefix.len()..].iter().all(u8::is_ascii_hexdigit))
+                                                    .expect("original announcement Command ID on Submit");
+                                                *command.lock().unwrap() =
+                                                    Some(String::from_utf8(id.to_vec()).unwrap());
+                                            }
+                                            _ => return Ok(()),
                                         }
-                                        server_write.write_all(&buffer[..size]).await?;
-                                        tokio::io::copy(&mut front_read, &mut server_write).await?;
                                         return server_write.shutdown().await;
                                     }
                                 }
@@ -663,11 +690,25 @@ impl RpcTrace {
                         };
                         match refusal {
                             Some(
-                                fault @ (RpcFault::Interrupted | RpcFault::LostCommittedReply),
+                                fault @ (RpcFault::Interrupted
+                                | RpcFault::LostCommittedReply
+                                | RpcFault::LostCommittedRefusal),
                             ) => {
                                 if matches!(fault, RpcFault::LostCommittedReply) {
                                     // The real response starts only after the command commits.
                                     server_read.read_exact(&mut [0]).await?;
+                                }
+                                if matches!(fault, RpcFault::LostCommittedRefusal) {
+                                    let mut real = BufReader::new(&mut server_read);
+                                    let mut status = String::new();
+                                    real.read_line(&mut status).await?;
+                                    assert!(status.starts_with("HTTP/1.1 400 "), "{status}");
+                                    let mut response = Vec::new();
+                                    real.read_until(b'}', &mut response).await?;
+                                    assert!(
+                                        String::from_utf8_lossy(&response)
+                                            .contains("message_destination_changed")
+                                    );
                                 }
                                 front_write.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: 2\r\nConnection: close\r\n\r\n\x00").await?;
                             }
@@ -699,6 +740,7 @@ impl RpcTrace {
             paths,
             requests,
             execute_pause,
+            refused_command,
             response_sizes,
             measure_responses,
             refusal,
@@ -1876,6 +1918,104 @@ async fn check_announcement_entry(database: Option<&str>) {
         .await;
     assert!(!status.success(), "{lookup}");
     assert_eq!(lookup["code"], "message_outcome_pending");
+
+    // Let the real Server seal a refused preparation before losing its reply.
+    // Closing a pinned recipient after Prepare gives a deterministic refusal.
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let count_messages = async || {
+        let mut count = 0;
+        for team in [TEAM, DESTINATION] {
+            count += storage
+                .read_run_events(&azami_formation::RunId(team.into()))
+                .await
+                .unwrap()
+                .iter()
+                .filter(|row| {
+                    matches!(
+                        row.entry.event.transition,
+                        azami_formation::RunTransition::RecordOperatorMessage { .. }
+                            | azami_formation::RunTransition::RecordMessage { .. }
+                    )
+                })
+                .count();
+        }
+        count
+    };
+    let before = count_messages().await;
+    trace.take();
+    let (arrived, resume) = trace.pause_execute();
+    let close = async {
+        timeout(Duration::from_secs(5), arrived)
+            .await
+            .unwrap()
+            .unwrap();
+        let (closed, result) = fixture
+            .invoke(
+                binary,
+                &[
+                    "team",
+                    "close",
+                    "--operator",
+                    "--team",
+                    DESTINATION,
+                    "--command-id",
+                    "announcement-peer-close",
+                ],
+            )
+            .await;
+        assert!(closed, "{result}");
+        trace.take();
+        trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedRefusal, false, 0);
+        resume.send(()).unwrap();
+    };
+    let ((status, result), ()) = tokio::join!(
+        fixture.invoke_from(binary, PANE, &args, Some(TEXT), true),
+        close,
+    );
+    assert!(!status.success(), "{result}");
+    assert_eq!(result["code"], "client_outcome_unknown");
+    let original_id = timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(id) = trace.refused_command.lock().unwrap().take() {
+                break id;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        result["next_commands"],
+        serde_json::json!([format!(
+            "azami message write --operator --command-id='{original_id}' </dev/null"
+        )])
+    );
+    assert_eq!(
+        trace.take(),
+        [PREPARE_ENTRY, EXECUTE_ENTRY],
+        "lookup only, no resubmission"
+    );
+    let (status, lookup) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &[
+                "message",
+                "write",
+                "--operator",
+                "--command-id",
+                &original_id,
+            ],
+            None,
+            true,
+        )
+        .await;
+    assert!(!status.success(), "{lookup}");
+    assert_eq!(lookup["code"], "message_outcome_unavailable");
+    assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+    assert_eq!(count_messages().await, before);
 
     stop(&mut worker).await;
     stop(&mut fixture.server).await;

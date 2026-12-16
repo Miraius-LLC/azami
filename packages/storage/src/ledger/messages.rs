@@ -649,12 +649,24 @@ impl Storage {
     ) -> Result<Result<T, E>, MessageError> {
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
+            let mut owners = std::collections::HashMap::new();
             let placements = if matches!(
                 intent,
                 MessageEntryIntent::Fresh(MessageDestination::AllCoordinators { .. })
             ) {
-                super::member_entry::read_active_member_placements(&mut tx, query, credential)
-                    .await?
+                super::member_entry::read_active_member_placements(
+                    &mut tx,
+                    query,
+                    credential,
+                    |team, placement| {
+                        if let Ok(owner) =
+                            announcements::coordinator_owner(team, &placement.seat.role)
+                        {
+                            owners.insert(placement.event_id.clone(), owner.to_owned());
+                        }
+                    },
+                )
+                .await?
             } else {
                 super::member_entry::read_member_placements(&mut tx, query, credential).await?
             };
@@ -674,9 +686,15 @@ impl Storage {
                 MessageEntryIntent::Fresh(MessageDestination::AllCoordinators {
                     response_limit,
                 }) => {
-                    let id =
-                        announcements::reserve_member(&mut tx, actor, body_sha256, response_limit)
-                            .await?;
+                    let owner = owners.get(&actor.epoch).ok_or(MessageError::Source)?;
+                    let id = announcements::reserve(
+                        &mut tx,
+                        announcements::Sender::Member(actor),
+                        owner,
+                        body_sha256,
+                        response_limit,
+                    )
+                    .await?;
                     (id, true)
                 }
                 MessageEntryIntent::Fresh(address) => {
