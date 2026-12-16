@@ -418,23 +418,86 @@ impl Storage {
     }
 }
 
-pub(super) async fn holds_for(
+#[derive(serde::Deserialize)]
+pub(super) struct RestartHold {
+    placement: String,
+    coordinator_id: String,
+    coordinator_placement: String,
+    phase: String,
+    expires_at: i64,
+}
+
+// Load the rare hold alongside the existing history query without adding a
+// database round trip or repeating the hold payload for every Event.
+macro_rules! assignment_history_sql {
+    ($aggregate:literal, $object:literal) => {
+        super::read_range!(concat!(
+            ", CASE WHEN sequence = (SELECT MIN(sequence) FROM azami_ledger_events WHERE run_id = $1)
+               THEN (SELECT CAST(", $aggregate, "(", $object, "(
+                    'placement', restart.placement, 'coordinator_id', restart.coordinator_id,
+                    'coordinator_placement', restart.coordinator_placement,
+                    'phase', restart.phase, 'expires_at', restart.expires_at
+               )) AS TEXT)
+               FROM azami_managed_restarts AS restart
+               JOIN azami_worker_registrations AS worker ON worker.node_id = restart.node_id
+               WHERE restart.run_id = $1
+                 AND (restart.member_id = $4 OR restart.exited_session = $5)
+                 AND restart.phase IN ('reserved', 'claimed') AND NOT worker.revoked) END"
+        ))
+    };
+}
+
+pub(super) enum HoldSubject<'a> {
+    Member(&'a MemberId),
+    Session(&'a str),
+}
+
+pub(super) async fn history_with_holds(
     tx: &mut LedgerWriteTx,
     run: &RunId,
-    member: &MemberId,
-) -> Result<Vec<RestartReservation>, LedgerError> {
-    in_ledger!(tx.connection(), |db| {
-        sqlx::query_as::<_, RestartReservation>(
-            "SELECT restart.* FROM azami_managed_restarts AS restart
-             JOIN azami_worker_registrations AS worker ON worker.node_id = restart.node_id
-             WHERE restart.run_id = $1 AND restart.member_id = $2
-               AND restart.phase IN ('reserved', 'claimed') AND NOT worker.revoked",
-        )
-        .bind(&run.0)
-        .bind(&member.0)
-        .fetch_all(db)
-    })
-    .map_err(|_| LedgerError::Read)
+    subject: HoldSubject<'_>,
+) -> Result<(Vec<LedgerEvent>, Vec<RestartHold>), LedgerError> {
+    const SQLITE: &str = assignment_history_sql!("json_group_array", "json_object");
+    const POSTGRES: &str = assignment_history_sql!("json_agg", "json_build_object");
+    let (member, session) = match subject {
+        HoldSubject::Member(member) => (Some(member.0.as_str()), None),
+        HoldSubject::Session(session) => (None, Some(session)),
+    };
+    macro_rules! read {
+        ($db:expr, $sql:expr) => {{
+            let rows = sqlx::query($sql)
+                .bind(&run.0)
+                .bind(i64::MIN)
+                .bind(i64::MAX)
+                .bind(member)
+                .bind(session)
+                .fetch_all($db)
+                .await
+                .map_err(|_| LedgerError::Read)?;
+            let holds = rows
+                .first()
+                .map(|first| first.try_get::<Option<String>, _>(17))
+                .transpose()
+                .map_err(|_| LedgerError::Read)?
+                .flatten();
+            let events = rows
+                .iter()
+                .map(EventRow::from_row)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| LedgerError::Read)?;
+            let holds = holds
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|_| LedgerError::InvalidEvent)?
+                .unwrap_or_default();
+            Ok((decode_history(events)?, holds))
+        }};
+    }
+    match tx.connection() {
+        LedgerConnection::Sqlite(db) => read!(db, SQLITE),
+        LedgerConnection::Postgres(db) => read!(db, POSTGRES),
+    }
 }
 
 pub(super) async fn reject_held_delivery(
@@ -442,15 +505,16 @@ pub(super) async fn reject_held_delivery(
     run: &Run,
     rows: &[LedgerEvent],
     delivery: &DeliveryId,
+    holds: Vec<RestartHold>,
 ) -> Result<(), LedgerError> {
-    if let Some(destination) = run.delivery_destination(delivery)
+    if !holds.is_empty()
+        && let Some(destination) = run.delivery_destination(delivery)
         && let Some(member) = run
             .effective_roles()
             .filter_map(|role| run.occupant(&role.id))
             .find(|member| run.seat_binding(member) == Some(destination))
     {
-        let holds = holds_for(tx, run.id(), member).await?;
-        reject_held_seat(tx, run, rows, holds).await?;
+        reject_held_seat(tx, run, rows, member, holds).await?;
     }
     Ok(())
 }
@@ -460,12 +524,22 @@ pub(super) async fn reject_held_seat(
     tx: &mut LedgerWriteTx,
     run: &Run,
     rows: &[LedgerEvent],
-    reservations: Vec<RestartReservation>,
+    member: &MemberId,
+    reservations: Vec<RestartHold>,
 ) -> Result<(), LedgerError> {
+    if run.is_ended() || run.seat_binding(member).is_none() {
+        return Ok(());
+    }
     for reservation in reservations {
-        if reservation.matches_placement(run, rows)
+        if placement_event_id(rows, member) == Some(reservation.placement.as_str())
             && (reservation.phase == "claimed"
-                || reservation.matches_coordinator(run, rows)
+                || run
+                    .occupant(&run.start_facts().definition.coordinator)
+                    .is_some_and(|coordinator| {
+                        coordinator.0 == reservation.coordinator_id
+                            && placement_event_id(rows, coordinator)
+                                == Some(reservation.coordinator_placement.as_str())
+                    })
                     && database_time_ms(tx).await? < reservation.expires_at)
         {
             return Err(LedgerError::ManagedRestartPending);

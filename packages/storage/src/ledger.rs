@@ -1638,7 +1638,11 @@ impl Storage {
             if lease_ms <= 0 || grace_ms < 0 {
                 return Err(LedgerError::InvalidCommand);
             }
-            let history = read_run_events_through(transaction.connection(), &run, i64::MAX).await?;
+            let (history, holds) = managed_restart::history_with_holds(
+                &mut transaction,
+                &run,
+                managed_restart::HoldSubject::Session(expected_session_id),
+            ).await?;
             let bind_matches = history
                 .iter()
                 .rev()
@@ -1703,7 +1707,7 @@ impl Storage {
             };
             let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
             let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            managed_restart::reject_held_delivery(&mut transaction, &projection, &history, delivery).await?;
+            managed_restart::reject_held_delivery(&mut transaction, &projection, &history, delivery, holds).await?;
             projection
                 .apply(&entry.event)
                 .map_err(LedgerError::DeliveryTransition)?;
@@ -2944,17 +2948,24 @@ async fn append_in_transaction(
             ));
         }
     }
-    let bind_projection = if let RunTransition::BindDeliverySession { delivery, .. } =
-        &first.event.transition
+    let bind_projection = if let RunTransition::BindDeliverySession {
+        delivery, evidence, ..
+    } = &first.event.transition
     {
-        let history = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
+        let (history, holds) = managed_restart::history_with_holds(
+            transaction,
+            run,
+            managed_restart::HoldSubject::Session(&evidence.session_id),
+        )
+        .await?;
         let projection = replay_delivery_projection(
             &history
                 .iter()
                 .map(|row| row.entry.event.clone())
                 .collect::<Vec<_>>(),
         )?;
-        managed_restart::reject_held_delivery(transaction, &projection, &history, delivery).await?;
+        managed_restart::reject_held_delivery(transaction, &projection, &history, delivery, holds)
+            .await?;
         if let Some(current) = projection.fenced_delivery_generation(delivery)
             && !matches!(&write, CommandWrite::WorkerEvidence { generation: Some(generation), .. } if *generation == current)
         {
@@ -3362,7 +3373,36 @@ async fn project_command(
     task_delivery: bool,
 ) -> Result<Run, LedgerError> {
     let run = &first.event.run;
-    let rows = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
+    let rows = if let RunTransition::IssueTask { by, task } = &first.event.transition {
+        let (rows, holds) = managed_restart::history_with_holds(
+            transaction,
+            run,
+            managed_restart::HoldSubject::Member(&task.member),
+        )
+        .await?;
+        if !holds.is_empty() {
+            let projection = Run::replay(
+                &rows
+                    .iter()
+                    .map(|row| row.entry.event.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|_| LedgerError::InvalidEvent)?;
+            if projection.occupant(&projection.start_facts().definition.coordinator) == Some(by) {
+                managed_restart::reject_held_seat(
+                    transaction,
+                    &projection,
+                    &rows,
+                    &task.member,
+                    holds,
+                )
+                .await?;
+            }
+        }
+        rows
+    } else {
+        read_run_events_through(transaction.connection(), run, i64::MAX).await?
+    };
     let admissions = match (&write, &first.event.transition) {
         (
             CommandWrite::BoundMember {
@@ -3409,21 +3449,6 @@ async fn project_command(
             }),
         _ => None,
     };
-    if let RunTransition::IssueTask { by, task } = &first.event.transition {
-        let holds = managed_restart::holds_for(transaction, run, &task.member).await?;
-        if !holds.is_empty() {
-            let projection = Run::replay(
-                &rows
-                    .iter()
-                    .map(|row| row.entry.event.clone())
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(|_| LedgerError::InvalidEvent)?;
-            if projection.occupant(&projection.start_facts().definition.coordinator) == Some(by) {
-                managed_restart::reject_held_seat(transaction, &projection, &rows, holds).await?;
-            }
-        }
-    }
     let mut history: Vec<_> = rows.into_iter().map(|row| row.entry.event).collect();
     if entries.len() == 1
         && matches!(
@@ -4354,13 +4379,22 @@ fn collect_discovery_seats(
     Ok(())
 }
 
-const READ_RANGE: &str =
-    "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
+macro_rules! read_range {
+    ($extra:expr) => {
+        concat!(
+            "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
         occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
-        command_id, causation_id, transition, actor_kind, actor_operator_id
-     FROM azami_ledger_events
+        command_id, causation_id, transition, actor_kind, actor_operator_id",
+            $extra,
+            " FROM azami_ledger_events
      WHERE run_id = $1 AND sequence >= $2 AND sequence <= $3
-     ORDER BY sequence";
+     ORDER BY sequence"
+        )
+    };
+}
+use read_range;
+
+const READ_RANGE: &str = read_range!("");
 
 async fn read<'c>(
     executor: impl SqliteExecutor<'c>,
