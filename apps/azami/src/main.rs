@@ -2450,6 +2450,10 @@ async fn run_worker(
                     std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());
                 (listener, deadline)
             };
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let _managed_claude_relay = host
+                .clone()
+                .and_then(|host| managed_claude::worker_relay(&receipt_socket, &client, host));
             #[cfg(unix)]
             let receipt_store = {
                 let data_home = std::env::var_os("XDG_DATA_HOME");

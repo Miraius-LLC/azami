@@ -22,9 +22,12 @@ integration supply its observations.
    in the fixture transcripts and one correlated `turn_started` Receipt.
    In a repeated trial, a loopback proxy let the real Server commit
    the Receipt and truncated its reply. The Operator read that same
-   Receipt through `team show`. The fixture Worker exited on the
-   truncated reply. Restarting it left the prompt and Receipt counts
-   at one.
+   Receipt through `team show`. The fixture Worker exited with status 14
+   on the truncated reply while the managed terminal was still running.
+   Check `azami worker status`, run `azami worker restart`, then inspect
+   the original Delivery's Receipt. Do not submit its input again.
+   After restarting the Worker, the prompt and Receipt counts were
+   both one.
 4. Manually resumed the original UUID. The old proof was refused
    about five seconds after Prepare, a fresh Prepare for the old binding
    was refused, and another admission for the old Delivery was refused.
@@ -39,3 +42,12 @@ A separate real Claude terminal with the provider absent verified a
 startup report before any user turn, manual exit, and a waiting parent.
 The disposable ledger tests cover losing an observation before Transfer,
 reconciling the original reservation, and declining a second claim.
+
+The review fixtures exercise the enrolled Worker relay against a
+disposable Server with synthetic Claude observations. They verify that
+a surviving parent can claim after Server replacement and that losing
+a parent after a claim leaves the original outcome inspectable and the
+old seat removable. A separate fixture transfers the seat, restores
+the old observed UUID, and rejects its still-current-time proof. The
+ledger contract checks expiration and re-reservation on both database
+adapters, and refuses another command after the replacement is claimed.

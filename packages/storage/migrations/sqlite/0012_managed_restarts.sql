@@ -13,9 +13,16 @@ CREATE TABLE azami_managed_restarts (
     successor_session TEXT NOT NULL,
     successor_id TEXT NOT NULL,
     expires_at BIGINT NOT NULL,
-    phase TEXT NOT NULL CHECK (phase IN ('reserved', 'closed', 'claimed', 'no_start', 'unseated', 'seated')),
-    UNIQUE (node_id, parent_id, exited_session)
+    phase TEXT NOT NULL CHECK (phase IN ('reserved', 'closed', 'claimed', 'no_start', 'unseated', 'seated'))
 );
+
+CREATE UNIQUE INDEX azami_managed_restart_launch
+    ON azami_managed_restarts (node_id, parent_id, exited_session)
+    WHERE phase != 'closed';
+
+CREATE UNIQUE INDEX azami_managed_restart_placement
+    ON azami_managed_restarts (run_id, placement)
+    WHERE phase IN ('reserved', 'claimed');
 
 CREATE INDEX azami_managed_restart_holds
     ON azami_managed_restarts (run_id, member_id)

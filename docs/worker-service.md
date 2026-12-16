@@ -200,6 +200,13 @@ Keep that terminal open and use Ctrl+C to stop it. If the service used a
 nondefault deployment file, use `azami worker start --config /absolute/worker.toml`.
 No re-enrollment or hook reinstall is needed.
 
+If a Worker exits with status 14 after the Server connection drops during
+a Receipt report, run `azami worker status` and restart the same
+installed Worker with `azami worker restart`. Inspect the original
+Delivery's Receipt before deciding how to proceed. Do not send its input
+again. A managed Claude launcher can remain running through this Worker
+failure.
+
 ## Screen examples
 
 Paths and PIDs below are illustrative. `--lang ja` selects Japanese;

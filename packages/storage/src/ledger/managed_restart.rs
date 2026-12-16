@@ -130,13 +130,19 @@ impl Storage {
         &self,
         command: &str,
         target: &MemberId,
-        (team, coordinator, binding): (&RunId, &MemberId, &SeatBinding),
+        (team, coordinator, binding, credential): (
+            &RunId,
+            &MemberId,
+            &SeatBinding,
+            WorkerCredential<'_>,
+        ),
         intent: Option<RestartIntent<'_>>,
         exited: impl FnOnce(&SeatBinding) -> Result<ExitedLaunch, LedgerError> + Send,
-        confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
+        confirm_actor: impl FnOnce(&str) -> Result<(), LedgerError> + Send,
     ) -> Result<Option<RestartReservation>, LedgerError> {
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
+            crate::workers::require_worker(&mut tx, &binding.node_id, credential.0, credential.1).await?;
             let (run, rows) = load_run(&mut tx, team).await?;
             let role = &run.start_facts().definition.coordinator;
             if run.is_ended()
@@ -145,8 +151,9 @@ impl Storage {
             {
                 return Err(LedgerError::RunActorRequired);
             }
+            let coordinator_placement = placement_event_id(&rows, coordinator).ok_or(LedgerError::InvalidEvent)?;
+            confirm_actor(coordinator_placement)?;
             if let Some(mut existing) = by_command(&mut tx, command).await? {
-                confirm_actor()?;
                 if existing.run_id != team.0 || existing.member_id != target.0 {
                     return Ok(None);
                 }
@@ -163,7 +170,6 @@ impl Storage {
                 return Ok(Some(existing));
             }
             let Some(intent) = intent else {
-                confirm_actor()?;
                 return Ok(None);
             };
             if recorded_range(tx.connection(), command).await?.is_some() || target == coordinator {
@@ -174,7 +180,6 @@ impl Storage {
                 return Err(LedgerError::ManagedRestartWorkUnresolved);
             }
             let placement = placement_event_id(&rows, target).ok_or(LedgerError::InvalidEvent)?;
-            let coordinator_placement = placement_event_id(&rows, coordinator).ok_or(LedgerError::InvalidEvent)?;
             let role = run.member_role(target).ok_or(LedgerError::InvalidEvent)?;
             if !crate::workers::active_enrolled_node(tx.connection(), intent.origin, &target_binding.node_id).await? {
                 return Err(LedgerError::WorkerCredentialRejected);
@@ -185,6 +190,17 @@ impl Storage {
             }
             require_active(&mut tx, READER_CAPABILITY, SCHEMA_VERSION).await?;
             let now = database_time_ms(&mut tx).await?;
+            in_ledger!(tx.connection(), |db| async {
+                sqlx::query("UPDATE azami_managed_restarts SET phase = 'closed'
+                    WHERE phase = 'reserved'
+                    AND ((run_id = $1 AND placement = $2)
+                         OR (node_id = $3 AND parent_id = $4 AND exited_session = $5))
+                    AND (expires_at <= $6 OR placement != $2 OR coordinator_placement != $7)")
+                    .bind(&team.0).bind(placement).bind(&target_binding.node_id)
+                    .bind(&launch.parent).bind(&launch.session).bind(now).bind(coordinator_placement)
+                    .execute(db).await.map(|_| ())
+            })
+            .map_err(|_| LedgerError::Write)?;
             let expires = now.saturating_add(5_000);
             let saved = in_ledger!(tx.connection(), |db| {
                 sqlx::query_as("INSERT INTO azami_managed_restarts
@@ -202,7 +218,6 @@ impl Storage {
             })
             .map_err(|_| LedgerError::Write)?
             .ok_or(LedgerError::CommandConflict)?;
-            confirm_actor()?;
             Ok(Some(saved))
         }
         .await;
@@ -220,6 +235,17 @@ impl Storage {
         launch: &ExitedLaunch,
         live_claim: impl FnOnce(String, SeatBinding) -> F + Send,
     ) -> Result<Option<RestartReservation>, LedgerError> {
+        let mut read = self.begin_ledger_read().await?;
+        let pending = in_ledger!(read.connection(), |db| {
+            sqlx::query_scalar::<_, bool>("SELECT EXISTS (
+                SELECT 1 FROM azami_managed_restarts
+                WHERE node_id = $1 AND parent_id = $2 AND exited_session = $3 AND phase = 'reserved')")
+                .bind(node).bind(&launch.parent).bind(&launch.session).fetch_one(db)
+        })
+        .map_err(|_| LedgerError::Read);
+        if !read.finish(pending).await? {
+            return Ok(None);
+        }
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
             crate::workers::require_worker(&mut tx, node, credential.0, credential.1).await?;
@@ -237,22 +263,24 @@ impl Storage {
             } else {
                 false
             };
-            let guard = if database_time_ms(&mut tx).await? < candidate.expires_at
-                && candidate.matches_placement(&run, &rows)
-                && candidate.matches_coordinator(&run, &rows)
-                && run.can_restart_member(&MemberId(candidate.member_id.clone()), &candidate.old_binding())
-                && coordinator_enrolled
-                && let Some(binding) = coordinator
-            {
-                live_claim(candidate.parent_id.clone(), binding.clone()).await
-            } else {
-                None
-            };
-            let Some(guard) = guard else {
+            let Some(binding) = coordinator.filter(|_| {
+                coordinator_enrolled
+                    && candidate.matches_placement(&run, &rows)
+                    && candidate.matches_coordinator(&run, &rows)
+                    && run.can_restart_member(&MemberId(candidate.member_id.clone()), &candidate.old_binding())
+            }) else {
                 set_phase(&mut tx, &mut candidate, "closed").await?;
                 return Ok(None);
             };
+            if database_time_ms(&mut tx).await? >= candidate.expires_at {
+                set_phase(&mut tx, &mut candidate, "closed").await?;
+                return Ok(None);
+            }
             set_phase(&mut tx, &mut candidate, "claimed").await?;
+            let Some(guard) = live_claim(candidate.parent_id.clone(), binding.clone()).await else {
+                set_phase(&mut tx, &mut candidate, "closed").await?;
+                return Ok(None);
+            };
             Ok(Some((candidate, guard)))
         }
         .await;
@@ -336,26 +364,16 @@ impl Storage {
                 tasks: vec![],
             };
             let revision = run.seating_revision(std::slice::from_ref(&change));
-            let entries = [
-                RunTransition::SeatingPlanApplied { entries: 1 },
-                RunTransition::ChangeSeat(change),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(index, transition)| NewLedgerEvent {
-                event_id: format!("seating:{command}:{index}"),
-                occurred_at: now,
-                source_at: None,
-                actor: LedgerActor::default(),
-                node_id: None,
-                command_id: Some(command.into()),
-                causation_id: None,
-                event: RunEvent {
-                    run: team.clone(),
-                    transition,
+            let entries = seating_entries(
+                &SeatingCommand {
+                    run: &team,
+                    command_id: command,
+                    occurred_at: now,
+                    actor: &actor,
                 },
-            })
-            .collect::<Vec<_>>();
+                RunTransition::SeatingPlanApplied { entries: 1 },
+                [RunTransition::ChangeSeat(change)],
+            );
             let proposed = append_in_transaction(
                 &mut tx,
                 &entries,
@@ -372,8 +390,8 @@ impl Storage {
             if !matches!(proposed, CommandAppend::Recorded(_, false)) {
                 return Err(LedgerError::CommandConflict);
             }
-            let guard = confirm(coordinator_binding.clone()).await?;
             set_phase(&mut tx, &mut saved, "seated").await?;
+            let guard = confirm(coordinator_binding.clone()).await?;
             Ok((saved, Some(guard)))
         }
         .await;
@@ -390,6 +408,7 @@ impl Storage {
         credential: WorkerCredential<'_>,
         (command, launch, native_uuid): (&str, &ExitedLaunch, &str),
         known_no_start: bool,
+        confirm_parent: impl FnOnce() -> bool + Send,
     ) -> Result<RestartReservation, LedgerError> {
         let mut tx = self.begin_ledger_write().await?;
         let result = async {
@@ -410,6 +429,9 @@ impl Storage {
                     "unseated"
                 };
                 set_phase(&mut tx, &mut saved, phase).await?;
+                if !confirm_parent() {
+                    return Err(LedgerError::ManagedParentUnavailable);
+                }
             }
             Ok(saved)
         }
@@ -418,33 +440,13 @@ impl Storage {
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(sqlx::FromRow)]
 pub(super) struct RestartHold {
     placement: String,
     coordinator_id: String,
     coordinator_placement: String,
     phase: String,
     expires_at: i64,
-}
-
-// Load the rare hold alongside the existing history query without adding a
-// database round trip or repeating the hold payload for every Event.
-macro_rules! assignment_history_sql {
-    ($aggregate:literal, $object:literal) => {
-        super::read_range!(concat!(
-            ", CASE WHEN sequence = (SELECT MIN(sequence) FROM azami_ledger_events WHERE run_id = $1)
-               THEN (SELECT CAST(", $aggregate, "(", $object, "(
-                    'placement', restart.placement, 'coordinator_id', restart.coordinator_id,
-                    'coordinator_placement', restart.coordinator_placement,
-                    'phase', restart.phase, 'expires_at', restart.expires_at
-               )) AS TEXT)
-               FROM azami_managed_restarts AS restart
-               JOIN azami_worker_registrations AS worker ON worker.node_id = restart.node_id
-               WHERE restart.run_id = $1
-                 AND (restart.member_id = $4 OR restart.exited_session = $5)
-                 AND restart.phase IN ('reserved', 'claimed') AND NOT worker.revoked) END"
-        ))
-    };
 }
 
 pub(super) enum HoldSubject<'a> {
@@ -457,47 +459,65 @@ pub(super) async fn history_with_holds(
     run: &RunId,
     subject: HoldSubject<'_>,
 ) -> Result<(Vec<LedgerEvent>, Vec<RestartHold>), LedgerError> {
-    const SQLITE: &str = assignment_history_sql!("json_group_array", "json_object");
-    const POSTGRES: &str = assignment_history_sql!("json_agg", "json_build_object");
+    // Routine commands keep the same round trip. Read typed hold rows only
+    // when the writer already has a pending restart for this seat.
+    macro_rules! hold_filter {
+        ($member:literal, $session:literal) => {
+            concat!(" FROM azami_managed_restarts AS restart
+                JOIN azami_worker_registrations AS worker ON worker.node_id = restart.node_id
+                WHERE restart.run_id = $1
+                AND (restart.member_id = ", $member, " OR restart.exited_session = ", $session, ")
+                AND restart.phase IN ('reserved', 'claimed') AND NOT worker.revoked")
+        };
+    }
+    const HISTORY: &str =
+        super::read_range!(concat!(
+        ", CASE WHEN sequence = (SELECT MIN(sequence) FROM azami_ledger_events WHERE run_id = $1)
+                 THEN EXISTS (SELECT 1", hold_filter!("$4", "$5"), ") END AS has_restart_hold"
+    ));
     let (member, session) = match subject {
         HoldSubject::Member(member) => (Some(member.0.as_str()), None),
         HoldSubject::Session(session) => (None, Some(session)),
     };
-    macro_rules! read {
-        ($db:expr, $sql:expr) => {{
-            let rows = sqlx::query($sql)
+    let (rows, has_hold) = in_ledger!(tx.connection(), |db| async {
+        let rows = sqlx::query(HISTORY)
+            .bind(&run.0)
+            .bind(i64::MIN)
+            .bind(i64::MAX)
+            .bind(member)
+            .bind(session)
+            .fetch_all(db)
+            .await?;
+        let has_hold = rows
+            .first()
+            .map(|row| row.try_get::<bool, _>("has_restart_hold"))
+            .transpose()?
+            .unwrap_or(false);
+        let events = rows
+            .iter()
+            .map(EventRow::from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok::<_, sqlx::Error>((events, has_hold))
+    })
+    .map_err(|_| LedgerError::Read)?;
+    let holds = if has_hold {
+        const HOLDS: &str = concat!(
+            "SELECT restart.placement, restart.coordinator_id, restart.coordinator_placement,
+             restart.phase, restart.expires_at",
+            hold_filter!("$2", "$3")
+        );
+        in_ledger!(tx.connection(), |db| {
+            sqlx::query_as(HOLDS)
                 .bind(&run.0)
-                .bind(i64::MIN)
-                .bind(i64::MAX)
                 .bind(member)
                 .bind(session)
-                .fetch_all($db)
-                .await
-                .map_err(|_| LedgerError::Read)?;
-            let holds = rows
-                .first()
-                .map(|first| first.try_get::<Option<String>, _>(17))
-                .transpose()
-                .map_err(|_| LedgerError::Read)?
-                .flatten();
-            let events = rows
-                .iter()
-                .map(EventRow::from_row)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| LedgerError::Read)?;
-            let holds = holds
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()
-                .map_err(|_| LedgerError::InvalidEvent)?
-                .unwrap_or_default();
-            Ok((decode_history(events)?, holds))
-        }};
-    }
-    match tx.connection() {
-        LedgerConnection::Sqlite(db) => read!(db, SQLITE),
-        LedgerConnection::Postgres(db) => read!(db, POSTGRES),
-    }
+                .fetch_all(db)
+        })
+        .map_err(|_| LedgerError::Read)?
+    } else {
+        Vec::new()
+    };
+    Ok((decode_history(rows)?, holds))
 }
 
 pub(super) async fn reject_held_delivery(

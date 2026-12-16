@@ -955,11 +955,21 @@ fn start_fake_herdr_with_gate(
     gate: Option<CredentialGate>,
     session_source: &'static str,
 ) -> tokio::task::JoinHandle<()> {
+    start_fake_herdr_with_review_session(socket, gate, session_source, None)
+}
+
+fn start_fake_herdr_with_review_session(
+    socket: &Path,
+    gate: Option<CredentialGate>,
+    session_source: &'static str,
+    review_session: Option<tokio::sync::watch::Receiver<String>>,
+) -> tokio::task::JoinHandle<()> {
     let listener = UnixListener::bind(socket).unwrap();
     let gate = Arc::new(Mutex::new(gate));
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let gate = Arc::clone(&gate);
+            let mut review_session = review_session.clone();
             tokio::spawn(async move {
                 let mut stream = BufReader::new(stream);
                 let mut line = String::new();
@@ -986,7 +996,7 @@ fn start_fake_herdr_with_gate(
                         }
                         serde_json::json!({"type":"session_snapshot","snapshot":{"panes":[
                             {"pane_id":PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"fixture-session"}},
-                            {"pane_id":REVIEW_PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"review-session"}},
+                            {"pane_id":REVIEW_PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":review_session.as_ref().map_or_else(|| "review-session".into(), |session| session.borrow().clone())}},
                             {"pane_id":SUCCESSOR_PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"successor-session"}}
                         ]}})
                     }
@@ -997,7 +1007,22 @@ fn start_fake_herdr_with_gate(
                     serde_json::json!({"id":request["id"],"result":response})
                 );
                 if stream.get_mut().write_all(reply.as_bytes()).await.is_ok() {
-                    let _ = stream.read_line(&mut line).await;
+                    if request["method"] == "events.subscribe"
+                        && let Some(session) = &mut review_session
+                    {
+                        loop {
+                            tokio::select! {
+                                _ = stream.read_line(&mut line) => break,
+                                change = session.changed() => {
+                                    if change.is_err() || stream.get_mut().write_all(
+                                        b"{\"event\":\"pane_updated\",\"data\":{}}\n",
+                                    ).await.is_err() { break; }
+                                }
+                            }
+                        }
+                    } else {
+                        let _ = stream.read_line(&mut line).await;
+                    }
                 }
             });
         }
@@ -1027,7 +1052,12 @@ async fn claude_session_verification_gates_member_reads_and_writes() {
         command
     };
     let list = ["task", "list", "--team", TEAM];
-    for args in [&["member", "show", "--team", TEAM][..], &list, CREATE] {
+    let commands = [&["member", "show", "--team", TEAM][..], &list, CREATE];
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let commands = commands
+        .into_iter()
+        .chain([&["member", "restart", "reviewer", "--fresh", "--team", TEAM][..]]);
+    for args in commands {
         let output = member_command("other-session", args)
             .output()
             .await
@@ -3316,6 +3346,14 @@ async fn seated_fixture(
         Fixture::start_with_reader_lifetime(binary, false, database, true, reader_lifetime_ms)
             .await;
     let herdr = start_fake_herdr(&fixture.socket);
+    seat_fixture(fixture, binary, herdr).await
+}
+
+async fn seat_fixture(
+    fixture: Fixture,
+    binary: &Path,
+    herdr: tokio::task::JoinHandle<()>,
+) -> (Fixture, Child, tokio::task::JoinHandle<()>) {
     let operator = Client::new(
         &fixture.origin,
         4_000,
@@ -4799,4 +4837,340 @@ async fn enrolled_worker_starts_without_herdr_and_publishes_no_seats() {
         .unwrap();
     assert!(view.panes.is_empty());
     stop(&mut worker).await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const MANAGED_REVIEW_SESSION: &str = "20000000-0000-4000-8000-000000000001";
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn managed_claude_fixture(
+    binary: &Path,
+) -> (
+    Fixture,
+    Child,
+    tokio::task::JoinHandle<()>,
+    tokio::sync::watch::Sender<String>,
+) {
+    let fixture = Fixture::start(binary, false).await;
+    let (session, updates) = tokio::sync::watch::channel(MANAGED_REVIEW_SESSION.to_owned());
+    let herdr =
+        start_fake_herdr_with_review_session(&fixture.socket, None, "fixture", Some(updates));
+    let (fixture, worker, herdr) = seat_fixture(fixture, binary, herdr).await;
+    (fixture, worker, herdr, session)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn relay_managed_claude(
+    stream: &mut tokio::net::UnixStream,
+    phase: azami_client::ManagedClaudePhase,
+) -> azami_client::ManagedRestartStatus {
+    use azami_client::ReportManagedClaudeRequest;
+
+    relay_claude_report(
+        stream,
+        ReportManagedClaudeRequest {
+            pane_id: REVIEW_PANE.into(),
+            parent_id: "10000000-0000-4000-8000-000000000001".into(),
+            session_id: MANAGED_REVIEW_SESSION.into(),
+            phase: phase.into(),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn relay_claude_report(
+    stream: &mut tokio::net::UnixStream,
+    request: azami_client::ReportManagedClaudeRequest,
+) -> azami_client::ManagedRestartStatus {
+    use azami_client::ManagedRestartStatus;
+    use buffa::Message as _;
+
+    timeout(Duration::from_secs(10), async {
+        let bytes = request.encode_to_vec();
+        stream
+            .write_u32(u32::try_from(bytes.len()).unwrap())
+            .await
+            .unwrap();
+        stream.write_all(&bytes).await.unwrap();
+        let mut response = vec![0; stream.read_u32().await.unwrap() as usize];
+        stream.read_exact(&mut response).await.unwrap();
+        ManagedRestartStatus::decode_from_slice(&response).unwrap()
+    })
+    .await
+    .expect("Worker relay response")
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn connect_managed_claude(fixture: &Fixture) -> tokio::net::UnixStream {
+    let socket = fixture
+        .directory
+        .path()
+        .join("runtime/azami-hooks/claude.sock");
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(peer) = tokio::net::UnixStream::connect(&socket).await {
+                break peer;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Worker relay socket")
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn managed_claude_live_parent_can_claim_after_server_replacement() {
+    use azami_client::ManagedClaudePhase;
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr, _review_session) = managed_claude_fixture(binary).await;
+    let mut parent = connect_managed_claude(&fixture).await;
+    assert_eq!(
+        relay_managed_claude(&mut parent, ManagedClaudePhase::Running)
+            .await
+            .phase,
+        "running"
+    );
+    fixture.restart(binary).await;
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let view = operator.read_picker_view(Default::default()).await.unwrap();
+            if view
+                .panes
+                .iter()
+                .any(|pane| pane.pane.pane_id == REVIEW_PANE && pane.binding_revision.is_some())
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Worker observations after Server replacement");
+
+    assert_eq!(
+        relay_managed_claude(&mut parent, ManagedClaudePhase::Exited)
+            .await
+            .phase,
+        "waiting"
+    );
+    let reserved = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "restart", "reviewer", "--fresh", "--team", TEAM],
+        None,
+    )
+    .await;
+    assert_eq!(reserved["result"]["phase"], "reserved");
+    let claimed = relay_managed_claude(&mut parent, ManagedClaudePhase::Exited).await;
+    assert_eq!(claimed.phase, "claimed");
+    assert_eq!(reserved["result"]["command_id"], claimed.command_id);
+    stop(&mut worker).await;
+    herdr.abort();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn managed_claude_lost_parent_keeps_claim_for_inspection_and_retirement() {
+    use azami_client::ManagedClaudePhase;
+    let binary = Path::new(CURRENT);
+    let (fixture, mut worker, herdr, _review_session) = managed_claude_fixture(binary).await;
+    let mut parent = connect_managed_claude(&fixture).await;
+    assert_eq!(
+        relay_managed_claude(&mut parent, ManagedClaudePhase::Running)
+            .await
+            .phase,
+        "running"
+    );
+    assert_eq!(
+        relay_managed_claude(&mut parent, ManagedClaudePhase::Exited)
+            .await
+            .phase,
+        "waiting"
+    );
+    let reserved = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "restart", "reviewer", "--fresh", "--team", TEAM],
+        None,
+    )
+    .await;
+    let command = reserved["result"]["command_id"].as_str().unwrap();
+    assert_eq!(
+        relay_managed_claude(&mut parent, ManagedClaudePhase::Exited)
+            .await
+            .phase,
+        "claimed"
+    );
+    drop(parent);
+
+    let inspected = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "member",
+            "restart",
+            "reviewer",
+            "--command-id",
+            command,
+            "--team",
+            TEAM,
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(inspected["result"]["phase"], "claimed");
+    assert!(
+        inspected["result"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("azami member delete")
+    );
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "delete", "reviewer", "--team", TEAM],
+        None,
+    )
+    .await;
+    let events = history(
+        &azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(!events.iter().any(|row| matches!(
+        row.entry.event.transition,
+        azami_formation::RunTransition::ChangeSeat(azami_formation::SeatingChange::Transfer { .. })
+    )));
+    stop(&mut worker).await;
+    herdr.abort();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() {
+    use azami_client::{ManagedClaudePhase, ReadRunStatusRequest, ReportManagedClaudeRequest};
+
+    let binary = Path::new(CURRENT);
+    let (fixture, mut worker, herdr, review_session) = managed_claude_fixture(binary).await;
+    let mut parent = connect_managed_claude(&fixture).await;
+    assert_eq!(
+        relay_managed_claude(&mut parent, ManagedClaudePhase::Running)
+            .await
+            .phase,
+        "running"
+    );
+    assert_eq!(
+        relay_managed_claude(&mut parent, ManagedClaudePhase::Exited)
+            .await
+            .phase,
+        "waiting"
+    );
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "restart", "reviewer", "--fresh", "--team", TEAM],
+        None,
+    )
+    .await;
+    let claim = relay_managed_claude(&mut parent, ManagedClaudePhase::Exited).await;
+    assert_eq!(claim.phase, "claimed");
+
+    let target =
+        azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
+            .unwrap();
+    let credential = azami_config::CredentialStore::new(
+        Some(fixture.directory.path().join("data/azami/credentials")),
+        azami_config::OsKeyring,
+    )
+    .resolve(&target, None, None, false)
+    .unwrap()
+    .unwrap()
+    .secret;
+    let client = Client::new(&fixture.origin, 4_000, Credential::Worker(credential)).unwrap();
+    let old = r#"["fixture","claude","20000000-0000-4000-8000-000000000001"]"#;
+    let started = tokio::time::Instant::now();
+    let proof = client
+        .prepare_formation_entry(PrepareFormationEntryRequest {
+            pane_id: REVIEW_PANE.into(),
+            session_id: old.into(),
+            ..member_show_preparation()
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let observe = async |expected: &str| {
+        timeout(Duration::from_secs(3), async {
+            loop {
+                let panes = operator
+                    .read_picker_view(Default::default())
+                    .await
+                    .unwrap()
+                    .panes;
+                if panes.iter().any(|pane| {
+                    pane.pane.pane_id == REVIEW_PANE
+                        && pane.pane.session.session_id == expected
+                        && pane.binding_revision.is_some()
+                }) {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("current Worker observation");
+    };
+    let replacement = format!(r#"["fixture","claude","{}"]"#, claim.successor_session_id);
+    let native = claim.successor_session_id;
+    review_session.send_replace(native.clone());
+    observe(&replacement).await;
+    let settled = relay_claude_report(
+        &mut parent,
+        ReportManagedClaudeRequest {
+            pane_id: REVIEW_PANE.into(),
+            parent_id: "10000000-0000-4000-8000-000000000001".into(),
+            session_id: native,
+            binding_session_id: replacement,
+            phase: ManagedClaudePhase::Started.into(),
+            command_id: claim.command_id,
+            exited_session_id: old.into(),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(settled.phase, "seated");
+    assert_ne!(settled.successor_member_id, "reviewer");
+
+    review_session.send_replace(MANAGED_REVIEW_SESSION.into());
+    observe(old).await;
+    let error = proof
+        .execute(
+            ReadRunStatusRequest {
+                run_id: TEAM.into(),
+                ..Default::default()
+            }
+            .into(),
+        )
+        .await
+        .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(4), "{error:?}");
+    assert!(
+        matches!(error, ClientError::MemberCredentialRejected),
+        "{error:?}"
+    );
+    stop(&mut worker).await;
+    herdr.abort();
 }

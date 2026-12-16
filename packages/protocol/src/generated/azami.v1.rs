@@ -1920,6 +1920,7 @@ pub enum FormationEntryRoute {
     FORMATION_ENTRY_ROUTE_TEAM_RENAME = 15i32,
     FORMATION_ENTRY_ROUTE_TEAM_CLOSE = 16i32,
     FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN = 17i32,
+    FORMATION_ENTRY_ROUTE_MEMBER_RESTART = 18i32,
 }
 impl FormationEntryRoute {
     ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -1976,6 +1977,9 @@ impl FormationEntryRoute {
     ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const TaskWaitOpen: Self = Self::FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN;
+    ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_MEMBER_RESTART`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const MemberRestart: Self = Self::FORMATION_ENTRY_ROUTE_MEMBER_RESTART;
 }
 impl ::core::default::Default for FormationEntryRoute {
     fn default() -> Self {
@@ -2014,6 +2018,9 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             16i32 => ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TEAM_CLOSE),
             17i32 => {
                 ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN)
+            }
+            18i32 => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MEMBER_RESTART)
             }
             _ => ::core::option::Option::None,
         }
@@ -2058,6 +2065,9 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             Self::FORMATION_ENTRY_ROUTE_TEAM_CLOSE => "FORMATION_ENTRY_ROUTE_TEAM_CLOSE",
             Self::FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN => {
                 "FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN"
+            }
+            Self::FORMATION_ENTRY_ROUTE_MEMBER_RESTART => {
+                "FORMATION_ENTRY_ROUTE_MEMBER_RESTART"
             }
         }
     }
@@ -2117,6 +2127,9 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             "FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN" => {
                 ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN)
             }
+            "FORMATION_ENTRY_ROUTE_MEMBER_RESTART" => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MEMBER_RESTART)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -2140,6 +2153,7 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             Self::FORMATION_ENTRY_ROUTE_TEAM_RENAME,
             Self::FORMATION_ENTRY_ROUTE_TEAM_CLOSE,
             Self::FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN,
+            Self::FORMATION_ENTRY_ROUTE_MEMBER_RESTART,
         ]
     }
 }
@@ -2401,6 +2415,8 @@ pub struct ReportManagedClaudeRequest {
     ///
     /// Field 7: `binding_session_id`
     pub binding_session_id: ::buffa::alloc::string::String,
+    /// Field 8: `parent_connection`
+    pub parent_connection: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -2414,6 +2430,7 @@ impl ::core::fmt::Debug for ReportManagedClaudeRequest {
             .field("command_id", &self.command_id)
             .field("exited_session_id", &self.exited_session_id)
             .field("binding_session_id", &self.binding_session_id)
+            .field("parent_connection", &self.parent_connection)
             .finish()
     }
 }
@@ -2473,6 +2490,11 @@ impl ::buffa::Message for ReportManagedClaudeRequest {
                     + ::buffa::types::string_encoded_len(&self.binding_session_id)
                         as u64;
         }
+        if !self.parent_connection.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.parent_connection) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -2506,6 +2528,9 @@ impl ::buffa::Message for ReportManagedClaudeRequest {
         }
         if !self.binding_session_id.is_empty() {
             ::buffa::types::put_string_field(7u32, &self.binding_session_id, buf);
+        }
+        if !self.parent_connection.is_empty() {
+            ::buffa::types::put_string_field(8u32, &self.parent_connection, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -2571,6 +2596,13 @@ impl ::buffa::Message for ReportManagedClaudeRequest {
                 )?;
                 ::buffa::types::merge_string(&mut self.binding_session_id, buf)?;
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.parent_connection, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -2586,6 +2618,7 @@ impl ::buffa::Message for ReportManagedClaudeRequest {
         self.command_id.clear();
         self.exited_session_id.clear();
         self.binding_session_id.clear();
+        self.parent_connection.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -2614,6 +2647,8 @@ pub struct ManagedRestartStatus {
     pub successor_member_id: ::buffa::alloc::string::String,
     /// Field 7: `role_id`
     pub role_id: ::buffa::alloc::string::String,
+    /// Field 8: `parent_connection`
+    pub parent_connection: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -2627,6 +2662,7 @@ impl ::core::fmt::Debug for ManagedRestartStatus {
             .field("successor_session_id", &self.successor_session_id)
             .field("successor_member_id", &self.successor_member_id)
             .field("role_id", &self.role_id)
+            .field("parent_connection", &self.parent_connection)
             .finish()
     }
 }
@@ -2684,6 +2720,11 @@ impl ::buffa::Message for ManagedRestartStatus {
         if !self.role_id.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.role_id) as u64;
         }
+        if !self.parent_connection.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.parent_connection) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -2714,6 +2755,9 @@ impl ::buffa::Message for ManagedRestartStatus {
         }
         if !self.role_id.is_empty() {
             ::buffa::types::put_string_field(7u32, &self.role_id, buf);
+        }
+        if !self.parent_connection.is_empty() {
+            ::buffa::types::put_string_field(8u32, &self.parent_connection, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -2777,6 +2821,13 @@ impl ::buffa::Message for ManagedRestartStatus {
                 )?;
                 ::buffa::types::merge_string(&mut self.role_id, buf)?;
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.parent_connection, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -2792,6 +2843,7 @@ impl ::buffa::Message for ManagedRestartStatus {
         self.successor_session_id.clear();
         self.successor_member_id.clear();
         self.role_id.clear();
+        self.parent_connection.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -24378,6 +24430,16 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                         += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                             + inner as u64;
                 }
+                __buffa::oneof::execute_formation_entry_request::Command::RestartMember(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
             }
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -24545,6 +24607,16 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                 ) => {
                     ::buffa::types::put_len_delimited_header(
                         17u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_request::Command::RestartMember(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        18u32,
                         u64::from(__cache.consume_next()),
                         buf,
                     );
@@ -24912,6 +24984,28 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                     ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
                     self.command = ::core::option::Option::Some(
                         __buffa::oneof::execute_formation_entry_request::Command::ReadOpenWait(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            18u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_request::Command::RestartMember(
+                        ref mut existing,
+                    ),
+                ) = self.command
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.command = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_request::Command::RestartMember(
                             ::buffa::alloc::boxed::Box::new(val),
                         ),
                     );
@@ -26311,6 +26405,16 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                         += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                             + inner as u64;
                 }
+                __buffa::oneof::execute_formation_entry_response::Result::ManagedRestart(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
             }
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -26464,6 +26568,16 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                 ) => {
                     ::buffa::types::put_len_delimited_header(
                         17u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_response::Result::ManagedRestart(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        18u32,
                         u64::from(__cache.consume_next()),
                         buf,
                     );
@@ -26809,6 +26923,28 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                     ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
                     self.result = ::core::option::Option::Some(
                         __buffa::oneof::execute_formation_entry_response::Result::OpenWait(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            18u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_response::Result::ManagedRestart(
+                        ref mut existing,
+                    ),
+                ) = self.result
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.result = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_response::Result::ManagedRestart(
                             ::buffa::alloc::boxed::Box::new(val),
                         ),
                     );
@@ -27195,6 +27331,8 @@ pub mod __buffa {
             ///
             /// Field 7: `binding_session_id`
             pub binding_session_id: &'a str,
+            /// Field 8: `parent_connection`
+            pub parent_connection: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReportManagedClaudeRequestView<'a> {
@@ -27284,6 +27422,13 @@ pub mod __buffa {
                         )?;
                         view.binding_session_id = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    8u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.parent_connection = ::buffa::types::borrow_str(&mut cur)?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -27320,6 +27465,7 @@ pub mod __buffa {
                     command_id: self.command_id.to_string(),
                     exited_session_id: self.exited_session_id.to_string(),
                     binding_session_id: self.binding_session_id.to_string(),
+                    parent_connection: self.parent_connection.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -27375,6 +27521,12 @@ pub mod __buffa {
                                 &self.binding_session_id,
                             ) as u64;
                 }
+                if !self.parent_connection.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.parent_connection)
+                                as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -27413,6 +27565,9 @@ pub mod __buffa {
                         &self.binding_session_id,
                         buf,
                     );
+                }
+                if !self.parent_connection.is_empty() {
+                    ::buffa::types::put_string_field(8u32, &self.parent_connection, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -27552,6 +27707,11 @@ pub mod __buffa {
             pub fn binding_session_id(&self) -> &'_ str {
                 self.0.reborrow().binding_session_id
             }
+            /// Field 8: `parent_connection`
+            #[must_use]
+            pub fn parent_connection(&self) -> &'_ str {
+                self.0.reborrow().parent_connection
+            }
         }
         impl ::core::convert::From<
             ::buffa::OwnedView<ReportManagedClaudeRequestView<'static>>,
@@ -27597,6 +27757,8 @@ pub mod __buffa {
             pub successor_member_id: &'a str,
             /// Field 7: `role_id`
             pub role_id: &'a str,
+            /// Field 8: `parent_connection`
+            pub parent_connection: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ManagedRestartStatusView<'a> {
@@ -27686,6 +27848,13 @@ pub mod __buffa {
                         )?;
                         view.role_id = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    8u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.parent_connection = ::buffa::types::borrow_str(&mut cur)?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -27722,6 +27891,7 @@ pub mod __buffa {
                     successor_session_id: self.successor_session_id.to_string(),
                     successor_member_id: self.successor_member_id.to_string(),
                     role_id: self.role_id.to_string(),
+                    parent_connection: self.parent_connection.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -27775,6 +27945,12 @@ pub mod __buffa {
                         += 1u64
                             + ::buffa::types::string_encoded_len(&self.role_id) as u64;
                 }
+                if !self.parent_connection.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.parent_connection)
+                                as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -27814,6 +27990,9 @@ pub mod __buffa {
                 }
                 if !self.role_id.is_empty() {
                     ::buffa::types::put_string_field(7u32, &self.role_id, buf);
+                }
+                if !self.parent_connection.is_empty() {
+                    ::buffa::types::put_string_field(8u32, &self.parent_connection, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -27944,6 +28123,11 @@ pub mod __buffa {
             #[must_use]
             pub fn role_id(&self) -> &'_ str {
                 self.0.reborrow().role_id
+            }
+            /// Field 8: `parent_connection`
+            #[must_use]
+            pub fn parent_connection(&self) -> &'_ str {
+                self.0.reborrow().parent_connection
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ManagedRestartStatusView<'static>>>
@@ -71186,6 +71370,37 @@ pub mod __buffa {
                             );
                         }
                     }
+                    18u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_request::Command::RestartMember(
+                                ref mut existing,
+                            ),
+                        ) = view.command
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.command = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_request::Command::RestartMember(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::RequestManagedRestartRequestView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -71358,6 +71573,15 @@ pub mod __buffa {
                                         v,
                                     ) => {
                                         super::super::__buffa::oneof::execute_formation_entry_request::Command::ReadOpenWait(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_request::Command::RestartMember(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_request::Command::RestartMember(
                                             ::buffa::alloc::boxed::Box::new(
                                                 v.to_owned_from_source(__buffa_src)?,
                                             ),
@@ -71544,6 +71768,16 @@ pub mod __buffa {
                                 += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                                     + inner as u64;
                         }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::RestartMember(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
                     }
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -71714,6 +71948,16 @@ pub mod __buffa {
                         ) => {
                             ::buffa::types::put_len_delimited_header(
                                 17u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::RestartMember(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                18u32,
                                 u64::from(__cache.consume_next()),
                                 buf,
                             );
@@ -74991,6 +75235,37 @@ pub mod __buffa {
                             );
                         }
                     }
+                    18u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_response::Result::ManagedRestart(
+                                ref mut existing,
+                            ),
+                        ) = view.result
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.result = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_response::Result::ManagedRestart(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::ManagedRestartStatusView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -75154,6 +75429,15 @@ pub mod __buffa {
                                         v,
                                     ) => {
                                         super::super::__buffa::oneof::execute_formation_entry_response::Result::OpenWait(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_response::Result::ManagedRestart(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_response::Result::ManagedRestart(
                                             ::buffa::alloc::boxed::Box::new(
                                                 v.to_owned_from_source(__buffa_src)?,
                                             ),
@@ -75330,6 +75614,16 @@ pub mod __buffa {
                                 += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                                     + inner as u64;
                         }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::ManagedRestart(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
                     }
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -75490,6 +75784,16 @@ pub mod __buffa {
                         ) => {
                             ::buffa::types::put_len_delimited_header(
                                 17u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::ManagedRestart(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                18u32,
                                 u64::from(__cache.consume_next()),
                                 buf,
                             );
@@ -75933,6 +76237,13 @@ pub mod __buffa {
                             >,
                         >,
                     ),
+                    RestartMember(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::RequestManagedRestartRequestView<
+                                'a,
+                            >,
+                        >,
+                    ),
                 }
             }
             pub mod wait_report_visit_result {
@@ -76060,6 +76371,13 @@ pub mod __buffa {
                     OpenWait(
                         ::buffa::alloc::boxed::Box<
                             super::super::super::super::__buffa::view::OpenTaskWaitView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                    ManagedRestart(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::ManagedRestartStatusView<
                                 'a,
                             >,
                         >,
@@ -76439,6 +76757,11 @@ pub mod __buffa {
                 ReadOpenWait(
                     ::buffa::alloc::boxed::Box<super::super::super::ReadOpenTaskWait>,
                 ),
+                RestartMember(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::RequestManagedRestartRequest,
+                    >,
+                ),
             }
             impl ::buffa::Oneof for Command {}
             impl From<super::super::super::CreateAssignmentRequest> for Command {
@@ -76617,6 +76940,17 @@ pub mod __buffa {
                     Self::Some(Command::from(v))
                 }
             }
+            impl From<super::super::super::RequestManagedRestartRequest> for Command {
+                fn from(v: super::super::super::RequestManagedRestartRequest) -> Self {
+                    Self::RestartMember(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::RequestManagedRestartRequest>
+            for ::core::option::Option<Command> {
+                fn from(v: super::super::super::RequestManagedRestartRequest) -> Self {
+                    Self::Some(Command::from(v))
+                }
+            }
         }
         pub mod wait_report_visit_result {
             #[allow(unused_imports)]
@@ -76709,6 +77043,9 @@ pub mod __buffa {
                     ::buffa::alloc::boxed::Box<super::super::super::EndRunResponse>,
                 ),
                 OpenWait(::buffa::alloc::boxed::Box<super::super::super::OpenTaskWait>),
+                ManagedRestart(
+                    ::buffa::alloc::boxed::Box<super::super::super::ManagedRestartStatus>,
+                ),
             }
             impl ::buffa::Oneof for Result {}
             impl From<super::super::super::CreateAssignmentResponse> for Result {
@@ -76873,6 +77210,17 @@ pub mod __buffa {
             impl From<super::super::super::OpenTaskWait>
             for ::core::option::Option<Result> {
                 fn from(v: super::super::super::OpenTaskWait) -> Self {
+                    Self::Some(Result::from(v))
+                }
+            }
+            impl From<super::super::super::ManagedRestartStatus> for Result {
+                fn from(v: super::super::super::ManagedRestartStatus) -> Self {
+                    Self::ManagedRestart(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::ManagedRestartStatus>
+            for ::core::option::Option<Result> {
+                fn from(v: super::super::super::ManagedRestartStatus) -> Self {
                     Self::Some(Result::from(v))
                 }
             }
@@ -77584,17 +77932,13 @@ pub type OwnedInspectWorkerEnrollmentRequestView = ::buffa::view::OwnedView<
 pub type OwnedInspectWorkerEnrollmentResponseView = ::buffa::view::OwnedView<
     __buffa::view::InspectWorkerEnrollmentResponseView<'static>,
 >;
-///Shorthand for `OwnedView<RequestManagedRestartRequestView<'static>>`.
-pub type OwnedRequestManagedRestartRequestView = ::buffa::view::OwnedView<
-    __buffa::view::RequestManagedRestartRequestView<'static>,
+///Shorthand for `OwnedView<ReportManagedClaudeRequestView<'static>>`.
+pub type OwnedReportManagedClaudeRequestView = ::buffa::view::OwnedView<
+    __buffa::view::ReportManagedClaudeRequestView<'static>,
 >;
 ///Shorthand for `OwnedView<ManagedRestartStatusView<'static>>`.
 pub type OwnedManagedRestartStatusView = ::buffa::view::OwnedView<
     __buffa::view::ManagedRestartStatusView<'static>,
->;
-///Shorthand for `OwnedView<ReportManagedClaudeRequestView<'static>>`.
-pub type OwnedReportManagedClaudeRequestView = ::buffa::view::OwnedView<
-    __buffa::view::ReportManagedClaudeRequestView<'static>,
 >;
 ///Shorthand for `OwnedView<StartRunRequestView<'static>>`.
 pub type OwnedStartRunRequestView = ::buffa::view::OwnedView<
@@ -79679,10 +80023,10 @@ pub const WORKER_SERVICE_INSPECT_WORKER_ENROLLMENT_SPEC: ::connectrpc::Spec = ::
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
-/// Static [`Spec`](::connectrpc::Spec) for the `RequestManagedRestart` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
-pub const WORKER_SERVICE_REQUEST_MANAGED_RESTART_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
-        "/azami.v1.WorkerService/RequestManagedRestart",
-        ::connectrpc::StreamType::Unary,
+/// Static [`Spec`](::connectrpc::Spec) for the `WatchManagedClaude` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const WORKER_SERVICE_WATCH_MANAGED_CLAUDE_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.WorkerService/WatchManagedClaude",
+        ::connectrpc::StreamType::ServerStream,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
 /// Static [`Spec`](::connectrpc::Spec) for the `ReportManagedClaude` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
@@ -80046,24 +80390,24 @@ pub trait WorkerService: ::std::marker::Send + ::std::marker::Sync + 'static {
             > + ::std::marker::Send + use<'a, Self>,
         >,
     > + ::std::marker::Send;
-    /// Reserve a fresh launch or inspect its outcome as the current coordinator.
-    ///
-    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    /// Tie local parent evidence to the lifetime of its Worker relay.
     ///
     /// `request` is borrowed from the request body and is valid for the
-    /// duration of the call; message fields are read directly on it
-    /// (zero-copy). The response cannot borrow from `request` — use
-    /// `.to_owned_message()` (or copy the specific fields) for anything
-    /// returned, stored, or moved into `tokio::spawn`.
-    fn request_managed_restart<'a>(
-        &'a self,
+    /// duration of the call (until the response stream is returned);
+    /// message fields are read directly on it (zero-copy). Data the
+    /// returned stream needs must be copied out or converted via
+    /// `.to_owned_message()`.
+    fn watch_managed_claude(
+        &self,
         ctx: ::connectrpc::RequestContext,
-        request: ::connectrpc::ServiceRequest<'_, RequestManagedRestartRequest>,
+        request: ::connectrpc::ServiceRequest<'_, ReportManagedClaudeRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<
-                ManagedRestartStatus,
-            > + ::std::marker::Send + use<'a, Self>,
+            ::connectrpc::ServiceStream<
+                impl ::connectrpc::Encodable<
+                    ManagedRestartStatus,
+                > + ::std::marker::Send + use<Self>,
+            >,
         >,
     > + ::std::marker::Send;
     /// Report startup or exit from an enrolled Node. This cannot mint a seat
@@ -80495,31 +80839,32 @@ impl<S: WorkerService> WorkerServiceExt for S {
                 },
             )
             .with_spec(WORKER_SERVICE_INSPECT_WORKER_ENROLLMENT_SPEC)
-            .route_view(
+            .route_view_server_stream::<
+                _,
+                _,
+                ManagedRestartStatus,
+            >(
                 WORKER_SERVICE_SERVICE_NAME,
-                "RequestManagedRestart",
-                {
+                "WatchManagedClaude",
+                ::connectrpc::view_streaming_handler_fn({
                     let svc = ::std::sync::Arc::clone(&self);
-                    ::connectrpc::view_handler_fn(move |
+                    move |
                         ctx,
                         req: ::buffa::view::OwnedView<
-                            __buffa::view::RequestManagedRestartRequestView<'static>,
-                        >,
-                        format|
+                            __buffa::view::ReportManagedClaudeRequestView<'static>,
+                        >|
                     {
                         let svc = ::std::sync::Arc::clone(&svc);
                         async move {
                             let sreq = ::connectrpc::ServiceRequest::<
-                                RequestManagedRestartRequest,
+                                ReportManagedClaudeRequest,
                             >::from_parts(req.reborrow(), req.bytes());
-                            svc.request_managed_restart(ctx, sreq)
-                                .await?
-                                .encode::<ManagedRestartStatus>(format)
+                            svc.watch_managed_claude(ctx, sreq).await
                         }
-                    })
-                },
+                    }
+                }),
             )
-            .with_spec(WORKER_SERVICE_REQUEST_MANAGED_RESTART_SPEC)
+            .with_spec(WORKER_SERVICE_WATCH_MANAGED_CLAUDE_SPEC)
             .route_view(
                 WORKER_SERVICE_SERVICE_NAME,
                 "ReportManagedClaude",
@@ -80689,10 +81034,10 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
                         .with_spec(WORKER_SERVICE_INSPECT_WORKER_ENROLLMENT_SPEC),
                 )
             }
-            "RequestManagedRestart" => {
+            "WatchManagedClaude" => {
                 ::std::option::Option::Some(
-                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
-                        .with_spec(WORKER_SERVICE_REQUEST_MANAGED_RESTART_SPEC),
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::server_streaming()
+                        .with_spec(WORKER_SERVICE_WATCH_MANAGED_CLAUDE_SPEC),
                 )
             }
             "ReportManagedClaude" => {
@@ -80969,24 +81314,6 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
                         .encode::<InspectWorkerEnrollmentResponse>(format)
                 })
             }
-            "RequestManagedRestart" => {
-                let svc = ::std::sync::Arc::clone(&self.inner);
-                ::std::boxed::Box::pin(async move {
-                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
-                        RequestManagedRestartRequest,
-                    >(request.encoded()?, format)?;
-                    let req: __buffa::view::RequestManagedRestartRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
-                        &body,
-                        ctx.decode_options(),
-                    )?;
-                    let req = ::connectrpc::ServiceRequest::<
-                        RequestManagedRestartRequest,
-                    >::from_parts(&req, &body);
-                    svc.request_managed_restart(ctx, req)
-                        .await?
-                        .encode::<ManagedRestartStatus>(format)
-                })
-            }
             "ReportManagedClaude" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
                 ::std::boxed::Box::pin(async move {
@@ -81039,6 +81366,30 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
                         resp
                             .map_body(|s| ::connectrpc::dispatcher::codegen::encode_response_stream::<
                                 Delivery,
+                                _,
+                                _,
+                            >(s, format)),
+                    )
+                })
+            }
+            "WatchManagedClaude" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                ::std::boxed::Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        ReportManagedClaudeRequest,
+                    >(request, format)?;
+                    let req: __buffa::view::ReportManagedClaudeRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        ReportManagedClaudeRequest,
+                    >::from_parts(&req, &body);
+                    let resp = svc.watch_managed_claude(ctx, req).await?;
+                    ::std::result::Result::Ok(
+                        resp
+                            .map_body(|s| ::connectrpc::dispatcher::codegen::encode_response_stream::<
+                                ManagedRestartStatus,
                                 _,
                                 _,
                             >(s, format)),
@@ -81777,37 +82128,39 @@ where
             )
             .await
     }
-    /// Call the RequestManagedRestart RPC. Sends a request to /azami.v1.WorkerService/RequestManagedRestart.
-    pub async fn request_managed_restart(
+    /// Call the WatchManagedClaude RPC. Sends a request to /azami.v1.WorkerService/WatchManagedClaude.
+    pub async fn watch_managed_claude(
         &self,
-        request: RequestManagedRestartRequest,
+        request: ReportManagedClaudeRequest,
     ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<__buffa::view::ManagedRestartStatusView<'static>>,
+        ::connectrpc::client::ServerStream<
+            T::ResponseBody,
+            __buffa::view::ManagedRestartStatusView<'static>,
         >,
         ::connectrpc::ConnectError,
     > {
-        self.request_managed_restart_with_options(
+        self.watch_managed_claude_with_options(
                 request,
                 ::connectrpc::client::CallOptions::default(),
             )
             .await
     }
-    /// Call the RequestManagedRestart RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
-    pub async fn request_managed_restart_with_options(
+    /// Call the WatchManagedClaude RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn watch_managed_claude_with_options(
         &self,
-        request: RequestManagedRestartRequest,
+        request: ReportManagedClaudeRequest,
         options: ::connectrpc::client::CallOptions,
     ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<__buffa::view::ManagedRestartStatusView<'static>>,
+        ::connectrpc::client::ServerStream<
+            T::ResponseBody,
+            __buffa::view::ManagedRestartStatusView<'static>,
         >,
         ::connectrpc::ConnectError,
     > {
-        ::connectrpc::client::call_unary(
+        ::connectrpc::client::call_server_stream(
                 &self.transport,
                 &self.config,
-                WORKER_SERVICE_REQUEST_MANAGED_RESTART_SPEC
+                WORKER_SERVICE_WATCH_MANAGED_CLAUDE_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

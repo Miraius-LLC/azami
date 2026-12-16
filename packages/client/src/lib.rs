@@ -1288,7 +1288,52 @@ pub struct ManagedLaunchChannel {
     budget: Duration,
 }
 
+/// Open server-side liveness for one locally connected parent.
+pub struct ManagedLaunchWatch {
+    pub connection: String,
+    stream: ServerStream<
+        ObservedBody,
+        azami_protocol::azami::v1::__buffa::view::ManagedRestartStatusView<'static>,
+    >,
+}
+
+impl ManagedLaunchWatch {
+    pub async fn closed(&mut self) {
+        let _ = self.stream.message::<ManagedRestartStatus>().await;
+    }
+}
+
 impl ManagedLaunchChannel {
+    pub async fn watch(
+        &self,
+        request: ReportManagedClaudeRequest,
+    ) -> Result<ManagedLaunchWatch, ClientError> {
+        let deadline = deadline_after(self.budget)?;
+        let options = CallOptions::default().with_header(AUTHORIZATION, self.bearer.clone());
+        timeout_at(deadline, async {
+            let mut stream = self
+                .client
+                .watch_managed_claude_with_options(request, options)
+                .await
+                .map_err(worker_rpc_error)?;
+            let first = stream
+                .message::<ManagedRestartStatus>()
+                .await
+                .map_err(worker_rpc_error)?
+                .ok_or(ClientError::Unavailable)?
+                .to_owned_message();
+            if first.parent_connection.is_empty() {
+                return Err(ClientError::ProtocolIncompatible);
+            }
+            Ok(ManagedLaunchWatch {
+                connection: first.parent_connection,
+                stream,
+            })
+        })
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+    }
+
     /// Report one lifecycle observation. A lost claim response is never replayed here.
     pub async fn report(
         &self,
@@ -1326,38 +1371,6 @@ impl Client {
             client: WorkerServiceClient::new(transport, config),
             bearer,
             budget: self.unary_budget,
-        })
-    }
-
-    /// Reserve or inspect one managed restart using a verified Member credential.
-    pub async fn request_managed_restart(
-        &self,
-        request: azami_protocol::azami::v1::RequestManagedRestartRequest,
-    ) -> Result<azami_protocol::azami::v1::ManagedRestartStatus, ClientError> {
-        if !matches!(self.credential, Credential::Member(_)) {
-            return Err(ClientError::AuthenticationFailed);
-        }
-        let fresh = request.fresh;
-        let (transport, config, bearer) = self.prepare()?;
-        let deadline = deadline_after(self.unary_budget)?;
-        let options = call_options(&bearer, deadline)?;
-        let result = timeout_at(
-            deadline,
-            WorkerServiceClient::new(transport, config)
-                .request_managed_restart_with_options(request, options),
-        )
-        .await
-        .map_err(|_| ClientError::DeadlineExceeded)
-        .and_then(|response| {
-            response
-                .map(|value| value.into_owned())
-                .map_err(|error| self.classify_run_rpc_error(error))
-        });
-        result.map_err(|error| match error {
-            ClientError::DeadlineExceeded | ClientError::Unavailable if fresh => {
-                ClientError::OutcomeUnknown
-            }
-            other => other,
         })
     }
 
