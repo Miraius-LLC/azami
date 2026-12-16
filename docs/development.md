@@ -183,7 +183,9 @@ Message CLI and native notice restart test. Apply the production migrations in
 those cases. The setup
 checks database ownership, permission to create objects in the public
 schema, and the absence of tables in that schema. The migration tests
-continue to use the database at `AZAMI_TEST_POSTGRES_URL`.
+continue to use the database at `AZAMI_TEST_POSTGRES_URL` except for the
+Formation migration test, which requires a separate empty database at
+`AZAMI_TEST_POSTGRES_FORMATION_MIGRATION_URL` for each run.
 Pull requests from forks need no repository secrets.
 
 The Worker connection smoke tests in the Linux workspace job put their
