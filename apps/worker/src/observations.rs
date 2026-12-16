@@ -38,6 +38,12 @@ impl WorkerObservations {
         self.panes.get(target)
     }
 
+    pub(crate) fn continuity_only(&self, target: &TargetId) -> bool {
+        self.updates
+            .as_ref()
+            .is_ok_and(|updates| updates.continuity_only(target))
+    }
+
     /// Apply and return the next ordered change. After continuity is lost,
     /// start a new subscription to obtain another snapshot.
     pub async fn next_change(&mut self) -> Result<ObservationChange, ContinuityLost> {

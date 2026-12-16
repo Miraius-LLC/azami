@@ -46,10 +46,7 @@ impl HerdrWorkerProvider {
                 .map(Arc::new)
             })
             .ok_or(HostUnavailable)?;
-        Ok(HerdrWorkerHost {
-            socket,
-            refresh: tokio::sync::watch::channel(None).0,
-        })
+        Ok(HerdrWorkerHost { socket })
     }
 }
 
@@ -81,7 +78,6 @@ fn herdr_socket_path(
 /// A local Herdr host with a fixed socket path.
 pub struct HerdrWorkerHost {
     socket: Arc<PathBuf>,
-    refresh: tokio::sync::watch::Sender<Option<azami_plugin::TargetId>>,
 }
 
 impl HerdrWorkerHost {
@@ -120,10 +116,7 @@ impl HerdrWorkerHost {
 
 impl WorkerHost for HerdrWorkerHost {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
-        Box::pin(crate::observation::observe_with_refresh(
-            Arc::clone(&self.socket),
-            self.refresh.subscribe(),
-        ))
+        Box::pin(crate::observation::observe(Arc::clone(&self.socket)))
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -138,28 +131,6 @@ impl WorkerHost for HerdrWorkerHost {
                     .await?
                     .and_then(|pane| pane.session.map(|session| session.id)),
             )
-        })
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn claude_session_hint<'a>(
-        &'a self,
-        target: &'a azami_plugin::TargetId,
-        peer: u32,
-    ) -> HostFuture<'a, ()> {
-        Box::pin(async move {
-            let Ok(processes) =
-                crate::observation::foreground_processes(&self.socket, target).await
-            else {
-                return;
-            };
-            let mut candidates = processes.iter().filter(|process| process.name == "claude");
-            if let Some(process) = candidates.next()
-                && candidates.next().is_none()
-                && descends_from(peer, process.pid)
-            {
-                self.refresh.send_replace(Some(target.clone()));
-            }
         })
     }
 
@@ -191,6 +162,27 @@ impl WorkerHost for HerdrWorkerHost {
         Box::pin(crate::observation::native_sessions_at(&self.socket, target))
     }
 
+    fn receipt_session_matches<'a>(
+        &'a self,
+        session_id: &'a str,
+        peer_pid: Option<u32>,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        Box::pin(async move {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some(peer) = peer_pid {
+                let id = session_id.to_owned();
+                if let Some(matches) =
+                    tokio::task::spawn_blocking(move || claude_hook_matches(peer, &id))
+                        .await
+                        .map_err(|_| HostUnavailable)?
+                {
+                    return Ok(matches);
+                }
+            }
+            crate::observation::receipt_snapshot_matches(&self.socket, session_id).await
+        })
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn native_socket<'a>(
         &'a self,
@@ -214,6 +206,18 @@ impl WorkerHost for HerdrWorkerHost {
         target: &'a azami_plugin::TargetId,
     ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
         Box::pin(async move { resolve_claude(&self.socket, target).await?.socket() })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn native_socket_with_identity<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+    ) -> HostFuture<'a, Result<(NativeSocket, NativeSessionIdentity), NativeRouteRejection>> {
+        Box::pin(async move {
+            let observed = resolve_claude(&self.socket, target).await?;
+            let identity = observed.identity.clone();
+            Ok((observed.socket()?, identity))
+        })
     }
 
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
@@ -612,23 +616,6 @@ fn verify_claude_peer(
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn descends_from(mut peer: u32, foreground: u32) -> bool {
-    for _ in 0..8 {
-        if peer <= 1 {
-            return false;
-        }
-        if peer == foreground {
-            return true;
-        }
-        let Some(parent) = parent_process(peer) else {
-            return false;
-        };
-        peer = parent;
-    }
-    false
-}
-
 #[cfg(target_os = "linux")]
 fn parent_process(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -638,6 +625,29 @@ fn parent_process(pid: u32) -> Option<u32> {
         .nth(1)?
         .parse()
         .ok()
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn claude_hook_matches(mut peer: u32, id: &str) -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    let uid = macos_worker_effective_uid()?;
+    #[cfg(target_os = "linux")]
+    let uid = {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata("/proc/self").ok()?.uid()
+    };
+    for _ in 0..8 {
+        if peer <= 1 {
+            break;
+        }
+        if let Some(config) = claude_process_config(peer)
+            && let Ok((registration, _)) = read_claude_registration(&config, peer, uid)
+        {
+            return Some(registration.session_id == id);
+        }
+        peer = parent_process(peer)?;
+    }
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -987,7 +997,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn macos_late_b_hint_cannot_prevent_returning_to_a_without_an_a_hint() {
+    async fn macos_reconciliation_returns_to_a_without_lifecycle_hints() {
         let socket = macos_foreground_fixture(&[0o600], false, &["A", "B", "A"], false)
             .await
             .unwrap();
@@ -997,11 +1007,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn macos_socket_outage_preserves_only_the_matching_registration() {
-        assert!(
-            macos_foreground_fixture(&[0o600], false, &["A"], true)
-                .await
-                .is_ok()
-        );
+        macos_foreground_fixture(&[0o600], false, &["A"], true)
+            .await
+            .unwrap();
     }
 
     #[cfg(target_os = "macos")]
@@ -1095,8 +1103,7 @@ mod tests {
             tokio::select! {
                 value = async {
                     let mut selected = None;
-                    let (hints, mut refresh) = tokio::sync::watch::channel(None);
-                    for (index, registered_session) in registrations.iter().enumerate() {
+                    for registered_session in registrations {
                         fs::write(
                             registry.join(format!("{pid}.json")),
                             serde_json::json!({
@@ -1108,12 +1115,6 @@ mod tests {
                         )
                         .unwrap();
 
-                        if index == 2 {
-                            // The delayed B hook requests a refresh of this target.
-                            // Intake does not pass its claimed ID to the resolver.
-                            hints.send_replace(Some(target.clone()));
-                            crate::observation::wait_for_hint(&mut refresh).await;
-                        }
                         let config = directory.path().to_path_buf();
                         let seen = resolve_claude_at(&herdr_path, &target, &root, move |_| Some(config)).await?.socket()?;
                         assert_eq!(&seen.identity.id, registered_session);
@@ -1262,5 +1263,45 @@ mod tests {
             host.submit(request(Instant::now())).await,
             SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
         );
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_prompt_hook_registration_remains_verifiable_after_the_socket_is_gone() {
+        use std::io::{BufRead as _, BufReader};
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::process::{Command, Stdio};
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let sessions = directory.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "echo ready; read -r value"])
+            .env_clear()
+            .env("CLAUDE_CONFIG_DIR", directory.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready, "ready\n");
+        let socket = directory.path().join("delivery.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::fs::write(
+        sessions.join(format!("{}.json", child.id())),
+        serde_json::json!({"pid":child.id(),"sessionId":"observed","messagingSocketPath":socket})
+            .to_string(),
+    )
+    .unwrap();
+        drop(listener);
+        std::fs::remove_file(&socket).unwrap();
+        let accepted = claude_hook_matches(child.id(), "observed");
+        let wrong_session = claude_hook_matches(child.id(), "unrelated");
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!(accepted, Some(true));
+        assert_eq!(wrong_session, Some(false));
     }
 }

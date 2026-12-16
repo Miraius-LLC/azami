@@ -99,7 +99,7 @@ review the Codex hook.
 Use `azami skills install` separately to refresh managed skills. It retains
 locally edited skills and reports conflicts.
 
-Run `azami hooks uninstall` to remove the Azami handlers. Removal preserves
+Run `azami hooks uninstall` to remove the Azami receipt handlers. Removal preserves
 other hooks and setting values, including edits made after installation.
 The JSON formatting and key order may change. Both commands validate the
 two settings files before writing either one. They reject malformed
@@ -129,9 +129,8 @@ correlation token. See
 [Delivery and Report recovery](../adr/0004-delivery-and-state.md#updates-and-leases)
 for saving and resending accepted evidence.
 
-Claude Code's SessionStart handler asks the local Worker to refresh
-its foreground observation. Quiet reconciliation also runs without
-the hook. If Claude starts a different conversation in the window,
+The Worker periodically checks the foreground Claude Code session.
+If Claude starts a different conversation in the window,
 Azami can show the replacement once its native session is verified.
 Seating the replacement still requires explicit placement recovery.
 If the new conversation cannot be verified, check `azami worker status`

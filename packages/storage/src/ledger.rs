@@ -1604,7 +1604,7 @@ impl Storage {
             binding,
             (lease_ms, grace_ms),
             None,
-            |_, _| confirm_connection(),
+            |_| confirm_connection(),
         )
         .await
     }
@@ -1620,7 +1620,7 @@ impl Storage {
         binding: DeliveryInputBinding<'_>,
         (lease_ms, grace_ms): (i64, i64),
         credential: Option<WorkerCredential<'_>>,
-        confirm_connection: impl FnOnce(Option<&SeatBinding>, bool) -> Result<(), LedgerError> + Send,
+        confirm_connection: impl FnOnce(Option<&SeatBinding>) -> Result<(), LedgerError> + Send,
     ) -> Result<Option<String>, LedgerError> {
         let DeliveryInputBinding {
             generation,
@@ -1723,7 +1723,6 @@ impl Storage {
                 } else {
                     projection.delivery_destination(delivery)
                 },
-                projection.is_message_notice(delivery),
             )?;
             Ok(Some(event_id))
         }
@@ -5725,7 +5724,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
             },
             (60_000, 0),
             credential,
-            |_, _| Ok(()),
+            |_| Ok(()),
         )
     };
     let (left, right) = tokio::join!(admit(), admit());

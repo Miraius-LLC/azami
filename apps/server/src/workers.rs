@@ -1142,22 +1142,14 @@ impl WorkerService for WorkerTransport {
                 },
                 timing,
                 Some((origin, &digest)),
-                |destination, notice| {
+                |destination| {
                     self.connections
                         .confirm_input_subscription(&node, &request.connection_generation)?;
-                    if let Some(destination) = destination {
-                        if notice {
-                            self.connections.confirm_message_notice_binding(
-                                destination,
-                                &request.connection_generation,
-                            )?;
-                        } else if self.connections.continuity_only(destination) {
-                            return Err(LedgerError::DeliveryTransition(
-                                azami_formation::TransitionError::InvalidDeliveryDestination,
-                            ));
-                        }
-                    }
-                    Ok(())
+                    let destination = destination.ok_or(LedgerError::DeliveryTransition(
+                        azami_formation::TransitionError::InvalidDeliveryDestination,
+                    ))?;
+                    self.connections
+                        .confirm_input_binding(destination, &request.connection_generation)
                 },
             )
             .await;
