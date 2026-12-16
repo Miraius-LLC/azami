@@ -19,13 +19,14 @@ use azami_protocol::azami::v1::{
     EndRunResponse, FORMATION_SERVICE_ABANDON_DELIVERY_INPUT_SPEC,
     FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC,
     FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC, FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC,
-    FORMATION_SERVICE_END_RUN_SPEC, FORMATION_SERVICE_READ_PICKER_VIEW_SPEC,
-    FORMATION_SERVICE_RENAME_TEAM_SPEC, FORMATION_SERVICE_START_RUN_SPEC,
-    FORMATION_SERVICE_SUBMIT_REPORT_SPEC, ListMemberPanesResponse, MemberPane, Message,
-    ObservationFreshness, PickerSeat, PickerSeating, ReadPickerViewRequest, ReadPickerViewResponse,
-    RenameTeamRequest, RenameTeamResponse, ReportKind as WireReportKind, SeatTarget,
-    SeatingChange as WireSeatingChange, StartRunRequest, StartRunResponse, SubmitReportRequest,
-    SubmitReportResponse, TaskCreateDeliveryStatus, WorkerCreateSource, seating_change::Action,
+    FORMATION_SERVICE_END_RUN_SPEC, FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC,
+    FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_RENAME_TEAM_SPEC,
+    FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC, ListMemberPanesRequest,
+    ListMemberPanesResponse, MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating,
+    ReadPickerViewRequest, ReadPickerViewResponse, RenameTeamRequest, RenameTeamResponse,
+    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, StartRunRequest,
+    StartRunResponse, SubmitReportRequest, SubmitReportResponse, TaskCreateDeliveryStatus,
+    WorkerCreateSource, seating_change::Action,
 };
 use azami_protocol::start_run_id;
 use azami_storage::LedgerError;
@@ -49,6 +50,7 @@ pub(crate) fn router(
     let start = FORMATION_SERVICE_START_RUN_SPEC;
     let rename = FORMATION_SERVICE_RENAME_TEAM_SPEC;
     let view = FORMATION_SERVICE_READ_PICKER_VIEW_SPEC;
+    let panes = FORMATION_SERVICE_LIST_MEMBER_PANES_SPEC;
     let end = FORMATION_SERVICE_END_RUN_SPEC;
     let abandon = FORMATION_SERVICE_ABANDON_DELIVERY_INPUT_SPEC;
     let seat = FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
@@ -79,6 +81,19 @@ pub(crate) fn router(
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         async move { rename_team(&lifecycle, hashes, context, request).await }
+                    }
+                }),
+            )
+            .route(
+                panes.service(),
+                panes.method(),
+                FnHandler::new({
+                    let lifecycle = Arc::clone(&lifecycle);
+                    let workers = Arc::clone(&workers);
+                    move |context, request| {
+                        let lifecycle = Arc::clone(&lifecycle);
+                        let workers = Arc::clone(&workers);
+                        async move { list_member_panes(&lifecycle, &workers, hashes, context, request).await }
                     }
                 }),
             )
@@ -185,6 +200,7 @@ pub(crate) fn router(
         .route_service(start.procedure, service.clone())
         .route_service(rename.procedure, service.clone())
         .route_service(view.procedure, service.clone())
+        .route_service(panes.procedure, service.clone())
         .route_service(end.procedure, service.clone())
         .route_service(abandon.procedure, service.clone())
         .route_service(create.procedure, service.clone())
@@ -424,6 +440,25 @@ fn explicit_team_id(value: String) -> Result<RunId, ConnectError> {
         return Err(ConnectError::invalid_argument("team_target_id_required"));
     }
     Ok(RunId(value))
+}
+
+async fn list_member_panes(
+    lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
+    hashes: TokenHashes,
+    context: RequestContext,
+    request: ListMemberPanesRequest,
+) -> ServiceResult<ListMemberPanesResponse> {
+    let principal = authenticate_run_principal(hashes, &context).await?;
+    if !matches!(principal, RunPrincipal::Member { .. }) {
+        return Err(authorization_error(RunAuthorizationError::Denied));
+    }
+    lifecycle
+        .load_authorized_run(&principal, &RunId(request.run_id), RunIntent::Status)
+        .await
+        .map_err(load_error)?
+        .ok_or_else(run_not_found)?;
+    Response::ok(member_pane_inventory(workers))
 }
 
 pub(crate) fn member_pane_inventory(workers: &WorkerConnections) -> ListMemberPanesResponse {

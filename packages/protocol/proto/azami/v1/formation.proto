@@ -237,6 +237,8 @@ service FormationService {
 
   // Minimal deployment inventory for a verified active Member.
   // Requires formation.member-pane-list.
+  // Remove in the next release after the shared-entry CLI is deployed.
+  rpc ListMemberPanes(ListMemberPanesRequest) returns (ListMemberPanesResponse);
 
   // Read visible pane observations and optional Run seating for a picker.
   // Requires formation.picker-view.
@@ -1334,8 +1336,7 @@ message DiscoverMemberSeatsResponse {
 
 // Deliberately separate from the coordinator's full picker projection.
 message ListMemberPanesRequest {
-  reserved 1;
-  reserved "run_id";
+  string run_id = 1;
 }
 
 message ListMemberPanesResponse {

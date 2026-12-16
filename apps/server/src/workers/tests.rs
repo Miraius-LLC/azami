@@ -1903,11 +1903,11 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
 
     // Ordinary Members get only the closed inventory through shared entry.
     use azami_protocol::{
-        FORMATION_PREPARATION_HEADER,
+        FORMATION_PREPARATION_HEADER, MEMBER_PANE_LIST_CAPABILITY,
         azami::v1::{
             ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, ListMemberPanesRequest,
-            PrepareFormationEntryRequest, ReadPickerViewRequest, ReadPickerViewResponse,
-            execute_formation_entry_response::Result as EntryResult,
+            ListMemberPanesResponse, PrepareFormationEntryRequest, ReadPickerViewRequest,
+            ReadPickerViewResponse, execute_formation_entry_response::Result as EntryResult,
         },
         formation_entry::Intent,
     };
@@ -1953,6 +1953,57 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let Some(EntryResult::Panes(inventory)) = response.result else {
         panic!("expected pane inventory");
     };
+    let previous_cli_peer = HandshakeRequest {
+        peer: PeerCompatibility {
+            version: 1,
+            minimum_supported_version: 1,
+            capabilities: vec![MEMBER_PANE_LIST_CAPABILITY.into()],
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let negotiated = unary("HandshakeService/Handshake", reviewer)
+        .body(connectrpc::codec::encode_proto(&previous_cli_peer).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let negotiated = HandshakeResponseOwnedView::decode(negotiated.bytes().await.unwrap())
+        .unwrap()
+        .to_owned_message();
+    assert!(
+        negotiated
+            .peer
+            .capabilities
+            .iter()
+            .any(|id| id == MEMBER_PANE_LIST_CAPABILITY)
+    );
+    let legacy_inventory = |bearer: &str, team: &str| {
+        unary("FormationService/ListMemberPanes", bearer).body(
+            connectrpc::codec::encode_proto(&ListMemberPanesRequest {
+                run_id: team.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+    };
+    let previous_cli = legacy_inventory(reviewer, &run.0)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let previous_cli: ListMemberPanesResponse =
+        connectrpc::codec::decode_proto(&previous_cli.bytes().await.unwrap()).unwrap();
+    assert_eq!(*inventory, previous_cli);
+    let other_team = legacy_inventory(reviewer, "run:operator-run")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other_team.status(), StatusCode::FORBIDDEN);
+
     assert_eq!(inventory.panes.len(), 4);
     assert_eq!(
         inventory.panes.iter().filter(|pane| pane.eligible).count(),
