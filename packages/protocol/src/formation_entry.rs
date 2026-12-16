@@ -354,8 +354,9 @@ mod tests {
             CloseAssignmentResponse, EndRunRequest, EndRunResponse, ExecuteFormationEntryRequest,
             ExecuteFormationEntryResponse, FormationEntryRoute, ListActiveTeamsRequest,
             ListActiveTeamsResponse, ListMemberPanesRequest, ListMemberPanesResponse,
-            MemberRebindPreview, MemberRebindResult, OpenTaskWait, PreviewMemberRebind,
-            ReadOpenTaskWait, RebindMember, RenameTeamRequest, RenameTeamResponse,
+            ManagedRestartStatus, MemberRebindPreview, MemberRebindResult, OpenTaskWait,
+            PreviewMemberRebind, ReadOpenTaskWait, RebindMember, RenameTeamRequest,
+            RenameTeamResponse, RequestManagedRestartRequest,
             execute_formation_entry_request::Command, execute_formation_entry_response::Result,
         };
 
@@ -423,6 +424,11 @@ mod tests {
                 0x9a,
                 Command::from(RebindMember::default()),
                 Result::from(MemberRebindResult::default()),
+            ),
+            (
+                0xa2,
+                Command::from(RequestManagedRestartRequest::default()),
+                Result::from(ManagedRestartStatus::default()),
             ),
         ] {
             assert_eq!(

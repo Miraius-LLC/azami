@@ -1581,6 +1581,7 @@ mod tests {
                             session_id: binding.session_id.clone(),
                             agent_runtime_id: None,
                             activity: None,
+                            continuity_only: false,
                         }),
                     }]),
                 );
