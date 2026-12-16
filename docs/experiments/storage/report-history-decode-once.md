@@ -4,7 +4,7 @@ topic = "storage"
 trial_kind = "latency"
 title = "Decode stored V2 Report facts without a JSON text round trip"
 status = "Adopted"
-reason = "Median codec time on 11,800 synthetic rows fell from 7.357 to 4.914 ms with matching stored results and error classes."
+reason = "With the candidate payload type shared by both arms, omitting the JSON text round trip reduced median codec time on 11,800 synthetic rows from 7.357 to 4.914 ms. Independent compatibility tests preserved decoded results and error classes."
 +++
 
 # Decode stored V2 Report facts once
@@ -15,20 +15,23 @@ reason = "Median codec time on 11,800 synthetic rows fell from 7.357 to 4.914 ms
 Report type reduce decode time without changing accepted rows, decoded
 facts, rejected rows or Ledger error classes? Keep all Event and envelope
 validation. The query, stored JSON, columns, replay and both database
-backends stay the same. Target
-`packages/storage/src/ledger/report_content.rs:98` at baseline
-`d04231f8`. The candidate uses the same V2 envelope and stored Report type
-with the text round trip removed. Compare against the original decoder
-compiled alongside it under the same optimization settings. Require all
-comparison and backend tests to pass. Keep the candidate if paired median
-decode time drops by at least 15% and by more than the worst absolute
-A/A paired relative change.
+backends stay the same. Target the V2 text round trip at
+`packages/storage/src/ledger/report_content.rs:98` in `d04231f8`. Require
+all comparison and backend tests to pass. Keep the candidate if paired
+median decode time drops by at least 15% and by more than the worst
+absolute A/A paired relative change.
+
+**Comparison correction (2026-12-16).** The original plan called for timing
+the `d04231f8` decoder. The executed comparison used the candidate's
+`v1::Payload` in both arms, varying only the V2 conversion path. The
+timings quantify the text round trip with that shared type. The
+commit-to-commit timing difference remains unmeasured.
 
 **Fixture.** A fixed 11,800-row Report tail with 11,600 V2 and 200 V1
 synthetic rows exercises the Event data shape. V2 inserts a valid fixed
 digest, the compact Report object and deterministic IDs. Alternate
-Progress and Result. Use the existing row decoder for the unchanged V1
-portion. This fixture matches the scale of the earlier Team sample. It
+Progress and Result. Use the candidate's V1 decoder for the 200 V1 rows
+in both arms. This fixture matches the scale of the earlier Team sample. It
 does not model its exact distribution or include Team replay, database
 execution or transfer in the timing. The untimed compatibility matrix
 uses the previous decoder, checks accepted output and error classes, and
@@ -36,9 +39,10 @@ includes malformed JSON, V1 and unknown schemas, digest and attribution
 errors, duplicate keys, struct sequences, extra fields and large numbers.
 
 **Timing.** In a single optimized test binary and process, use `Instant`
-elapsed time. Take eight A/A pairs with the original on both sides, then
-eight A/B pairs, alternating pair order and warming each arm twice. Time
-the complete V2 codec and unchanged V1 decode across the tail. Separately
+elapsed time. Take eight A/A pairs with the V2 text round trip in both
+arms, then eight A/B pairs comparing the text round trip with direct
+conversion. Alternate pair order and warm each arm twice. Time the
+complete V2 codec and the shared V1 decode across the tail. Separately
 time the three V2 codec stages over eight batches each, alternating stage
 order. Time JSON envelope parsing, digest validation and typed facts
 conversion with required inputs built outside their measured stage.
@@ -69,9 +73,11 @@ PostgreSQL Report contract tests.
 
 ## Conditions
 
-An optimized Storage lib test executable ran both arms. The baseline
-`d04231f8` arm retains the original V2 envelope-to-text-to-typed conversion
-and both arms use the same V1 path. The independent compatibility test
+An optimized Storage lib test executable ran both arms with the
+candidate's `v1::Payload`. Arm A serializes the parsed V2 facts to JSON
+text and parses that text into the candidate type. Arm B converts the
+parsed facts directly to that type. Both arms decode the V1 rows with the
+candidate's V1 decoder. The independent compatibility test
 reconstructs the legacy Report variant, including its object and sequence
 representations. The candidate contains the decoder and tests shipped with
 this record. [Environment and executable digest](fixtures/report-history-decode-once/environment.txt)
@@ -88,17 +94,18 @@ and its scratch data deleted after the contract test.
 
 ### V2 codec comparison
 
-All 11,800 rows in the fixture matched the original decoded Event facts.
+All 11,800 rows in the fixture matched the independently decoded Event facts.
 Both timing cohorts completed all eight pairs with no exclusions. Times
 are release-profile wall time per batch. Retired instructions and
 allocation counts were not measured.
 
-| Cohort | Pairs | Old median (range), ms | Comparison median (range), ms |
+| Cohort | Pairs | Text round trip median (range), ms | Comparison median (range), ms |
 | --- | ---: | ---: | ---: |
-| A/A, original vs original | 8/8 | 7.353 (7.257–7.520) | 7.335 (7.280–7.466) |
-| A/B, original vs candidate | 8/8 | 7.357 (7.287–7.386) | 4.914 (4.801–5.006) |
+| A/A, text round trip in both arms | 8/8 | 7.353 (7.257–7.520) | 7.335 (7.280–7.466) |
+| A/B, text round trip vs direct conversion | 8/8 | 7.357 (7.287–7.386) | 4.914 (4.801–5.006) |
 
-Median batch time fell by **2.443 ms (33.2%)**. A/A paired changes were
+With the candidate type shared, removing the text round trip saved
+**2.443 ms (33.2%)** in median batch time. A/A paired changes were
 −1.54% to +0.53%. Every A/B pair saved 32.0–34.8%. This clears the
 registered 15% and A/A gates. The [sample records](fixtures/report-history-decode-once/samples.csv)
 retain every timing and calculated byte count emitted by the test.
@@ -176,9 +183,10 @@ validation, including rejection of corrupt data outside a display page.
 
 ## Decision
 
-Adopt direct V2 conversion. It retains JSON Value normalization inside
-the facts, checks the digest and Event envelope, and preserves the
-stored shape. Its measured gain is in the codec. Keep avoiding
+Adopt direct V2 conversion. The shared-type comparison cleared the
+timing gate for removing the text round trip, and the separate
+compatibility checks support keeping the stored shape and validation
+behavior. Keep avoiding
 redundant full reads as the higher-priority network improvement.
 SQL, wire and persisted payloads remain unchanged in this change.
 
