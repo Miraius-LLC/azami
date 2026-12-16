@@ -2559,8 +2559,11 @@ impl SeatSelection {
             TargetSelectionError::Invalid => Failure::InvalidSeatingSelection { subcommand },
             TargetSelectionError::IdentityPending => Failure::SeatingIdentityPending {
                 subcommand,
-                role: escape_terminal_text(&self.role, false),
-                label: escape_terminal_text(&self.label, false),
+                seats: format!(
+                    "“{}” @ “{}”",
+                    escape_terminal_text(&self.role, false),
+                    escape_terminal_text(&self.label, false)
+                ),
             },
             TargetSelectionError::Stale => Failure::SeatingObservationStale { subcommand },
         })?;
@@ -2584,6 +2587,31 @@ impl SeatSelection {
             ..Default::default()
         })
     }
+}
+
+fn resolve_initial_seats(
+    seats: impl IntoIterator<Item = SeatSelection>,
+    view: &ReadPickerViewResponse,
+) -> Result<Vec<SeatAdd>, Failure> {
+    let mut ready = Vec::new();
+    let mut pending = Vec::new();
+    let mut first_error = None;
+    for seat in seats {
+        match seat.resolve(view, "start") {
+            Ok(seat) => ready.push(seat),
+            Err(Failure::SeatingIdentityPending { seats, .. }) => pending.push(seats),
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    if !pending.is_empty() {
+        return Err(Failure::SeatingIdentityPending {
+            subcommand: "start",
+            seats: pending.join(", "),
+        });
+    }
+    first_error.map_or(Ok(ready), Err)
 }
 
 /// A move that preserves the current Member and session of the source Role.
@@ -3074,11 +3102,7 @@ impl RunSubcommand {
             let view = read_enrolled_panes(client, &source)
                 .await
                 .map_err(failure)?;
-            let initial_seats = seats
-                .iter()
-                .cloned()
-                .map(|seat| seat.resolve(&view, "start"))
-                .collect::<Result<_, _>>()?;
+            let initial_seats = resolve_initial_seats(seats.iter().cloned(), &view)?;
             submit_enrolled_create(client, source, &id, name, formation_toml, initial_seats)
                 .await
                 .map_err(failure)?
@@ -3574,10 +3598,7 @@ async fn start_run(
         .map_err(Failure::InvalidFormation)?;
     let subcommand = "start";
     let view = picker_view(client, subcommand, source_run_id.clone()).await?;
-    let initial_seats = seats
-        .into_iter()
-        .map(|seat| seat.resolve(&view, subcommand))
-        .collect::<Result<_, _>>()?;
+    let initial_seats = resolve_initial_seats(seats, &view)?;
     client
         .start_run(StartRunRequest {
             command_id: command_id.into(),
@@ -4374,9 +4395,8 @@ mod tests {
             assert_eq!(report.recovery_action, Some("interact_with_agent"));
             let json = serde_json::to_value(&report).unwrap();
             assert_eq!(json["recovery_action"], "interact_with_agent");
-            assert!(report.message.contains("Role “reviewer”"));
-            assert!(report.message.contains("pane “Codex”"));
-            assert!(report.message.contains("Ask the person using that pane"));
+            assert!(report.message.contains("“reviewer” @ “Codex”"));
+            assert!(report.message.contains("finish its first turn"));
             assert!(
                 failure
                     .terminal_report(Language::Japanese)

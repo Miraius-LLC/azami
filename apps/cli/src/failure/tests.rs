@@ -544,8 +544,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::InvalidSeatingSelection { subcommand: "seat" },
         Failure::SeatingIdentityPending {
             subcommand: "seat",
-            role: "reviewer".into(),
-            label: "Review pane".into(),
+            seats: "“reviewer” @ “Review pane”".into(),
         },
         Failure::MissingFormationServerOrigin,
         Failure::InvalidConfiguration {
