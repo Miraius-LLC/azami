@@ -96,7 +96,7 @@ SHALL be English. Status and next commands SHALL be language-independent.
 - **GIVEN** a current pane has no session and has the recognized `IdentityPending` reason with `InteractWithAgent` recovery action
 - **WHEN** the Operator runs `azami pane list`
 - **THEN** the row has seating status `identity_pending`
-- **AND** guidance reuses the existing `cli-error-seat-identity-pending` message to start the intended agent if needed, complete one turn there, and refresh seating
+- **AND** guidance says to leave pane input to a human, ask them to complete the first turn in that pane, and then refresh seating
 - **AND** `next_commands` contains `azami pane list`
 
 #### Scenario: Identify every pending seat in a seating batch
@@ -104,7 +104,7 @@ SHALL be English. Status and next commands SHALL be language-independent.
 - **GIVEN** one or more requested Roles target uniquely labeled, current, vacant panes whose session identities are pending
 - **WHEN** the CLI validates seats for `azami team create` or `azami member add` using one pane view
 - **THEN** it reports duplicate or otherwise invalid selections before reporting pending identity
-- **AND** when pending identity alone blocks the batch, it lists each pending Role and pane label and asks each pane's user to finish its first agent turn before retrying
+- **AND** when pending identity alone blocks the batch, it lists each pending Role and pane label, explicitly says to send no input to those panes, and asks a human to complete the first turn in each pane before retrying
 - **AND** it submits no seating changes or pane input for the refused batch
 - **AND** enrolled creation may diagnose pending identity only within its authorized vacant-pane view
 

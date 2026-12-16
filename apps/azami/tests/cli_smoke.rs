@@ -4361,7 +4361,8 @@ mod worker_connection {
         assert_eq!(error["recovery_action"], "interact_with_agent");
         let message = error["message"].as_str().unwrap();
         assert!(message.contains("“verify” @ “verify desk”, “observe” @ “observer desk”"));
-        assert!(message.contains("finish the first turn"));
+        assert!(message.contains("Do not send input to these panes."));
+        assert!(message.contains("Ask a human to complete the first turn"));
         assert!(!message.contains("lead desk"));
         let duplicate = invoke(
             &["--json"],
