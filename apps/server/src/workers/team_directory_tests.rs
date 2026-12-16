@@ -532,6 +532,179 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
 }
 
 #[tokio::test]
+async fn refused_message_submissions_release_preparation_capacity() {
+    use azami_protocol::{
+        FORMATION_PREPARATION_HEADER,
+        azami::v1::{
+            ExecuteFormationEntryRequest, PrepareFormationEntryRequest,
+            PrepareFormationEntryResponse, PrepareTeamMessage, SubmitTeamMessage,
+            execute_formation_entry_request::Command, prepare_team_message::Destination,
+        },
+        formation_entry::Intent,
+    };
+    use secrecy::ExposeSecret as _;
+    use sha2::{Digest as _, Sha256};
+
+    let fixture = Fixture::new().await;
+    fixture.seed("a", "owner").await;
+    fixture.observe(1, "a").await;
+    let body = b"Fixture Message for a revoked sender";
+    let digest: [u8; 32] = Sha256::digest(body).into();
+    let intent = Intent::MessageWrite(digest);
+    let prepare = async |session: &str| {
+        let response = fixture
+            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+            .body(
+                encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: "a".into(),
+                    pane_id: "a".into(),
+                    session_id: session.into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    message_write: Some(PrepareTeamMessage {
+                        destination: Some(Destination::OwnCoordinator(true)),
+                        body_sha256: digest.to_vec(),
+                        ..Default::default()
+                    })
+                    .into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let token = response.headers()[FORMATION_PREPARATION_HEADER]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let reply: PrepareFormationEntryResponse =
+            decode_proto(&response.bytes().await.unwrap()).unwrap();
+        (token, reply.message_command_id)
+    };
+    let submit = async |token: &str, id: &str, body: &[u8]| {
+        fixture
+            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+            .header(FORMATION_PREPARATION_HEADER, token)
+            .body(
+                encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(Command::SubmitMessage(Box::new(SubmitTeamMessage {
+                        command_id: id.into(),
+                        body: body.to_vec(),
+                        ..Default::default()
+                    }))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+    };
+
+    let (token, command) = prepare("a").await;
+    let proofs = &fixture.transport.formation_preparations;
+    let original = proofs
+        .lock()
+        .unwrap()
+        .inspect(&token, Instant::now().into_std())
+        .unwrap();
+    let run = RunId("a".into());
+    let changes = [
+        SeatingChange::Vacate {
+            role: RoleId("lead".into()),
+            member: MemberId("leader".into()),
+        },
+        SeatingChange::Add {
+            role: RoleId("lead".into()),
+            member: MemberId("replacement".into()),
+            binding: SeatBinding {
+                session_id: "new-session".into(),
+                ..original.binding.clone()
+            },
+        },
+    ];
+    let revision = fixture
+        .transport
+        .lifecycle
+        .load_run(&run)
+        .await
+        .unwrap()
+        .unwrap()
+        .seating_revision(&changes);
+    fixture
+        .transport
+        .lifecycle
+        .apply_seating_plan(
+            &SeatingCommand {
+                run: &run,
+                command_id: "replace-sender",
+                occurred_at: 2,
+                actor: &SeatingActor::Operator {
+                    operator_id: "owner".into(),
+                },
+            },
+            &revision,
+            &changes,
+            |_| true,
+        )
+        .await
+        .unwrap();
+
+    // Reissue the captured scope to model in-flight proofs without minting
+    // more durable reservations than an authorized sender is allowed to hold.
+    for _ in 0..1025 {
+        let token = proofs
+            .lock()
+            .unwrap()
+            .issue(
+                original.clone(),
+                Instant::now().into_std(),
+                Duration::from_secs(30),
+            )
+            .unwrap();
+        let response = submit(token.expose_secret(), &command, body).await;
+        let refusal: serde_json::Value =
+            serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        assert_eq!(refusal["message"], "message_source_seat_required");
+    }
+    fixture.observe(2, "new-session").await;
+    let (replacement_proof, replacement_command) = prepare("new-session").await;
+    assert!(
+        fixture
+            .transport
+            .storage
+            .revoke_worker_registration("node")
+            .await
+            .unwrap()
+    );
+    let response = submit(&replacement_proof, &replacement_command, body).await;
+    let refusal: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+    assert_eq!(refusal["message"], "message_source_seat_required");
+    assert!(
+        proofs
+            .lock()
+            .unwrap()
+            .inspect(&replacement_proof, Instant::now().into_std())
+            .is_none()
+    );
+    let rows = fixture
+        .transport
+        .storage
+        .read_run_events(&run)
+        .await
+        .unwrap();
+    assert!(!rows.iter().any(|row| matches!(
+        row.entry.event.transition,
+        azami_formation::RunTransition::RecordMessage { .. }
+            | azami_formation::RunTransition::RegisterMessageNotice { .. }
+    )));
+}
+
+#[tokio::test]
 async fn an_unpublished_notice_does_not_interrupt_admitted_task_input() {
     notice_observation_gap(false).await;
 }

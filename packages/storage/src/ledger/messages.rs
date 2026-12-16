@@ -623,6 +623,7 @@ impl Storage {
     ///
     /// # Errors
     /// Returns an authority, quota, or storage error without recording text.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn prepare_message(
         &self,
         scope: MessageScope<'_>,
