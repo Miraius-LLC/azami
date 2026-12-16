@@ -560,24 +560,7 @@ pub(super) fn report_page(
         .entries
         .into_iter()
         .take(limit)
-        .map(|entry| {
-            let kind = match entry.report.kind {
-                azami_formation::ReportKind::Progress => ReportKind::Progress,
-                azami_formation::ReportKind::Result => ReportKind::Result,
-            };
-            let mut report = AssignmentReport {
-                report_id: entry.report.id.0,
-                assignment_id: task.0.clone(),
-                member_id: entry.report.by.0,
-                kind: kind.into(),
-                body: entry.body,
-                sequence: sequence(entry.sequence)?,
-                ..AssignmentReport::default()
-            };
-            let timestamp = report.occurred_at.get_or_insert_default();
-            (timestamp.seconds, timestamp.nanos) = timestamp_parts(entry.occurred_at);
-            Ok(report)
-        })
+        .map(|entry| wire_report(&task, entry))
         .collect::<Result<Vec<_>, ConnectError>>()?;
     let next_page_token = if has_more {
         reports
@@ -592,6 +575,28 @@ pub(super) fn report_page(
         next_page_token,
         ..ListAssignmentReportsResponse::default()
     })
+}
+
+pub(super) fn wire_report(
+    task: &TaskId,
+    entry: azami_application::TaskReportEntry,
+) -> Result<AssignmentReport, ConnectError> {
+    let kind = match entry.report.kind {
+        azami_formation::ReportKind::Progress => ReportKind::Progress,
+        azami_formation::ReportKind::Result => ReportKind::Result,
+    };
+    let mut report = AssignmentReport {
+        report_id: entry.report.id.0,
+        assignment_id: task.0.clone(),
+        member_id: entry.report.by.0,
+        kind: kind.into(),
+        body: entry.body,
+        sequence: sequence(entry.sequence)?,
+        ..AssignmentReport::default()
+    };
+    let timestamp = report.occurred_at.get_or_insert_default();
+    (timestamp.seconds, timestamp.nanos) = timestamp_parts(entry.occurred_at);
+    Ok(report)
 }
 
 fn wire_recovery(

@@ -123,8 +123,6 @@ impl TaskWaitArgs {
             previous_sequence: reply.previous_sequence,
             kind,
         };
-        let (body, read_command) =
-            wait_body(&matched, report.body.as_deref(), &self.actor.run, json);
         let next = self.open_wait_command(Some(&cursor), json);
         let close = (kind == "result").then(|| {
             format!(
@@ -133,16 +131,18 @@ impl TaskWaitArgs {
                 quote_shell_word(&self.actor.run)
             )
         });
+        let commands: Vec<_> = close.iter().chain(std::iter::once(&next)).collect();
+        self.write_report(
+            &matched,
+            report.body.as_deref(),
+            &mut output,
+            json,
+            language,
+            || serde_json::json!({"next_cursor": cursor, "next_commands": commands}),
+        )?;
         if json {
-            let commands: Vec<_> = close.iter().chain(std::iter::once(&next)).collect();
-            return write_json(output, &SuccessReport { result: serde_json::json!({
-                "task_id": matched.task_id, "member_id": matched.member_id, "report_id": matched.report_id,
-                "kind": kind, "sequence": matched.sequence, "body": body, "body_read_command": read_command,
-                "next_cursor": cursor, "next_commands": commands,
-            }) }).map_err(Failure::OutputFailed);
+            return Ok(());
         }
-        write_metadata(&mut output, &matched, language)?;
-        write_wait_body(&mut output, body, read_command.as_deref(), language)?;
         if let Some(close) = close {
             let message =
                 crate::diagnostics::render(language, "cli-task-wait-review-and-close", &[]);
@@ -160,6 +160,38 @@ impl TaskWaitArgs {
 {next}"
         )
         .map_err(Failure::OutputFailed)
+    }
+
+    fn write_report<T: Serialize>(
+        &self,
+        matched: &TaskProgress,
+        body: Option<&str>,
+        mut output: impl Write,
+        json: bool,
+        language: Language,
+        extra: impl FnOnce() -> T,
+    ) -> Result<(), Failure> {
+        let (body, read_command) = wait_body(matched, body, &self.actor.run, json);
+        if json {
+            #[derive(Serialize)]
+            struct Report<'a, T> {
+                #[serde(flatten)]
+                matched: &'a TaskProgress,
+                body: Option<std::borrow::Cow<'a, str>>,
+                body_read_command: Option<String>,
+                #[serde(flatten)]
+                extra: T,
+            }
+            let result = Report {
+                matched,
+                body,
+                body_read_command: read_command,
+                extra: extra(),
+            };
+            return write_json(output, &SuccessReport { result }).map_err(Failure::OutputFailed);
+        }
+        write_metadata(&mut output, matched, language)?;
+        write_wait_body(output, body, read_command.as_deref(), language)
     }
 }
 
@@ -486,12 +518,17 @@ impl TaskWaitState {
             .iter()
             .filter(|id| **id != matched.task_id)
             .collect::<Vec<_>>();
-        let (body, read_command) = wait_body(matched, body, &self.args.actor.run, json);
+        self.args
+            .write_report(matched, body, &mut output, json, language, || {
+                serde_json::json!({
+                    "unconfirmed_task_ids": unconfirmed,
+                    "observed_progress": self.observed(),
+                    "next_cursor": self.cursor(),
+                })
+            })?;
         if json {
-            return write_json(output, &SuccessReport { result: serde_json::json!({"task_id": matched.task_id, "member_id": matched.member_id, "report_id": matched.report_id, "kind": matched.kind, "sequence": matched.sequence, "unconfirmed_task_ids": unconfirmed, "observed_progress": self.observed(), "next_cursor": self.cursor(), "body": body, "body_read_command": read_command}) }).map_err(Failure::OutputFailed);
+            return Ok(());
         }
-        write_metadata(&mut output, matched, language)?;
-        write_wait_body(&mut output, body, read_command.as_deref(), language)?;
         for progress in self
             .observed
             .values()
