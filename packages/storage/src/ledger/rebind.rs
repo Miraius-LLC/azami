@@ -16,7 +16,7 @@ pub struct MemberRebind<'a> {
 
 pub struct RebindOutcome {
     pub projection: Run,
-    pub continued: Vec<TaskId>,
+    pub continued: Vec<(TaskId, DeliveryId)>,
 }
 
 impl Storage {
@@ -51,7 +51,7 @@ impl Storage {
     /// Replace the confirmed placement while retaining the Member's work.
     /// # Errors
     /// Rejects changed placements, ineligible observations, and conflicting commands.
-    pub async fn rebind_member<G>(
+    pub async fn rebind_member<G: Send + 'static>(
         &self,
         request: MemberRebind<'_>,
         actor: &SeatingActor,
@@ -72,7 +72,7 @@ impl Storage {
             if rows.is_empty() {
                 return Err(LedgerError::RunActorRequired);
             }
-            let mut events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
+            let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
             let mut run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
             if run.is_ended()
                 || coordinator.seat.run != *request.run
@@ -105,30 +105,8 @@ impl Storage {
                     return Err(LedgerError::CommandConflict);
                 }
                 (admission.confirm_live)()?;
-                let end = rows.partition_point(|row| row.sequence <= range.last_sequence);
-                events.truncate(end);
-                let recorded = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-                let continued = events[index + 1..]
-                    .iter()
-                    .map(|event| {
-                        let RunTransition::RegisterReboundDelivery { delivery, .. } =
-                            &event.transition
-                        else {
-                            return Err(LedgerError::InvalidEvent);
-                        };
-                        recorded
-                            .delivery_binding(delivery)
-                            .map(|(task, _)| task.clone())
-                            .ok_or(LedgerError::InvalidEvent)
-                    })
-                    .collect::<Result<_, _>>()?;
-                return Ok((
-                    Ok(RebindOutcome {
-                        projection: recorded,
-                        continued,
-                    }),
-                    None,
-                ));
+                let recorded = rebind_outcome(&rows, index, range.last_sequence)?;
+                return Ok((Ok((recorded, true)), None));
             }
 
             if member_entry::placement_event_id(&rows, request.member)
@@ -159,7 +137,11 @@ impl Storage {
                     transition,
                 },
             };
-            let heads = run.rebind_delivery_heads(request.member);
+            let heads: Vec<_> = run
+                .rebind_delivery_heads(request.member)
+                .into_iter()
+                .filter(|id| has_exact_non_submission(&rows, id, &old.node_id))
+                .collect();
             run.apply(&entry.event)
                 .map_err(|_| LedgerError::TargetSessionIneligible)?;
             require_active(
@@ -180,9 +162,6 @@ impl Storage {
             }
             let mut continued = Vec::new();
             for predecessor in heads {
-                if !has_exact_non_submission(&rows, &predecessor) {
-                    continue;
-                }
                 let id = format!(
                     "delivery:rebind-{}",
                     hex::encode(Sha256::digest(predecessor.0.as_bytes()))
@@ -203,7 +182,7 @@ impl Storage {
                     event: RunEvent {
                         run: request.run.clone(),
                         transition: RunTransition::RegisterReboundDelivery {
-                            delivery: DeliveryId(id),
+                            delivery: DeliveryId(id.clone()),
                             predecessor,
                             destination: request.destination.clone(),
                         },
@@ -212,7 +191,7 @@ impl Storage {
                 run.apply(&successor.event)
                     .map_err(LedgerError::DeliveryTransition)?;
                 sequences.push(append(tx.connection(), &successor, None, None, None).await?);
-                continued.push(task);
+                continued.push((task, DeliveryId(id)));
             }
             record_command_range(tx.connection(), request.command_id, request.run, &sequences)
                 .await?;
@@ -221,47 +200,78 @@ impl Storage {
                 return Ok((Err(error), Some(guard)));
             }
             Ok((
-                Ok(RebindOutcome {
-                    projection: run,
-                    continued,
-                }),
+                Ok((
+                    RebindOutcome {
+                        projection: run,
+                        continued,
+                    },
+                    false,
+                )),
                 Some(guard),
             ))
         }
         .await;
-        match result {
-            Ok((result, guard)) => {
-                let outcome = match (result, guard.is_some()) {
-                    (Ok(run), true) => {
-                        tx.0.complete(true)
-                            .await
-                            .map(|()| run)
-                            .map_err(|_| LedgerError::CommitUnknown)
-                    }
-                    (result, _) => tx.finish(result).await,
-                };
-                drop(guard);
-                outcome
-            }
-            Err(error) => tx.finish(Err(error)).await,
-        }
+        let (outcome, guard) = result.unwrap_or_else(|error| (Err(error), None));
+        let commit = outcome.is_ok();
+        // Once the last observation has been confirmed, cancellation of the
+        // request cannot release it ahead of the database's final decision.
+        let completion = if let Some(guard) = guard {
+            finish_observed(guard, tx.0.complete(commit))
+                .await
+                .unwrap_or(Err(LedgerError::Write))
+        } else {
+            tx.0.complete(commit).await
+        };
+        let (result, status) = prepared_completion(outcome, completion);
+        (admission.record_outcome)(status);
+        result
     }
 }
 
-fn has_exact_non_submission(rows: &[LedgerEvent], head: &DeliveryId) -> bool {
-    let admission = rows.iter().find(|row| {
-        matches!(
-            &row.entry.event.transition,
-            RunTransition::AdmitDeliveryInput { delivery, .. } if delivery == head
-        )
-    });
-    admission.is_some_and(|admission| {
-        rows.iter().any(|row| {
-            matches!(
-                &row.entry.event.transition,
-                RunTransition::ConfirmDeliveryNoInput { delivery, admission_event_id: Some(id), .. }
-                    if delivery == head && id == &admission.entry.event_id
-            )
-        })
+fn finish_observed<G: Send + 'static>(
+    guard: G,
+    complete: impl Future<Output = Result<(), LedgerError>> + Send + 'static,
+) -> tokio::task::JoinHandle<Result<(), LedgerError>> {
+    tokio::spawn(async move {
+        let result = complete.await;
+        drop(guard);
+        result
     })
+}
+
+pub(super) fn rebind_outcome(
+    rows: &[LedgerEvent],
+    first: usize,
+    last: i64,
+) -> Result<RebindOutcome, LedgerError> {
+    let events: Vec<_> = rows
+        .iter()
+        .take_while(|row| row.sequence <= last)
+        .map(|row| row.entry.event.clone())
+        .collect();
+    let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+    let continued = events[first + 1..]
+        .iter()
+        .map(|event| {
+            let RunTransition::RegisterReboundDelivery { delivery, .. } = &event.transition else {
+                return Err(LedgerError::InvalidEvent);
+            };
+            projection
+                .delivery_binding(delivery)
+                .map(|(task, _)| (task.clone(), delivery.clone()))
+                .ok_or(LedgerError::InvalidEvent)
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(RebindOutcome {
+        projection,
+        continued,
+    })
+}
+
+fn has_exact_non_submission(rows: &[LedgerEvent], head: &DeliveryId, node: &str) -> bool {
+    rows.iter().any(|row| matches!(
+        &row.entry.event.transition,
+        RunTransition::ConfirmDeliveryNoInput { delivery, generation, admission_event_id: Some(id), .. }
+            if delivery == head && exact_delivery_admission(rows, head, node, generation, id)
+    ))
 }

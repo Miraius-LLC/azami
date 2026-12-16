@@ -1028,4 +1028,6 @@ cli-member-rebind-restored = 立て直した席
 cli-member-rebind-unsent = 入力を送り直さなかった Task
 cli-member-rebind-continue = 立て直した Member の席から Task を確認してください
 cli-error-member-rebind-ineligible = 新しい席を確かめられませんでした。元の会話がまだ動いているか、選んだ席や観測が変わりました。現在の候補を表示し直してください。
-cli-error-member-rebind-unknown = Command ID { $command } の結果は未確認です。もう一度立て直す前に、Team に記録された席を確かめてください。
+cli-error-member-rebind-unknown = Command ID { $command } の結果は未確認です。もう一度立て直す前に、読み取り専用の照合コマンドで結果を確認してください。
+cli-member-rebind-registered = 後継の Delivery を登録しました。登録時点では入力は未確認です。現在の配送状態を確認してください
+cli-option-reconcile = 元の Command ID と確認済みの TARGET で、書き込みをせずに結果を確かめます。不変のチーム ID を指定してください。

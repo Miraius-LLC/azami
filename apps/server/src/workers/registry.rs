@@ -40,7 +40,7 @@ use super::{delivery_receipt_error, now_ms};
 
 /// Keeps the active generation and its observation view together for each Node.
 pub struct WorkerConnections {
-    pub(crate) create_observations: tokio::sync::RwLock<()>,
+    pub(crate) create_observations: Arc<tokio::sync::RwLock<()>>,
     nodes: Mutex<HashMap<String, Node>>,
     report_wakes: Mutex<HashMap<String, broadcast::Sender<String>>>,
     pub(super) report_wait_slots: tokio::sync::Semaphore,
@@ -170,7 +170,7 @@ fn require_retirement_capability(connection: &Connection) -> Result<(), ConnectE
 impl WorkerConnections {
     pub(crate) fn new(lease_timeout: Duration) -> Self {
         Self {
-            create_observations: tokio::sync::RwLock::new(()),
+            create_observations: Arc::default(),
             nodes: Mutex::default(),
             report_wakes: Mutex::default(),
             report_wait_slots: tokio::sync::Semaphore::new(64),

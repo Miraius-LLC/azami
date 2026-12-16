@@ -678,6 +678,13 @@ impl Run {
     }
 
     /// Receipts for a Delivery in ledger order, without hook correlation data.
+    pub fn has_unresolved_delivery_input(&self, delivery: &DeliveryId) -> bool {
+        self.deliveries
+            .get(delivery)
+            .is_some_and(DeliveryState::input_unresolved)
+    }
+
+    /// The receipt evidence retained for a Delivery.
     pub fn delivery_receipts(&self, delivery: &DeliveryId) -> &[DeliveryReceiptRecord] {
         self.deliveries
             .get(delivery)
