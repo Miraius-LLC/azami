@@ -208,7 +208,12 @@ impl Fixture {
         let path = self.plan.state.join("hooks/receipt.sock");
         let listener = Listener::bind(&path).unwrap();
         let budget = Duration::from_secs(1);
-        let prompt = DeliveryFrame::new(delivery, &"a".repeat(64))
+        let token = if session == "retired-session" {
+            "b"
+        } else {
+            "a"
+        };
+        let prompt = DeliveryFrame::new(delivery, &token.repeat(64))
             .unwrap()
             .append_to("fixture input");
         let (saved, acknowledged) = tokio::join!(
@@ -399,7 +404,6 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
             .save_receipt_for(&format!("late-{index}"), "retired-session")
             .await;
     }
-    fixture.save_receipt_for("ordinary", "test-session").await;
     let candidate = &fixture.plan.executable;
     std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(candidate, "#!/bin/sh\nprintf 'azami-managed-worker:1\\n'\n").unwrap();
@@ -407,18 +411,26 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
     let image = pin_image(&fixture.plan, &target).await.unwrap();
     assert_eq!(image.protocol_version, LEGACY_CHILD_VERSION);
     current.protocol_version = image.protocol_version;
+    // The current session reports the same delivery with different evidence.
+    // Receipt intake must save and acknowledge it while the late copy is parked.
+    fixture.save_receipt_for("late-0", "test-session").await;
 
     let activation = fixture.activation();
     let (sent, ()) = tokio::join!(forward_one(&mut current, &activation, false), async {
         let frame: serde_json::Value = recv(&mut peer).await.unwrap();
-        assert_eq!(frame["receipt"]["command_id"], "hook-turn-started:ordinary");
+        assert_eq!(frame["receipt"]["command_id"], "hook-turn-started:late-0");
+        assert_eq!(frame["receipt"]["native_session"], "test-session");
+        assert_eq!(
+            frame["receipt"]["token_digest"],
+            serde_json::json!(Sha256::digest("a".repeat(64)).as_slice())
+        );
         assert!(frame["receipt"].get("require_input_admission").is_none());
         send(
             &mut peer,
             &FromChild::Receipt {
                 attempt: frame["attempt"].as_u64().unwrap(),
                 generation: identity.generation.clone(),
-                command: "hook-turn-started:ordinary".into(),
+                command: "hook-turn-started:late-0".into(),
                 settlement: ReceiptSettlement::Accepted,
             },
         )
@@ -508,6 +520,12 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
             };
             let request = receipt.into_request();
             assert!(request.require_input_admission);
+            let evidence = request.hook_evidence.as_option().unwrap();
+            assert_eq!(evidence.session_id, "retired-session");
+            assert_eq!(
+                evidence.token_digest,
+                Sha256::digest("b".repeat(64)).as_slice()
+            );
             assert_eq!(
                 request.command_id,
                 format!("hook-turn-started:late-{index}")

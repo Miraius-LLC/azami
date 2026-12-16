@@ -155,12 +155,14 @@ The host forwards admission-required Receipts only to a v2 child, and
 leaves them queued while a v1 child runs. The managed host bounds ordinary
 and admission-required intake separately. A full admission-required queue
 does not prevent ordinary intake or replacement with a v2 child. Older
-hosts leave the separate late Receipt spool in place on rollback. A compatible host can forward
-those Receipts after restart using the original Command ID. If a v1 host
-saved another Receipt with that ID, coalesce only matching evidence.
-Settle a distinct Receipt independently and preserve both rejection records
-if the Server rejects both. Retire the v1
-control shape only after the v2 rollout is complete. If evidence contradicts a recorded
+hosts leave the separate late Receipt spool in place on rollback. A
+compatible host can forward those Receipts after restart using the original
+Command ID. Ordinary and admission-required files can hold distinct
+evidence for the same Command ID, including evidence received while a v1
+child runs. Coalesce only matching evidence. Settle distinct Receipts
+independently and preserve both rejection records if the Server rejects
+both. Retire the v1 control shape only after the v2 rollout is complete.
+If evidence contradicts a recorded
 definitive non-submission, retain the existing rejection and diagnosis.
 A late Receipt cannot acknowledge a successor, reopen old input, or
 authorize any resend. Leave cancellation and private Message notices
