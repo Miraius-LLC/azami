@@ -438,6 +438,9 @@ fn message_metadata_json(receipt: &TeamMessageReceipt) -> Value {
 fn notice_label(state: &str, short: bool) -> String {
     let state = match state {
         "pending" => "pending",
+        "binding_changed" => "binding-changed",
+        "observation_unavailable" => "observation-unavailable",
+        "retrying" => "retrying",
         "skipped_capacity" => "capacity",
         "expired" => "expired",
         "suppressed" => "suppressed",
@@ -452,6 +455,27 @@ fn notice_label(state: &str, short: bool) -> String {
     } else {
         format!("cli-message-notice-{state}")
     }
+}
+
+fn notice_status(state: &str) -> &'static str {
+    match state {
+        "received" | "turn_started" => "delivered",
+        "pending" => "pending",
+        "binding_changed" | "observation_unavailable" | "retrying" => "held",
+        "skipped_capacity" | "expired" | "suppressed" | "deferred" | "not_registered" => {
+            "not_delivered"
+        }
+        _ => "unknown",
+    }
+}
+
+fn notice_needs_follow_up(state: &str) -> bool {
+    matches!(notice_status(state), "held" | "not_delivered" | "unknown")
+}
+
+fn add_notice_json(result: &mut Value, state: &str) {
+    result["notice_state"] = json!(state);
+    result["notice_status"] = json!(notice_status(state));
 }
 
 fn write_announcement(
@@ -478,23 +502,30 @@ fn render_announcement(
     command: &str,
     recovery: &str,
 ) -> io::Result<()> {
+    let next = receipt
+        .recipients
+        .iter()
+        .any(|recipient| notice_needs_follow_up(&recipient.notice_state))
+        .then(|| render(language, "cli-message-announcement-follow-up", &[]));
     if json {
         let recipients: Vec<_> = receipt
             .recipients
             .iter()
             .map(|recipient| {
-                json!({
-                    "team_id": recipient.team_id, "member_id": recipient.member_id,
-                    "notice_state": recipient.notice_state,
-                })
+                let mut result =
+                    json!({"team_id": recipient.team_id, "member_id": recipient.member_id});
+                add_notice_json(&mut result, &recipient.notice_state);
+                result
             })
             .collect();
-        write_json(
-            &mut output,
-            &json!({"result": {
-                "command_id": command, "recorded": recipients.len(), "recipients": recipients,
-            }}),
-        )?;
+        let mut result = json!({
+            "command_id": command, "recorded": recipients.len(), "recipients": recipients,
+            "lookup_command": recovery,
+        });
+        if let Some(next) = next {
+            result["notice_next"] = json!(next);
+        }
+        write_json(&mut output, &json!({"result": result}))?;
     } else {
         let count = receipt.recipients.len().to_string();
         writeln!(
@@ -515,12 +546,8 @@ fn render_announcement(
                 render(language, &notice_label(&recipient.notice_state, true), &[])
             )?;
         }
-        if receipt.recipients.iter().any(|recipient| {
-            !matches!(
-                recipient.notice_state.as_str(),
-                "pending" | "received" | "turn_started"
-            )
-        }) {
+        if let Some(next) = next {
+            writeln!(output, "{next}")?;
             writeln!(
                 output,
                 "{}",
@@ -540,24 +567,45 @@ fn write_receipt(
     recovery: String,
 ) -> Result<(), Failure> {
     let mut output = io::stdout().lock();
+    let next = notice_needs_follow_up(&receipt.notice_state).then(|| {
+        let team = quote_shell_word(&receipt.recipient_team_id);
+        render(
+            language,
+            "cli-message-notice-follow-up",
+            &[("team", azami_i18n::MessageValue::Text(&team))],
+        )
+    });
     let result = if json {
         let mut result = message_metadata_json(receipt);
-        result["notice_state"] = json!(receipt.notice_state);
+        add_notice_json(&mut result, &receipt.notice_state);
+        if let Some(next) = next {
+            result["notice_next"] = json!(next);
+        }
         result["command_id"] = json!(command_id);
+        result["lookup_command"] = json!(recovery);
         write_json(&mut output, &json!({"result": result}))
     } else {
-        writeln!(
-            output,
-            "{} {} → {} / {}\n{}: {}\n{}\n{}",
-            render(language, "cli-message-recorded", &[]),
-            receipt.message_id.escape_debug(),
-            receipt.recipient_team_id.escape_debug(),
-            receipt.recipient_member_id.escape_debug(),
-            render(language, "cli-message-notice", &[]),
-            render(language, &notice_label(&receipt.notice_state, false), &[]),
-            render(language, "cli-message-recipient-can-read", &[]),
-            recovery,
-        )
+        (|| {
+            writeln!(
+                output,
+                "{} {} → {} / {}\n{}: {}",
+                render(language, "cli-message-recorded", &[]),
+                receipt.message_id.escape_debug(),
+                receipt.recipient_team_id.escape_debug(),
+                receipt.recipient_member_id.escape_debug(),
+                render(language, "cli-message-notice", &[]),
+                render(language, &notice_label(&receipt.notice_state, false), &[]),
+            )?;
+            if let Some(next) = next {
+                writeln!(output, "{next}")?;
+            }
+            writeln!(
+                output,
+                "{}",
+                render(language, "cli-message-recipient-can-read", &[])
+            )?;
+            writeln!(output, "{recovery}")
+        })()
     };
     result
         .and_then(|()| output.flush())
@@ -687,8 +735,8 @@ mod tests {
         let command = "message-write-fixture";
         let lookup = lookup_command("run:fixture", command);
         for (language, received, deferred) in [
-            (Language::English, "Handed off", "Deferred"),
-            (Language::Japanese, "引き渡し済み", "保留"),
+            (Language::English, "Handed off", "Could not notify"),
+            (Language::Japanese, "引き渡し済み", "通知不可"),
         ] {
             for states in [
                 ["received", "pending", "turn_started"],

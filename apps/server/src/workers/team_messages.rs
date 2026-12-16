@@ -17,7 +17,8 @@ use azami_storage::{
     LedgerError,
     messages::{
         AnnouncementReceipt, AnnouncementScope, MessageAuthor, MessageDestination, MessageError,
-        MessageOutcome, MessageRead, MessageReceipt, MessageScope, MessageWriteReceipt,
+        MessageNotice, MessageOutcome, MessageRead, MessageReceipt, MessageScope,
+        MessageWriteReceipt,
     },
 };
 use sha2::{Digest as _, Sha256};
@@ -114,12 +115,14 @@ impl WorkerTransport {
                             consume,
                         )
                         .await
-                        .map(wire_announcement)
+                        .map(|receipt| self.wire_announcement(receipt))
                 } else {
                     self.storage
                         .submit_entry_message(scope, &request.command_id, &request.body, consume)
                         .await
-                        .map(|receipt| WireResult::Recorded(Box::new(wire_write_receipt(receipt))))
+                        .map(|receipt| {
+                            WireResult::Recorded(Box::new(self.wire_write_receipt(receipt)))
+                        })
                 };
                 if matches!(&receipt, Err(MessageError::Source)) {
                     // Source verification can fail before the writer spends the proof.
@@ -160,7 +163,7 @@ impl WorkerTransport {
                     .lookup_operator_announcement(&proof.operator, &lookup.command_id)
                     .await;
                 consume().map_err(|error| message_error(error.into()))?;
-                wire_outcome(outcome.map_err(message_error)?)?
+                self.wire_outcome(outcome.map_err(message_error)?)?
             }
             Command::SubmitMessage(request) if proof.request.route == Route::MessageWrite => {
                 validate_submit(&request, proof.request.command_id.as_deref(), |intent| {
@@ -168,7 +171,7 @@ impl WorkerTransport {
                         .then_some(())
                         .ok_or_else(invalid_input)
                 })?;
-                wire_announcement(
+                self.wire_announcement(
                     self.storage
                         .submit_announcement(
                             AnnouncementScope::Operator(&proof.operator),
@@ -198,7 +201,7 @@ impl WorkerTransport {
                 if !identifier(&request.command_id) {
                     return Err(invalid_input());
                 }
-                wire_outcome(
+                self.wire_outcome(
                     self.storage
                         .lookup_message(scope, &request.command_id)
                         .await
@@ -261,42 +264,73 @@ fn team_id(value: &str) -> bool {
     value.strip_prefix("run:").is_some_and(identifier)
 }
 
-fn wire_write_receipt(write: MessageWriteReceipt) -> TeamMessageReceipt {
-    let mut receipt = wire_receipt(write.receipt);
-    receipt.notice_state = write.notice_state.into();
-    receipt
-}
+impl WorkerTransport {
+    fn notice_code(&self, notice: &MessageNotice) -> &'static str {
+        match notice {
+            MessageNotice::State(code) => code,
+            MessageNotice::Pending {
+                destination,
+                retrying,
+            } => self
+                .connections
+                .with_active_projection(&destination.node_id, |_, projection| {
+                    use crate::observations::PaneView;
 
-fn wire_outcome(outcome: MessageOutcome) -> Result<WireResult, ConnectError> {
-    Ok(match outcome {
-        MessageOutcome::Recorded(receipt) => {
-            WireResult::Recorded(Box::new(wire_write_receipt(receipt)))
+                    let PaneView::Current(pane) = projection.pane(&destination.pane_id) else {
+                        return "observation_unavailable";
+                    };
+                    match pane.observation.session.as_ref() {
+                        Some(session) if session.session_id != destination.session_id => {
+                            "binding_changed"
+                        }
+                        Some(_) if *retrying => "retrying",
+                        Some(_) => "pending",
+                        None => "observation_unavailable",
+                    }
+                })
+                .unwrap_or("observation_unavailable"),
         }
-        MessageOutcome::Announcement(receipt) => wire_announcement(receipt),
-        MessageOutcome::Pending { remaining_ms } => {
-            WireResult::Pending(Box::new(TeamMessagePending {
-                remaining_ms: remaining_ms.max(0) as u64,
-                ..Default::default()
-            }))
-        }
-        MessageOutcome::Unavailable => return Err(message_error(MessageError::OutcomeUnavailable)),
-    })
-}
+    }
 
-fn wire_announcement(receipt: AnnouncementReceipt) -> WireResult {
-    WireResult::Announcement(Box::new(CoordinatorAnnouncementReceipt {
-        recipients: receipt
-            .recipients
-            .into_iter()
-            .map(|recipient| CoordinatorAnnouncementRecipient {
-                team_id: recipient.endpoint.team.0,
-                member_id: recipient.endpoint.member.0,
-                notice_state: recipient.notice_state.into(),
-                ..Default::default()
-            })
-            .collect(),
-        ..Default::default()
-    }))
+    fn wire_write_receipt(&self, write: MessageWriteReceipt) -> TeamMessageReceipt {
+        let mut receipt = wire_receipt(write.receipt);
+        receipt.notice_state = self.notice_code(&write.notice).into();
+        receipt
+    }
+
+    fn wire_outcome(&self, outcome: MessageOutcome) -> Result<WireResult, ConnectError> {
+        Ok(match outcome {
+            MessageOutcome::Recorded(receipt) => {
+                WireResult::Recorded(Box::new(self.wire_write_receipt(receipt)))
+            }
+            MessageOutcome::Announcement(receipt) => self.wire_announcement(receipt),
+            MessageOutcome::Pending { remaining_ms } => {
+                WireResult::Pending(Box::new(TeamMessagePending {
+                    remaining_ms: remaining_ms.max(0) as u64,
+                    ..Default::default()
+                }))
+            }
+            MessageOutcome::Unavailable => {
+                return Err(message_error(MessageError::OutcomeUnavailable));
+            }
+        })
+    }
+
+    fn wire_announcement(&self, receipt: AnnouncementReceipt) -> WireResult {
+        WireResult::Announcement(Box::new(CoordinatorAnnouncementReceipt {
+            recipients: receipt
+                .recipients
+                .into_iter()
+                .map(|recipient| CoordinatorAnnouncementRecipient {
+                    team_id: recipient.endpoint.team.0,
+                    member_id: recipient.endpoint.member.0,
+                    notice_state: self.notice_code(&recipient.notice).into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }))
+    }
 }
 
 fn wire_receipt(receipt: MessageReceipt) -> TeamMessageReceipt {

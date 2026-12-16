@@ -404,8 +404,16 @@ leave automatic submission disabled once control returns to the caller.
 | Exact read missing or not visible | `message_not_found` | 5 | false | `azami message read --team SOURCE-TEAM-ID` for the verified reader's inbox. |
 
 A recorded write or authorized receipt lookup succeeds independently of the
-notice state. Return the Message ID and report the durable notice state
-separately. Tell the sender that the recipient can use `message read` in their
+notice state. Return the Message ID and report the notice status separately.
+For a pending notice, use the pinned binding from the existing write or read
+snapshot and the Server's current Worker observation to distinguish a
+temporarily unusable seat from a queued notice. Apply the same interpretation
+to each announcement recipient. Keep durable terminal outcomes and uncertain
+input ahead of live observation. Use the existing read-only Command ID lookup
+for later checks. If a seat is withdrawn or now has a different pinned
+binding, the old notice remains suppressed. Restoring the original
+observation before expiration leaves the existing offer path eligible.
+Tell the sender that the recipient can use `message read` in their
 private inbox, subject to normal authorization and body retention. Notice
 evidence does not establish that the recipient read or replied.
 
