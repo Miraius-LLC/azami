@@ -5,7 +5,7 @@ use super::{
     check_sender_recipient_rate, close_submission, database_time_ms, encode, finish, intent_digest,
     load_team, message_id, message_notices, message_savepoint, new_command_id, placement,
     preparation, record_message, recorded, recorded_range, reserve_preparation, source,
-    transaction_time_ms, validate_message_body,
+    validate_message_body,
 };
 use azami_formation::SeatingActor;
 use serde::{Deserialize, Serialize};
@@ -279,23 +279,8 @@ pub(super) async fn verify_resume(
         }
         (row.announcement, row.intent)
     };
-    let saved_digest = match (kind, sender) {
-        (0, Sender::Member(actor)) => {
-            let intent = super::decode_intent(&intent)?;
-            if &intent.source != actor {
-                return Err(MessageError::OutcomeUnavailable);
-            }
-            intent.digest
-        }
-        (ROOT, sender) => {
-            let intent = decode(&intent)?;
-            if &intent.sender != sender {
-                return Err(MessageError::OutcomeUnavailable);
-            }
-            intent.digest
-        }
-        _ => return Err(MessageError::OutcomeUnavailable),
-    };
+    let saved_digest =
+        matching_digest(kind, &intent, sender)?.ok_or(MessageError::OutcomeUnavailable)?;
     if saved_digest != intent_digest(command, body) {
         return Err(MessageError::Conflict);
     }
@@ -340,11 +325,22 @@ pub(super) async fn lookup_recorded(
     Ok(MessageOutcome::Unavailable)
 }
 
-pub(super) fn matches_preparation(
-    row: &super::PreparationRow,
+pub(super) fn matching_digest(
+    kind: i32,
+    encoded: &str,
     sender: &Sender,
-) -> Result<bool, MessageError> {
-    Ok(row.announcement == ROOT && &decode(&row.intent)?.sender == sender)
+) -> Result<Option<[u8; 32]>, MessageError> {
+    Ok(match (kind, sender) {
+        (0, Sender::Member(actor)) => {
+            let intent = super::decode_intent(encoded)?;
+            (&intent.source == actor).then_some(intent.digest)
+        }
+        (ROOT, sender) => {
+            let intent = decode(encoded)?;
+            (&intent.sender == sender).then_some(intent.digest)
+        }
+        _ => None,
+    })
 }
 
 impl Storage {
@@ -386,21 +382,7 @@ impl Storage {
     ) -> Result<MessageOutcome, MessageError> {
         let mut tx = self.begin_ledger_read().await?.0;
         let sender = Sender::Operator(operator.into());
-        let outcome = async {
-            if let Some(row) = recorded(&mut tx, command).await? {
-                return lookup_recorded(&mut tx, &sender, row).await;
-            }
-            if let Some(row) = preparation(&mut tx, command).await?
-                && matches_preparation(&row, &sender)?
-            {
-                let remaining_ms = row.deadline_ms - transaction_time_ms(&mut tx).await?;
-                if remaining_ms > 0 {
-                    return Ok(MessageOutcome::Pending { remaining_ms });
-                }
-            }
-            Ok(MessageOutcome::Unavailable)
-        }
-        .await;
+        let outcome = super::lookup_outcome(&mut tx, command, &sender, || Ok(())).await;
         tx.complete(outcome.is_ok()).await?;
         outcome
     }
