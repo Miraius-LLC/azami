@@ -38,7 +38,7 @@ impl Enrolled {
         let configuration = MemberConfiguration::for_pane(TargetId(pane))?;
         let settings = configuration.resolve()?;
         let (host, binding) =
-            configured_member_binding(&configuration.pane, &settings, &mut None).await?;
+            configured_member_binding(&configuration, &settings, &mut None).await?;
         let client = enrolled_worker_client(
             &binding.origin,
             settings.non_replayable_unary_deadline_ms().get(),

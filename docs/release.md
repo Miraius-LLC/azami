@@ -21,9 +21,10 @@ To check that the release tool is available, run
 
 Develop uses the upcoming version with `-dev`, initially `0.0.3-dev`.
 Update the workspace version and every local workspace package entry in
-`Cargo.lock` together. After publishing `0.0.3`, make the follow-up develop
-version commit `0.0.4-dev` before further feature work, without moving the
-published tag. Numbered RC publication follows [Release candidates](release-candidates.md);
+`Cargo.lock` together. After publishing `0.0.3`, merge the commit tagged
+`v0.0.3` into `develop` before bumping the workspace to `0.0.4-dev`.
+Keep the published tag on its original commit and make the version bump
+before further feature work. Numbered RC publication follows [Release candidates](release-candidates.md);
 RC images are not published.
 
 The release workflow validates the selected tag and committed Cargo
@@ -226,6 +227,14 @@ for v0.0.3. The Homebrew upgrade verifies the binary installation. Start the
 public v0.0.3 release on a fresh Ledger and archive the v0.0.2 deployment.
 Identical migration histories can pass startup checks. Verify that the new
 destination is separate using the [cutover guide](operations/upgrade-v0-0-3.md).
+
+The [v0.0.3 cutover](adr/0013-fresh-ledger-release-cutover.md) also drops
+v0.0.2 Rust plugin API compatibility. While v0.0.2 is the latest stable
+tag, `cargo xtask check-plugin-compatibility` compares v0.0.3 builds
+against `7956af6e`, the commit that removed the old Claude delivery
+types. It keeps the minor-release checks to catch further breaking
+changes. Once the `v0.0.3` tagged commit is reachable from `develop`, the
+check uses the latest reachable stable tag again.
 
 After publishing, wait for the official formula update and verify its
 versioned URLs and SHA-256 hashes against both GitHub Release archives.
