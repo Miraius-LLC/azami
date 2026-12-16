@@ -3244,47 +3244,38 @@ async fn run_task_wait(
         let mut has_open = open.ok_or(Failure::OpenTaskWaitUnsupported)?;
         let after = args.open_wait_after(&args.actor)?;
         let command = args.open_wait_command(args.after.as_deref(), json);
-        let mut polling = TaskWaitPolling::new(1);
         let request = ReadCommand::from(azami_client::formation_entry::ReadOpenTaskWait {
             after,
             progress: args.progress,
             hold_ms: azami_client::formation_entry::WAIT_HOLD_MS,
             ..Default::default()
         });
-        let reply = poll_task_reports(async || {
-            let step = async {
-                let ReadResult::OpenWait(reply) =
-                    read(request.clone(), &args, command.clone()).await?
-                else {
-                    return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
-                };
-                has_open = reply.has_open_tasks;
-                Ok(reply)
+        let reply = poll_task_reports(deadline, async || {
+            let step = read(request.clone(), &args, command.clone());
+            let ReadResult::OpenWait(reply) =
+                wait_report_step(deadline, true, command.clone(), Box::pin(step)).await?
+            else {
+                return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
             };
-            let outcome = async {
-                let reply =
-                    wait_report_step(deadline, true, command.clone(), Box::pin(step)).await?;
-                if reply.report.as_option().is_none() && !reply.held {
-                    idle_wait(deadline, polling.delay(false), command.clone()).await?;
+            has_open = reply.has_open_tasks;
+            Ok(if reply.report.as_option().is_some() {
+                WaitNext::Match(reply)
+            } else {
+                WaitNext::Idle {
+                    server_waits: reply.held,
+                    sweep_delay: None,
+                    command: command.clone(),
                 }
-                Ok::<_, Failure>(reply)
-            }
-            .await;
-            match outcome {
-                Ok(reply) if reply.report.as_option().is_some() => Ok(Some(reply)),
-                Ok(_) => Ok(None),
-                Err(Failure::TaskWaitTimeout { .. }) => {
-                    Err(args.open_wait_timeout(Some(has_open), json))
-                }
-                Err(Failure::TaskWaitReportsRead { error, .. })
-                    if error.code() == "run_actor_required" =>
-                {
-                    Err(args.open_wait_failure(Failure::OpenTaskWaitCoordinator))
-                }
-                Err(error) => Err(args.open_wait_failure(error)),
-            }
+            })
         })
-        .await?;
+        .await
+        .map_err(|error| match error {
+            Failure::TaskWaitTimeout { .. } => args.open_wait_timeout(Some(has_open), json),
+            Failure::TaskWaitReportsRead { error, .. } if error.code() == "run_actor_required" => {
+                args.open_wait_failure(Failure::OpenTaskWaitCoordinator)
+            }
+            other => args.open_wait_failure(other),
+        })?;
         return args.write_open_match(*reply, output, json, language);
     }
     let mut state = azami_cli::task_wait::TaskWaitState::new(args)?;
@@ -3358,7 +3349,7 @@ async fn run_task_wait_batches(
     let mut hold_ms = idle_hold_ms;
     let mut polling = TaskWaitPolling::new(state.args.tasks.len());
     let mut delay = std::time::Duration::ZERO;
-    poll_task_reports(async || {
+    poll_task_reports(deadline, async || {
         let mut request = state.batch_request(batch_size);
         request.hold_ms = std::mem::take(&mut hold_ms);
         let command = state.repeat_command();
@@ -3393,7 +3384,7 @@ async fn run_task_wait_batches(
                 .consume(*page, io::stderr().lock(), json, language)
                 .map_err(|error| state.failure(error))?
             {
-                return Ok(Some(matched));
+                return Ok(WaitNext::Match(matched));
             }
             let active = state.has_unread_pages() || state.cursor() != previous;
             let visit_delay = polling.delay(active);
@@ -3406,15 +3397,19 @@ async fn run_task_wait_batches(
         if state.at_sweep_boundary() && !delay.is_zero() {
             let sweep_delay = std::mem::take(&mut delay);
             hold_ms = idle_hold_ms;
-            if !can_hold || (request.hold_ms != 0 && !batch.held) {
-                idle_wait(deadline, sweep_delay, state.repeat_command())
-                    .await
-                    .map_err(|error| state.failure(error))?;
-            }
+            return Ok(WaitNext::Idle {
+                server_waits: can_hold && (request.hold_ms == 0 || batch.held),
+                sweep_delay: Some(sweep_delay),
+                command: state.repeat_command(),
+            });
         }
-        Ok(None)
+        Ok(WaitNext::Poll)
     })
     .await
+    .map_err(|error| match error {
+        Failure::TaskWaitTimeout { .. } | Failure::TaskWaitInterrupted => state.failure(error),
+        other => other,
+    })
 }
 
 struct TaskWaitReader {
@@ -3632,12 +3627,45 @@ async fn task_wait_read<C, T>(
     }
 }
 
+enum WaitNext<T> {
+    Match(T),
+    Poll,
+    Idle {
+        server_waits: bool,
+        sweep_delay: Option<std::time::Duration>,
+        command: String,
+    },
+}
+
 async fn poll_task_reports<T>(
-    mut visit: impl AsyncFnMut() -> Result<Option<T>, Failure>,
+    deadline: tokio::time::Instant,
+    mut visit: impl AsyncFnMut() -> Result<WaitNext<T>, Failure>,
 ) -> Result<T, Failure> {
+    let mut polling = TaskWaitPolling::new(1);
     loop {
-        if let Some(report) = visit().await? {
-            return Ok(report);
+        match visit().await? {
+            WaitNext::Match(report) => return Ok(report),
+            WaitNext::Poll
+            | WaitNext::Idle {
+                server_waits: true, ..
+            } => {}
+            WaitNext::Idle {
+                sweep_delay,
+                command,
+                ..
+            } => {
+                let delay = sweep_delay.unwrap_or_else(|| polling.delay(false));
+                task_wait_step(
+                    deadline,
+                    async {
+                        tokio::time::sleep(delay).await;
+                        Ok(())
+                    },
+                    tokio::signal::ctrl_c(),
+                    command,
+                )
+                .await?;
+            }
         }
     }
 }
@@ -3656,23 +3684,6 @@ async fn wait_report_step<T>(
             } else {
                 observe_server_response(read).await
             }
-        },
-        tokio::signal::ctrl_c(),
-        command,
-    )
-    .await
-}
-
-async fn idle_wait(
-    deadline: tokio::time::Instant,
-    delay: std::time::Duration,
-    command: String,
-) -> Result<(), Failure> {
-    task_wait_step(
-        deadline,
-        async {
-            tokio::time::sleep(delay).await;
-            Ok(())
         },
         tokio::signal::ctrl_c(),
         command,

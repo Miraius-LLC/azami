@@ -247,20 +247,6 @@ impl PreparedFormationEntry {
         Ok(result)
     }
 
-    /// Exchange a wait preparation for its scoped page reader.
-    ///
-    /// # Errors
-    /// Returns a read or compatibility failure if the issuer cannot open the reader.
-    pub async fn open_report_reader(
-        self,
-        expected_placement: Option<&str>,
-    ) -> Result<PreparedReportReader, ClientError> {
-        match self.start_report_reader(expected_placement, None).await? {
-            ReportWaitStart::Reader(reader, _) => Ok(*reader),
-            ReportWaitStart::Match(_) => Err(ClientError::ProtocolIncompatible),
-        }
-    }
-
     /// Open a reader and optionally return its first all-open snapshot.
     /// # Errors
     /// Returns typed authority, read or transport failures.
@@ -416,33 +402,6 @@ impl PreparedReportReader {
         let deadline = deadline_after(self.owner.unary_budget)?;
         match self.read_command(Command::from(request), deadline).await? {
             WireResult::TaskReports(page) => Ok(*page),
-            _ => Err(ClientError::ProtocolIncompatible),
-        }
-    }
-
-    /// Read one bounded batch under the already pinned report authority.
-    ///
-    /// # Errors
-    /// Returns request-wide transport, authority or protocol errors.
-    pub async fn read_batch(
-        &self,
-        request: azami_protocol::azami::v1::ReadWaitReportBatch,
-    ) -> Result<azami_protocol::azami::v1::WaitReportBatch, ClientError> {
-        let deadline = deadline_after(self.owner.unary_budget)?;
-        self.read_batch_until(request, deadline).await
-    }
-
-    /// Read one batch within the original wait deadline and unary budget.
-    ///
-    /// # Errors
-    /// Returns request-wide transport, authority or protocol errors.
-    pub async fn read_batch_until(
-        &self,
-        request: ReadWaitReportBatch,
-        deadline: Instant,
-    ) -> Result<WaitReportBatch, ClientError> {
-        match self.read_wait(Command::from(request), deadline).await? {
-            WireResult::WaitBatch(batch) => Ok(*batch),
             _ => Err(ClientError::ProtocolIncompatible),
         }
     }
@@ -827,16 +786,19 @@ mod tests {
         assert!(matches!(
             prepare()
                 .await
-                .open_report_reader(Some("placement-before-return"))
+                .start_report_reader(Some("placement-before-return"), None)
                 .await,
             Err(ClientError::MemberCredentialRejected)
         ));
         assert_eq!(executions.load(Ordering::Relaxed), 0);
-        let reader = prepare()
+        let ReportWaitStart::Reader(reader, None) = prepare()
             .await
-            .open_report_reader(Some("placement-after-return"))
+            .start_report_reader(Some("placement-after-return"), None)
             .await
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("explicit wait did not open a reader");
+        };
         assert_eq!(reader.placement_event_id(), "placement-after-return");
 
         let attempted = prepare()

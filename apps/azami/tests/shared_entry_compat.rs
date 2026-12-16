@@ -2336,20 +2336,32 @@ async fn prepared_wait_reader_denies_body_after_team_ends() {
         .await
         .unwrap()
         .unwrap()
-        .open_report_reader(None)
+        .start_report_reader(None, None)
         .await
         .unwrap();
+    let azami_client::formation_entry::ReportWaitStart::Reader(reader, None) = reader else {
+        panic!("explicit wait did not open a reader");
+    };
     let batch = reader
-        .read_batch(ReadWaitReportBatch {
-            team_id: TEAM.into(),
-            visits: vec![WaitReportVisit {
-                task_id: TASK.into(),
+        .read_wait(
+            ReadWaitReportBatch {
+                team_id: TEAM.into(),
+                visits: vec![WaitReportVisit {
+                    task_id: TASK.into(),
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
-            ..Default::default()
-        })
+            }
+            .into(),
+            tokio::time::Instant::now() + Duration::from_secs(4),
+        )
         .await
         .unwrap();
+    let azami_client::formation_entry::execute_formation_entry_response::Result::WaitBatch(batch) =
+        batch
+    else {
+        panic!("expected a wait batch");
+    };
     let Some(Outcome::Page(page)) = &batch.visits[0].outcome else {
         panic!("expected the committed Report metadata");
     };
@@ -2539,6 +2551,7 @@ async fn check_open_task_wait(database: Option<&str>) {
 
     let trace = fixture.trace.as_ref().unwrap();
     trace.take();
+    let (initial, release_initial) = trace.pause_execute();
     let (status, first) = {
         let pending = fixture.invoke_from(
             binary,
@@ -2549,13 +2562,26 @@ async fn check_open_task_wait(database: Option<&str>) {
         );
         let mut pending = std::pin::pin!(pending);
         tokio::select! {
-            result = &mut pending => panic!("open wait returned before a Report: {result:?}"),
-            () = trace.wait_for_calls(EXECUTE_ENTRY, 2) => {}
+            result = &mut pending => panic!("open wait returned before its first read: {result:?}"),
+            arrived = initial => arrived.unwrap(),
         }
+        let (held, release_held) = trace.pause_execute();
+        release_initial.send(()).unwrap();
+        tokio::select! {
+            result = &mut pending => panic!("open wait returned before its held read: {result:?}"),
+            arrived = held => arrived.unwrap(),
+        }
+        // The first snapshot was empty and the held read has not subscribed yet.
         successful_member(&fixture, binary, PANE, CREATE, None).await;
         successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+        trace.take();
+        release_held.send(()).unwrap();
         pending.await
     };
+    assert!(
+        trace.take().is_empty(),
+        "the held read needed another request"
+    );
     assert!(status.success(), "{first}");
     let first = &first["result"];
     assert_eq!(first["body"], REPORT);
@@ -3227,7 +3253,7 @@ async fn open_task_wait_matches_with_the_reader_registry_full() {
         .await
         .unwrap()
         .unwrap()
-        .open_report_reader(None)
+        .start_report_reader(None, None)
         .await
         .unwrap();
     assert!(matches!(
@@ -3235,7 +3261,7 @@ async fn open_task_wait_matches_with_the_reader_registry_full() {
             .await
             .unwrap()
             .unwrap()
-            .open_report_reader(None)
+            .start_report_reader(None, None)
             .await,
         Err(ClientError::Unavailable | ClientError::DeadlineExceeded)
     ));
@@ -3251,7 +3277,10 @@ async fn open_task_wait_matches_with_the_reader_registry_full() {
     .await;
     assert_eq!(report["result"]["body"], REPORT);
     assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
-    assert!(!reader.placement_event_id().is_empty());
+    assert!(matches!(
+        reader,
+        azami_client::formation_entry::ReportWaitStart::Reader(_, None)
+    ));
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();

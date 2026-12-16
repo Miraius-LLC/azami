@@ -44,8 +44,9 @@ without the previous Member's cursor. No Operator fallback.
 
 ### Reuse Report wakes and read one eligible match
 
-Subscribe before the first authorized snapshot. On a committed Report
-notification for that Team, re-read the current open set and matching Report
+The first held read takes a fresh snapshot after subscribing so it can see a Report committed between the empty Execute and subscription.
+
+On a committed Report notification for that Team, re-read the current open set and matching Report
 evidence with the same prepared reader. The explicit mode keeps its Task ID
 notification filter. The all-open mode watches Reports through an empty
 snapshot. A newly issued Task's first Report wakes the reader; assignment,
@@ -205,14 +206,15 @@ The same commands apply; omit `--after` when no cursor was supplied.
 ### Compare the two history read implementations
 
 The original estimate was 150–225 net handwritten product Rust lines.
-The reviewed implementation is approximately 663 net product Rust lines
+The reviewed implementation is approximately 633 net product Rust lines
 relative to `6e8eb417`. It carries more code for two-RPC initiation,
 bounded unary retry, cursor-aware diagnostics, and preserving the explicit
 route. Both modes share the polling driver, deadline and idle delay, the
 wire response serializer and the timeout classification. The first match
 bypasses reader allocation. See the [cost comparison](../../../docs/experiments/cli/open-task-wait-cost.md)
 for measured SQL and decoded-row counts. Tests and generated bindings are
-outside the product line count.
+outside the product line count. Centralizing idle scheduling added 11 CLI
+lines and removing the test-only wrappers removed 41 client lines.
 
 The Team history reader survey (`7fa393e1:docs/research/team-history-reader.md`)
 separates current authorized state from operation-specific evidence. If its
