@@ -76,8 +76,12 @@ impl DeliveryRecovery {
                     )
                     .await
                 {
-                    Ok(Some(_))
-                    | Err(LedgerError::DeliveryTransition(
+                    Ok(Some(_)) => {
+                        #[cfg(test)]
+                        self.connections.pause_after_recovery_commit().await;
+                        continue;
+                    }
+                    Err(LedgerError::DeliveryTransition(
                         TransitionError::InvalidDeliveryDestination
                         | TransitionError::DeliveryOutcomeRecorded,
                     )) => continue,

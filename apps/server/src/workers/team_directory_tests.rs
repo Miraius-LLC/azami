@@ -456,10 +456,7 @@ async fn notice_observation_gap(replace_generation: bool) {
     use azami_protocol::azami::v1::CreateAssignmentRequest;
     use azami_storage::messages::MessageScope;
     use futures_util::StreamExt as _;
-    use tokio::{
-        sync::Notify,
-        time::{sleep, timeout},
-    };
+    use tokio::{sync::Notify, time::timeout};
 
     let fixture = Fixture::new().await;
     fixture.seed("a", "owner").await;
@@ -695,18 +692,18 @@ async fn notice_observation_gap(replace_generation: bool) {
     let task_input_written = Notify::new();
     let change_observation = async {
         lose_observation.await;
+        *transport.connections.recovery_commit_pause.lock().unwrap() =
+            Some((Arc::clone(&committed), Arc::clone(&resume)));
         resume.notify_one();
 
-        loop {
-            let ledger = transport.lifecycle.load_run(&team).await.unwrap().unwrap();
-            if ledger
+        committed.notified().await;
+        let ledger = transport.lifecycle.load_run(&team).await.unwrap().unwrap();
+        assert!(
+            ledger
                 .message_notice_attempt(&delivery)
                 .is_some_and(|(attempt, _)| attempt == 2)
-            {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
+        );
+        resume.notify_one();
         task_input_ready.notify_one();
         task_input_written.notified().await;
         observe(generation, 3, &["a", "b"]);
