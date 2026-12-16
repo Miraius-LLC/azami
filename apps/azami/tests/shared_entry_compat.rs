@@ -488,6 +488,8 @@ const PATHS: &[&str] = &[
     "FormationService/ListActiveTeams",
     "FormationService/ReadRunStatus",
     "FormationService/CreateAssignment",
+    "FormationService/CloseAssignment",
+    "FormationService/CancelAssignment",
     "FormationService/SubmitReport",
     "FormationService/ListAssignmentReports",
 ];
@@ -1633,6 +1635,132 @@ async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
 #[tokio::test]
 async fn message_reads_and_lookup_use_shared_entry() {
     check_message_reads(None).await;
+}
+
+#[tokio::test]
+async fn task_completion_uses_shared_entry() {
+    check_task_completion(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_task_completion_uses_shared_entry() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL").unwrap();
+    check_task_completion(Some(&url)).await;
+}
+
+async fn check_task_completion(database: Option<&str>) {
+    let candidate = Path::new(CURRENT);
+    let baseline = std::env::var_os("AZAMI_TEST_TASK_COMPLETION_BASELINE").map(PathBuf::from);
+    if let Some(old) = baseline.as_deref() {
+        let old_url = database.map(|_| {
+            azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_TASK_COMPLETION_BASELINE_URL")
+                .unwrap()
+        });
+        assert!(old_url.is_none() || old_url.as_deref() != database);
+        task_completion_samples(old, old, old_url.as_deref(), "old", [0, 1]).await;
+    }
+    task_completion_samples(candidate, candidate, database, "new", [0, 1]).await;
+    if database.is_none()
+        && let Some(old) = baseline.as_deref()
+    {
+        task_completion_samples(candidate, old, None, "preceding-cli", [0]).await;
+    }
+}
+
+async fn task_completion_samples(
+    server: &Path,
+    cli: &Path,
+    database: Option<&str>,
+    arm: &str,
+    samples: impl IntoIterator<Item = usize>,
+) {
+    let (mut fixture, mut worker, herdr) = seated_fixture(server, database, None).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    for sample in samples {
+        for operation in ["close", "cancel"] {
+            let seed = format!("{operation}-input-{sample}");
+            let task = format!("task:{seed}");
+            let id = format!("{operation}-command-{sample}");
+            let mut create = CREATE.to_vec();
+            *create.last_mut().unwrap() = &seed;
+            successful_member(&fixture, server, PANE, &create, None).await;
+            if operation == "close" {
+                let mut write = WRITE.to_vec();
+                write[5] = &task;
+                let report_id = format!("report-{seed}");
+                *write.last_mut().unwrap() = &report_id;
+                successful_member(&fixture, server, REVIEW_PANE, &write, Some(REPORT)).await;
+            }
+            let mut args = vec![
+                "task",
+                operation,
+                &task,
+                "--team",
+                TEAM,
+                "--command-id",
+                &id,
+            ];
+            if operation == "cancel" {
+                args.extend(["--reason", "The fixture is complete"]);
+            }
+            trace.take_all();
+            trace.take_requests();
+            let result = successful_member(&fixture, cli, PANE, &args, None).await;
+            let paths = trace.take_all();
+            let counts = trace.take_requests();
+            assert_eq!(result["result"]["task_id"], task);
+            assert_eq!(result["result"]["command_id"], id);
+            if operation == "cancel" {
+                assert_eq!(result["result"]["notice"]["task_id"], task);
+            }
+            if arm == "new" {
+                assert_eq!(paths, [PREPARE_ENTRY, EXECUTE_ENTRY]);
+                assert_eq!(counts, (1, 2));
+                let retry = successful_member(&fixture, cli, PANE, &args, None).await;
+                assert_eq!(retry["result"]["task_id"], task);
+                assert_eq!(retry["result"]["command_id"], id);
+            } else {
+                assert!(paths.contains(&EXCHANGE_CREDENTIAL));
+                assert!(paths.contains(&if operation == "close" {
+                    "FormationService/CloseAssignment"
+                } else {
+                    "FormationService/CancelAssignment"
+                }));
+            }
+            let committed = history(&storage)
+                .await
+                .into_iter()
+                .filter(|event| {
+                    event.entry.command_id.as_deref() == Some(id.as_str())
+                        && matches!(
+                            (operation, &event.entry.event.transition),
+                            ("close", azami_formation::RunTransition::CloseTask { .. })
+                                | ("cancel", azami_formation::RunTransition::CancelTask { .. })
+                        )
+                })
+                .count();
+            assert_eq!(committed, 1);
+            println!(
+                "COMPLETION_SAMPLE,{},{arm},{sample},{operation},{},{},{},{}",
+                if database.is_some() {
+                    "postgres"
+                } else {
+                    "sqlite"
+                },
+                counts.0,
+                counts.1,
+                result["result"]["notice"]["state"].as_str().unwrap_or("-"),
+                paths.join("|"),
+            );
+        }
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
 }
 
 #[tokio::test]

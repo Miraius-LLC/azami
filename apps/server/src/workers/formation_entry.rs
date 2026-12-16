@@ -66,7 +66,9 @@ impl RequestedEntry {
             | Route::MemberShow
             | Route::TeamShow
             | Route::MessageRead
-            | Route::MessageWrite => true,
+            | Route::MessageWrite
+            | Route::TaskClose
+            | Route::TaskCancel => true,
         }
     }
 }
@@ -83,12 +85,15 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             .and_then(Route::from_code)
             .ok_or(EntryError::InvalidScope)?;
         let valid_target_count = match route {
-            Route::TaskCreate => request.target_ids.len() == 1,
+            Route::TaskCreate | Route::TaskClose | Route::TaskCancel => {
+                request.target_ids.len() == 1
+            }
             Route::TaskRead | Route::TaskWrite => request.target_ids.len() <= 1,
             Route::TaskWait => !request.target_ids.is_empty(),
             _ => request.target_ids.is_empty(),
         };
-        let writes = matches!(route, Route::TaskCreate | Route::TaskWrite);
+        let reconcilable = matches!(route, Route::TaskCreate | Route::TaskWrite);
+        let writes = reconcilable || matches!(route, Route::TaskClose | Route::TaskCancel);
         let message_write = route == Route::MessageWrite;
         if !valid_target_count
             || request.target_ids.iter().any(|id| !valid_id(id))
@@ -100,7 +105,7 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
                 && !request.command_id.is_empty()
                 && (!valid_id(&request.command_id) || request.team_id.is_empty()))
             || message_write != request.message_write.as_option().is_some()
-            || (request.reconcile_only && (!writes || request.team_name.is_some()))
+            || (request.reconcile_only && (!reconcilable || request.team_name.is_some()))
         {
             return Err(EntryError::InvalidScope);
         }
@@ -747,7 +752,7 @@ fn operation_authorized(
         }),
         Route::TeamShow if placement.ended => permits(RunIntent::ReadLateDeliveryReceipts),
         Route::TeamShow | Route::MemberShow => permits(RunIntent::Status),
-        Route::MessageRead | Route::MessageWrite => true,
+        Route::MessageRead | Route::MessageWrite | Route::TaskClose | Route::TaskCancel => true,
     }
 }
 
@@ -797,11 +802,10 @@ impl WorkerTransport {
         request: ServiceRequest<'_, ExecuteFormationEntryRequest>,
     ) -> ServiceResult<impl Encodable<ExecuteFormationEntryResponse> + Send + use<'a>> {
         let request = request.to_owned_message();
-        let command = request
-            .command
-            .ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
+        let command = request.command;
         let (origin, digest) = request_credential(&ctx)?;
         if let Some(reader) = ctx.header(azami_protocol::FORMATION_REPORT_READER_HEADER) {
+            let command = command.ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
             let reader = reader
                 .to_str()
                 .ok()
@@ -837,10 +841,27 @@ impl WorkerTransport {
         let Some(pending) = pending else {
             return Err(self.reject_formation_proof(origin, &digest).await);
         };
+        let command = match command {
+            Some(command) => command,
+            None => {
+                let result = Err(EntryError::InvalidScope.rpc_error());
+                return if matches!(pending.request.route, Route::TaskClose | Route::TaskCancel) {
+                    self.finish_prepared_attempt(&pending, token, result)
+                } else {
+                    result
+                };
+            }
+        };
         let result = match pending.request.route {
             Route::TaskCreate | Route::TaskWrite => {
                 self.execute_prepared_write(command, &pending, token, origin, &digest)
                     .await?
+            }
+            Route::TaskClose | Route::TaskCancel => {
+                let result = self
+                    .execute_prepared_write(command, &pending, token, origin, &digest)
+                    .await;
+                self.finish_prepared_attempt(&pending, token, result)?
             }
             Route::MessageRead | Route::MessageWrite => WireResult::Message(Box::new(
                 self.execute_prepared_message(command, &pending, token)
@@ -894,7 +915,10 @@ impl WorkerTransport {
         origin: &str,
         digest: &[u8; 32],
     ) -> Result<WireResult, ConnectError> {
-        use crate::run_commands::{create_task_with_authority, submit_report_with_authority};
+        use crate::run_commands::{
+            cancel_task_with_authority, close_task_with_authority, create_task_with_authority,
+            submit_report_with_authority,
+        };
 
         let [placement] = pending.placements.as_slice() else {
             return Err(EntryError::InvalidScope.rpc_error());
@@ -950,6 +974,47 @@ impl WorkerTransport {
         };
 
         match command {
+            WireCommand::CloseTask(request) => {
+                pending.check_write(
+                    &request.run_id,
+                    &request.command_id,
+                    &request.assignment_id,
+                    Intent::TaskClose {
+                        task: &request.assignment_id,
+                    },
+                )?;
+                let response = close_task_with_authority(
+                    &self.lifecycle,
+                    &self.connections,
+                    principal,
+                    *request,
+                    Some(admission),
+                )
+                .await?;
+                Ok(WireResult::ClosedTask(Box::new(response.body)))
+            }
+            WireCommand::CancelTask(request) => {
+                pending.check_write(
+                    &request.run_id,
+                    &request.command_id,
+                    &request.assignment_id,
+                    Intent::TaskCancel {
+                        task: &request.assignment_id,
+                        reason: &request.reason,
+                    },
+                )?;
+                if request.team_name.is_some() {
+                    return Err(EntryError::InvalidScope.rpc_error());
+                }
+                let response = cancel_task_with_authority(
+                    &self.lifecycle,
+                    principal,
+                    *request,
+                    Some(admission),
+                )
+                .await?;
+                Ok(WireResult::CanceledTask(Box::new(response.body)))
+            }
             WireCommand::CreateTask(request) => {
                 pending.check_write(
                     &request.run_id,
@@ -1132,7 +1197,7 @@ impl WorkerTransport {
                 | LedgerError::UnsupportedSchemaVersion(_) => EntryError::Rejected.rpc_error(),
                 _ => super::registry_unavailable(),
             });
-        self.finish_prepared_read(pending, token, result)
+        self.finish_prepared_attempt(pending, token, result)
     }
 
     fn consume_read_proof(&self, current: &PreparedEntry, token: &str) -> Result<(), LedgerError> {
@@ -1141,15 +1206,15 @@ impl WorkerTransport {
             .map_err(|_| LedgerError::SeatBindingChanged)
     }
 
-    fn finish_prepared_read<T>(
+    fn finish_prepared_attempt<T>(
         &self,
         pending: &PreparedEntry,
         token: &str,
         result: Result<T, ConnectError>,
     ) -> Result<T, ConnectError> {
         if result.is_err() {
-            // An intent-matched read may fail before reaching the authority
-            // callback, or after that callback has already spent the proof.
+            // A refusal may precede the authority callback, or follow a
+            // callback that already spent the proof.
             let _ = self.consume_entry_proof(pending, token);
         }
         result
@@ -1227,7 +1292,7 @@ impl WorkerTransport {
                         Some(view_scope(placement)),
                     )
                     .await;
-                    let response = self.finish_prepared_read(&pending, token, response)?;
+                    let response = self.finish_prepared_attempt(&pending, token, response)?;
                     contexts.push(response.body);
                 }
                 self.confirm_entry_live(&pending)
@@ -1256,7 +1321,7 @@ impl WorkerTransport {
                         Some(view_scope(placement)),
                     )
                     .await;
-                    let response = self.finish_prepared_read(&pending, token, response)?;
+                    let response = self.finish_prepared_attempt(&pending, token, response)?;
                     contexts.push(response.body);
                 }
                 self.confirm_entry_live(&pending)
@@ -2002,8 +2067,14 @@ mod tests {
                 request: RequestedEntry {
                     route: intent.route(),
                     team: team.map(|team| team.0.clone()),
-                    targets: vec![],
-                    command_id: None,
+                    targets: match intent.targets() {
+                        azami_protocol::formation_entry::Targets::Task(Some(task)) => {
+                            vec![task.to_owned()]
+                        }
+                        _ => vec![],
+                    },
+                    command_id: matches!(intent.route(), Route::TaskClose | Route::TaskCancel)
+                        .then(|| "completion-command".into()),
                     payload_digest: intent.payload_digest(),
                     reconcile_only: false,
                 },
@@ -2117,6 +2188,58 @@ mod tests {
 
         let (pending_list, list_proof) = prepare(list, Some(&lead)).await;
         let (pending_show, show_proof) = prepare(Intent::TeamShow, Some(&lead)).await;
+        let task = "task:absent";
+        for (intent, command) in [
+            (
+                Intent::TaskClose { task },
+                WireCommand::from(azami_protocol::azami::v1::CloseAssignmentRequest {
+                    run_id: lead.0.clone(),
+                    assignment_id: task.into(),
+                    command_id: "completion-command".into(),
+                    ..Default::default()
+                }),
+            ),
+            (
+                Intent::TaskCancel {
+                    task,
+                    reason: "original",
+                },
+                WireCommand::from(azami_protocol::azami::v1::CancelAssignmentRequest {
+                    run_id: lead.0.clone(),
+                    assignment_id: task.into(),
+                    command_id: "completion-command".into(),
+                    reason: "changed".into(),
+                    ..Default::default()
+                }),
+            ),
+        ] {
+            let (pending, proof) = prepare(intent, Some(&lead)).await;
+            let result = transport
+                .execute_prepared_write(
+                    command,
+                    &pending,
+                    proof.expose_secret(),
+                    NAMED_ORIGIN,
+                    &NAMED_CREDENTIAL,
+                )
+                .await;
+            let failure = transport
+                .finish_prepared_attempt(&pending, proof.expose_secret(), result)
+                .unwrap_err();
+            let expected = match intent {
+                Intent::TaskClose { .. } => "assignment_not_found",
+                _ => "formation_preparation_rejected",
+            };
+            assert_eq!(failure.message.as_deref(), Some(expected));
+            assert!(
+                transport
+                    .formation_preparations
+                    .lock()
+                    .unwrap()
+                    .inspect(proof.expose_secret(), Instant::now())
+                    .is_none()
+            );
+        }
         let before = storage.read_run_events(&lead).await.unwrap();
         let other = Arc::new(WorkerTransport::new(
             Arc::new(Storage::connect(url).await.unwrap()),

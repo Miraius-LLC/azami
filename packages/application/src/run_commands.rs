@@ -502,6 +502,21 @@ impl RunLifecycle {
         task: &TaskId,
         confirm_lease: impl Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync,
     ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.close_task_with_entry(command, principal, task, confirm_lease, None)
+            .await
+    }
+
+    /// Close a Task with optional prepared Member admission.
+    /// # Errors
+    /// Returns a typed authorization, Task state, or ledger failure.
+    pub async fn close_task_with_entry(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: &TaskId,
+        confirm_lease: impl Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync,
+        admission: Option<MemberWriteAdmission<'_>>,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
         let actor = self
             .authorize_command(command, principal, RunIntent::CloseTask)
             .await?;
@@ -520,7 +535,7 @@ impl RunLifecycle {
         );
         Ok(self
             .storage
-            .append_task_close(&entry, binding, confirm_lease)
+            .append_task_close_with_admission(&entry, binding, confirm_lease, admission)
             .await?)
     }
 
@@ -536,6 +551,21 @@ impl RunLifecycle {
         task: TaskId,
         reason: String,
     ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.cancel_task_with_entry(command, principal, task, reason, None)
+            .await
+    }
+
+    /// Cancel a Task with optional prepared Member admission.
+    /// # Errors
+    /// Returns a typed authorization, Task state, or ledger failure.
+    pub async fn cancel_task_with_entry(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: TaskId,
+        reason: String,
+        admission: Option<MemberWriteAdmission<'_>>,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
         let actor = self
             .authorize_command(command, principal, RunIntent::CancelTask)
             .await?;
@@ -546,7 +576,7 @@ impl RunLifecycle {
         let entry = command.event(RunTransition::CancelTask { task, reason }, &actor, expected);
         Ok(self
             .storage
-            .append_task_cancellation(&entry, &actor, expected)
+            .append_task_cancellation_with_admission(&entry, &actor, expected, admission)
             .await?)
     }
 

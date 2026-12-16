@@ -682,10 +682,25 @@ impl Storage {
         expected: &SeatBinding,
         confirm_lease: impl Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_task_close_with_admission(entry, expected, confirm_lease, None)
+            .await
+    }
+
+    /// Close a Task through the same writer fence as the prepared Member proof.
+    /// # Errors
+    /// Rejects invalid proof, stale seats, unresolved input, and ledger failures.
+    pub async fn append_task_close_with_admission(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        confirm_lease: impl Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync,
+        admission: Option<MemberWriteAdmission<'_>>,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         if !matches!(entry.event.transition, RunTransition::CloseTask { .. }) {
             return Err(LedgerError::InvalidCommand);
         }
-        self.write_command(
+        append_command_with_admission(
+            self,
             std::slice::from_ref(entry),
             CommandWrite::BoundMember {
                 expected,
@@ -693,6 +708,8 @@ impl Storage {
                 reserve_delivery: None,
                 close_lease: Some(&confirm_lease),
             },
+            || Ok(()),
+            admission,
         )
         .await
     }
@@ -747,6 +764,20 @@ impl Storage {
         actor: &SeatingActor,
         expected: Option<&SeatBinding>,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_task_cancellation_with_admission(entry, actor, expected, None)
+            .await
+    }
+
+    /// Cancel a Task through the same writer fence as the prepared Member proof.
+    /// # Errors
+    /// Rejects invalid proof, unauthorized actors, and ledger failures.
+    pub async fn append_task_cancellation_with_admission(
+        &self,
+        entry: &NewLedgerEvent,
+        actor: &SeatingActor,
+        expected: Option<&SeatBinding>,
+        admission: Option<MemberWriteAdmission<'_>>,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         if !matches!(&entry.event.transition, RunTransition::CancelTask { .. })
             || !matches!(
                 (actor, expected),
@@ -755,13 +786,16 @@ impl Storage {
         {
             return Err(LedgerError::InvalidCommand);
         }
-        self.write_command(
+        append_command_with_admission(
+            self,
             std::slice::from_ref(entry),
             CommandWrite::End {
                 actor,
                 expected,
                 confirm_lease: None,
             },
+            || Ok(()),
+            admission,
         )
         .await
     }

@@ -19,6 +19,8 @@ pub enum Route {
     TeamShow = 7,
     MessageRead = 8,
     MessageWrite = 9,
+    TaskClose = 10,
+    TaskCancel = 11,
 }
 
 /// How the Server resolves the caller, independently of any target.
@@ -44,6 +46,8 @@ impl Route {
             Self::TeamShow,
             Self::MessageRead,
             Self::MessageWrite,
+            Self::TaskClose,
+            Self::TaskCancel,
         ]
         .into_iter()
         .find(|route| *route as u8 == code)
@@ -108,6 +112,13 @@ pub enum Intent<'a> {
     TeamShow,
     MessageRead(&'a TeamMessageRequest),
     MessageWrite([u8; 32]),
+    TaskClose {
+        task: &'a str,
+    },
+    TaskCancel {
+        task: &'a str,
+        reason: &'a str,
+    },
 }
 
 impl<'a> Intent<'a> {
@@ -124,6 +135,8 @@ impl<'a> Intent<'a> {
             Self::TeamShow => Route::TeamShow,
             Self::MessageRead(_) => Route::MessageRead,
             Self::MessageWrite(_) => Route::MessageWrite,
+            Self::TaskClose { .. } => Route::TaskClose,
+            Self::TaskCancel { .. } => Route::TaskCancel,
         }
     }
 
@@ -136,6 +149,7 @@ impl<'a> Intent<'a> {
                 Targets::Task(task.filter(|task| !task.is_empty()))
             }
             Self::TaskWait { tasks } => Targets::Wait(tasks),
+            Self::TaskClose { task } | Self::TaskCancel { task, .. } => Targets::Task(Some(task)),
             _ => Targets::None,
         }
     }
@@ -182,6 +196,7 @@ impl<'a> Intent<'a> {
             }
             Self::MessageRead(request) => hash_field(&mut digest, &request.encode_to_vec()),
             Self::MessageWrite(body) => hash_field(&mut digest, &body),
+            Self::TaskCancel { reason, .. } => hash_field(&mut digest, reason.as_bytes()),
             _ => {}
         }
         digest.finalize().into()
@@ -247,7 +262,9 @@ mod tests {
         assert_eq!(intent.route().authority(true), None);
         assert_eq!(Route::from_code(1), Some(Route::TaskCreate));
         assert_eq!(Route::from_code(0), None);
-        assert_eq!(Route::from_code(10), None);
+        assert_eq!(Route::from_code(10), Some(Route::TaskClose));
+        assert_eq!(Route::from_code(11), Some(Route::TaskCancel));
+        assert_eq!(Route::from_code(12), None);
         assert_eq!(Route::TeamShow.authority(true), Some(Authority::Operator));
         assert_eq!(
             Route::MemberShow.authority(false),

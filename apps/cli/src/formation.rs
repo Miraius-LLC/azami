@@ -1484,6 +1484,18 @@ impl CloseArgs {
         normalize_target(&mut self.task, self.task_option.take(), true)
     }
 
+    pub fn prepare_request(&self) -> CloseAssignmentRequest {
+        CloseAssignmentRequest {
+            command_id: self
+                .command_id
+                .clone()
+                .unwrap_or_else(|| new_command_id("close")),
+            run_id: self.actor.run.clone(),
+            assignment_id: self.task.clone(),
+            ..Default::default()
+        }
+    }
+
     /// Record one closure and render the Task and command IDs.
     ///
     /// # Errors
@@ -1495,17 +1507,27 @@ impl CloseArgs {
         json: bool,
         language: Language,
     ) -> Result<RecordedWrite, Failure> {
-        let id = self.command_id.unwrap_or_else(|| new_command_id("close"));
+        let request = self.prepare_request();
+        let id = request.command_id.clone();
         let inspect = self.actor.status_command();
         let result = client
-            .close_task(CloseAssignmentRequest {
-                command_id: id.clone(),
-                run_id: self.actor.run,
-                assignment_id: self.task,
-                ..Default::default()
-            })
+            .close_task(request)
             .await
             .map_err(|error| task_completion_failure(error, "close", &id, inspect.clone()))?;
+        Self::write_result(output, result, id, inspect, json, language)
+    }
+
+    /// Render a committed closure.
+    /// # Errors
+    /// Returns a typed failure if the result cannot be written.
+    pub fn write_result(
+        output: impl Write,
+        result: azami_client::CloseAssignmentResponse,
+        id: String,
+        inspect: String,
+        json: bool,
+        language: Language,
+    ) -> Result<RecordedWrite, Failure> {
         let recorded = RecordedWrite {
             summary_key: "cli-task-closed",
             recorded_id: result.assignment_id,
@@ -1525,7 +1547,7 @@ impl CloseArgs {
     }
 }
 
-fn task_completion_failure(
+pub fn task_completion_failure(
     error: TaskCompletionError,
     subcommand: &'static str,
     command_id: &str,
@@ -1602,6 +1624,29 @@ impl CancelArgs {
         })
     }
 
+    pub fn prepare_request(&self) -> CancelAssignmentRequest {
+        let team_name = self
+            .operator
+            .then(|| azami_formation::TeamName::parse(&self.run).ok())
+            .flatten()
+            .map(Into::into);
+        CancelAssignmentRequest {
+            command_id: self
+                .command_id
+                .clone()
+                .unwrap_or_else(|| new_command_id("cancel")),
+            run_id: if team_name.is_some() {
+                String::new()
+            } else {
+                self.run.clone()
+            },
+            team_name,
+            assignment_id: self.task.clone(),
+            reason: self.reason.clone(),
+            ..Default::default()
+        }
+    }
+
     /// Record and render the cancellation.
     ///
     /// # Errors
@@ -1609,7 +1654,7 @@ impl CancelArgs {
     pub async fn execute(
         self,
         client: &Client,
-        mut output: impl Write,
+        output: impl Write,
         json: bool,
         language: Language,
     ) -> Result<RecordedWrite, Failure> {
@@ -1622,32 +1667,38 @@ impl CancelArgs {
                 quote_shell_word(&self.run)
             )
         });
-        let id = self.command_id.unwrap_or_else(|| new_command_id("cancel"));
-        let team_name = self
-            .operator
-            .then(|| azami_formation::TeamName::parse(&self.run).ok())
-            .flatten()
-            .map(Into::into);
+        let request = self.prepare_request();
+        let id = request.command_id.clone();
         let result = client
-            .cancel_task(CancelAssignmentRequest {
-                command_id: id.clone(),
-                run_id: if team_name.is_some() {
-                    String::new()
-                } else {
-                    self.run
-                },
-                team_name,
-                assignment_id: self.task,
-                reason: self.reason,
-                ..Default::default()
-            })
+            .cancel_task(request)
             .await
             .map_err(|error| task_completion_failure(error, "cancel", &id, inspect.clone()))?;
+        Self::write_result(
+            output,
+            result,
+            id,
+            operator_inspect.unwrap_or(inspect),
+            json,
+            language,
+        )
+    }
+
+    /// Render a committed cancellation and its notice state.
+    /// # Errors
+    /// Returns a typed failure if the result cannot be written.
+    pub fn write_result(
+        mut output: impl Write,
+        result: azami_client::CancelAssignmentResponse,
+        id: String,
+        inspect: String,
+        json: bool,
+        language: Language,
+    ) -> Result<RecordedWrite, Failure> {
         let recorded = RecordedWrite {
             summary_key: "cli-task-canceled",
             recorded_id: result.assignment_id,
             command_id: id,
-            inspect: operator_inspect.unwrap_or(inspect),
+            inspect,
         };
         if json {
             write_json(
