@@ -214,11 +214,13 @@ impl MigrationMode {
 }
 
 /// A redacted migration failure with a stable operator-facing code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{}: {}", self.code(), self.remediation())]
 pub enum MigrationFailure {
     UnrecognizedLedger,
     RequiresMigration,
     StartupTimeout,
+    StartupBudgetInsufficient,
     IncompatibleGeneration,
     InvalidMetadata,
     InvalidHistory,
@@ -233,7 +235,7 @@ impl MigrationFailure {
         match self {
             Self::UnrecognizedLedger => "ledger_unrecognized",
             Self::RequiresMigration => "ledger_migration_required",
-            Self::StartupTimeout => "ledger_migration_timeout",
+            Self::StartupTimeout | Self::StartupBudgetInsufficient => "ledger_migration_timeout",
             Self::IncompatibleGeneration => "ledger_generation_incompatible",
             Self::InvalidMetadata => "ledger_metadata_invalid",
             Self::InvalidHistory => "ledger_history_invalid",
@@ -248,7 +250,9 @@ impl MigrationFailure {
         match self {
             Self::UnrecognizedLedger => MigrationRemediation::SelectFreshLedger,
             Self::RequiresMigration => MigrationRemediation::RunMigration,
-            Self::StartupTimeout => MigrationRemediation::RetryStartup,
+            Self::StartupTimeout | Self::StartupBudgetInsufficient => {
+                MigrationRemediation::RetryStartup
+            }
             Self::IncompatibleGeneration => MigrationRemediation::UseCompatibleRelease,
             Self::InvalidMetadata | Self::InvalidHistory => MigrationRemediation::RecoverLedger,
             Self::MissingMigrationPolicy => MigrationRemediation::UseReleaseWithMigrationPolicy,
@@ -293,12 +297,6 @@ impl std::fmt::Display for MigrationRemediation {
                 "Check database availability and follow the migration recovery instructions."
             }
         })
-    }
-}
-
-impl std::fmt::Display for MigrationFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.code(), self.remediation())
     }
 }
 

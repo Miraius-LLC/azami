@@ -6,6 +6,8 @@ before applying migrations, distinguishing an unrecognized database from a
 Ledger with mismatched or newer history.
 
 Check and apply inside the existing migration transaction and lock.
+Map an insufficient remaining startup budget to the timeout guidance.
+The existing migration policy still determines when explicit migration is required.
 PostgreSQL uses the current schema from the configured search path.
 SQLite handles normal journal recovery when opening the file.
 Migration policy still determines which pending changes may run at startup.
