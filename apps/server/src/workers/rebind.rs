@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::WorkerTransport;
+use crate::observations::PaneView;
 
 #[derive(Serialize, Deserialize)]
 struct Target {
@@ -135,20 +136,39 @@ impl WorkerTransport {
         authority: RebindAuthority<'_>,
     ) -> Result<MemberRebindResult, ConnectError> {
         let owner = matches!(authority, RebindAuthority::Owner(_));
-        let target = if owner {
+        let mut target = if owner {
             self.decode_owner_reference(&request.target)
         } else {
             Target::decode(&request.target)
         }
         .filter(|target| target.team == request.team_id && target.member == request.member_id)
         .ok_or_else(|| rebind_error(LedgerError::TargetSessionIneligible))?;
+        let team = RunId(request.team_id);
         let member = MemberId(request.member_id);
+        if owner {
+            self.storage
+                .read_rebind_placement(&team, &authority, &member)
+                .await
+                .map_err(rebind_error)?;
+            target.session = self
+                .connections
+                .with_active_projection(&target.node, |_, projection| {
+                    let PaneView::Current(pane) = projection.pane(&target.target) else {
+                        return None;
+                    };
+                    let session = pane.observation.session.as_ref()?;
+                    (pane.revision.opaque_token() == target.revision)
+                        .then(|| session.session_id.clone())
+                })
+                .flatten()
+                .ok_or_else(|| rebind_error(LedgerError::TargetSessionIneligible))?;
+        }
         let destination = target.binding();
         let outcome = self
             .storage
             .rebind_member(
                 MemberRebind {
-                    run: &RunId(request.team_id),
+                    run: &team,
                     member: &member,
                     previous_placement: &target.previous,
                     destination: &destination,
@@ -190,20 +210,7 @@ impl WorkerTransport {
         self.owner_reference_mac(&encoded)?
             .verify_slice(&hex::decode(tag).ok()?)
             .ok()?;
-        let mut target: Target = serde_json::from_slice(&encoded).ok()?;
-        target.session = self
-            .connections
-            .picker_observations()
-            .into_iter()
-            .find_map(|observation| {
-                let pane = observation.pane.into_option()?;
-                (observation.node_id == target.node
-                    && pane.pane_id == target.target
-                    && observation.binding_revision.as_deref() == Some(&target.revision))
-                .then(|| pane.session.into_option().map(|session| session.session_id))
-                .flatten()
-            })?;
-        Some(target)
+        serde_json::from_slice(&encoded).ok()
     }
 }
 
@@ -280,5 +287,101 @@ pub(super) fn rebind_error(error: LedgerError) -> ConnectError {
         | LedgerError::EventKindUnavailable => ConnectError::failed_precondition(error.code()),
         LedgerError::RunActorRequired => ConnectError::permission_denied(error.code()),
         _ => super::formation_entry::entry_storage_error(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, time::Duration};
+
+    use azami_application::{InitialSeating, RunLifecycle, SeatingCommand};
+    use azami_config::ServerCredentialLifetimes;
+    use azami_formation::{FormationDefinition, RoleId, RunStart, SeatingActor, SeatingChange};
+    use azami_storage::{MigrationMode, Storage};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn owner_rebind_checks_authority_before_resolving_an_unobserved_target() {
+        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let transport = WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(10),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: Some([17; 32]),
+                worker: None,
+            },
+        );
+        let team = RunId("run:owned".into());
+        RunLifecycle::new(storage)
+            .start_with_seating(
+                &SeatingCommand {
+                    run: &team,
+                    actor: &SeatingActor::Operator { operator_id: "owner".into() },
+                    command_id: "create-owned",
+                    occurred_at: 1,
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+                        ).unwrap(),
+                        definition_digest: "fixture".into(),
+                        azami_version: "0.0.3".into(),
+                        policy_version: "1".into(),
+                        enrolled_create: None,
+                    },
+                    operator_id: "owner".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![SeatingChange::Add {
+                        role: RoleId("lead".into()),
+                        member: MemberId("leader".into()),
+                        binding: SeatBinding {
+                            node_id: "node".into(),
+                            pane_id: "pane".into(),
+                            session_id: "old".into(),
+                        },
+                    }],
+                },
+                |_| true,
+            ).await.unwrap();
+        let encoded = serde_json::to_vec(&Target {
+            team: team.0.clone(),
+            member: "leader".into(),
+            previous: "previous".into(),
+            node: "node".into(),
+            target: "pane".into(),
+            session: String::new(),
+            revision: "unobserved".into(),
+        })
+        .unwrap();
+        let tag = transport.owner_reference_mac(&encoded).unwrap().finalize();
+        let request = RebindMember {
+            team_id: team.0,
+            member_id: "leader".into(),
+            command_id: "rebind".into(),
+            target: format!(
+                "rebind-owner-v1-{}.{}",
+                hex::encode(encoded),
+                hex::encode(tag.into_bytes())
+            ),
+            ..Default::default()
+        };
+        for (owner, expected) in [
+            ("another-owner", LedgerError::RunActorRequired),
+            ("owner", LedgerError::TargetSessionIneligible),
+        ] {
+            let error = transport
+                .execute_rebind(request.clone(), RebindAuthority::Owner(owner))
+                .await
+                .unwrap_err();
+            let expected = rebind_error(expected);
+            assert_eq!(error.code, expected.code);
+            assert_eq!(error.message, expected.message);
+        }
     }
 }
