@@ -11,11 +11,13 @@ to each Team.
 - Add `azami message write --all-coordinators` for a seated coordinator and
   the same destination with `--operator` for an authenticated Operator.
 - Address only current coordinator seats on active Teams under that
-  Operator on the connected Server. Reuse private Messages and native
-  notices for each recipient.
-- Return one Command ID for lookup and show the Message and notice outcome
-  separately for each recipient. Any reply address comes from the text
-  supplied by the sender.
+  Operator on the connected Server. A seated sender excludes their own
+  coordinator seat. An Operator includes every eligible coordinator.
+- Reuse private Messages and native notices for each recipient. Refuse
+  over-limit audiences before preparing a write.
+- Return one public Command ID for read-only lookup. Show the recorded
+  count and each recipient's notice state. Any reply address comes from
+  the text supplied by the sender.
 
 ## Capabilities
 
@@ -32,8 +34,7 @@ None.
 ## Impact
 
 CLI parsing and diagnostics, Formation entry authority, Message storage
-and receipts, and notice text. Every recipient uses the existing mailbox
-and Delivery; there is no separate command, broadcast service, or reply
-workflow.
+and receipts, and notice text. Reuse the existing ledger actor fields,
+mailbox, and Delivery for this path.
 
 Depends on [Add Team Messages](../add-team-messages/proposal.md).

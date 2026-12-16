@@ -9,93 +9,158 @@
 | Look up a coordinator's write | `azami message write --team SOURCE-ID --command-id ID < /dev/null` |
 | Look up an Operator's write | `azami message write --operator --command-id ID < /dev/null` |
 
-New sends read the same bounded stdin as direct Messages. The destination
-flag conflicts with a positional destination, `--member`, and
-`--command-id`. Operator mode accepts only announcement send or lookup and
-has no source Team selector. Default to the verified seat and use
-`--team` only to disambiguate the acting Team. Validate combinations
-before reading stdin or connecting. Never switch authorities on refusal.
+New sends use bounded stdin. The destination flag conflicts with a
+positional destination, `--member`, and `--command-id`. Operator mode
+accepts announcement send and lookup and has no source Team selector.
+Default to the verified seat and use `--team` to disambiguate. Check
+arguments before reading stdin or connecting. Keep the selected authority
+on refusal.
 
-Use the existing Formation Prepare/Execute and Message lookup. Authenticate
-the Operator using the existing Operator credential path on both calls.
-Admit it only to this Message destination and lookup, then pass a typed
-Operator source to the same Message write transaction. Do not construct a
-fake Member, Worker, or source Team. A coordinator continues through the
-existing pane/session proof and writer-fenced seat check. Revalidate the
-same active coordinator placement and owner at commit, with the existing
-final live proof check. Operator provenance contains the authenticated
-owner ID. Persist it in the intent and in a typed Message event payload;
-place each Operator-authored Message event on its recipient Team. Follow the
-existing Event compatibility policy. A coordinator-authored event keeps the
-existing source Team and Member provenance.
+With either credential, an uninterrupted send or manual lookup uses one
+transport and two RPCs, Prepare and Execute, with zero per-recipient RPCs.
+Scope the existing Operator authentication to announcement send and lookup.
+A coordinator keeps the existing pane/session proof, writer-fenced seat
+check, and final live proof check. Recheck the same coordinator placement
+and owner at commit.
 
-## Destination and record
+Extend only the Message sender type to represent the existing Member
+placement or an authenticated Operator ID. Carry that distinction through
+the intent, Message row, receipt, and notice. Keep Member authorship and
+replay as they are. Place each Operator-authored Message event on its
+recipient Team, with `actor_kind = operator` and `actor_operator_id` in
+the existing ledger fields. Extend the versioned Message event decoder and
+replay to accept Operator attribution for this event and check ownership
+against the Team at that point in history. The Operator ID lives in the
+event actor fields; the event payload does not repeat it. Operator notices
+identify the sender as Operator. Do not create a seat, sender Team,
+Operator mailbox, or general Operator body-read permission.
 
-Derive the owner from the authenticated Operator or acting Team. Under
-the Prepare writer fence, enumerate same-owner Teams on this Server using
-the same active-Team and coordinator-seat rules as the directory and Message
-resolver. Ignore ended Teams. Exclude vacant or unbound coordinator seats
-and revoked or missing Worker registrations, without consulting live
-observations or connection state. Allow the sender's own coordinator seat.
-Sort by immutable Team ID. Return a typed empty-destination refusal if no
-seat qualifies. Do not expose other owners' Teams or reasons.
+## Select and bound the audience
 
-One preparation pins the typed source, body digest, deadline and all
-recipient Team IDs, Member IDs and placement epochs. A fresh Prepare
-after an unobserved Prepare response may resolve the set again. After the
-CLI learns the ID, resume and reconcile that ID alone. Execute checks
-each pinned recipient under the writer fence. Newly started Teams do
-not join this write. A pinned Team that ended, lost its coordinator, or
-changed placement before commit makes the whole write fail with no
-Message recorded. This gives the caller an unambiguous distinction
-between a rejected write and an accepted write whose notices differ.
+Start with the owner-keyed `azami_active_team_names` index. If an active
+Team can have an owner without a name in the supported ledger, include it
+by querying its start event and the absence of an end event using the
+ledger's existing indexes. Deduplicate Team IDs before loading state.
+Read histories only for these active, same-owner candidates; skip ended
+histories at the query boundary. Reuse the existing directory and Message
+eligibility rules. Exclude vacant or unbound coordinator roles and
+revoked or missing Worker registrations. A disconnected registered
+Worker remains eligible. Exclude the acting coordinator's seat for a
+coordinator send. An Operator includes every eligible seat. Sort by
+immutable Team ID and refuse an empty audience with zero Messages. If a
+coordinator is the only eligible seat, explain that no other coordinator
+is eligible.
 
-Write one existing private Message per recipient in a single submission
-transaction. Use the public Command ID for the first, deterministically
-ordered recipient and derive disjoint internal child IDs from that ID
-and ordinal. Store the frozen recipient list in the first Message's
-existing intent as the durable lookup index. Every Message gets its
-own existing command result, receipt, body and notice row. Keep the
-lookup index with Message metadata after body expiry. The first row is
-the lookup anchor, never a separate Message or Delivery. A child ID
-cannot start, resume or authorize an announcement lookup. A recipient
-sees only their own Message through the existing read path, never the
-lookup index. Operator lookup grants receipt access to the original
-Operator, without a new Operator mailbox or broader body access.
+The draft limits below are reviewable starting values for the shared
+writer, not measured capacity. Enforce them without new settings.
 
-Reuse existing body accounting and per-recipient limits for every copy.
-Count one announcement against the sender write limit, using typed
-source identity and counting only the root row. Hold the writer fence
-through Message recording, command results and notice dispositions.
-Rollback on storage or quota failure; there are no partial Message
-commits. Read the recorded outcome before considering target changes.
-Unknown or pending outcomes lead to the existing same-ID lookup, never
-to a fresh send or recipient re-resolution.
+| Bound | Draft maximum |
+| --- | --- |
+| Active same-owner candidate Teams examined, then eligible recipients | 64 candidates and 32 recipients |
+| SQL statements for a normal send, including transaction control and the existing quota and notice work | 512 total across Prepare and Execute; 512 for a manual lookup |
+| Writer fence hold budget | 500 ms per phase, from acquisition to transaction completion |
+| Returned application payload | 64 KiB each for send or lookup, budgeted with the longest possible per-recipient notice state |
+
+Use a bounded candidate query with one extra row to detect overflow.
+Read registration and quota information in sets keyed by distinct Node
+or recipient IDs, and aggregate notice counts once per submission.
+Compute a conservative SQL and response bound for the full pinned set
+during Prepare, including per-copy writes and the lookup read. Bound
+lookup by the same frozen list and read notice evidence in the same
+snapshot. A known over-limit audience or plan fails in Prepare before
+persisting a preparation or handing out an ID. Do not truncate the
+audience or split the write. Use the remaining writer budget as the
+database-operation deadline, reserving time for commit. If runtime work
+cannot finish before commit, roll back. If a commit was attempted and
+its result is uncertain, report same-ID lookup rather than claiming
+zero recorded. Prepare cannot promise Execute's runtime under later
+load; use the same deadline there.
+
+## Commit and reconcile
+
+Prepare pins the source, digest, deadline, recipient Team and Member IDs,
+and placement epochs. A fresh Prepare whose response did not reach the
+CLI may resolve again. Once the CLI learns the ID, Execute and any
+recovery use the pinned set. At Execute, recheck each pinned seat in
+the writer transaction. New Teams do not join. A Team that ended or a
+recipient whose placement or eligibility changed before commit causes
+the whole write to record zero Messages.
+
+Record one existing private Message per recipient in one submission
+transaction. Use the public Command ID only for the first Message in the
+pinned order. Allocate random unused internal command IDs for the other
+Messages within that transaction, in a reserved namespace such as
+`message-announcement-child:`; reject that namespace at external command
+ID ingress and check the existing preparation and command-result keys
+before inserting. Keep the database unique constraint as the final check.
+Mark these rows as announcement children. Store their ordered IDs in the
+first Message's intent, alongside its own endpoint and original sender.
+Commit the child list, Message rows, bodies, command results and notice
+dispositions together. Retain the first row's metadata after body expiry.
+
+Prepare/resume, Execute and manual lookup reject an internal child
+Command ID. A child may still have an ordinary Message ID for a
+recipient's authorized read; that ID confers no write or lookup
+authority. Send and lookup expose only the original Command ID and
+the ordered recipient endpoints and notice states, without child IDs.
+The server may return recipient Message IDs only through the existing
+authorized Message read and notice channels.
+
+For lookup, authenticate the original sender first and read the first
+Message and all its frozen children from one snapshot. Use the current
+verified original Member placement or the original authenticated
+Operator, even when the first recipient's Team has ended or its seat
+changed. The first recipient supplies no lookup authority. A sender
+who lost the original seat cannot look it up; do not suggest a new
+send. The stored recipient list remains the same when notices change or
+bodies expire. Manual lookup only observes recorded, pending, or
+unavailable state. CLI recovery inside the original send may renew its
+proof and resubmit once with the original ID and body, within the
+original deadline and without resolving the audience again.
 
 ## Notices and diagnostics
 
-Use the existing native Message notice and one read command per
-recipient. Suppress reply-command guidance for an announcement. Any
-reply address is plain body text supplied by the sender. No new delivery
-queue, rerouting, retry by the sender, or reply state is needed.
-
-Return the original Command ID and ordered per-recipient Message IDs
-and notice states on send and lookup. State that Messages were recorded.
-Show pending, deferred, capacity skipped, expired, suppressed, input
-unknown or receipt evidence as notice outcomes; never imply that the
-person has read a Message. An eligible offline recipient can later read
-their private Message with the existing retention rules. A failed notice
-does not cause a resend.
+Charge the sender's existing write limit once and enforce existing
+per-recipient and Server-wide body and recipient limits for every copy.
+Reuse the existing native Message notice and its one read command. Include
+the sender kind and announcement marker in the notice so both languages
+show attribution and omit reply guidance. A sender can put a plain
+reply address in the body. Existing Delivery recovery handles each
+notice. A notice failure does not request another send.
 
 | Refusal or outcome | Explanation and next action |
 | --- | --- |
-| Conflicting arguments or invalid body | Explain which inputs are accepted and show `azami message write --help`. |
-| Missing, ambiguous or unauthorized source | Explain that a current coordinator seat or authenticated Operator is required. Offer `azami member show self` or the explicit Operator form as appropriate; do not imply that the caller may acquire Operator authority. |
-| No eligible recipients or a pinned recipient changed | Say that zero Messages were recorded and why. Offer `azami team list` with the same authority; retry a fresh write only after reviewing the intended audience. |
-| Quota or capacity rejection | Explain which established limit was reached at the caller's visibility level and give the existing wait or capacity guidance. State that zero Messages were recorded. |
-| Unknown or pending write | Give only the same-ID lookup for that authority. If lookup is inconclusive, suggest checking with intended recipients through an existing authorized channel before deciding to send again. |
-| Recorded Message with missed notice | Show the per-recipient state. Explain that the original recipient can use `azami message read` while retained. |
+| Invalid input | Explain accepted arguments or body constraints and show `azami message write --help`. |
+| Missing, ambiguous or unauthorized source | Explain the required authority. For a seated invocation, offer `azami member show self`. For an Operator invocation, explain the credential failure within Operator mode. |
+| No eligible recipients or a pinned placement changed | Distinguish the two causes and show zero recorded. Offer `azami team list` or `azami team list --operator` for the selected authority. |
+| The announcement exceeds a Prepare budget or the write hits a storage or Message quota limit | Explain which limit was reached and show zero recorded on a confirmed refusal. Use the existing quota guidance where applicable; a known too-large audience may use explicit single-Team Messages. |
+| Outcome unknown or pending | Offer only same-ID read-only lookup. If still inconclusive, suggest checking with intended recipients on an existing authorized channel before deciding whether to send again. |
+| N recorded, one or more notices missed | Show N recorded and each notice state, including capacity skipped, expired, suppressed or uncertain. Explain that the original recipients can use `azami message read` within retention. Give the sender the same-ID lookup. |
 
-Retain existing error classification, retry safety, localization and
-redaction conventions. Do not include contents, credentials, session or
-pane identifiers, or other owners' data in diagnostics.
+Retain existing classification, exit, retry safety, localization and
+redaction conventions. Diagnostics omit bodies, credentials, session and
+pane identifiers, and other owners' data. Receipt evidence does not mean
+a person read the Message.
+
+## Acceptance to verify before implementation is accepted
+
+- For each credential, lose the Submit reply and look up the original ID
+  after the first recipient's Team ends and, in a separate case, after
+  its coordinator changes. Change notice states and expire bodies.
+  Assert the same ordered recipients, current notice states and no writes.
+  Test a caller who lost the sender seat or has a different Operator ID.
+- Refuse a child command at Prepare/resume, Execute and lookup, including
+  an attempted external ID collision. Confirm the recipient can still
+  read that child's Message without access to sibling receipts.
+- Send as a coordinator with peers, as the only eligible coordinator, and
+  as Operator. Exercise ended Teams, vacant seats, an offline Worker,
+  another owner, and re-seating between Prepare and Execute. Test the
+  English and Japanese notices for Operator attribution and absence of
+  reply guidance.
+- Preregister a PostgreSQL trial for both credentials using a typical
+  audience, the draft limits, many ended Teams, and a writer under
+  concurrent ordinary work. Record connections, RPCs, SQL statements,
+  fence hold time and response bytes separately. Exercise every limit
+  with an over-limit case. Check that a Prepare budget refusal and a
+  storage-quota refusal record zero, while a full notice queue records
+  every Message with the affected notice marked skipped.
