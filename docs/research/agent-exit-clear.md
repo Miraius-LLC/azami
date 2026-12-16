@@ -58,6 +58,22 @@ does not establish that link.
 [Codex CLI reference](https://learn.chatgpt.com/docs/cli/reference#codex-resume),
 [Codex App Server](https://developers.openai.com/codex/app-server)
 
+## Lessons from earlier implementations
+
+Earlier implementation research suggests verifying three outcomes
+separately: the old agent exited, the intended new session started, and
+the replacement seat can receive work. A new session in the same pane
+only proves the second outcome when the session is tied to the launch.
+If an operation stops between outcomes, report the last verified step
+and keep delivery paused. An acknowledgement alone cannot justify sending
+the stop or launch again after an uncertain result.
+
+Tests for the native exit and launch path should use a disposable real
+pane. Tests with simulated process and seat operations can cover
+authorization, ordering, and interruption independently.
+
+## Current seat changes
+
 Current `member move` changes a role with the original Node, pane, and
 session binding still matching (`apps/cli/src/formation.rs:2748–2791`).
 It cannot adopt the new session after a restart. Keep the role and require
