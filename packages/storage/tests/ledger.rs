@@ -3244,6 +3244,34 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
                 &f.worker,
                 actor,
                 Some(intent()),
+                |_| Ok(launch.clone()),
+                |_| Err(LedgerError::FormationPreparationRejected),
+            )
+            .await,
+        Err(LedgerError::FormationPreparationRejected)
+    ));
+    assert!(
+        f.storage
+            .managed_restart_request(
+                "restart",
+                &f.worker,
+                actor,
+                None,
+                |_| Ok(launch.clone()),
+                |_| Ok(())
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "a failed final proof check rolls back the reservation"
+    );
+    assert!(matches!(
+        f.storage
+            .managed_restart_request(
+                "restart",
+                &f.worker,
+                actor,
+                Some(intent()),
                 |_| Err(LedgerError::ManagedParentUnavailable),
                 |_| Ok(()),
             )
@@ -3384,7 +3412,7 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
                 actor,
                 Some(intent()),
                 |_| Ok(launch.clone()),
-                |_| Ok(())
+                |_| panic!("a conflicting INSERT must return before the final proof check")
             )
             .await,
         Err(LedgerError::CommandConflict)

@@ -64,6 +64,15 @@ pub trait WorkerHost: Send + Sync {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
+    /// Verify that a known native agent process is still foreground in the target.
+    fn is_foreground_process<'a>(
+        &'a self,
+        _target: &'a TargetId,
+        _pid: u32,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(false)))
+    }
+
     /// Find a local socket owned by the current native target, if supported.
     fn native_socket<'a>(
         &'a self,
@@ -102,6 +111,14 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         &self,
     ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
         (**self).native_sessions()
+    }
+
+    fn is_foreground_process<'a>(
+        &'a self,
+        target: &'a TargetId,
+        pid: u32,
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+        (**self).is_foreground_process(target, pid)
     }
 
     fn native_socket<'a>(

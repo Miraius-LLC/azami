@@ -955,7 +955,7 @@ fn start_fake_herdr_with_gate(
     gate: Option<CredentialGate>,
     session_source: &'static str,
 ) -> tokio::task::JoinHandle<()> {
-    start_fake_herdr_with_review_session(socket, gate, session_source, None)
+    start_fake_herdr_with_review_session(socket, gate, session_source, None, None)
 }
 
 fn start_fake_herdr_with_review_session(
@@ -963,6 +963,7 @@ fn start_fake_herdr_with_review_session(
     gate: Option<CredentialGate>,
     session_source: &'static str,
     review_session: Option<tokio::sync::watch::Receiver<String>>,
+    foreground: Option<Arc<std::sync::atomic::AtomicU32>>,
 ) -> tokio::task::JoinHandle<()> {
     let listener = UnixListener::bind(socket).unwrap();
     let gate = Arc::new(Mutex::new(gate));
@@ -970,6 +971,7 @@ fn start_fake_herdr_with_review_session(
         while let Ok((stream, _)) = listener.accept().await {
             let gate = Arc::clone(&gate);
             let mut review_session = review_session.clone();
+            let foreground = foreground.clone();
             tokio::spawn(async move {
                 let mut stream = BufReader::new(stream);
                 let mut line = String::new();
@@ -999,6 +1001,16 @@ fn start_fake_herdr_with_review_session(
                             {"pane_id":REVIEW_PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":review_session.as_ref().map_or_else(|| "review-session".into(), |session| session.borrow().clone())}},
                             {"pane_id":SUCCESSOR_PANE,"agent_session":{"source":session_source,"agent":"claude","kind":"id","value":"successor-session"}}
                         ]}})
+                    }
+                    Some("pane.process_info")
+                        if request["params"]["pane_id"] == REVIEW_PANE && foreground.is_some() =>
+                    {
+                        let pid = foreground
+                            .as_ref()
+                            .unwrap()
+                            .load(std::sync::atomic::Ordering::Acquire);
+                        serde_json::json!({"type":"pane_process_info","process_info":{"pane_id":REVIEW_PANE,
+                            "foreground_processes": [{"pid":pid,"name":"claude"}]}})
                     }
                     _ => return, // No native session is attached to the fake panes.
                 };
@@ -4850,24 +4862,33 @@ async fn managed_claude_fixture(
     Child,
     tokio::task::JoinHandle<()>,
     tokio::sync::watch::Sender<String>,
+    Arc<std::sync::atomic::AtomicU32>,
 ) {
-    let fixture = Fixture::start(binary, false).await;
+    let fixture = Fixture::start_with_database(binary, false, None, true).await;
     let (session, updates) = tokio::sync::watch::channel(MANAGED_REVIEW_SESSION.to_owned());
-    let herdr =
-        start_fake_herdr_with_review_session(&fixture.socket, None, "fixture", Some(updates));
+    let foreground = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let herdr = start_fake_herdr_with_review_session(
+        &fixture.socket,
+        None,
+        "fixture",
+        Some(updates),
+        Some(Arc::clone(&foreground)),
+    );
     let (fixture, worker, herdr) = seat_fixture(fixture, binary, herdr).await;
-    (fixture, worker, herdr, session)
+    (fixture, worker, herdr, session, foreground)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn relay_managed_claude(
     stream: &mut tokio::net::UnixStream,
     phase: azami_client::ManagedClaudePhase,
+    child_pid: u32,
 ) -> azami_client::ManagedRestartStatus {
     use azami_client::ReportManagedClaudeRequest;
 
     relay_claude_report(
         stream,
+        child_pid,
         ReportManagedClaudeRequest {
             pane_id: REVIEW_PANE.into(),
             parent_id: "10000000-0000-4000-8000-000000000001".into(),
@@ -4882,6 +4903,7 @@ async fn relay_managed_claude(
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn relay_claude_report(
     stream: &mut tokio::net::UnixStream,
+    child_pid: u32,
     request: azami_client::ReportManagedClaudeRequest,
 ) -> azami_client::ManagedRestartStatus {
     use azami_client::ManagedRestartStatus;
@@ -4889,6 +4911,7 @@ async fn relay_claude_report(
 
     timeout(Duration::from_secs(10), async {
         let bytes = request.encode_to_vec();
+        stream.write_u32(child_pid).await.unwrap();
         stream
             .write_u32(u32::try_from(bytes.len()).unwrap())
             .await
@@ -4900,6 +4923,17 @@ async fn relay_claude_report(
     })
     .await
     .expect("Worker relay response")
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn managed_fixture_child(foreground: &std::sync::atomic::AtomicU32) -> Child {
+    let child = Command::new("/bin/sleep")
+        .arg("30")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    foreground.store(child.id().unwrap(), std::sync::atomic::Ordering::Release);
+    child
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -4925,10 +4959,13 @@ async fn connect_managed_claude(fixture: &Fixture) -> tokio::net::UnixStream {
 async fn managed_claude_live_parent_can_claim_after_server_replacement() {
     use azami_client::ManagedClaudePhase;
     let binary = Path::new(CURRENT);
-    let (mut fixture, mut worker, herdr, _review_session) = managed_claude_fixture(binary).await;
+    let (mut fixture, mut worker, herdr, _review_session, foreground) =
+        managed_claude_fixture(binary).await;
     let mut parent = connect_managed_claude(&fixture).await;
+    let mut child = managed_fixture_child(&foreground);
+    let pid = child.id().unwrap();
     assert_eq!(
-        relay_managed_claude(&mut parent, ManagedClaudePhase::Running)
+        relay_managed_claude(&mut parent, ManagedClaudePhase::Running, pid)
             .await
             .phase,
         "running"
@@ -4952,8 +4989,9 @@ async fn managed_claude_live_parent_can_claim_after_server_replacement() {
     .await
     .expect("Worker observations after Server replacement");
 
+    child.kill().await.unwrap();
     assert_eq!(
-        relay_managed_claude(&mut parent, ManagedClaudePhase::Exited)
+        relay_managed_claude(&mut parent, ManagedClaudePhase::Exited, 0)
             .await
             .phase,
         "waiting"
@@ -4967,7 +5005,7 @@ async fn managed_claude_live_parent_can_claim_after_server_replacement() {
     )
     .await;
     assert_eq!(reserved["result"]["phase"], "reserved");
-    let claimed = relay_managed_claude(&mut parent, ManagedClaudePhase::Exited).await;
+    let claimed = relay_managed_claude(&mut parent, ManagedClaudePhase::Exited, 0).await;
     assert_eq!(claimed.phase, "claimed");
     assert_eq!(reserved["result"]["command_id"], claimed.command_id);
     stop(&mut worker).await;
@@ -4979,16 +5017,20 @@ async fn managed_claude_live_parent_can_claim_after_server_replacement() {
 async fn managed_claude_lost_parent_keeps_claim_for_inspection_and_retirement() {
     use azami_client::ManagedClaudePhase;
     let binary = Path::new(CURRENT);
-    let (fixture, mut worker, herdr, _review_session) = managed_claude_fixture(binary).await;
+    let (fixture, mut worker, herdr, _review_session, foreground) =
+        managed_claude_fixture(binary).await;
     let mut parent = connect_managed_claude(&fixture).await;
+    let mut child = managed_fixture_child(&foreground);
+    let pid = child.id().unwrap();
     assert_eq!(
-        relay_managed_claude(&mut parent, ManagedClaudePhase::Running)
+        relay_managed_claude(&mut parent, ManagedClaudePhase::Running, pid)
             .await
             .phase,
         "running"
     );
+    child.kill().await.unwrap();
     assert_eq!(
-        relay_managed_claude(&mut parent, ManagedClaudePhase::Exited)
+        relay_managed_claude(&mut parent, ManagedClaudePhase::Exited, 0)
             .await
             .phase,
         "waiting"
@@ -5003,7 +5045,7 @@ async fn managed_claude_lost_parent_keeps_claim_for_inspection_and_retirement() 
     .await;
     let command = reserved["result"]["command_id"].as_str().unwrap();
     assert_eq!(
-        relay_managed_claude(&mut parent, ManagedClaudePhase::Exited)
+        relay_managed_claude(&mut parent, ManagedClaudePhase::Exited, 0)
             .await
             .phase,
         "claimed"
@@ -5061,16 +5103,20 @@ async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() 
     use azami_client::{ManagedClaudePhase, ReadRunStatusRequest, ReportManagedClaudeRequest};
 
     let binary = Path::new(CURRENT);
-    let (fixture, mut worker, herdr, review_session) = managed_claude_fixture(binary).await;
+    let (fixture, mut worker, herdr, review_session, foreground) =
+        managed_claude_fixture(binary).await;
     let mut parent = connect_managed_claude(&fixture).await;
+    let mut child = managed_fixture_child(&foreground);
+    let pid = child.id().unwrap();
     assert_eq!(
-        relay_managed_claude(&mut parent, ManagedClaudePhase::Running)
+        relay_managed_claude(&mut parent, ManagedClaudePhase::Running, pid)
             .await
             .phase,
         "running"
     );
+    child.kill().await.unwrap();
     assert_eq!(
-        relay_managed_claude(&mut parent, ManagedClaudePhase::Exited)
+        relay_managed_claude(&mut parent, ManagedClaudePhase::Exited, 0)
             .await
             .phase,
         "waiting"
@@ -5083,7 +5129,7 @@ async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() 
         None,
     )
     .await;
-    let claim = relay_managed_claude(&mut parent, ManagedClaudePhase::Exited).await;
+    let claim = relay_managed_claude(&mut parent, ManagedClaudePhase::Exited, 0).await;
     assert_eq!(claim.phase, "claimed");
 
     let target =
@@ -5135,10 +5181,12 @@ async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() 
     };
     let replacement = format!(r#"["fixture","claude","{}"]"#, claim.successor_session_id);
     let native = claim.successor_session_id;
+    let mut successor_child = managed_fixture_child(&foreground);
     review_session.send_replace(native.clone());
     observe(&replacement).await;
     let settled = relay_claude_report(
         &mut parent,
+        successor_child.id().unwrap(),
         ReportManagedClaudeRequest {
             pane_id: REVIEW_PANE.into(),
             parent_id: "10000000-0000-4000-8000-000000000001".into(),
@@ -5153,6 +5201,7 @@ async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() 
     .await;
     assert_eq!(settled.phase, "seated");
     assert_ne!(settled.successor_member_id, "reviewer");
+    successor_child.kill().await.unwrap();
 
     review_session.send_replace(MANAGED_REVIEW_SESSION.into());
     observe(old).await;
@@ -5171,6 +5220,140 @@ async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() 
         matches!(error, ClientError::MemberCredentialRejected),
         "{error:?}"
     );
+    stop(&mut worker).await;
+    herdr.abort();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn managed_claude_rejects_an_unrelated_same_uid_peer() {
+    let binary = Path::new(CURRENT);
+    let (fixture, mut worker, herdr, _session, foreground) = managed_claude_fixture(binary).await;
+    let mut child = managed_fixture_child(&foreground);
+    let pid = child.id().unwrap();
+    let mut other = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "managed_claude_unrelated_peer_entry"])
+        .env(
+            "AZAMI_FIXTURE_RELAY",
+            fixture
+                .directory
+                .path()
+                .join("runtime/azami-hooks/claude.sock"),
+        )
+        .env("AZAMI_FIXTURE_CHILD_PID", pid.to_string())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    assert!(
+        timeout(Duration::from_secs(10), other.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    let mut parent = connect_managed_claude(&fixture).await;
+    assert_eq!(
+        relay_managed_claude(&mut parent, azami_client::ManagedClaudePhase::Running, pid)
+            .await
+            .phase,
+        "running"
+    );
+    child.kill().await.unwrap();
+    stop(&mut worker).await;
+    herdr.abort();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn managed_claude_unrelated_peer_entry() {
+    let Ok(path) = std::env::var("AZAMI_FIXTURE_RELAY") else {
+        return;
+    };
+    let pid = std::env::var("AZAMI_FIXTURE_CHILD_PID")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut peer = tokio::net::UnixStream::connect(path).await.unwrap();
+    let reply =
+        relay_managed_claude(&mut peer, azami_client::ManagedClaudePhase::Running, pid).await;
+    assert_eq!(reply.phase, "unobserved");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn managed_claude_lost_reservation_reply_preserves_the_read_only_lookup() {
+    use azami_client::ManagedClaudePhase;
+    let binary = Path::new(CURRENT);
+    let (fixture, mut worker, herdr, _session, foreground) = managed_claude_fixture(binary).await;
+    let mut child = managed_fixture_child(&foreground);
+    let mut parent = connect_managed_claude(&fixture).await;
+    assert_eq!(
+        relay_managed_claude(
+            &mut parent,
+            ManagedClaudePhase::Running,
+            child.id().unwrap()
+        )
+        .await
+        .phase,
+        "running"
+    );
+    child.kill().await.unwrap();
+    assert_eq!(
+        relay_managed_claude(&mut parent, ManagedClaudePhase::Exited, 0)
+            .await
+            .phase,
+        "waiting"
+    );
+
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
+    let (status, failure) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["member", "restart", "reviewer", "--fresh", "--team", TEAM],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(9), "{failure}");
+    assert_eq!(failure["code"], "client_outcome_unknown");
+    let next = failure["next_commands"][0].as_str().unwrap();
+    let words = next.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(&words[..4], ["azami", "member", "restart", "'reviewer'"]);
+    assert_eq!(words.len(), 6);
+    let command = words[4]
+        .strip_prefix("--command-id=")
+        .unwrap()
+        .trim_matches('\'');
+    assert!(uuid::Uuid::parse_str(command).is_ok(), "{next}");
+    assert_eq!(
+        words[5].strip_prefix("--team=").unwrap().trim_matches('\''),
+        TEAM
+    );
+    assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+
+    let inspection = [
+        "member",
+        "restart",
+        "reviewer",
+        "--command-id",
+        command,
+        "--team",
+        TEAM,
+    ];
+    let reserved = successful_member(&fixture, binary, PANE, &inspection, None).await;
+    assert_eq!(reserved["result"]["command_id"], command);
+    assert_eq!(reserved["result"]["phase"], "reserved");
+    let claim = relay_managed_claude(&mut parent, ManagedClaudePhase::Exited, 0).await;
+    assert_eq!(claim.phase, "claimed");
+    assert_eq!(claim.command_id, command);
+    let still_claimed = successful_member(&fixture, binary, PANE, &inspection, None).await;
+    assert_eq!(still_claimed["result"]["phase"], "claimed");
+    let second = relay_managed_claude(&mut parent, ManagedClaudePhase::Exited, 0).await;
+    assert_eq!(second.phase, "waiting");
+    assert!(second.successor_session_id.is_empty());
     stop(&mut worker).await;
     herdr.abort();
 }

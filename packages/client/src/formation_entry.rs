@@ -360,9 +360,10 @@ impl PreparedFormationEntry {
                 && (report
                     || completion
                     || matches!(
-                        command,
+                        &command,
                         Command::CreateTask(_) | Command::RenameTeam(_) | Command::CloseTeam(_)
-                    ));
+                    )
+                    || matches!(&command, Command::RestartMember(request) if request.fresh));
         let reply = retry_unavailable(self.deadline, async |deadline| {
             let options = call_options(&self.bearer, deadline)?
                 .with_header(FORMATION_PREPARATION_HEADER, self.proof.clone());
