@@ -1296,6 +1296,7 @@ impl Storage {
                 &mut transaction.0,
                 query,
                 credential,
+                false,
                 |_, _| {},
             )
             .await?;
