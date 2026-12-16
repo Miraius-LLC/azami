@@ -4396,13 +4396,15 @@ mod tests {
             let json = serde_json::to_value(&report).unwrap();
             assert_eq!(json["recovery_action"], "interact_with_agent");
             assert!(report.message.contains("“reviewer” @ “Codex”"));
-            assert!(report.message.contains("finish the first turn"));
+            assert!(report.message.contains("Do not send input to these panes."));
             assert!(
-                failure
-                    .terminal_report(Language::Japanese)
+                report
                     .message
-                    .contains("初回のやり取りを終えてもらい、同じコマンドを再実行")
+                    .contains("Ask a human to complete the first turn")
             );
+            let localized = failure.terminal_report(Language::Japanese).message;
+            assert!(localized.contains("窓には入力を送らないでください。"));
+            assert!(localized.contains("人に各窓で初回のやり取りをしてもらってから"));
         }
 
         view.panes[0].freshness = ObservationFreshness::Stale.into();
@@ -4613,9 +4615,17 @@ mod tests {
             rows[1]["seating"]["guidance"],
             render_run_message(Language::English, "cli-error-seat-identity-pending", &[]).unwrap()
         );
-        for (language, expected) in [
-            (Language::English, "Complete one turn there"),
-            (Language::Japanese, "そこで一度やり取りを終えて"),
+        for (language, no_input, human) in [
+            (
+                Language::English,
+                "Do not send input to this pane.",
+                "Ask a human to complete the first turn there",
+            ),
+            (
+                Language::Japanese,
+                "窓には入力を送らないでください。",
+                "人にその窓で初回のやり取りをしてもらってから",
+            ),
         ] {
             let mut output = Vec::new();
             write_observed_panes(&mut output, &view, true, language).unwrap();
@@ -4623,7 +4633,7 @@ mod tests {
             output.clear();
             write_observed_panes(&mut output, &view, false, language).unwrap();
             let text = String::from_utf8(output).unwrap();
-            assert!(text.contains(expected), "{text}");
+            assert!(text.contains(no_input) && text.contains(human), "{text}");
             assert_eq!(text.matches(&pane_list_command(false, false)).count(), 3);
             assert_eq!(text.lines().count(), 5);
         }

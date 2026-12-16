@@ -7,10 +7,12 @@ disable-model-invocation: true
 
 # Coordinate an Azami Team
 
-When asked, create the Team from a ready, unseated agent pane on a machine with an enrolled Worker: `azami team create '[TEAM NAME]' --formation '[FORMATION FILE]' --seat '[COORDINATOR ROLE]=[MEMBER ID]@[THIS PANE LABEL]'`. Seat the Formation's coordinator in this pane; use its unique label and repeat `--seat` for more seats. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups, unique among the Operator's active Teams. Enrollment supplies access.
+When asked, create the Team from this ready, unseated pane with an enrolled Worker using `azami team create '[TEAM NAME]' --formation '[FORMATION FILE]' --seat '[COORDINATOR ROLE]=[MEMBER ID]@[THIS PANE LABEL]'`. Seat the coordinator here using the unique pane label and repeat `--seat` for more seats. Choose a name unique among the Operator's active Teams, with 1–63 lowercase ASCII letters or digits and single hyphens between groups.
 Use `--operator` only for authorized administration. Never seek or share credentials.
 
-For existing work, use `azami member show` and check the Team definition for coordinator authority. Ask to be seated if needed. Use `--team` or the intended pane to resolve ambiguity. Keep seated authority for same-Formation follow-ons.
+Communicate with agents only through `azami message` and `azami task`, and never send pane input with `herdr agent prompt`, `herdr pane send-text`, or similar commands.
+
+Verify coordinator authority with `azami member show` and the Team definition. Ask for a seat if needed. Resolve ambiguity with `--team` or the intended pane. Keep seated authority for same-Formation follow-ons.
 
 ## Define bounded work
 
@@ -30,9 +32,9 @@ Keep `result.task_id` and the Command ID. Put the request in `--summary` instead
 azami --json task wait '[FIRST TASK ID]' '[SECOND TASK ID]' --team '[TEAM ID]' --progress
 ```
 
-Wait defaults to Results. `--progress` includes questions and blockers. Use the matched Report text in `result.body`. If `result.body_read_command` is present, follow it to read that Report. Continue with `--after '[NEXT CURSOR]'` from `result.next_cursor`, keeping the Tasks, Team and `--progress`. Stop on accepted or canceled Tasks. Resolve blockers and verify completion.
+Wait defaults to Results. `--progress` includes questions and blockers. Read `result.body` or follow `result.body_read_command`. Continue with `--after` and `result.next_cursor`, keeping Tasks, Team and `--progress`. Stop on accepted or canceled Tasks. Resolve blockers and verify completion.
 
-Before resending, inspect Team state, reports and Delivery evidence. Follow recovery using the original identity and input. Avoid duplicate writes. Reports do not prove receipt.
+Before resending, inspect Team state, Reports and Delivery evidence. Recover with the original identity and input. Avoid duplicate writes. Reports do not prove receipt.
 
 - Read a notified Message with `azami message read '[MESSAGE ID]' --team '[YOUR TEAM ID]'`. Expecting a Message? Check with `azami message read --team '[YOUR TEAM ID]'`.
 - After reading, continue your Task unless directed otherwise. Reply by Message when needed. Use Task Results for work outcomes.
