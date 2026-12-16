@@ -63,6 +63,7 @@ cli-option-touching = Allow edits to this repository-relative path. Repeat to ad
 cli-option-acceptance = State what must be true before accepting the result. Repeat --acceptance for each condition.
 cli-option-task = Select the Task by its ID.
 cli-option-kind = Select progress or result. The report text is read from standard input.
+cli-option-task-wait-after = Resume a Result or Progress wait from next_cursor. With Task IDs omitted, already returned Results are skipped.
 cli-option-after = Continue after the sequence returned by the previous page.
 cli-option-task-list-after = Continue with the cursor returned by the previous page for the same seat.
 cli-option-task-list-all = Include closed and canceled Tasks with cancellation and Delivery history.
@@ -470,6 +471,14 @@ cli-service-linger = Optional startup without login (changes account-wide linger
 
 cli-service-linux-login = Starts with the user manager; existing linger can allow startup without login. Does not respawn after a crash.
 cli-error-task-wait-timeout = No matching report was observed before the deadline.
+cli-task-wait-timeout-empty = The deadline passed. The last check found no readable open Tasks.
+cli-task-wait-timeout-open = The last check found open Tasks. No matching Report arrived before the timeout.
+cli-task-wait-timeout-unchecked = The deadline passed before the open Tasks could be checked.
+cli-task-wait-coordinator = Waiting without Task IDs requires the current coordinator seat. To wait from this seat, name a Task whose Reports you can read.
+cli-task-wait-invalid-cursor = This cursor does not match the selected Team, Member or Report filter. Use its original wait or restart without --after.
+cli-task-wait-unsupported = This Server does not support waiting without Task IDs. Wait with explicit Task IDs or ask the Operator to update the Server.
+cli-task-wait-review-and-close = After reviewing the Result, close the Task if appropriate.
+cli-task-wait-read-on = To leave this Task open and read on, run the following command.
 cli-error-task-wait-interrupted = Task report waiting was interrupted.
 cli-task-wait-progress = progress (not completion)
 cli-task-wait-remove-rejected = Remove the failed Task and use the next command to wait for the remaining Tasks.
@@ -632,7 +641,9 @@ cli-command-task-close = Accept the result and close an explicit Task.
 
 cli-command-task-cancel = Cancel an explicit Task and record the reason.
 
-cli-command-task-wait = Wait for a report from explicit Tasks and read its body. --after resumes either wait mode. Results are never hidden.
+cli-command-task-wait =
+    Wait for Results from open Tasks in this Team, including Tasks added while you wait. After checking a Result and closing the Task, run the same command to wait for the next one. To read on while leaving a Task open, use the continuation command shown in the output. If you lose that command, run the same wait again. You may see a Report from an open Task again.
+    Omit Task IDs to use this mode as the current coordinator. Supply Task IDs to watch explicit work. Use --progress to also return on Progress.
 
 cli-example-member-add = Use azami pane list for window labels (no --operator from a seat). For identity_pending, ask the person in that pane to complete one turn, then inspect again.
 cli-examples-member-add =

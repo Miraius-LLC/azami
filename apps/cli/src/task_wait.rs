@@ -11,7 +11,7 @@ use crate::{Failure, Language, MemberArgs, SuccessReport, quote_shell_word, writ
 pub struct TaskWaitArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    #[arg(required_unless_present = "task_option", value_name = "TASK")]
+    #[arg(value_name = "TASK")]
     pub tasks: Vec<String>,
     #[arg(long = "task", value_name = "TASK", num_args = 1.., action = clap::ArgAction::Append)]
     pub task_option: Vec<String>,
@@ -21,9 +21,205 @@ pub struct TaskWaitArgs {
     /// Also return on unseen progress; this does not mean the Task is complete.
     #[arg(long)]
     pub progress: bool,
-    /// Resume from next_cursor, suppressing consumed Progress. Results always match.
+    /// Resume from next_cursor. When Task IDs are omitted, skip already returned Results too.
     #[arg(long)]
     pub after: Option<String>,
+}
+
+impl TaskWaitArgs {
+    pub fn open_wait_command(&self, cursor: Option<&str>, json: bool) -> String {
+        let mut command = if json {
+            "azami --json task wait"
+        } else {
+            "azami task wait"
+        }
+        .to_owned();
+        if !self.actor.run.is_empty() {
+            command.push_str(&format!(" --team={}", quote_shell_word(&self.actor.run)));
+        }
+        command.push_str(&format!(" --timeout={}", self.timeout));
+        if self.progress {
+            command.push_str(" --progress");
+        }
+        if let Some(cursor) = cursor {
+            command.push_str(&format!(" --after={}", quote_shell_word(cursor)));
+        }
+        command
+    }
+
+    pub fn open_wait_timeout(&self, has_open: Option<bool>, json: bool) -> Failure {
+        let list = if json {
+            "azami --json task list"
+        } else {
+            "azami task list"
+        };
+        Failure::OpenTaskWaitTimeout {
+            command: self.open_wait_command(self.after.as_deref(), json),
+            list: if self.actor.run.is_empty() {
+                list.to_owned()
+            } else {
+                format!("{list} --team={}", quote_shell_word(&self.actor.run))
+            },
+            has_open,
+            cursor: self.after.clone(),
+        }
+    }
+
+    fn open_cursor(&self, sequence: i64) -> OpenCursor {
+        OpenCursor {
+            version: 2,
+            team: self.actor.run.clone(),
+            member: self.actor.as_member.clone(),
+            progress: self.progress,
+            sequence,
+        }
+    }
+
+    /// Decode the continuation scoped to the selected Team, Member and filter.
+    /// # Errors
+    /// Returns an argument diagnostic when the cursor has a different scope.
+    pub fn open_wait_after(&self) -> Result<i64, Failure> {
+        let Some(raw) = self.after.as_deref() else {
+            return Ok(0);
+        };
+        serde_json::from_str::<OpenCursor>(raw)
+            .ok()
+            .filter(|cursor| cursor.sequence >= 0 && *cursor == self.open_cursor(cursor.sequence))
+            .map(|cursor| cursor.sequence)
+            .ok_or(Failure::OpenTaskWaitCursor)
+    }
+
+    /// Render one Report and the available next commands.
+    /// # Errors
+    /// Returns an output failure if writing fails.
+    pub fn write_open_match(
+        &self,
+        reply: azami_client::formation_entry::OpenTaskWait,
+        mut output: impl Write,
+        json: bool,
+        language: Language,
+    ) -> Result<(), Failure> {
+        let report = reply
+            .report
+            .into_option()
+            .ok_or(Failure::InvalidArguments)?;
+        let kind = match report.kind.as_known() {
+            Some(ReportKind::Result) => "result",
+            Some(ReportKind::Progress) => "progress",
+            _ => {
+                return Err(Failure::MemberConnection(
+                    azami_client::ClientError::ProtocolIncompatible,
+                ));
+            }
+        };
+        let sequence = i64::try_from(report.sequence).map_err(|_| Failure::InvalidArguments)?;
+        let cursor = serde_json::to_string(&self.open_cursor(sequence))
+            .expect("cursor serialization is infallible");
+        let matched = TaskProgress {
+            task_id: report.assignment_id,
+            member_id: report.member_id,
+            report_id: report.report_id,
+            sequence: report.sequence,
+            previous_sequence: reply.previous_sequence,
+            kind,
+        };
+        let (body, read_command) =
+            wait_body(&matched, report.body.as_deref(), &self.actor.run, json);
+        let next = self.open_wait_command(Some(&cursor), json);
+        let close = (kind == "result").then(|| {
+            format!(
+                "azami task close {} --team={}",
+                quote_shell_word(&matched.task_id),
+                quote_shell_word(&self.actor.run)
+            )
+        });
+        if json {
+            let commands: Vec<_> = close.iter().chain(std::iter::once(&next)).collect();
+            return write_json(output, &SuccessReport { result: serde_json::json!({
+                "task_id": matched.task_id, "member_id": matched.member_id, "report_id": matched.report_id,
+                "kind": kind, "sequence": matched.sequence, "body": body, "body_read_command": read_command,
+                "next_cursor": cursor, "next_commands": commands,
+            }) }).map_err(Failure::OutputFailed);
+        }
+        write_metadata(&mut output, &matched, language)?;
+        write_wait_body(&mut output, body, read_command.as_deref(), language)?;
+        if let Some(close) = close {
+            let message =
+                crate::diagnostics::render(language, "cli-task-wait-review-and-close", &[]);
+            writeln!(
+                output,
+                "{message}
+{close}"
+            )
+            .map_err(Failure::OutputFailed)?;
+        }
+        let message = crate::diagnostics::render(language, "cli-task-wait-read-on", &[]);
+        writeln!(
+            output,
+            "{message}
+{next}"
+        )
+        .map_err(Failure::OutputFailed)
+    }
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct OpenCursor {
+    version: u8,
+    team: String,
+    member: String,
+    progress: bool,
+    sequence: i64,
+}
+
+fn wait_body<'a>(
+    matched: &TaskProgress,
+    body: Option<&'a str>,
+    team: &str,
+    json: bool,
+) -> (Option<std::borrow::Cow<'a, str>>, Option<String>) {
+    let body = body.map(|text| {
+        if json {
+            std::borrow::Cow::Borrowed(text)
+        } else {
+            std::borrow::Cow::Owned(super::formation::escape_terminal_text(text, true))
+        }
+    });
+    let oversized = body.as_deref().is_some_and(|text| {
+        if json {
+            serde_json::to_string(text).is_ok_and(|encoded| encoded.len() > 64 * 1024)
+        } else {
+            text.len() > 64 * 1024
+        }
+    });
+    let read_command = oversized.then(|| {
+        format!(
+            "azami task read {} --team={} --page-size=1 --page-token={}",
+            quote_shell_word(&matched.task_id),
+            quote_shell_word(team),
+            matched.previous_sequence
+        )
+    });
+    (body.filter(|_| !oversized), read_command)
+}
+
+fn write_wait_body(
+    mut output: impl Write,
+    body: Option<std::borrow::Cow<'_, str>>,
+    read_command: Option<&str>,
+    language: Language,
+) -> Result<(), Failure> {
+    let fallback = || crate::diagnostics::render(language, "cli-task-report-no-body", &[]);
+    let text = read_command
+        .map(std::borrow::Cow::Borrowed)
+        .or(body)
+        .unwrap_or_else(|| std::borrow::Cow::Owned(fallback()));
+    write!(output, "{text}").map_err(Failure::OutputFailed)?;
+    if !text.ends_with('\n') {
+        writeln!(output).map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,10 +270,10 @@ impl TaskWaitState {
             }
         }
         args.tasks = unique;
-        if args.tasks.is_empty() || args.timeout == 0 {
+        if args.timeout == 0 {
             return Err(Failure::InvalidArguments);
         }
-        let cursor = match &args.after {
+        let cursor = match args.after.as_ref().filter(|_| !args.tasks.is_empty()) {
             Some(raw) if raw.len() <= 65536 => {
                 let cursor: Cursor =
                     serde_json::from_str(raw).map_err(|_| Failure::InvalidArguments)?;
@@ -290,44 +486,12 @@ impl TaskWaitState {
             .iter()
             .filter(|id| **id != matched.task_id)
             .collect::<Vec<_>>();
-        // The inline limit applies to rendered text. Task read can still show
-        // the original body when escaping makes it too large for wait.
-        const INLINE_BYTES: usize = 64 * 1024;
-        let rendered = body.map(|text| super::formation::escape_terminal_text(text, true));
-        let oversized = body.is_some_and(|text| {
-            if json {
-                serde_json::to_string(text).is_ok_and(|encoded| encoded.len() > INLINE_BYTES)
-            } else {
-                rendered
-                    .as_ref()
-                    .is_some_and(|text| text.len() > INLINE_BYTES)
-            }
-        });
-        let read_command = oversized.then(|| {
-            format!(
-                "azami task read {} --team={} --page-size=1 --page-token={}",
-                quote_shell_word(&matched.task_id),
-                quote_shell_word(&self.args.actor.run),
-                matched.previous_sequence
-            )
-        });
+        let (body, read_command) = wait_body(matched, body, &self.args.actor.run, json);
         if json {
-            return write_json(output, &SuccessReport { result: serde_json::json!({"task_id": matched.task_id, "member_id": matched.member_id, "report_id": matched.report_id, "kind": matched.kind, "sequence": matched.sequence, "unconfirmed_task_ids": unconfirmed, "observed_progress": self.observed(), "next_cursor": self.cursor(), "body": body.filter(|_| !oversized), "body_read_command": read_command}) }).map_err(Failure::OutputFailed);
+            return write_json(output, &SuccessReport { result: serde_json::json!({"task_id": matched.task_id, "member_id": matched.member_id, "report_id": matched.report_id, "kind": matched.kind, "sequence": matched.sequence, "unconfirmed_task_ids": unconfirmed, "observed_progress": self.observed(), "next_cursor": self.cursor(), "body": body, "body_read_command": read_command}) }).map_err(Failure::OutputFailed);
         }
         write_metadata(&mut output, matched, language)?;
-        if let Some(command) = read_command {
-            writeln!(output, "{command}").map_err(Failure::OutputFailed)?;
-        } else if let Some(text) = rendered {
-            write!(output, "{text}").map_err(Failure::OutputFailed)?;
-            if !text.ends_with('\n') {
-                writeln!(output).map_err(Failure::OutputFailed)?;
-            }
-        } else {
-            let message =
-                super::formation::render_run_message(language, "cli-task-report-no-body", &[])
-                    .unwrap_or_else(|| "Report body is unavailable.".to_owned());
-            writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
-        }
+        write_wait_body(&mut output, body, read_command.as_deref(), language)?;
         for progress in self
             .observed
             .values()
@@ -398,6 +562,61 @@ fn write_metadata(
 mod tests {
     use super::*;
     use azami_client::AssignmentReport;
+
+    #[test]
+    fn open_wait_outputs_results_and_timeouts_in_both_languages() {
+        let mut args = state(false, None).args;
+        args.tasks.clear();
+        let reply = |kind| azami_client::formation_entry::OpenTaskWait {
+            report: Some(report("task:a", 18, kind)).into(),
+            has_open_tasks: true,
+            ..Default::default()
+        };
+        for (language, close, empty) in [
+            (
+                Language::English,
+                "After reviewing",
+                "no readable open Tasks",
+            ),
+            (
+                Language::Japanese,
+                "結果を確認",
+                "未完了の Task がありません",
+            ),
+        ] {
+            let mut output = Vec::new();
+            args.write_open_match(reply(ReportKind::Result), &mut output, false, language)
+                .unwrap();
+            let text = String::from_utf8(output).unwrap();
+            assert!(text.contains(close));
+            assert!(text.contains("azami task close 'task:a' --team='run:test'"));
+            let timeout = args.open_wait_timeout(Some(false), false);
+            let report = timeout.terminal_report(language);
+            assert_eq!(report.exit_code, 7);
+            assert!(report.message.contains(empty), "{report:?}");
+            assert_eq!(report.next_commands.len(), 2);
+        }
+        args.progress = true;
+        let mut output = Vec::new();
+        args.write_open_match(
+            reply(ReportKind::Progress),
+            &mut output,
+            true,
+            Language::English,
+        )
+        .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        let result = &json["result"];
+        assert_eq!(result["kind"], "progress");
+        assert_eq!(result["next_commands"].as_array().unwrap().len(), 1);
+        args.after = Some(result["next_cursor"].as_str().unwrap().to_owned());
+        assert_eq!(args.open_wait_after().unwrap(), 18);
+        args.progress = false;
+        assert!(matches!(
+            args.open_wait_after(),
+            Err(Failure::OpenTaskWaitCursor)
+        ));
+    }
 
     fn state(progress: bool, after: Option<String>) -> TaskWaitState {
         TaskWaitState::new(TaskWaitArgs {

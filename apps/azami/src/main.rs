@@ -621,7 +621,16 @@ async fn run_with_context(
                 tokio::signal::ctrl_c(),
                 "azami task wait --help".into(),
             )
-            .await?;
+            .await
+            .map_err(|error| match error {
+                Failure::TaskWaitTimeout { .. } if args.tasks.is_empty() => {
+                    args.open_wait_timeout(None, json)
+                }
+                error => error,
+            })?;
+            if preparation.is_none() && args.tasks.is_empty() {
+                return Err(Failure::OpenTaskWaitUnsupported);
+            }
             preparation.map(|(actor, reader)| {
                 args.actor = actor;
                 TaskWaitReader {
@@ -3194,6 +3203,14 @@ async fn run_task_wait(
                         .read(*request, deadline)
                         .await
                         .map(|batch| ReadResult::WaitBatch(Box::new(batch))),
+                    #[cfg(unix)]
+                    ReadCommand::ReadOpenWait(request) => match &reader.reader {
+                        TaskWaitChannel::Prepared(reader) => reader
+                            .read_open_wait(*request, deadline)
+                            .await
+                            .map(|reply| ReadResult::OpenWait(Box::new(reply))),
+                        TaskWaitChannel::Legacy(_) => Err(ClientError::ProtocolIncompatible),
+                    },
                     ReadCommand::ReadTask(request) => reader
                         .reader
                         .read_body(*request)
@@ -3217,6 +3234,68 @@ async fn run_task_wait(
         )
         .await
     };
+    if state.args.tasks.is_empty() {
+        if batch_size == 1 {
+            return Err(Failure::OpenTaskWaitUnsupported);
+        }
+        let args = &state.args;
+        let after = args.open_wait_after()?;
+        let command = args.open_wait_command(args.after.as_deref(), json);
+        let mut has_open = None;
+        let mut polling = TaskWaitPolling::new(1);
+        loop {
+            let step = async {
+                let hold_ms = deadline
+                    .saturating_duration_since(tokio::time::Instant::now())
+                    .saturating_sub(std::time::Duration::from_millis(100))
+                    .as_millis()
+                    .min(u128::from(azami_client::formation_entry::WAIT_HOLD_MS));
+                let request = azami_client::formation_entry::ReadOpenTaskWait {
+                    after,
+                    progress: args.progress,
+                    hold_ms: u32::try_from(hold_ms).expect("bounded hold"),
+                    ..Default::default()
+                };
+                let ReadResult::OpenWait(reply) =
+                    read(ReadCommand::from(request), args, command.clone()).await?
+                else {
+                    return Err(Failure::OpenTaskWaitUnsupported);
+                };
+                has_open = Some(reply.has_open_tasks);
+                if reply.report.as_option().is_some() {
+                    return Ok(Some(reply));
+                }
+                if !reply.held {
+                    tokio::time::sleep(polling.delay(false)).await;
+                }
+                Ok(None)
+            };
+            match task_wait_step(deadline, step, tokio::signal::ctrl_c(), command.clone()).await {
+                Ok(Some(reply)) => return args.write_open_match(*reply, output, json, language),
+                Ok(None) => {}
+                Err(Failure::TaskWaitTimeout { .. }) => {
+                    return Err(args.open_wait_timeout(has_open, json));
+                }
+                Err(Failure::TaskWaitReportsRead { error, .. })
+                    if error.code() == "run_actor_required" =>
+                {
+                    return Err(Failure::OpenTaskWaitCoordinator);
+                }
+                Err(error) => {
+                    let Some(cursor) = args.after.clone() else {
+                        return Err(error);
+                    };
+                    return Err(Failure::TaskWaitContext {
+                        error: Box::new(error),
+                        observed_progress: Vec::new(),
+                        rejected_task: None,
+                        next_cursor: cursor,
+                        resume: None,
+                    });
+                }
+            }
+        }
+    }
     let matched = run_task_wait_batches(
         &mut state,
         batch_size,

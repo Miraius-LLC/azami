@@ -2466,6 +2466,140 @@ async fn pending_result_wait_survives_worker_observation_gap_and_server_replacem
     herdr.abort();
 }
 
+#[tokio::test]
+async fn open_task_wait_follows_reports_and_preserves_continuation() {
+    check_open_task_wait(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_open_task_wait_follows_reports_and_preserves_continuation() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_OPEN_WAIT_URL").unwrap();
+    check_open_task_wait(Some(&url)).await;
+}
+
+async fn check_open_task_wait(database: Option<&str>) {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
+    let wait = ["task", "wait", "--team", TEAM, "--timeout", "1"];
+
+    let (status, empty) = fixture.invoke_from(binary, PANE, &wait, None, false).await;
+    assert_eq!(status.code(), Some(7), "{empty}");
+    assert!(
+        empty["message"]
+            .as_str()
+            .unwrap()
+            .contains("no readable open Tasks")
+    );
+    assert_eq!(
+        empty["next_commands"][1],
+        "azami --json task list --team='run:entry-compat'"
+    );
+
+    let (status, refused) = fixture
+        .invoke_from(binary, REVIEW_PANE, &wait, None, false)
+        .await;
+    assert_eq!(status.code(), Some(6), "{refused}");
+    assert_eq!(refused["code"], "team_actor_required");
+    assert_eq!(refused["next_commands"][0], "azami task wait --help");
+
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    let (status, first) = {
+        let pending = fixture.invoke_from(
+            binary,
+            PANE,
+            &["task", "wait", "--team", TEAM, "--timeout", "8"],
+            None,
+            false,
+        );
+        let mut pending = std::pin::pin!(pending);
+        tokio::select! {
+            result = &mut pending => panic!("open wait returned before a Report: {result:?}"),
+            () = trace.wait_for_calls(EXECUTE_ENTRY, 2) => {}
+        }
+        successful_member(&fixture, binary, PANE, CREATE, None).await;
+        successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+        pending.await
+    };
+    assert!(status.success(), "{first}");
+    let first = &first["result"];
+    assert_eq!(first["body"], REPORT);
+    assert!(first.get("unconfirmed_task_ids").is_none());
+    assert_eq!(
+        first["next_commands"][0],
+        "azami task close 'task:matrix-task' --team='run:entry-compat'"
+    );
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let resume = [
+        "task",
+        "wait",
+        "--team",
+        TEAM,
+        "--timeout",
+        "1",
+        "--after",
+        cursor,
+    ];
+    let (status, exhausted) = fixture
+        .invoke_from(binary, PANE, &resume, None, false)
+        .await;
+    assert_eq!(status.code(), Some(7), "{exhausted}");
+    assert!(
+        exhausted["message"]
+            .as_str()
+            .unwrap()
+            .contains("found open Tasks")
+    );
+    assert_eq!(exhausted["next_cursor"], cursor);
+    assert!(
+        exhausted["next_commands"][0]
+            .as_str()
+            .unwrap()
+            .contains(cursor)
+    );
+
+    for index in 0..15 {
+        let id = format!("no-report-{index}");
+        let mut create = CREATE.to_vec();
+        *create.last_mut().unwrap() = &id;
+        successful_member(&fixture, binary, PANE, &create, None).await;
+    }
+    let mut create = CREATE.to_vec();
+    *create.last_mut().unwrap() = "other-task";
+    successful_member(&fixture, binary, PANE, &create, None).await;
+    let mut report = WRITE.to_vec();
+    report[5] = "task:other-task";
+    *report.last_mut().unwrap() = "other-report";
+    successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &report,
+        Some("Review found a failure."),
+    )
+    .await;
+    let next = successful_member(&fixture, binary, PANE, &resume, None).await;
+    assert_eq!(next["result"]["report_id"], "report:other-report");
+    assert_eq!(next["result"]["body"], "Review found a failure.");
+    let repeated = successful_member(&fixture, binary, PANE, &wait, None).await;
+    assert_eq!(repeated["result"]["report_id"], "report:matrix-report");
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "close", "task:matrix-task", "--team", TEAM],
+        None,
+    )
+    .await;
+    let remaining = successful_member(&fixture, binary, PANE, &wait, None).await;
+    assert_eq!(remaining["result"]["report_id"], "report:other-report");
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
 async fn successful_member(
     fixture: &Fixture,
     cli: &Path,

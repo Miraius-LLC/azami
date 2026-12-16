@@ -21,11 +21,16 @@ fn public_paths(command: &clap::Command, paths: &mut Vec<Vec<String>>, path: Vec
 
 #[test]
 fn task_wait_help_explains_resume_in_either_mode() {
-    for (language, expected) in [
-        ("en", "--after resumes either wait mode"),
+    for (language, resume, skips) in [
+        (
+            "en",
+            "Resume a Result or Progress wait from next_cursor",
+            "already returned Results are skipped",
+        ),
         (
             "ja",
-            "--after は通常の待機と --progress のどちらでも使えます",
+            "通常の待機と --progress のどちらでも next_cursor から続けます",
+            "受け取り済みの Result も飛ばします",
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
@@ -35,7 +40,10 @@ fn task_wait_help_explains_resume_in_either_mode() {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
-        assert!(help.contains(expected), "{help}");
+        assert!(
+            help.contains(resume) && help.contains(skips) && help.contains("[TASK]..."),
+            "{help}"
+        );
     }
 }
 

@@ -964,8 +964,21 @@ pub(super) async fn wait_reader(
     Failure,
 > {
     let deadline = super::wait_preparation_deadline(wait_deadline)?;
-    let intent = Intent::TaskWait { tasks: &args.tasks };
-    let Some(mut prepared) = prepare(&args.actor, intent, None, false, binding, deadline).await?
+    let intent = if args.tasks.is_empty() {
+        Intent::TaskWaitOpen
+    } else {
+        Intent::TaskWait { tasks: &args.tasks }
+    };
+    let Some(mut prepared) = prepare(&args.actor, intent, None, false, binding, deadline)
+        .await
+        .map_err(|error| match error {
+            Failure::MemberConnection(ClientError::ProtocolIncompatible)
+                if args.tasks.is_empty() =>
+            {
+                Failure::OpenTaskWaitUnsupported
+            }
+            error => error,
+        })?
     else {
         return Ok(None);
     };
