@@ -78,36 +78,6 @@ explicit seating for a replacement.
 - **THEN** restarting the Worker leaves the terminal processes and the user's draft in place
 - **AND** Delivery can use the same live attachment only after re-verification
 
-### Requirement: Enable explicit Compact only with safe turn arbitration
-
-Azami SHALL keep Compact unavailable until the runtime can arbitrate with
-human-started turns without interrupting them. If enabled, only a seated
-coordinator's explicit Task close request can compact the Task's current
-assignee on the verified runtime. Azami SHALL report close and Compact
-outcomes separately, and each close intent can submit Compact at most once.
-
-#### Scenario: A human turn wins the race
-
-- **WHEN** a human turn starts before Compact is admitted, including after an idle observation
-- **THEN** the Compact request is refused as busy or serialized without interrupting the human turn
-- **AND** Azami never submits the human draft as part of the operation
-
-#### Scenario: The assignee is ineligible
-
-- **WHEN** the assignee changes seats before dispatch, has another active Task or unresolved input, or lacks an eligible native runtime
-- **THEN** Compact is skipped or refused and the close outcome is reported independently
-
-#### Scenario: Close is retried after an uncertain Compact
-
-- **WHEN** a close committed and Compact might have started but the runtime result was lost
-- **THEN** the original close remains recorded and the Compact result stays uncertain until correlated completion is available
-- **AND** repeating the same Command ID submits no second Compact
-
-#### Scenario: The runtime acknowledges without completion
-
-- **WHEN** the Compact request is acknowledged but correlated completion is absent
-- **THEN** the output does not report successful compaction
-
 ### Requirement: Qualify support outside Herdr
 
 Azami SHALL describe the initial supported launch as a Herdr workflow.
@@ -119,3 +89,58 @@ command in that terminal.
 
 - **WHEN** a stock TUI attaches to its App Server in another terminal and seating or Receipt verification is missing
 - **THEN** that terminal is excluded from the support claim
+
+### Requirement: Pin the seat to the live attachment generation
+
+The owned path SHALL include a fresh attachment generation in the
+existing opaque seat session identity. It SHALL track the native hook
+session ID and thread ID separately. A matching first hook or Worker
+restart SHALL preserve the opaque identity only for the same continuously
+live attachment.
+
+#### Scenario: A replacement reuses a native ID
+
+- **WHEN** the TUI switches, clears, forks, or a new launch replaces it, even if the native session ID or socket pathname is reused
+- **THEN** the old opaque identity cannot become current again
+- **AND** old-seat Member operations and input for its undelivered Tasks are refused
+- **AND** the replacement needs explicit seating
+
+#### Scenario: Startup or proof fails
+
+- **WHEN** the launch is canceled or cannot verify its attachment within 30 seconds
+- **THEN** the pane is unavailable for seating and only launch-owned children and files are cleaned up
+- **AND** loss of the proof connection after startup makes the pane immediately unready without changing the TUI or its draft
+
+### Requirement: Check the generation atomically with native enqueue
+
+Azami SHALL enable owned seating and delivery only for a qualified runtime
+that verifies the exact thread and expected generation against the current
+TUI attachment at the point it commits the native enqueue. Each launch
+SHALL establish that this capability is in use and prove its live
+attachment. A missing capability, a lost proof, or evidence only that a
+thread is loaded SHALL leave the owned route unready.
+
+#### Scenario: A switch wins while an enqueue is paused
+
+- **GIVEN** a native request for the old attachment is paused after target selection
+- **WHEN** the TUI switches to another loaded thread, clears, or forks before the request can commit
+- **THEN** the runtime rejects the stale request without enqueueing to either thread
+
+#### Scenario: Enqueue wins before a switch
+
+- **WHEN** a native request commits against the current generation before the TUI switches
+- **THEN** that request can start at most one turn and only on the original thread
+
+### Requirement: Reconcile the original Receipt after restart
+
+Azami SHALL establish one matching native session in the pane observation
+before the first hook and use ordinary hook trust settings. A Receipt
+SHALL correlate to the original Delivery, its native session and verified
+opaque seat identity.
+
+#### Scenario: A late Receipt follows a lost response and Worker restart
+
+- **WHEN** input may have been accepted, the response was lost, and the Worker restarted
+- **THEN** a late correlated Receipt resolves only the original attempt
+- **AND** without that Receipt the attempt stays uncertain
+- **AND** neither outcome causes another enqueue or any terminal input
