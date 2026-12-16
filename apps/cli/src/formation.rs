@@ -131,15 +131,83 @@ pub async fn end_run(client: &Client, run: String, command_id: &str) -> Result<S
         })
         .await
         .map(|reply| reply.run_id)
-        .map_err(|error| Failure::RunEnd {
-            error,
-            inspect_command: status_command(&run),
-            retry_command: format!(
-                "azami team close --team={} --command-id={}",
-                quote_shell_word(&run),
-                quote_shell_word(command_id)
-            ),
-        })
+        .map_err(|error| team_close_failure(error, &run, command_id))
+}
+
+/// Keep the immutable Team and command ID in Team close recovery guidance.
+pub fn team_close_failure(error: ClientError, run: &str, command_id: &str) -> Failure {
+    Failure::RunEnd {
+        error,
+        inspect_command: status_command(run),
+        retry_command: format!(
+            "azami team close --team={} --command-id={}",
+            quote_shell_word(run),
+            quote_shell_word(command_id)
+        ),
+    }
+}
+
+/// Use the supplied command ID for retry, or create one before dispatch.
+pub fn team_close_command_id(command_id: Option<&str>) -> String {
+    command_id.map_or_else(|| new_command_id("end"), str::to_owned)
+}
+
+/// Explain Team rename failure without losing the original Team or command.
+pub fn team_rename_failure(
+    error: ClientError,
+    run: &str,
+    command_id: &str,
+    operator: bool,
+) -> Failure {
+    if !operator
+        && matches!(
+            error.code(),
+            "run_ended"
+                | "seat_binding_changed"
+                | "run_actor_required"
+                | "client_member_credential_rejected"
+        )
+    {
+        return Failure::TeamRenameAuthorityLost {
+            inspect: team_inspection_command(run, true),
+        };
+    }
+    Failure::RunWrite {
+        error,
+        subcommand: "rename",
+        inspect_command: Some(status_command(run)),
+        command_id: Some(command_id.to_owned()),
+    }
+}
+
+/// Render a recorded Team rename with its original command ID.
+///
+/// # Errors
+/// Returns recovery guidance if the write committed but output failed.
+pub fn write_team_rename_result(
+    output: impl Write,
+    result: azami_client::RenameTeamResponse,
+    command_id: String,
+    operator: bool,
+    json: bool,
+    language: Language,
+) -> Result<RecordedWrite, Failure> {
+    let recorded = RecordedWrite {
+        summary_key: "cli-run-renamed",
+        inspect: team_inspection_command(&result.team_id, operator),
+        recorded_id: result.team_id,
+        command_id,
+    };
+    write_named_team_result(
+        output,
+        &recorded.recorded_id,
+        &result.team_name,
+        &recorded.command_id,
+        json,
+        language,
+    )
+    .map_err(|error| recorded.output_failure(error))?;
+    Ok(recorded)
 }
 
 /// Write the successful result using the selected terminal language or JSON.
@@ -1484,6 +1552,18 @@ impl CloseArgs {
         normalize_target(&mut self.task, self.task_option.take(), true)
     }
 
+    pub fn prepare_request(&self) -> CloseAssignmentRequest {
+        CloseAssignmentRequest {
+            command_id: self
+                .command_id
+                .clone()
+                .unwrap_or_else(|| new_command_id("close")),
+            run_id: self.actor.run.clone(),
+            assignment_id: self.task.clone(),
+            ..Default::default()
+        }
+    }
+
     /// Record one closure and render the Task and command IDs.
     ///
     /// # Errors
@@ -1495,17 +1575,27 @@ impl CloseArgs {
         json: bool,
         language: Language,
     ) -> Result<RecordedWrite, Failure> {
-        let id = self.command_id.unwrap_or_else(|| new_command_id("close"));
+        let request = self.prepare_request();
+        let id = request.command_id.clone();
         let inspect = self.actor.status_command();
         let result = client
-            .close_task(CloseAssignmentRequest {
-                command_id: id.clone(),
-                run_id: self.actor.run,
-                assignment_id: self.task,
-                ..Default::default()
-            })
+            .close_task(request)
             .await
             .map_err(|error| task_completion_failure(error, "close", &id, inspect.clone()))?;
+        Self::write_result(output, result, id, inspect, json, language)
+    }
+
+    /// Render a committed closure.
+    /// # Errors
+    /// Returns a typed failure if the result cannot be written.
+    pub fn write_result(
+        output: impl Write,
+        result: azami_client::CloseAssignmentResponse,
+        id: String,
+        inspect: String,
+        json: bool,
+        language: Language,
+    ) -> Result<RecordedWrite, Failure> {
         let recorded = RecordedWrite {
             summary_key: "cli-task-closed",
             recorded_id: result.assignment_id,
@@ -1525,7 +1615,7 @@ impl CloseArgs {
     }
 }
 
-fn task_completion_failure(
+pub fn task_completion_failure(
     error: TaskCompletionError,
     subcommand: &'static str,
     command_id: &str,
@@ -1602,6 +1692,29 @@ impl CancelArgs {
         })
     }
 
+    pub fn prepare_request(&self) -> CancelAssignmentRequest {
+        let team_name = self
+            .operator
+            .then(|| azami_formation::TeamName::parse(&self.run).ok())
+            .flatten()
+            .map(Into::into);
+        CancelAssignmentRequest {
+            command_id: self
+                .command_id
+                .clone()
+                .unwrap_or_else(|| new_command_id("cancel")),
+            run_id: if team_name.is_some() {
+                String::new()
+            } else {
+                self.run.clone()
+            },
+            team_name,
+            assignment_id: self.task.clone(),
+            reason: self.reason.clone(),
+            ..Default::default()
+        }
+    }
+
     /// Record and render the cancellation.
     ///
     /// # Errors
@@ -1609,7 +1722,7 @@ impl CancelArgs {
     pub async fn execute(
         self,
         client: &Client,
-        mut output: impl Write,
+        output: impl Write,
         json: bool,
         language: Language,
     ) -> Result<RecordedWrite, Failure> {
@@ -1622,32 +1735,38 @@ impl CancelArgs {
                 quote_shell_word(&self.run)
             )
         });
-        let id = self.command_id.unwrap_or_else(|| new_command_id("cancel"));
-        let team_name = self
-            .operator
-            .then(|| azami_formation::TeamName::parse(&self.run).ok())
-            .flatten()
-            .map(Into::into);
+        let request = self.prepare_request();
+        let id = request.command_id.clone();
         let result = client
-            .cancel_task(CancelAssignmentRequest {
-                command_id: id.clone(),
-                run_id: if team_name.is_some() {
-                    String::new()
-                } else {
-                    self.run
-                },
-                team_name,
-                assignment_id: self.task,
-                reason: self.reason,
-                ..Default::default()
-            })
+            .cancel_task(request)
             .await
             .map_err(|error| task_completion_failure(error, "cancel", &id, inspect.clone()))?;
+        Self::write_result(
+            output,
+            result,
+            id,
+            operator_inspect.unwrap_or(inspect),
+            json,
+            language,
+        )
+    }
+
+    /// Render a committed cancellation and its notice state.
+    /// # Errors
+    /// Returns a typed failure if the result cannot be written.
+    pub fn write_result(
+        mut output: impl Write,
+        result: azami_client::CancelAssignmentResponse,
+        id: String,
+        inspect: String,
+        json: bool,
+        language: Language,
+    ) -> Result<RecordedWrite, Failure> {
         let recorded = RecordedWrite {
             summary_key: "cli-task-canceled",
             recorded_id: result.assignment_id,
             command_id: id,
-            inspect: operator_inspect.unwrap_or(inspect),
+            inspect,
         };
         if json {
             write_json(
@@ -3252,7 +3371,6 @@ impl RunSubcommand {
                 azami_formation::TeamName::parse(&name).map_err(|_| Failure::TeamNameInvalid {
                     subcommand: "rename",
                 })?;
-                let inspect = status_command(&run);
                 let result = client
                     .rename_team(azami_client::RenameTeamRequest {
                         team_id: run.clone(),
@@ -3261,43 +3379,11 @@ impl RunSubcommand {
                         ..Default::default()
                     })
                     .await
-                    .map_err(|error| {
-                        if !operator
-                            && matches!(
-                                error.code(),
-                                "run_ended"
-                                    | "seat_binding_changed"
-                                    | "run_actor_required"
-                                    | "client_member_credential_rejected"
-                            )
-                        {
-                            return Failure::TeamRenameAuthorityLost {
-                                inspect: team_inspection_command(&run, true),
-                            };
-                        }
-                        Failure::RunWrite {
-                            error,
-                            subcommand: "rename",
-                            inspect_command: Some(inspect),
-                            command_id: Some(command_id.clone()),
-                        }
-                    })?;
-                let recorded = RecordedWrite {
-                    summary_key: "cli-run-renamed",
-                    inspect: team_inspection_command(&result.team_id, operator),
-                    recorded_id: result.team_id,
-                    command_id,
-                };
-                write_named_team_result(
-                    output,
-                    &recorded.recorded_id,
-                    &result.team_name,
-                    &recorded.command_id,
-                    json,
-                    language,
+                    .map_err(|error| team_rename_failure(error, &run, &command_id, operator))?;
+                return write_team_rename_result(
+                    output, result, command_id, operator, json, language,
                 )
-                .map_err(|error| recorded.output_failure(error))?;
-                return Ok(Some(recorded));
+                .map(Some);
             }
             Self::Seat {
                 run,
@@ -3377,7 +3463,7 @@ impl RunSubcommand {
             Self::End {
                 run, command_id, ..
             } => {
-                let id = command_id.unwrap_or_else(|| new_command_id("end"));
+                let id = team_close_command_id(command_id.as_deref());
                 (
                     end_run(client, run.ok_or(Failure::InvalidArguments)?, &id).await?,
                     id,

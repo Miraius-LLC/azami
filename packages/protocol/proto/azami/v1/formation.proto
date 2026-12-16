@@ -205,6 +205,8 @@ service FormationService {
   // Validate a TOML Formation and start a Run when it is valid.
   rpc StartRun(StartRunRequest) returns (StartRunResponse);
 
+  // Keep legacy Member credential acceptance through the migration release.
+  // Retire that authority in release N+1 per ADR 0003. Operator calls remain.
   rpc RenameTeam(RenameTeamRequest) returns (RenameTeamResponse);
 
   // Create a bounded Assignment and schedule its Message for Delivery.
@@ -214,13 +216,19 @@ service FormationService {
   rpc SubmitReport(SubmitReportRequest) returns (SubmitReportResponse);
 
   // Accept a result and close a non-code Assignment as the current coordinator.
+  // Keep the Member credential route through release N. Remove this RPC in N+1
+  // once all clients use ExecuteFormationEntry, per ADR 0003.
   rpc CloseAssignment(CloseAssignmentRequest) returns (CloseAssignmentResponse);
+  // Keep legacy Member credential acceptance through release N. Remove that
+  // authority in N+1 per ADR 0003. Explicit Operator cancellation remains.
   rpc CancelAssignment(CancelAssignmentRequest) returns (CancelAssignmentResponse);
 
   // Apply a confirmed batch of seating changes to an existing Run.
   rpc ApplySeatingPlan(ApplySeatingPlanRequest) returns (ApplySeatingPlanResponse);
 
   // End a Run once the lifecycle permits closure.
+  // Keep legacy Member credential acceptance through the migration release.
+  // Retire that authority in release N+1 per ADR 0003. Operator calls remain.
   rpc EndRun(EndRunRequest) returns (EndRunResponse);
 
   // Record an unknown input outcome once the admission has expired.
@@ -1429,6 +1437,10 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_TEAM_LIST = 10;
   FORMATION_ENTRY_ROUTE_MEMBER_LIST = 11;
   FORMATION_ENTRY_ROUTE_PANE_LIST = 12;
+  FORMATION_ENTRY_ROUTE_TASK_CLOSE = 13;
+  FORMATION_ENTRY_ROUTE_TASK_CANCEL = 14;
+  FORMATION_ENTRY_ROUTE_TEAM_RENAME = 15;
+  FORMATION_ENTRY_ROUTE_TEAM_CLOSE = 16;
 }
 
 message PrepareFormationEntryRequest {
@@ -1478,6 +1490,10 @@ message ExecuteFormationEntryRequest {
     SubmitTeamMessage submit_message = 9;
     ListActiveTeamsRequest list_teams = 10;
     ListMemberPanesRequest list_panes = 11;
+    CloseAssignmentRequest close_task = 12;
+    CancelAssignmentRequest cancel_task = 13;
+    RenameTeamRequest rename_team = 14;
+    EndRunRequest close_team = 15;
   }
 }
 
@@ -1538,5 +1554,9 @@ message ExecuteFormationEntryResponse {
     TeamMessageResponse message = 8;
     ListActiveTeamsResponse teams = 9;
     ListMemberPanesResponse panes = 10;
+    CloseAssignmentResponse closed_task = 11;
+    CancelAssignmentResponse canceled_task = 12;
+    RenameTeamResponse renamed_team = 13;
+    EndRunResponse closed_team = 14;
   }
 }

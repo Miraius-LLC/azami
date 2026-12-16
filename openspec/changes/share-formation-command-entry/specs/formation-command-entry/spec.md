@@ -17,6 +17,19 @@ caller's authorized contexts.
 - **WHEN** a seated coordinator names another Member as Task recipient
 - **THEN** authority and provenance remain with the coordinator
 
+#### Scenario: Close or cancel a Task from a seated coordinator
+- **WHEN** the CLI closes or cancels an explicitly selected Task from its coordinator seat
+- **THEN** it prepares and executes on one connection, with the proof bound to the Team, Task, command ID and cancellation reason when applicable
+- **AND** execution spends the proof on success or refusal and preserves the existing Task completion and cancellation notice rules
+- **AND** the Server retains its preceding CLI routes during this migration
+
+#### Scenario: Rename or close a Team from its coordinator seat
+
+- **WHEN** a seated coordinator renames or closes a Team selected by immutable ID
+- **THEN** the CLI uses one connection for Prepare and Execute, binding the proof to the Team, placement, command ID, operation, and new name when applicable
+- **AND** Execute spends the proof on success or refusal and retains the Team's existing authority and ledger checks
+- **AND** the Server accepts the preceding CLI's Member credential route during the migration
+
 #### Scenario: The eligible set changes
 - **WHEN** a second eligible seat appears after preparing a single-seat command with omitted selection
 - **THEN** execution is refused without picking either seat

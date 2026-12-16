@@ -173,14 +173,17 @@ Register other ignored tests, such as opt-in benchmarks, by their exact
 Nextest binary ID and test name in `NON_POSTGRES_IGNORED` in
 [`xtask/src/main.rs`](../xtask/src/main.rs).
 
-CI prepares separate, empty databases for PostgreSQL report, Stage B, and
-cross-Team Message and seated list smoke tests.
+CI prepares separate, empty databases for PostgreSQL report, Stage B,
+cross-Team Message, seated list, Task completion, and Team mutation smoke tests.
 Use `AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL` for new report ledger cases
 and `AZAMI_TEST_POSTGRES_REPORT_E2E_URL` for new report server cases in
 `cli_smoke`. Use `AZAMI_TEST_POSTGRES_STAGE_B_URL` for the Stage B Role addition
 and retry smoke test. Use `AZAMI_TEST_POSTGRES_MESSAGE_E2E_URL` for the cross-Node
 Message CLI and native notice restart test. Use
 `AZAMI_TEST_POSTGRES_SEATED_LIST_URL` for the shared-entry seated lists.
+`AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL` supplies the shared-entry Task
+close and cancel process fixture. Use `AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL`
+for shared-entry Team rename and close.
 Apply the production migrations in
 those cases. The setup
 checks database ownership, permission to create objects in the public
