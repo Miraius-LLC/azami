@@ -2823,25 +2823,14 @@ pub async fn list_panes(
     write_observed_panes(output, &view, json, language)
 }
 
-/// Read only the capability-gated Member inventory, never the full picker.
-pub async fn list_member_panes(
-    client: &Client,
-    actor: &MemberArgs,
+/// Render the restricted Member inventory.
+pub fn write_member_panes(
+    view: &azami_client::ListMemberPanesResponse,
     mut output: impl Write,
     machine: Option<&str>,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    let mut view = client
-        .list_member_panes(azami_client::ListMemberPanesRequest {
-            run_id: actor.run.clone(),
-            ..Default::default()
-        })
-        .await
-        .map_err(Failure::MemberConnection)?;
-    if let Some(machine) = machine {
-        view.panes.retain(|pane| pane.node_id == machine);
-    }
     #[derive(Serialize)]
     struct Pane<'a> {
         node_id: &'a str,
@@ -2854,6 +2843,7 @@ pub async fn list_member_panes(
     let panes: Vec<_> = view
         .panes
         .iter()
+        .filter(|pane| machine.is_none_or(|machine| pane.node_id == machine))
         .map(|pane| {
             let mut seating =
                 Seating::from_member(pane, if json { Language::English } else { language });

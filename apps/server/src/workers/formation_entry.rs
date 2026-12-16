@@ -65,6 +65,9 @@ impl RequestedEntry {
             Route::TaskList
             | Route::MemberShow
             | Route::TeamShow
+            | Route::TeamList
+            | Route::MemberList
+            | Route::PaneList
             | Route::MessageRead
             | Route::MessageWrite => true,
         }
@@ -94,6 +97,8 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             || request.target_ids.iter().any(|id| !valid_id(id))
             || (!request.team_id.is_empty() && !valid_id(&request.team_id))
             || (request.team_name.is_some() && !request.team_id.is_empty())
+            || (matches!(route, Route::TeamList | Route::PaneList)
+                && (request.team_name.is_some() || !request.team_id.is_empty()))
             || (writes && !valid_id(&request.command_id))
             || (!writes && !message_write && !request.command_id.is_empty())
             || (message_write
@@ -286,7 +291,11 @@ use azami_storage::{LedgerError, MemberEntryAccess, MemberEntryAuthorization, Me
 
 fn placement_access(route: Route) -> MemberEntryAccess {
     match route {
-        Route::TeamShow | Route::MessageRead => MemberEntryAccess::ReadSnapshot,
+        Route::TeamShow
+        | Route::MessageRead
+        | Route::TeamList
+        | Route::MemberList
+        | Route::PaneList => MemberEntryAccess::ReadSnapshot,
         _ => MemberEntryAccess::WriterFence,
     }
 }
@@ -576,8 +585,14 @@ impl WorkerTransport {
                     .await
             }
             None => {
-                let distinguish_unseated =
-                    matches!(scope.route, Route::TeamShow | Route::MemberShow);
+                let distinguish_unseated = matches!(
+                    scope.route,
+                    Route::TeamShow
+                        | Route::MemberShow
+                        | Route::MemberList
+                        | Route::TeamList
+                        | Route::PaneList
+                );
                 self.storage
                     .with_member_entry_authority(
                         query,
@@ -746,7 +761,11 @@ fn operation_authorized(
             recipient: &seat.member,
         }),
         Route::TeamShow if placement.ended => permits(RunIntent::ReadLateDeliveryReceipts),
-        Route::TeamShow | Route::MemberShow => permits(RunIntent::Status),
+        Route::TeamShow
+        | Route::MemberShow
+        | Route::MemberList
+        | Route::TeamList
+        | Route::PaneList => permits(RunIntent::Status),
         Route::MessageRead | Route::MessageWrite => true,
     }
 }
@@ -1158,6 +1177,52 @@ impl WorkerTransport {
         result
     }
 
+    async fn prepared_team_directory(
+        &self,
+        pending: &PreparedEntry,
+        token: &str,
+        request: &azami_protocol::azami::v1::ListActiveTeamsRequest,
+    ) -> Result<azami_protocol::azami::v1::ListActiveTeamsResponse, ConnectError> {
+        let placement = pending
+            .placements
+            .first()
+            .ok_or_else(member_selection_no_match)?;
+        let teams = self
+            .storage
+            .read_member_directory_snapshot(
+                MemberEntryQuery {
+                    binding: &pending.binding,
+                    team: None,
+                    team_name: None,
+                    authorize: None,
+                    allow_ended_coordinator: false,
+                    infer_task: false,
+                },
+                (&pending.origin, &pending.worker_digest),
+                |placements| {
+                    self.consume_read_proof(
+                        &PreparedEntry {
+                            placements,
+                            ..pending.clone()
+                        },
+                        token,
+                    )
+                },
+            )
+            .await
+            .map_err(preparation_storage_error);
+        let teams = self.finish_prepared_read(pending, token, teams)?;
+        let directory = azami_application::TeamDirectory::authorized(
+            &teams,
+            &prepared_principal(pending, placement),
+            request.machine_id.as_deref(),
+        )
+        .map_err(crate::run_commands::authorization_error)?;
+        self.confirm_entry_live(pending)
+            .map_err(|_| EntryError::Rejected.rpc_error())?;
+        crate::formation_reads::team_directory_response(directory, request)
+    }
+
     async fn execute_prepared_read(
         &self,
         command: WireCommand,
@@ -1240,7 +1305,35 @@ impl WorkerTransport {
                     ..Default::default()
                 }))
             }
-            WireCommand::Show(request) if matches!(route, Route::TeamShow | Route::MemberShow) => {
+            WireCommand::ListTeams(request) if route == Route::TeamList => {
+                pending.check_payload(Intent::TeamList(&request))?;
+                WireResult::Teams(Box::new(
+                    self.prepared_team_directory(&pending, token, &request)
+                        .await?,
+                ))
+            }
+            WireCommand::ListPanes(request)
+                if route == Route::PaneList && request.run_id.is_empty() =>
+            {
+                pending.check_payload(Intent::PaneList)?;
+                self.consume_prepared_read(&pending, token).await?;
+                let panes = crate::run_commands::member_pane_inventory(&self.connections);
+                self.confirm_entry_live(&pending)
+                    .map_err(|_| EntryError::Rejected.rpc_error())?;
+                WireResult::Panes(Box::new(panes))
+            }
+            WireCommand::Show(request)
+                if matches!(
+                    route,
+                    Route::TeamShow | Route::MemberShow | Route::MemberList
+                ) =>
+            {
+                if route == Route::MemberList {
+                    pending.check_payload(Intent::MemberList)?;
+                    if request.message_recipients_only != pending.request.team.is_some() {
+                        return Err(EntryError::Rejected.rpc_error());
+                    }
+                }
                 if pending.request.team.as_deref().unwrap_or_default() != request.run_id {
                     return Err(EntryError::Rejected.rpc_error());
                 }

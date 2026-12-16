@@ -486,6 +486,8 @@ const PATHS: &[&str] = &[
     EXCHANGE_CREDENTIAL,
     BASELINE_TEAM_MESSAGE,
     "FormationService/ListActiveTeams",
+    "FormationService/ListMemberPanes",
+    "FormationService/RenameTeam",
     "FormationService/ReadRunStatus",
     "FormationService/CreateAssignment",
     "FormationService/SubmitReport",
@@ -935,6 +937,17 @@ async fn start_worker(
     (worker, seats)
 }
 
+const LEGACY_RENAME: &[&str] = &[
+    "team",
+    "rename",
+    "--team",
+    TEAM,
+    "--name",
+    "fixture-renamed",
+    "--command-id",
+    "rename-credential-fixture",
+];
+
 #[tokio::test]
 async fn rejected_member_exchange_reprepares_only_the_original_seat() {
     use azami_application::{RunLifecycle, SeatingCommand};
@@ -975,7 +988,8 @@ async fn rejected_member_exchange_reprepares_only_the_original_seat() {
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", PANE)
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, cli_socket)
-            .args(["--json", "team", "list"])
+            .arg("--json")
+            .args(LEGACY_RENAME)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1000,7 +1014,7 @@ async fn rejected_member_exchange_reprepares_only_the_original_seat() {
                         EXCHANGE_CREDENTIAL,
                         PREPARE_CREDENTIAL,
                         EXCHANGE_CREDENTIAL,
-                        "FormationService/ListActiveTeams",
+                        "FormationService/RenameTeam",
                     ],
                 )
             }
@@ -1206,33 +1220,386 @@ fn assert_route(trace: &RpcTrace, cli_new: bool, server_new: bool, legacy_body: 
 }
 
 #[tokio::test]
-async fn team_list_success_uses_the_original_seven_rpcs() {
-    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+async fn seated_list_parity_and_authority() {
+    check_seated_lists(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_seated_list_parity_and_authority() {
+    let database = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    if let Some(baseline) = std::env::var_os("AZAMI_TEST_LIST_BASELINE") {
+        let baseline_database =
+            azami_storage::test_postgres_url("AZAMI_TEST_MESSAGE_BASELINE_URL").unwrap();
+        assert_ne!(database, baseline_database);
+        compare_seated_lists(Path::new(&baseline), &baseline_database, &database).await;
+    } else {
+        check_seated_lists(Some(&database)).await;
+    }
+}
+
+fn list_commands(team: &str) -> [(&'static str, Vec<&str>); 3] {
+    [
+        ("team", vec!["team", "list"]),
+        ("member", vec!["member", "list", "--team", team]),
+        ("pane", vec!["pane", "list"]),
+    ]
+}
+
+async fn prepared_lists(
+    client: &Client,
+    pane: &str,
+    session: &str,
+    team: &str,
+) -> Vec<(
+    azami_client::formation_entry::PreparedFormationEntry,
+    azami_client::formation_entry::execute_formation_entry_request::Command,
+)> {
+    use azami_client::{ListActiveTeamsRequest, ListMemberPanesRequest, ReadRunStatusRequest};
+    let directory = ListActiveTeamsRequest {
+        page_size: 50,
+        ..Default::default()
+    };
+    let mut proofs = Vec::new();
+    for (intent, scoped_team, command) in [
+        (Intent::TeamList(&directory), "", directory.clone().into()),
+        (
+            Intent::MemberList,
+            team,
+            ReadRunStatusRequest {
+                run_id: team.into(),
+                message_recipients_only: true,
+                ..Default::default()
+            }
+            .into(),
+        ),
+        (
+            Intent::PaneList,
+            "",
+            ListMemberPanesRequest::default().into(),
+        ),
+    ] {
+        let proof = client
+            .prepare_formation_entry(PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: scoped_team.into(),
+                pane_id: pane.into(),
+                session_id: session.into(),
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        proofs.push((proof, command));
+    }
+    proofs
+}
+
+async fn check_seated_lists(database: Option<&str>) {
+    use azami_application::{RunCommand, RunLifecycle, RunPrincipal, SeatingCommand};
+    use azami_formation::{MemberId, RoleId, RunId, SeatingActor, SeatingChange};
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
     let trace = fixture.trace.as_ref().unwrap();
-    trace.take_all();
-    let (status, result) = fixture
-        .invoke_from(Path::new(CURRENT), PANE, &["team", "list"], None, false)
-        .await;
-    assert!(status.success(), "{status}: {result}");
-    assert_eq!(
-        trace.take_all(),
-        [
-            HANDSHAKE,
-            DISCOVER_SEATS,
-            HANDSHAKE,
-            PREPARE_CREDENTIAL,
-            EXCHANGE_CREDENTIAL,
-            HANDSHAKE,
-            "FormationService/ListActiveTeams",
-        ],
+    for (kind, args) in list_commands(TEAM) {
+        trace.take_all();
+        let value = successful_member(&fixture, binary, PANE, &args, None).await;
+        assert_eq!(trace.take_requests(), (1, 2), "{kind}");
+        match kind {
+            "team" => {
+                assert_eq!(
+                    value["actor"]["contexts"][0],
+                    serde_json::json!({"team_id":TEAM,"member_id":"leader"})
+                );
+                assert_eq!(value["result"]["teams"][0]["team_id"], TEAM);
+            }
+            "member" => assert_eq!(
+                value["result"]["contexts"][0],
+                serde_json::json!({"team_id":TEAM,"message_recipient_ids":["leader","reviewer"]})
+            ),
+            "pane" => {
+                let context = &value["result"]["contexts"][0];
+                assert_eq!(
+                    context["actor"],
+                    serde_json::json!({"mode":"member","team_id":TEAM,"member_id":"leader"})
+                );
+                let panes = context["result"]["panes"].as_array().unwrap();
+                assert_eq!(panes.len(), 2);
+                assert!(
+                    panes
+                        .iter()
+                        .all(|pane| pane.get("session_id").is_none()
+                            && pane.get("seating").is_some())
+                );
+            }
+            _ => unreachable!(),
+        }
+    }
+    for args in [
+        vec!["team", "list", "--page-token", "invalid"],
+        vec!["member", "list", "--team", "run:unrelated"],
+    ] {
+        let (exit, value) = fixture.invoke_from(binary, PANE, &args, None, false).await;
+        assert!(!exit.success(), "{value}");
+        assert!(value.get("result").is_none(), "{value}");
+        if args[0] == "team" {
+            assert_eq!(value["code"], "invalid_team_directory_cursor");
+        }
+    }
+
+    let store = Arc::new(
+        azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap(),
     );
+    let lifecycle = RunLifecycle::new(Arc::clone(&store));
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let worker_target =
+        azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
+            .unwrap();
+    let saved_worker = azami_config::CredentialStore::new(
+        Some(fixture.directory.path().join("data/azami/credentials")),
+        azami_config::OsKeyring,
+    )
+    .resolve(&worker_target, None, None, false)
+    .unwrap()
+    .unwrap();
+    let client = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Worker(saved_worker.secret),
+    )
+    .unwrap();
+    let team = RunId(TEAM.into());
+    let old = lifecycle.load_run(&team).await.unwrap().unwrap();
+    let leader = MemberId("leader".into());
+    let binding = old.seat_binding(&leader).unwrap().clone();
+    let review = MemberId("reviewer".into());
+    let review_place = old.seat_binding(&review).unwrap().clone();
+    let actor = SeatingActor::Operator {
+        operator_id: "operator".into(),
+    };
+    let reseat = async |id, changes: &[SeatingChange]| {
+        let run = lifecycle.load_run(&team).await.unwrap().unwrap();
+        lifecycle
+            .apply_seating_plan(
+                &SeatingCommand {
+                    run: &team,
+                    command_id: id,
+                    occurred_at: 2,
+                    actor: &actor,
+                },
+                &run.seating_revision(changes),
+                changes,
+                |_| true,
+            )
+            .await
+            .unwrap();
+    };
+    let denied = async |proofs: Vec<(azami_client::formation_entry::PreparedFormationEntry, _)>| {
+        for (proof, command) in proofs {
+            let error = proof
+                .execute(command)
+                .await
+                .expect_err("stale seat returned list data");
+            assert!(
+                !matches!(
+                    error,
+                    ClientError::Unavailable | ClientError::DeadlineExceeded
+                ),
+                "{error}"
+            );
+        }
+    };
+
+    let proofs = prepared_lists(&client, PANE, SESSION, TEAM).await;
+    let successor = MemberId("successor".into());
+    let transfer = |outgoing, successor, binding| SeatingChange::Transfer {
+        role: RoleId("lead".into()),
+        outgoing,
+        successor,
+        binding,
+        tasks: vec![],
+    };
+    reseat(
+        "list-move",
+        &[transfer(
+            leader.clone(),
+            successor.clone(),
+            azami_formation::SeatBinding {
+                pane_id: "fixture-moved-pane".into(),
+                session_id: "fixture-moved-session".into(),
+                ..binding.clone()
+            },
+        )],
+    )
+    .await;
+    denied(proofs).await;
+    reseat(
+        "list-return",
+        &[transfer(successor, leader, binding.clone())],
+    )
+    .await;
+
+    let proofs = prepared_lists(&client, REVIEW_PANE, &review_place.session_id, TEAM).await;
+    reseat(
+        "list-remove",
+        &[SeatingChange::Vacate {
+            role: RoleId("review".into()),
+            member: review,
+        }],
+    )
+    .await;
+    denied(proofs).await;
+    let proofs = prepared_lists(&client, PANE, SESSION, TEAM).await;
+    lifecycle
+        .end(
+            &RunCommand {
+                run: &team,
+                command_id: "list-end",
+                occurred_at: 3,
+            },
+            &RunPrincipal::Operator {
+                operator_id: "operator".into(),
+            },
+        )
+        .await
+        .unwrap();
+    denied(proofs).await;
+    for (_, args) in list_commands(TEAM) {
+        let (exit, value) = fixture.invoke_from(binary, PANE, &args, None, false).await;
+        assert!(
+            !exit.success() && value.get("result").is_none(),
+            "{args:?}: {value}"
+        );
+    }
+
+    const NEXT: &str = "run:next-list-fixture";
+    let pane = operator
+        .read_picker_view(Default::default())
+        .await
+        .unwrap()
+        .panes
+        .into_iter()
+        .find(|entry| entry.pane.pane_id == PANE)
+        .unwrap();
+    operator.start_run(StartRunRequest {
+        team_name: "next-list-fixture".into(),
+        command_id: "next-list-fixture".into(),
+        formation_toml: "version = 1\nid = 'fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n".into(),
+        initial_seats: vec![SeatAdd {
+            role_id: "lead".into(),
+            member_id: "leader".into(),
+            target: SeatTarget {
+                node_id: pane.node_id.clone(),
+                pane_id: PANE.into(),
+                session_id: SESSION.into(),
+                binding_revision: pane.binding_revision,
+                ..Default::default()
+            }.into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }).await.unwrap();
+    let directory = successful_member(&fixture, binary, PANE, &["team", "list"], None).await;
+    assert_eq!(directory["result"]["teams"].as_array().unwrap().len(), 1);
+    assert_eq!(directory["result"]["teams"][0]["team_id"], NEXT);
+    let proofs = prepared_lists(&client, PANE, SESSION, NEXT).await;
+    assert!(
+        store
+            .revoke_worker_registration(&pane.node_id)
+            .await
+            .unwrap()
+    );
+    denied(proofs).await;
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
 }
 
+async fn compare_seated_lists(baseline: &Path, baseline_url: &str, candidate_url: &str) {
+    let candidate = Path::new(CURRENT);
+    let (mut old, mut old_worker, old_herdr) =
+        seated_fixture(baseline, Some(baseline_url), None).await;
+    let (mut new, mut new_worker, new_herdr) =
+        seated_fixture(candidate, Some(candidate_url), None).await;
+    let normalize = |mut json: serde_json::Value| {
+        for row in json["result"]
+            .get_mut("teams")
+            .and_then(serde_json::Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            assert!(row["coordinator_node_id"].is_string());
+            row["coordinator_node_id"] = "fixture-node".into();
+        }
+        for context in json["result"]
+            .get_mut("contexts")
+            .and_then(serde_json::Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            for pane in context["result"]
+                .get_mut("panes")
+                .and_then(serde_json::Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                assert!(pane["node_id"].is_string());
+                pane["node_id"] = "fixture-node".into();
+            }
+        }
+        json
+    };
+    for (kind, args) in list_commands(TEAM) {
+        for (phase, pairs) in [("warmup", 1), ("aa", 2), ("ab", 5)] {
+            for pair in 0..pairs {
+                let mut first = None;
+                for side in [pair % 2, 1 - pair % 2] {
+                    let (fixture, binary) = if phase != "aa" && side == 1 {
+                        (&new, candidate)
+                    } else {
+                        (&old, baseline)
+                    };
+                    let trace = fixture.trace.as_ref().unwrap();
+                    trace.take_all();
+                    let started = std::time::Instant::now();
+                    let (exit, json) = fixture.invoke_from(binary, PANE, &args, None, false).await;
+                    let elapsed = started.elapsed().as_micros();
+                    let (connections, requests) = trace.take_requests();
+                    println!(
+                        "LIST_SAMPLE {kind} {phase} {pair} {side} {connections} {requests} {elapsed} {}",
+                        exit.code().unwrap_or(-1)
+                    );
+                    assert!(exit.success(), "{json}");
+                    if binary == candidate {
+                        assert_eq!((connections, requests), (1, 2));
+                    } else {
+                        assert_eq!((connections, requests), (3, 7));
+                    }
+                    let json = normalize(json);
+                    if let Some(first) = &first {
+                        assert_eq!(first, &json, "{kind}");
+                    } else {
+                        first = Some(json);
+                    }
+                }
+            }
+        }
+    }
+    stop(&mut old_worker).await;
+    stop(&mut new_worker).await;
+    stop(&mut old.server).await;
+    stop(&mut new.server).await;
+    old_herdr.abort();
+    new_herdr.abort();
+}
+
 #[tokio::test]
-async fn team_list_restarts_credential_preparation_on_unavailable() {
+async fn team_rename_restarts_credential_preparation_on_unavailable() {
     check_read_credential_refusal(
         PREPARE_CREDENTIAL,
         READER_UNAVAILABLE,
@@ -1240,14 +1607,14 @@ async fn team_list_restarts_credential_preparation_on_unavailable() {
             PREPARE_CREDENTIAL,
             PREPARE_CREDENTIAL,
             EXCHANGE_CREDENTIAL,
-            "FormationService/ListActiveTeams",
+            "FormationService/RenameTeam",
         ],
     )
     .await;
 }
 
 #[tokio::test]
-async fn team_list_prepares_a_new_proof_after_an_unavailable_exchange() {
+async fn team_rename_prepares_a_new_proof_after_an_unavailable_exchange() {
     check_read_credential_refusal(
         EXCHANGE_CREDENTIAL,
         OBSERVATION_UNAVAILABLE,
@@ -1256,14 +1623,14 @@ async fn team_list_prepares_a_new_proof_after_an_unavailable_exchange() {
             EXCHANGE_CREDENTIAL,
             PREPARE_CREDENTIAL,
             EXCHANGE_CREDENTIAL,
-            "FormationService/ListActiveTeams",
+            "FormationService/RenameTeam",
         ],
     )
     .await;
 }
 
 #[tokio::test]
-async fn team_list_does_not_retry_a_definitive_credential_refusal() {
+async fn team_rename_does_not_retry_a_definitive_credential_refusal() {
     for message in ["member_observation_changed", "member_preparation_expired"] {
         check_read_credential_refusal(
             EXCHANGE_CREDENTIAL,
@@ -1997,7 +2364,7 @@ async fn typed_credential_unavailability_retains_its_reason_at_the_deadline() {
         trace.take();
         trace.refuse(PREPARE_CREDENTIAL, refusal, true);
         let (_, report) = fixture
-            .invoke_from(binary, PANE, &["team", "list"], None, false)
+            .invoke_from(binary, PANE, LEGACY_RENAME, None, false)
             .await;
         let attempts = trace
             .take()
@@ -2017,7 +2384,7 @@ async fn typed_credential_unavailability_retains_its_reason_at_the_deadline() {
 }
 
 async fn check_read_credential_refusal(route: &'static str, refusal: Refusal, expected: &[&str]) {
-    check_credential_refusal(route, refusal, &["team", "list"], None, expected).await;
+    check_credential_refusal(route, refusal, LEGACY_RENAME, None, expected).await;
 }
 
 async fn check_credential_refusal(
@@ -2055,7 +2422,7 @@ async fn check_credential_refusal(
         .filter(|path| {
             matches!(
                 *path,
-                PREPARE_CREDENTIAL | EXCHANGE_CREDENTIAL | "FormationService/ListActiveTeams"
+                PREPARE_CREDENTIAL | EXCHANGE_CREDENTIAL | "FormationService/RenameTeam"
             )
         })
         .collect::<Vec<_>>();

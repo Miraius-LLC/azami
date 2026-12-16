@@ -163,7 +163,7 @@ pub(super) async fn read_status_with_entry(
         }
         let id = run_id(request.run_id)?;
         let member_ids = lifecycle
-            .read_message_recipient_ids(principal, &id)
+            .read_message_recipient_ids(principal, &id, entry)
             .await
             .map_err(read_error)?;
         return Response::ok(ReadRunStatusResponse {
@@ -712,8 +712,19 @@ async fn list_active_teams(
     ctx: RequestContext,
     request: azami_protocol::azami::v1::ListActiveTeamsRequest,
 ) -> ServiceResult<azami_protocol::azami::v1::ListActiveTeamsResponse> {
-    use azami_protocol::azami::v1::{ActiveTeam, ListActiveTeamsResponse};
     let principal = principal_from_request_extensions(&ctx)?;
+    let directory = lifecycle
+        .read_team_directory(principal, request.machine_id.as_deref())
+        .await
+        .map_err(|error| read_error(ReadRunError::Load(error)))?;
+    Response::ok(team_directory_response(directory, &request)?)
+}
+
+pub(crate) fn team_directory_response(
+    directory: azami_application::TeamDirectory,
+    request: &azami_protocol::azami::v1::ListActiveTeamsRequest,
+) -> Result<azami_protocol::azami::v1::ListActiveTeamsResponse, ConnectError> {
+    use azami_protocol::azami::v1::{ActiveTeam, ListActiveTeamsResponse};
     let limit = match request.page_size {
         0 => 50,
         1..=100 => request.page_size as usize,
@@ -726,12 +737,8 @@ async fn list_active_teams(
     {
         return Err(DirectoryInputError::InvalidRequest.rpc_error());
     }
-    let directory = lifecycle
-        .read_team_directory(principal, request.machine_id.as_deref())
-        .await
-        .map_err(|error| read_error(ReadRunError::Load(error)))?;
-    let (entries, next_page_token) = directory_page(directory, &request, limit)?;
-    Response::ok(ListActiveTeamsResponse {
+    let (entries, next_page_token) = directory_page(directory, request, limit)?;
+    Ok(ListActiveTeamsResponse {
         teams: entries
             .into_iter()
             .map(|entry| ActiveTeam {
