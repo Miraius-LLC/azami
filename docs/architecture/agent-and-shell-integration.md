@@ -221,6 +221,26 @@ Use `azami pane list --json` to inspect the current pane and its binding
 before selecting the intended session. macOS also rechecks process start
 time and socket peer identity before writing input.
 
+## Start a fresh Claude Code conversation in the same terminal
+
+Start the terminal with `azami agent run claude`, or use the Azami Herdr
+plugin's **Open managed Claude Code** action. Claude Code uses the current
+directory and its normal settings and saved history.
+
+When the person exits Claude Code, Azami keeps the terminal open. After
+the current Member has finished all Tasks and Delivery input is settled,
+the seated coordinator can run `azami member restart MEMBER --fresh`.
+Use `--team TEAM` to select among multiple seats. Once the Worker verifies
+the new conversation, a new Member takes the same Role. Check the command's
+result for the new Member ID before assigning more work.
+
+If the result is pending or a response is lost, use
+`azami member restart MEMBER --command-id ID --team TEAM` to inspect the
+original operation. This lookup leaves the terminal and Delivery alone.
+If the Worker cannot observe the new conversation, inspect the terminal
+and the Team before changing its seating. Without a terminal provider
+that can verify the session, the launcher can run Claude Code locally.
+
 ## Shell startup and completion
 
 v0.0.2 has no shell startup editor, completion generator, or `doctor`

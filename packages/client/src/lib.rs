@@ -294,6 +294,10 @@ impl RunRejection {
         "ledger_event_kind_unavailable",
         "run_ended",
         "run_has_open_assignments",
+        "managed_restart_pending",
+        "managed_child_running",
+        "managed_parent_unavailable",
+        "managed_restart_work_unresolved",
         "delivery_input_unresolved",
         "delivery_input_lease_active",
         "delivery_input_already_admitted",
@@ -1271,7 +1275,91 @@ impl ReplayPolicy {
     }
 }
 
+/// A connection for reporting managed Claude lifecycle evidence.
+pub use azami_protocol::azami::v1::{
+    ManagedClaudePhase, ManagedRestartStatus, ReportManagedClaudeRequest,
+    RequestManagedRestartRequest,
+};
+
+pub struct ManagedLaunchChannel {
+    client: WorkerServiceClient<OriginTransport>,
+    bearer: HeaderValue,
+    budget: Duration,
+}
+
+impl ManagedLaunchChannel {
+    /// Report one lifecycle observation. A lost claim response is never replayed here.
+    pub async fn report(
+        &self,
+        request: azami_protocol::azami::v1::ReportManagedClaudeRequest,
+    ) -> Result<azami_protocol::azami::v1::ManagedRestartStatus, ClientError> {
+        let deadline = deadline_after(self.budget)?;
+        timeout_at(
+            deadline,
+            self.client
+                .report_managed_claude_with_options(request, call_options(&self.bearer, deadline)?),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map(|response| response.into_owned())
+        .map_err(worker_rpc_error)
+    }
+}
+
 impl Client {
+    /// Open a channel using the saved Worker credential without owning the delivery subscription.
+    pub async fn managed_launch_channel(&self) -> Result<ManagedLaunchChannel, ClientError> {
+        if !matches!(self.credential, Credential::Worker(_)) {
+            return Err(ClientError::AuthenticationFailed);
+        }
+        let (transport, config, bearer) = self.prepare()?;
+        let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
+        self.handshake(
+            &handshake,
+            &bearer,
+            deadline_after(self.unary_budget)?,
+            Some(MEMBER_IDENTITY_CAPABILITY),
+        )
+        .await?;
+        Ok(ManagedLaunchChannel {
+            client: WorkerServiceClient::new(transport, config),
+            bearer,
+            budget: self.unary_budget,
+        })
+    }
+
+    /// Reserve or inspect one managed restart using a verified Member credential.
+    pub async fn request_managed_restart(
+        &self,
+        request: azami_protocol::azami::v1::RequestManagedRestartRequest,
+    ) -> Result<azami_protocol::azami::v1::ManagedRestartStatus, ClientError> {
+        if !matches!(self.credential, Credential::Member(_)) {
+            return Err(ClientError::AuthenticationFailed);
+        }
+        let fresh = request.fresh;
+        let (transport, config, bearer) = self.prepare()?;
+        let deadline = deadline_after(self.unary_budget)?;
+        let options = call_options(&bearer, deadline)?;
+        let result = timeout_at(
+            deadline,
+            WorkerServiceClient::new(transport, config)
+                .request_managed_restart_with_options(request, options),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)
+        .and_then(|response| {
+            response
+                .map(|value| value.into_owned())
+                .map_err(|error| self.classify_run_rpc_error(error))
+        });
+        result.map_err(|error| match error {
+            ClientError::DeadlineExceeded | ClientError::Unavailable if fresh => {
+                ClientError::OutcomeUnknown
+            }
+            other => other,
+        })
+    }
+
     /// Check an origin before a caller normalizes its spelling.
     ///
     /// # Errors

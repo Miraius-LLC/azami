@@ -4601,3 +4601,45 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
     stop(&mut fixture.server).await;
     herdr.abort();
 }
+
+#[tokio::test]
+async fn enrolled_worker_starts_without_herdr_and_publishes_no_seats() {
+    let binary = Path::new(CURRENT);
+    let fixture = Fixture::start(binary, false).await;
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
+    register_worker(&fixture, &operator).await;
+    let path = fixture.directory.path();
+    let receipt = path.join("runtime/azami-hooks/receipt.sock");
+    let mut worker = fixture_command(path, binary)
+        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .args(["--json", "worker", "start"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    timeout(Duration::from_secs(10), async {
+        while !receipt.exists() {
+            assert!(
+                worker.try_wait().unwrap().is_none(),
+                "fixture Worker exited"
+            );
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the headless Worker opened its receipt socket");
+    assert!(!path.join("config/herdr/herdr.sock").exists());
+    let view = operator
+        .read_picker_view(azami_client::ReadPickerViewRequest::default())
+        .await
+        .unwrap();
+    assert!(view.panes.is_empty());
+    stop(&mut worker).await;
+}

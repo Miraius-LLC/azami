@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- **Restart managed Claude Code after exit**: A seated coordinator can start one fresh conversation in the same terminal and seat a new Member in the original Role after the Worker verifies it.
 - **Announce to active coordinators**: `message write --all-coordinators` (or `--all`) records one Message for each seated coordinator of the active Teams in one request. A coordinator's own seat is excluded; `--operator` reaches every eligible coordinator. Look up the outcome with the first Command ID. Ask for replies in the body when needed.
 - **Wait for every open Task**: `task wait --team TEAM` without Task IDs returns the next Report on any open Task of the Team, including Tasks created during the wait.
 - **Fewer round trips for seated commands**: Seated `team list`, `member list`, `pane list`, `task close`, `task cancel`, `team rename`, and `team close` use the shared command entry: one connection and two RPCs instead of three connections and seven RPCs.
