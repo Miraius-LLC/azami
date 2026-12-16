@@ -183,7 +183,7 @@ impl Storage {
             }
             let placement = placement_event_id(&rows, target).ok_or(LedgerError::InvalidEvent)?;
             let role = run.member_role(target).ok_or(LedgerError::InvalidEvent)?;
-            if !crate::workers::active_enrolled_node(tx.connection(), intent.origin, &target_binding.node_id).await? {
+            if !crate::workers::active_enrolled_node(tx.connection(), Some(intent.origin), &target_binding.node_id).await? {
                 return Err(LedgerError::WorkerCredentialRejected);
             }
             let launch = exited(target_binding)?;
@@ -262,7 +262,7 @@ impl Storage {
             let (run, rows) = load_run(&mut tx, &RunId(candidate.run_id.clone())).await?;
             let coordinator = run.seat_binding(&MemberId(candidate.coordinator_id.clone()));
             let coordinator_enrolled = if let Some(binding) = coordinator {
-                crate::workers::active_enrolled_node(tx.connection(), credential.0, &binding.node_id).await?
+                crate::workers::active_enrolled_node(tx.connection(), Some(credential.0), &binding.node_id).await?
             } else {
                 false
             };
@@ -345,7 +345,7 @@ impl Storage {
                 .ok_or(LedgerError::InvalidEvent)?;
             if !crate::workers::active_enrolled_node(
                 tx.connection(),
-                credential.0,
+                Some(credential.0),
                 &coordinator_binding.node_id,
             )
             .await?
