@@ -1785,7 +1785,7 @@ impl Storage {
 
             const RUNS: &str = "SELECT DISTINCT changed.run_id
                 FROM azami_ledger_events AS changed
-                WHERE changed.node_id = $1 AND changed.event_type IN ($2, $3, 'delivery_successor_registered')
+                WHERE changed.node_id = $1 AND changed.event_type IN ($2, $3, 'delivery_successor_registered', 'delivery_rebound_registered')
                 AND changed.sequence > $4
                 AND NOT EXISTS (
                     SELECT 1 FROM azami_ledger_events AS ended
@@ -1834,11 +1834,8 @@ impl Storage {
                             let delivery = match &event.transition {
                                 RunTransition::RegisterDelivery { delivery, .. }
                                 | RunTransition::RegisterDeliverySuccessor { delivery, .. }
-                                | RunTransition::ReserveFencedDeliveryOffer {
-                                    delivery,
-                                    previous_generation: Some(_),
-                                    ..
-                                } => delivery,
+                                | RunTransition::RegisterReboundDelivery { delivery, .. }
+                                | RunTransition::ReserveFencedDeliveryOffer { delivery, .. } => delivery,
                                 _ => return None,
                             };
                             // Every matching Event uses the same final projection.

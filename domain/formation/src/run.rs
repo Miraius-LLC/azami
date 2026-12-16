@@ -1167,6 +1167,11 @@ impl Run {
         if generation.trim().is_empty() {
             return Err(TransitionError::InvalidDeliveryDestination);
         }
+        if self.rebound_delivery_awaits_first_offer(delivery)
+            && self.delivery_recovery_outcome(delivery) != Some(DeliveryRecoveryOutcome::Ready)
+        {
+            return Err(TransitionError::InvalidReceiptEvidence);
+        }
         let state = self
             .deliveries
             .get_mut(delivery)

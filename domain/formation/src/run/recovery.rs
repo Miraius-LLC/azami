@@ -146,33 +146,40 @@ impl Run {
             return Err(TransitionError::InvalidDeliveryDestination);
         }
         let task = task.task.id.clone();
-        self.link_delivery_successor(delivery, predecessor, &task, destination)?;
-        // The ordinary scanner checks native readiness before reserving an offer.
-        self.defer_delivery(
-            delivery,
-            None,
-            DeliveryDeferralReason::ObservationUnavailable,
-        )
+        self.link_delivery_successor(delivery, predecessor, &task, destination)
     }
 
-    /// A deferred head that can be inspected without sending input.
+    /// Whether the next ready offer can use the registered rebind head directly.
+    pub fn rebound_delivery_awaits_first_offer(&self, delivery: &DeliveryId) -> bool {
+        self.deliveries.get(delivery).is_some_and(|state| {
+            state.offered_generation.is_none()
+                && state.deferred.is_none()
+                && state.predecessor.as_ref().is_some_and(|id| {
+                    self.deliveries
+                        .get(id)
+                        .is_some_and(|prior| prior.destination != state.destination)
+                })
+        })
+    }
+
+    /// A deferred or newly rebound head that can be inspected without sending input.
     pub fn delivery_recovery_target(&self, delivery: &DeliveryId) -> Option<&SeatBinding> {
         let state = self.deliveries.get(delivery)?;
+        let deferred = matches!(
+            state.deferred.map(DeliveryDeferralReason::without_detail),
+            Some(
+                DeliveryDeferralReason::WorkerUnavailable
+                    | DeliveryDeferralReason::WorkerAtCapacity
+                    | DeliveryDeferralReason::ObservationUnavailable
+                    | DeliveryDeferralReason::NoEligibleNativeRoute
+            )
+        ) && self.delivery_recovery_proof(delivery).is_some();
         if !self.recovery_intent_eligible(delivery)
             || state.successor.is_some()
-            || self.delivery_recovery_proof(delivery).is_none()
+            || !(deferred || self.rebound_delivery_awaits_first_offer(delivery))
             || state
                 .recovery_outcome
                 .is_some_and(DeliveryRecoveryOutcome::is_blocked)
-            || !matches!(
-                state.deferred.map(DeliveryDeferralReason::without_detail),
-                Some(
-                    DeliveryDeferralReason::WorkerUnavailable
-                        | DeliveryDeferralReason::WorkerAtCapacity
-                        | DeliveryDeferralReason::ObservationUnavailable
-                        | DeliveryDeferralReason::NoEligibleNativeRoute
-                )
-            )
         {
             return None;
         }
@@ -209,7 +216,9 @@ impl Run {
             .ok_or(TransitionError::DeliveryOutcomeRecorded)?
             .clone();
         let prior = &self.deliveries[predecessor];
-        if prior.recovery_outcome != Some(DeliveryRecoveryOutcome::Ready) {
+        if self.rebound_delivery_awaits_first_offer(predecessor)
+            || prior.recovery_outcome != Some(DeliveryRecoveryOutcome::Ready)
+        {
             return Err(TransitionError::InvalidReceiptEvidence);
         }
         let task = prior.task.clone().ok_or(TransitionError::UnknownDelivery)?;
@@ -634,6 +643,40 @@ mod tests {
             if confirmed {
                 assert_eq!(run.delivery_root(&rebound), Some(&original));
                 assert_eq!(run.delivery_recovery_target(&rebound), Some(&destination));
+                let reserve = || RunTransition::ReserveFencedDeliveryOffer {
+                    delivery: rebound.clone(),
+                    generation: "rebound".into(),
+                    previous_generation: None,
+                };
+                assert!(run.rebound_delivery_awaits_first_offer(&rebound));
+                assert!(apply(&mut run, reserve()).is_err());
+                let ready = || RunTransition::RecordDeliveryRecovery {
+                    delivery: rebound.clone(),
+                    outcome: DeliveryRecoveryOutcome::Ready,
+                };
+                apply(&mut run, ready()).unwrap();
+                let continuation = DeliveryId("delivery:continuation".into());
+                let successor = || RunTransition::RegisterDeliverySuccessor {
+                    delivery: continuation.clone(),
+                    predecessor: rebound.clone(),
+                };
+                assert!(apply(&mut run, successor()).is_err());
+                apply(&mut run, reserve()).unwrap();
+                assert!(run.delivery_successor(&rebound).is_none());
+                assert!(!run.rebound_delivery_awaits_first_offer(&rebound));
+                apply(
+                    &mut run,
+                    RunTransition::DeferDelivery {
+                        delivery: rebound.clone(),
+                        generation: Some("rebound".into()),
+                        reason: DeliveryDeferralReason::WorkerAtCapacity,
+                    },
+                )
+                .unwrap();
+                apply(&mut run, ready()).unwrap();
+                apply(&mut run, successor()).unwrap();
+                assert_eq!(run.delivery_root(&continuation), Some(&original));
+                assert_eq!(run.delivery_destination(&continuation), Some(&destination));
             }
         }
     }

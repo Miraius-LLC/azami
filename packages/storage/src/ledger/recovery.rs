@@ -197,22 +197,26 @@ impl Storage {
             if outcome != DeliveryRecoveryOutcome::Ready {
                 return Ok(None);
             }
-            let digest = Sha256::digest(candidate.delivery.0.as_bytes());
-            let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-            let delivery = DeliveryId(format!("delivery:recovery-{hex}"));
-            let event = recovery_entry(
-                candidate,
-                delivery.0.clone(),
-                now,
-                RunTransition::RegisterDeliverySuccessor {
-                    delivery: delivery.clone(),
-                    predecessor: candidate.delivery.clone(),
-                },
-            );
-            projection
-                .apply(&event.event)
-                .map_err(LedgerError::DeliveryTransition)?;
-            append_worker_event_in_write(&mut tx, &event).await?;
+            let delivery = if projection.rebound_delivery_awaits_first_offer(&candidate.delivery) {
+                candidate.delivery.clone()
+            } else {
+                let hex = hex::encode(Sha256::digest(candidate.delivery.0.as_bytes()));
+                let delivery = DeliveryId(format!("delivery:recovery-{hex}"));
+                let event = recovery_entry(
+                    candidate,
+                    delivery.0.clone(),
+                    now,
+                    RunTransition::RegisterDeliverySuccessor {
+                        delivery: delivery.clone(),
+                        predecessor: candidate.delivery.clone(),
+                    },
+                );
+                projection
+                    .apply(&event.event)
+                    .map_err(LedgerError::DeliveryTransition)?;
+                append_worker_event_in_write(&mut tx, &event).await?;
+                delivery
+            };
             let event = recovery_entry(
                 candidate,
                 format!("recovery-offer:{}", delivery.0),
