@@ -98,10 +98,13 @@ clear and resume inside the runtime. It binds parent, live launch, native
 session, and a non-reusable attachment generation. A UUID returning after
 a switch never restores the previous generation. The provider can refuse
 if it is switching, unavailable, or unable to enforce the order.
+Bind the launch's opaque binding to its attachment generation and never
+publish that binding again once the attachment is retired.
 
 - **Native input.** Obtain the conditional provider admission at final
   enqueue, after the existing Ledger input admission. If clear or resume
-  already won, the runtime refuses before any input enters the session.
+  already won, the runtime refuses before input enters either the old or
+  the new session.
   Use the existing definitive non-submission evidence only for proven
   refusal before sending. Any partial or unknown result keeps the old
   attempt and uses existing Receipt reconciliation.
@@ -111,10 +114,16 @@ if it is switching, unavailable, or unable to enforce the order.
   admission through the commit or rollback boundary, or use the runtime's
   equivalent atomic conditional commit. A later session change cannot
   overtake an accepted commit. A session change that won first leaves zero
-  Ledger writes for the old proof. Losing the admission or connection must
-  deny the pending commit. Timeout cannot allow the runtime to switch while
-  a stale write still has authority to commit. Do not hold an admission
-  across Prepare and Execute, user input or other unbounded work.
+  Ledger writes for the old proof. If the connection is lost before
+  COMMIT is sent, prevent issuance and confirm rollback before claiming
+  non-commit. If COMMIT may have been sent, report an unknown outcome
+  until authoritative evidence settles it. Allow the switch to proceed
+  only when commit or rollback is confirmed, or when the old generation
+  is proved incapable of committing in the future. A disconnection or
+  deadline alone cannot establish either outcome or release admission.
+  Do not hold an admission across Prepare and Execute or wait indefinitely
+  on normal user operation. If both properties cannot be met, leave the
+  managed path disabled.
 
 These are required runtime semantics, not a claim that stock Claude Code
 already exposes the necessary primitives. The prototype must first prove a
@@ -124,6 +133,8 @@ substitute for it. If a build cannot meet both admissions while preserving
 normal manual operation, leave managed seating, Member authority and
 Delivery disabled for that build. The parent and PTY experiments can
 proceed independently. The user keeps ordinary clear and resume.
+The [disposable Claude Code 2.1.348 probe](../../../docs/research/claude-managed-admission-probe.md)
+did not establish this admission, so managed authority remains disabled.
 
 Observe child exit or parent loss and withdraw authority on loss of
 continuity. Revalidate the same live parent and launch when reconnecting.
@@ -146,6 +157,10 @@ pinning Team, coordinator placement, target placement, Worker, parent,
 exited launch and successor UUID. The reservation, claim, invalidation,
 and seating commit use the same writer fence as Task and Delivery
 admission. No write or late RPC can recreate a retired reservation.
+Enforce uniqueness for the old placement Event, parent and exited launch
+under this same fence, in addition to Command ID identity. A competing
+request with a different ID must lose before persisting an independent
+reservation or hold. One exited launch can authorize at most one spawn.
 The parent consumes at most one live authorization for its exact exited
 child. A delayed start message must claim the reservation before spawning.
 
@@ -161,8 +176,10 @@ If closure wins before claim, send no start. If claim wins, a child may
 exist after authority changes; it cannot be seated through that claim.
 Do not kill it or start again. If a claimed no-start is definitively
 confirmed, close it and remove the hold. The current coordinator can
-inspect the pending or terminal outcome for their Team even if the
-original coordinator left. Use `azami member restart MEMBER --command-id ID --team TEAM` for read-only inspection. The parser rejects combining it with
+inspect the pending or terminal outcome for their Team, including after
+replacing the original coordinator. An original coordinator who has lost
+that authority and a coordinator of a different Team cannot inspect it.
+Use `azami member restart MEMBER --command-id ID --team TEAM` for read-only inspection. The parser rejects combining it with
 `--fresh` and the explicit inspection cannot dispatch an effect. For a
 blocking uncertain outcome, the current coordinator can use existing
 seating controls to retire the old placement, after the usual Task and
@@ -171,8 +188,10 @@ Delivery as never sent. There is no new supervisor service or queue.
 
 ### 5. Report the last verified phase
 
-Return the exact target, the operation ID once reserved, and the last
-verified phase in text and JSON. Use the existing failure classification
+Return the exact target, the Command ID sent even when reservation is
+unconfirmed, and the last verified phase in text and JSON. Direct an
+unconfirmed reservation to read-only inspection of that exact ID.
+Use the existing failure classification
 and the concrete next action. Keep startup secrets, argv and draft
 contents out of CLI output and logs.
 
