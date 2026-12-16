@@ -1,7 +1,7 @@
 # 0003 — Protocol, transport, and authentication
 
-The compatibility and replacement policy below records the earlier design.
-[ADR 0013](0013-fresh-ledger-release-cutover.md) governs the v0.0.3 cutover.
+[ADR 0013](0013-fresh-ledger-release-cutover.md) governs the initial v0.0.3
+cutover. The RPC retirement policy below governs subsequent replacements.
 
 ## Context
 
@@ -37,7 +37,8 @@ peer. A successful handshake selects the highest version in the intersection.
 An invalid range or empty intersection produces a typed rejection with the
 next command to run. Use a new feature only when the peer advertises the
 corresponding capability. Ignore unknown capability identifiers.
-Protobuf schema changes are additive only.
+Add new Protobuf request shapes without breaking existing ones. Retire old
+shapes in two releases as described below.
 
 The current server advertises protocol version 1 as both its minimum and
 maximum. The shared client validates the negotiated version and checks the
@@ -48,6 +49,19 @@ snapshot and then ordered updates through `WorkerService.ReportObservations`.
 Each report carries the Worker connection generation and its sequence
 number. The server rejects reports from retired generations and can ask
 for a fresh snapshot when it cannot apply updates in sequence.
+
+### RPC and request retirement
+
+In release N, move the CLI to the new RPC or request shape and keep the
+old one callable on the Server. Once the Server, Worker, and every CLI
+have upgraded to N, remove the old RPC or shape in release N+1. The
+Server accepts its own CLI release and the immediately preceding one.
+That is the full CLI compatibility window.
+
+During replacement, the Server can be upgraded before the CLI. Removing
+the old Message RPC in the same release that switched the CLI caused
+`client_protocol_incompatible` on about half of Message writes over
+roughly 70 seconds.
 
 ### Authentication and remote access
 
