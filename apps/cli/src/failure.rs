@@ -170,6 +170,7 @@ pub enum Failure {
     },
     SeatingIdentityPending {
         subcommand: &'static str,
+        seats: String,
     },
     MissingFormationServerOrigin,
     OperatorCreateOriginRequired {
@@ -740,7 +741,7 @@ impl Failure {
                 formation_write_help(subcommand),
                 5,
             ),
-            Self::SeatingIdentityPending { subcommand } => (
+            Self::SeatingIdentityPending { subcommand, .. } => (
                 "seat_identity_pending",
                 false,
                 formation_write_help(subcommand),
@@ -1348,6 +1349,10 @@ impl Failure {
 
     fn contextual_message(&self) -> Option<(&'static str, Vec<(&'static str, MessageValue<'_>)>)> {
         match self {
+            Self::SeatingIdentityPending { seats, .. } => Some((
+                "cli-error-selected-seat-identity-pending",
+                vec![("seats", MessageValue::Text(seats))],
+            )),
             Self::TeamNameAmbiguous { candidates } => Some((
                 "cli-error-team-name-ambiguous-candidates",
                 vec![("candidates", MessageValue::Text(candidates))],

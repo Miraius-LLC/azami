@@ -525,7 +525,9 @@ async fn read_picker_view(
         }) {
             return Err(worker_create_denied());
         }
-        panes.retain(|pane| pane.binding_revision.is_some());
+        // Keep pending observations in the same vacancy check so the CLI
+        // can explain why a selected pane cannot be seated.
+        panes.retain(|pane| pane.binding_revision.is_some() || pane.seating_issue.is_set());
         let candidates: Vec<_> = panes
             .iter()
             .map(|pane| (pane.node_id.clone(), pane.pane.pane_id.clone()))
