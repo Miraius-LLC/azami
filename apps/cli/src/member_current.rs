@@ -18,6 +18,7 @@ pub enum MemberCommand {
     /// Move Members to destination Roles; unfinished Tasks prevent moving.
     Move(crate::member_commands::Move),
     /// Open a new Claude Code conversation after the person exits the old one.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Restart(RestartArgs),
     /// Discover all active seats for the current local pane.
     #[command(name = "show")]
