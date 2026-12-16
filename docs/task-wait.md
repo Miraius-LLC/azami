@@ -1,8 +1,34 @@
 # Wait for Task reports
 
-This guide uses the Stage 1 Team CLI. Wait always requires explicit Task IDs
-and one verified acting seat; it never defaults to all work or to the latest Task.
-Use --team to narrow a multi-seat caller. It is unavailable in v0.0.2.
+From the current coordinator seat, wait for Reports from all readable open
+Tasks in one Team, including work added while the command runs and work
+inherited from a predecessor.
+
+```sh
+azami task wait --team run:work --timeout 300
+```
+
+Review the Result body and use the displayed Task close command if the
+work is ready to close. Run the same wait to continue with remaining Tasks.
+A Result can describe a failure. Progress appears with `--progress` and
+offers continuation without a close action. Use `azami task list --all --team
+run:work` for cancellation reasons.
+
+To read on while leaving a Task open, use the displayed wait with
+`--after`. In JSON, read `result.next_commands` and `result.next_cursor`.
+The cursor skips already returned Results and Progress in the same Team,
+seat and Report filter. If you lose it or change the filter, repeat the wait
+without `--after`. A Report from an open Task can appear again.
+
+An empty Team can wait for new work. A timeout reports what the last check
+found and gives the same wait command and a Task list in `next_commands`.
+Timeout keeps exit 7. The all-open wait considers Teams with more than 16
+open Tasks and returns one match at a time.
+
+## Wait for named Tasks
+
+Supply explicit Task IDs from any verified seat authorized to read their
+Reports. Use `--team` to narrow a multi-seat caller.
 
 ```sh
 azami --json task wait 'task:a' 'task:b' --team 'run:work' --timeout 300

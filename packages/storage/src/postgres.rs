@@ -126,6 +126,7 @@ mod target_tests {
             "AZAMI_TEST_POSTGRES_TASK_COMPLETION_URL",
             "AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL",
             "AZAMI_TEST_POSTGRES_SEATED_LIST_URL",
+            "AZAMI_TEST_POSTGRES_OPEN_WAIT_URL",
         ];
         let optional = OPTIONAL
             .iter()

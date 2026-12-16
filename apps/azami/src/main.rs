@@ -613,7 +613,8 @@ async fn run_with_context(
         let deadline = azami_client::formation_entry::invocation_deadline()
             .expect("the Task wait deadline was selected at entry");
         #[cfg(unix)]
-        let reader = {
+        let (reader, open) = {
+            use azami_client::formation_entry::ReportWaitStart;
             let preparation = task_wait_step(
                 deadline,
                 observe_server_response(formation_entry::wait_reader(
@@ -625,18 +626,44 @@ async fn run_with_context(
                 tokio::signal::ctrl_c(),
                 "azami task wait --help".into(),
             )
-            .await?;
-            preparation.map(|(actor, reader)| {
-                args.actor = actor;
-                TaskWaitReader {
-                    reader: TaskWaitChannel::Prepared(reader),
-                    binding: binding.clone().expect("verified binding"),
+            .await
+            .map_err(|error| match error {
+                Failure::TaskWaitTimeout { .. } if args.tasks.is_empty() => {
+                    args.open_wait_timeout(None, json)
                 }
-            })
+                error if args.tasks.is_empty() && !matches!(error, Failure::OpenTaskWaitCursor) => {
+                    args.open_wait_failure(error)
+                }
+                error => error,
+            })?;
+            if preparation.is_none() && args.tasks.is_empty() {
+                return Err(Failure::OpenTaskWaitUnsupported);
+            }
+            match preparation {
+                Some((actor, ReportWaitStart::Match(report))) => {
+                    args.actor = actor;
+                    return args.write_open_match(*report, io::stdout().lock(), json, language);
+                }
+                Some((actor, ReportWaitStart::Reader(reader, open))) => {
+                    args.actor = actor;
+                    (
+                        Some(TaskWaitReader {
+                            reader: TaskWaitChannel::Prepared(reader),
+                            binding: binding.clone().expect("verified binding"),
+                        }),
+                        open,
+                    )
+                }
+                None => (None, None),
+            }
         };
         #[cfg(not(unix))]
-        let reader = None;
-        Some(TaskWaitPreparation { deadline, reader })
+        let (reader, open) = (None, None);
+        Some(TaskWaitPreparation {
+            deadline,
+            reader,
+            open,
+        })
     } else {
         None
     };
@@ -3192,6 +3219,7 @@ mod formation_tests {
 struct TaskWaitPreparation {
     deadline: tokio::time::Instant,
     reader: Option<TaskWaitReader>,
+    open: Option<bool>,
 }
 
 async fn run_task_wait(
@@ -3205,10 +3233,14 @@ async fn run_task_wait(
     let TaskWaitPreparation {
         deadline,
         reader: initial_reader,
+        open,
     } = preparation;
-    let mut state = azami_cli::task_wait::TaskWaitState::new(args)?;
     #[cfg(unix)]
-    let configuration = MemberConfiguration::capture().map_err(|error| state.failure(error))?;
+    let configuration = match MemberConfiguration::capture() {
+        Ok(configuration) => configuration,
+        Err(error) if args.tasks.is_empty() => return Err(error),
+        Err(error) => return Err(azami_cli::task_wait::TaskWaitState::new(args)?.failure(error)),
+    };
     #[cfg(unix)]
     let placement = initial_reader
         .as_ref()
@@ -3239,10 +3271,13 @@ async fn run_task_wait(
             async || {
                 #[cfg(unix)]
                 if let Some(expected) = placement.as_deref() {
-                    let (_, reader) =
+                    let (_, azami_client::formation_entry::ReportWaitStart::Reader(reader, _)) =
                         formation_entry::wait_reader(args, &mut binding, Some(expected), deadline)
                             .await?
-                            .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+                            .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?
+                    else {
+                        return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
+                    };
                     return Ok(TaskWaitReader {
                         reader: TaskWaitChannel::Prepared(reader),
                         binding: binding.clone().expect("verified binding"),
@@ -3265,7 +3300,7 @@ async fn run_task_wait(
                     .await
                     .map_err(Failure::MemberConnection)?;
                 Ok(TaskWaitReader {
-                    reader: TaskWaitChannel::Legacy(reader),
+                    reader: TaskWaitChannel::Legacy(Box::new(reader)),
                     #[cfg(unix)]
                     binding: binding.clone().expect("verified binding"),
                 })
@@ -3278,19 +3313,7 @@ async fn run_task_wait(
                             .await?;
                     verify_selected_binding(Some(&reader.binding), &observed)?;
                 }
-                let response = match request.clone() {
-                    ReadCommand::ReadWaitBatch(request) => reader
-                        .reader
-                        .read(*request, deadline)
-                        .await
-                        .map(|batch| ReadResult::WaitBatch(Box::new(batch))),
-                    ReadCommand::ReadTask(request) => reader
-                        .reader
-                        .read_body(*request)
-                        .await
-                        .map(|page| ReadResult::TaskReports(Box::new(page))),
-                    _ => unreachable!("wait reads metadata or its matched body"),
-                };
+                let response = reader.reader.execute(request.clone(), deadline).await;
                 response.map_err(|error| {
                     #[cfg(unix)]
                     if matches!(reader.reader, TaskWaitChannel::Prepared(_))
@@ -3307,6 +3330,45 @@ async fn run_task_wait(
         )
         .await
     };
+    if args.tasks.is_empty() {
+        let mut has_open = open.ok_or(Failure::OpenTaskWaitUnsupported)?;
+        let after = args.open_wait_after(&args.actor)?;
+        let command = args.open_wait_command(args.after.as_deref(), json);
+        let request = ReadCommand::from(azami_client::formation_entry::ReadOpenTaskWait {
+            after,
+            progress: args.progress,
+            hold_ms: azami_client::formation_entry::WAIT_HOLD_MS,
+            ..Default::default()
+        });
+        let reply = poll_task_reports(deadline, async || {
+            let step = read(request.clone(), &args, command.clone());
+            let ReadResult::OpenWait(reply) =
+                wait_report_step(deadline, true, command.clone(), Box::pin(step)).await?
+            else {
+                return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
+            };
+            has_open = reply.has_open_tasks;
+            Ok(if reply.report.as_option().is_some() {
+                WaitNext::Match(reply)
+            } else {
+                WaitNext::Idle {
+                    server_waits: reply.held,
+                    sweep_delay: None,
+                    command: command.clone(),
+                }
+            })
+        })
+        .await
+        .map_err(|error| match error {
+            Failure::TaskWaitTimeout { .. } => args.open_wait_timeout(Some(has_open), json),
+            Failure::TaskWaitReportsRead { error, .. } if error.code() == "run_actor_required" => {
+                args.open_wait_failure(Failure::OpenTaskWaitCoordinator)
+            }
+            other => args.open_wait_failure(other),
+        })?;
+        return args.write_open_match(*reply, output, json, language);
+    }
+    let mut state = azami_cli::task_wait::TaskWaitState::new(args)?;
     let matched = run_task_wait_batches(
         &mut state,
         batch_size,
@@ -3377,25 +3439,14 @@ async fn run_task_wait_batches(
     let mut hold_ms = idle_hold_ms;
     let mut polling = TaskWaitPolling::new(state.args.tasks.len());
     let mut delay = std::time::Duration::ZERO;
-    loop {
+    poll_task_reports(deadline, async || {
         let mut request = state.batch_request(batch_size);
         request.hold_ms = std::mem::take(&mut hold_ms);
         let command = state.repeat_command();
         let work = read(request.clone(), &state.args, command.clone());
-        let batch = task_wait_step(
-            deadline,
-            async {
-                if request.hold_ms == 0 {
-                    observe_server_response(work).await
-                } else {
-                    work.await
-                }
-            },
-            tokio::signal::ctrl_c(),
-            command,
-        )
-        .await
-        .map_err(|error| state.failure(error))?;
+        let batch = wait_report_step(deadline, request.hold_ms != 0, command, Box::pin(work))
+            .await
+            .map_err(|error| state.failure(error))?;
         if !valid_wait_batch(&request, &batch) {
             return Err(state.failure(Failure::MemberConnection(ClientError::ProtocolIncompatible)));
         }
@@ -3423,7 +3474,7 @@ async fn run_task_wait_batches(
                 .consume(*page, io::stderr().lock(), json, language)
                 .map_err(|error| state.failure(error))?
             {
-                return Ok(matched);
+                return Ok(WaitNext::Match(matched));
             }
             let active = state.has_unread_pages() || state.cursor() != previous;
             let visit_delay = polling.delay(active);
@@ -3436,21 +3487,19 @@ async fn run_task_wait_batches(
         if state.at_sweep_boundary() && !delay.is_zero() {
             let sweep_delay = std::mem::take(&mut delay);
             hold_ms = idle_hold_ms;
-            if !can_hold || (request.hold_ms != 0 && !batch.held) {
-                task_wait_step(
-                    deadline,
-                    async {
-                        tokio::time::sleep(sweep_delay).await;
-                        Ok(())
-                    },
-                    tokio::signal::ctrl_c(),
-                    state.repeat_command(),
-                )
-                .await
-                .map_err(|error| state.failure(error))?;
-            }
+            return Ok(WaitNext::Idle {
+                server_waits: can_hold && (request.hold_ms == 0 || batch.held),
+                sweep_delay: Some(sweep_delay),
+                command: state.repeat_command(),
+            });
         }
-    }
+        Ok(WaitNext::Poll)
+    })
+    .await
+    .map_err(|error| match error {
+        Failure::TaskWaitTimeout { .. } | Failure::TaskWaitInterrupted => state.failure(error),
+        other => other,
+    })
 }
 
 struct TaskWaitReader {
@@ -3460,59 +3509,67 @@ struct TaskWaitReader {
 }
 
 enum TaskWaitChannel {
-    Legacy(azami_client::ReportReader),
+    Legacy(Box<azami_client::ReportReader>),
     #[cfg(unix)]
-    Prepared(azami_client::formation_entry::PreparedReportReader),
+    Prepared(Box<azami_client::formation_entry::PreparedReportReader>),
 }
 
 impl TaskWaitChannel {
-    async fn read_body(
+    async fn execute(
         &self,
-        request: azami_client::ListAssignmentReportsRequest,
-    ) -> Result<azami_client::ListAssignmentReportsResponse, ClientError> {
+        command: azami_client::formation_entry::execute_formation_entry_request::Command,
+        deadline: tokio::time::Instant,
+    ) -> Result<azami_client::formation_entry::execute_formation_entry_response::Result, ClientError>
+    {
+        use azami_client::formation_entry::{
+            execute_formation_entry_request::Command,
+            execute_formation_entry_response::Result as Reply,
+        };
         match self {
-            Self::Legacy(reader) => reader.read(request).await,
             #[cfg(unix)]
-            Self::Prepared(reader) => reader.read(request).await,
+            Self::Prepared(reader) => reader.read_wait(command, deadline).await,
+            Self::Legacy(reader) => match command {
+                Command::ReadTask(request) => reader
+                    .read(*request)
+                    .await
+                    .map(|page| Reply::TaskReports(Box::new(page))),
+                Command::ReadWaitBatch(request) => Self::legacy_batch(reader, *request)
+                    .await
+                    .map(|batch| Reply::WaitBatch(Box::new(batch))),
+                _ => Err(ClientError::ProtocolIncompatible),
+            },
         }
     }
 
-    async fn read(
-        &self,
+    async fn legacy_batch(
+        reader: &azami_client::ReportReader,
         request: azami_client::formation_entry::ReadWaitReportBatch,
-        _deadline: tokio::time::Instant,
     ) -> Result<azami_client::formation_entry::WaitReportBatch, ClientError> {
         use azami_client::formation_entry::{
             WaitReportBatch, WaitReportVisitResult, wait_report_visit_result::Outcome,
         };
-        match self {
-            Self::Legacy(reader) => {
-                let visit = request
-                    .visits
-                    .into_iter()
-                    .next()
-                    .ok_or(ClientError::ProtocolIncompatible)?;
-                let page = reader
-                    .read(azami_client::ListAssignmentReportsRequest {
-                        run_id: request.team_id,
-                        assignment_id: visit.task_id.clone(),
-                        page_token: visit.page_token,
-                        page_size: 100,
-                        ..Default::default()
-                    })
-                    .await?;
-                Ok(WaitReportBatch {
-                    visits: vec![WaitReportVisitResult {
-                        task_id: visit.task_id,
-                        outcome: Some(Outcome::Page(Box::new(page))),
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                })
-            }
-            #[cfg(unix)]
-            Self::Prepared(reader) => reader.read_batch_until(request, _deadline).await,
-        }
+        let visit = request
+            .visits
+            .into_iter()
+            .next()
+            .ok_or(ClientError::ProtocolIncompatible)?;
+        let page = reader
+            .read(azami_client::ListAssignmentReportsRequest {
+                run_id: request.team_id,
+                assignment_id: visit.task_id.clone(),
+                page_token: visit.page_token,
+                page_size: 100,
+                ..Default::default()
+            })
+            .await?;
+        Ok(WaitReportBatch {
+            visits: vec![WaitReportVisitResult {
+                task_id: visit.task_id,
+                outcome: Some(Outcome::Page(Box::new(page))),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
     }
 }
 
@@ -3656,10 +3713,72 @@ async fn task_wait_read<C, T>(
             command: command.to_owned(),
         })
     } else {
-        Err(Failure::TaskWaitTimeout {
-            command: command.to_owned(),
-        })
+        Err(Failure::task_wait_timeout(command.to_owned()))
     }
+}
+
+enum WaitNext<T> {
+    Match(T),
+    Poll,
+    Idle {
+        server_waits: bool,
+        sweep_delay: Option<std::time::Duration>,
+        command: String,
+    },
+}
+
+async fn poll_task_reports<T>(
+    deadline: tokio::time::Instant,
+    mut visit: impl AsyncFnMut() -> Result<WaitNext<T>, Failure>,
+) -> Result<T, Failure> {
+    let mut polling = TaskWaitPolling::new(1);
+    loop {
+        match visit().await? {
+            WaitNext::Match(report) => return Ok(report),
+            WaitNext::Poll
+            | WaitNext::Idle {
+                server_waits: true, ..
+            } => {}
+            WaitNext::Idle {
+                sweep_delay,
+                command,
+                ..
+            } => {
+                let delay = sweep_delay.unwrap_or_else(|| polling.delay(false));
+                task_wait_step(
+                    deadline,
+                    async {
+                        tokio::time::sleep(delay).await;
+                        Ok(())
+                    },
+                    tokio::signal::ctrl_c(),
+                    command,
+                )
+                .await?;
+            }
+        }
+    }
+}
+
+async fn wait_report_step<T>(
+    deadline: tokio::time::Instant,
+    held: bool,
+    command: String,
+    read: impl Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
+    task_wait_step(
+        deadline,
+        async {
+            if held {
+                read.await
+            } else {
+                observe_server_response(read).await
+            }
+        },
+        tokio::signal::ctrl_c(),
+        command,
+    )
+    .await
 }
 
 async fn task_wait_step<T>(
@@ -3672,7 +3791,7 @@ async fn task_wait_step<T>(
         biased;
         _ = interrupt => Err(Failure::TaskWaitInterrupted),
         result = work => result,
-        () = tokio::time::sleep_until(deadline) => Err(Failure::TaskWaitTimeout { command }),
+        () = tokio::time::sleep_until(deadline) => Err(Failure::task_wait_timeout(command)),
     }
 }
 

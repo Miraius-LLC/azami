@@ -204,7 +204,8 @@ Object help must explain these distinctions using the canonical table:
   or another person's queue. Follow scoped pagination with explicit --team.
 - task write/read may omit a Task only for one currently held open Task in one
   verified context; never choose the latest. Coordinators read others' reports by
-  explicit Task. task wait/close/cancel always require explicit Tasks.
+  explicit Task. task wait may omit IDs from the current coordinator seat to wait
+  for all readable open Tasks. task close/cancel require explicit Tasks.
 - Team and Member selectors are immutable IDs in Stage 1, not future names.
   Writes require one verified seat; multiple seats in one Team require the intended
   pane, not an actor flag. --operator is explicit and never an agent fallback.

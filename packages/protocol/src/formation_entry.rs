@@ -26,6 +26,7 @@ pub enum Route {
     TaskCancel = 14,
     TeamRename = 15,
     TeamClose = 16,
+    TaskWaitOpen = 17,
 }
 
 /// How the Server resolves the caller, independently of any target.
@@ -58,6 +59,7 @@ impl Route {
             Self::TaskCancel,
             Self::TeamRename,
             Self::TeamClose,
+            Self::TaskWaitOpen,
         ]
         .into_iter()
         .find(|route| *route as u8 == code)
@@ -80,7 +82,7 @@ impl Route {
             | Self::TeamList
             | Self::MemberList
             | Self::PaneList => Authority::OwnContexts,
-            Self::TaskWait => Authority::ReportReader,
+            Self::TaskWait | Self::TaskWaitOpen => Authority::ReportReader,
             _ => Authority::SingleSeat,
         })
     }
@@ -125,6 +127,7 @@ pub enum Intent<'a> {
     },
     MemberShow,
     TeamShow,
+    TaskWaitOpen,
     MessageRead(&'a TeamMessageRequest),
     MessageWrite([u8; 32]),
     TeamList(&'a ListActiveTeamsRequest),
@@ -152,6 +155,7 @@ impl<'a> Intent<'a> {
             Self::TaskWrite { .. } => Route::TaskWrite,
             Self::TaskRead { .. } => Route::TaskRead,
             Self::TaskWait { .. } => Route::TaskWait,
+            Self::TaskWaitOpen => Route::TaskWaitOpen,
             Self::TaskList { .. } => Route::TaskList,
             Self::MemberShow => Route::MemberShow,
             Self::TeamShow => Route::TeamShow,
@@ -291,6 +295,7 @@ mod tests {
         assert_eq!(intent.route().authority(true), None);
         assert_eq!(Route::from_code(1), Some(Route::TaskCreate));
         assert_eq!(Route::from_code(0), None);
+        assert_eq!(Route::from_code(4), Some(Route::TaskWait));
         assert_eq!(Route::from_code(10), Some(Route::TeamList));
         assert_eq!(Route::from_code(11), Some(Route::MemberList));
         assert_eq!(Route::from_code(12), Some(Route::PaneList));
@@ -298,7 +303,8 @@ mod tests {
         assert_eq!(Route::from_code(14), Some(Route::TaskCancel));
         assert_eq!(Route::from_code(15), Some(Route::TeamRename));
         assert_eq!(Route::from_code(16), Some(Route::TeamClose));
-        assert_eq!(Route::from_code(17), None);
+        assert_eq!(Route::from_code(17), Some(Route::TaskWaitOpen));
+        assert_eq!(Route::from_code(18), None);
         assert_eq!(Route::TeamShow.authority(true), Some(Authority::Operator));
         assert_eq!(
             Route::MemberShow.authority(false),
@@ -311,14 +317,14 @@ mod tests {
     }
 
     #[test]
-    fn list_and_completion_oneof_numbers_stay_distinct() {
+    fn list_mutation_and_open_wait_wire_numbers_stay_distinct() {
         use crate::azami::v1::{
             CancelAssignmentRequest, CancelAssignmentResponse, CloseAssignmentRequest,
             CloseAssignmentResponse, EndRunRequest, EndRunResponse, ExecuteFormationEntryRequest,
             ExecuteFormationEntryResponse, FormationEntryRoute, ListActiveTeamsRequest,
-            ListActiveTeamsResponse, ListMemberPanesRequest, ListMemberPanesResponse,
-            RenameTeamRequest, RenameTeamResponse, execute_formation_entry_request::Command,
-            execute_formation_entry_response::Result,
+            ListActiveTeamsResponse, ListMemberPanesRequest, ListMemberPanesResponse, OpenTaskWait,
+            ReadOpenTaskWait, RenameTeamRequest, RenameTeamResponse,
+            execute_formation_entry_request::Command, execute_formation_entry_response::Result,
         };
 
         for (number, route) in [
@@ -329,6 +335,7 @@ mod tests {
             (14, FormationEntryRoute::TaskCancel),
             (15, FormationEntryRoute::TeamRename),
             (16, FormationEntryRoute::TeamClose),
+            (17, FormationEntryRoute::TaskWaitOpen),
         ] {
             assert_eq!(route as i32, number);
         }
@@ -360,6 +367,17 @@ mod tests {
             };
             assert_eq!(response.encode_to_vec(), [(number << 3) | 2, 0]);
         }
+        let request = ExecuteFormationEntryRequest {
+            command: Some(Command::from(ReadOpenTaskWait::default())),
+            ..Default::default()
+        };
+        let response = ExecuteFormationEntryResponse {
+            result: Some(Result::from(OpenTaskWait::default())),
+            ..Default::default()
+        };
+        // Tag 17 with wire type 2 uses a two-byte key and an empty payload.
+        assert_eq!(request.encode_to_vec(), [0x8a, 0x01, 0]);
+        assert_eq!(response.encode_to_vec(), [0x8a, 0x01, 0]);
     }
 
     #[test]

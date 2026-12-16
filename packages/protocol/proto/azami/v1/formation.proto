@@ -1441,6 +1441,7 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_TASK_CANCEL = 14;
   FORMATION_ENTRY_ROUTE_TEAM_RENAME = 15;
   FORMATION_ENTRY_ROUTE_TEAM_CLOSE = 16;
+  FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN = 17;
 }
 
 message PrepareFormationEntryRequest {
@@ -1494,6 +1495,7 @@ message ExecuteFormationEntryRequest {
     CancelAssignmentRequest cancel_task = 13;
     RenameTeamRequest rename_team = 14;
     EndRunRequest close_team = 15;
+    ReadOpenTaskWait read_open_wait = 17;
   }
 }
 
@@ -1505,6 +1507,19 @@ message ReadWaitReportBatch {
   repeated WaitReportVisit visits = 2;
   // Zero requests an immediate read.
   uint32 hold_ms = 3;
+}
+
+message ReadOpenTaskWait {
+  int64 after = 1;
+  bool progress = 2;
+  uint32 hold_ms = 3;
+}
+
+message OpenTaskWait {
+  AssignmentReport report = 1;
+  uint64 previous_sequence = 2;
+  bool has_open_tasks = 3;
+  bool held = 4;
 }
 
 message WaitReportVisit {
@@ -1558,5 +1573,6 @@ message ExecuteFormationEntryResponse {
     CancelAssignmentResponse canceled_task = 12;
     RenameTeamResponse renamed_team = 13;
     EndRunResponse closed_team = 14;
+    OpenTaskWait open_wait = 17;
   }
 }

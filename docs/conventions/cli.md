@@ -598,7 +598,8 @@ credentials. Operators have no implicit own Team or Member.
 
 Task create requires an explicit recipient. Task write/read may infer exactly
 one open Task held by the actor; write requires `--kind progress` or `result`.
-Task wait/close/cancel require explicit Task IDs. Team close requires an explicit
+Task wait without IDs watches all readable open Tasks from the current coordinator seat.
+Task close and cancel require explicit Task IDs. Team close requires an explicit
 Team. Member delete requires explicit Member IDs. Targets never choose the actor.
 The primary target may be positional where the table permits it; matching
 positional/flag inputs agree, conflicting ones fail before mutation.

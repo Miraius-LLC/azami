@@ -69,7 +69,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (Some("task"), "close" | "cancel") => {
             Some(("required_task_target", &["task", "task_option"]))
         }
-        (Some("task"), "wait") => Some(("required_task_target", &["tasks", "task_option"])),
         (Some("member"), "add") => Some(("required_member_batch", &["entries", "add", "new_role"])),
         (Some("member"), "delete") => Some(("required_member_batch", &["entries", "member"])),
         (Some("member"), "move") => Some(("required_member_batch", &["entries", "moves"])),
@@ -213,6 +212,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             .and_then(|names| names.first())
             .map(|name| name.as_str());
         let suffix = match target {
+            _ if parent == Some("task") && name == "wait" && id == "after" => "task-wait-after",
             Some("NAME-OR-ID" | "TEAM") => "team",
             Some("TEAM-ID") => "run",
             Some("MEMBER") => "member",

@@ -25,7 +25,7 @@ than maintain a competing copy. `T`, `M`, `K`, `N` mean --team, --member, --task
 | task create | T | Required explicit M | — | — | Recipient Member | Exactly one acting seat; --summary carries request details; --acceptance and --touching; already available stdin is rejected on Unix without waiting |
 | task write | T | — | K | — | Task | Required --kind progress/result (no default); stdin; omitted K only for one currently held open Task |
 | task read | T | — | K | — | Task | Report bodies; omitted K only for one currently held open Task; paging |
-| task wait | T | — | Required explicit K, repeatable | — | Tasks | Always state monitored Tasks; --timeout, --progress, --after |
+| task wait | T | — | Optional K, repeatable | — | Tasks | Omission waits for all readable open Tasks as the current coordinator; --timeout, --progress, --after |
 | task close | T | — | Required explicit K | — | Task | Coordinator explicitly identifies the result it accepts; --command-id |
 | task cancel | T | — | Required explicit K | — | Task | O; never infer Task; --reason and --command-id |
 | pane list | — | — | — | Optional N | None | O; authorized panes across own verified contexts; no --team authority pseudo-filter |
@@ -249,9 +249,9 @@ context change requires a fresh read, not silent privilege expansion.
 For task write/read, “own Task” means currently assigned to the verified actor,
 open and not canceled, not Tasks the coordinator created. A Result does not close
 it. Omitted K resolves only if exactly one such authorized Task exists in one
-unambiguous context. Zero/multiple candidates stop with --task guidance. task wait
-and task close always require explicit Tasks, including for coordinators. No latest
-Task heuristic. task create always requires an explicit recipient; explicit self
+unambiguous context. Zero/multiple candidates stop with --task guidance. Task wait
+accepts explicit Tasks or, from the current coordinator seat, all readable open
+Tasks. Task close requires an explicit Task. Task create requires an explicit recipient; explicit self
 is allowed subject to normal creation permission, but omission is never self.
 
 team close, task cancel and team abandon-input require explicit targets even with
