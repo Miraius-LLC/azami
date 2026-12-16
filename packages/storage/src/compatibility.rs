@@ -123,8 +123,8 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
         // The empty reservation table has no historical backfill. Its writer
         // is enabled only after every live reader supports restart holds.
         (Backend::Sqlite, 12) | (Backend::Postgres, 8) => Some(Policy {
-            fresh_bound: Duration::from_millis(500),
-            additive_upgrade_bound: Some(Duration::from_millis(500)),
+            fresh_bound: Duration::from_millis(250),
+            additive_upgrade_bound: Some(Duration::from_millis(250)),
             minimum: BASELINE_GENERATION,
         }),
         // Team names add an empty projection and triggers, with no backfill.
