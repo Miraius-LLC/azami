@@ -1051,6 +1051,7 @@ impl WorkerTransport {
             let Some(pending) = pending else {
                 return Err(self.formation_proof_rejection());
             };
+            let command = command.ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
             let message = self
                 .execute_operator_message(command, &pending, token)
                 .await?;
