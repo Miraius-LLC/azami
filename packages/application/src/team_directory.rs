@@ -36,7 +36,7 @@ impl RunLifecycle {
     }
 }
 
-// Project directory rows from an authorized ledger snapshot.
+/// Project directory rows from an authorized ledger snapshot.
 ///
 /// # Errors
 /// Rejects a principal with no active coordinator authority.
