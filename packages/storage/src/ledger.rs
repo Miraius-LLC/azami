@@ -304,6 +304,7 @@ pub enum LedgerError {
     SeatBindingChanged,
     FormationPreparationRejected,
     MemberObservationUnavailable,
+    DeliveryObservationUnavailable,
     WorkerCredentialRejected,
     WorkerDeliveryConnectionExpired,
     RunEnded,
@@ -340,6 +341,7 @@ impl LedgerError {
             Self::SeatBindingChanged => "seat_binding_changed",
             Self::FormationPreparationRejected => "formation_preparation_rejected",
             Self::MemberObservationUnavailable => "member_observation_unavailable",
+            Self::DeliveryObservationUnavailable => "delivery_observation_unavailable",
             Self::WorkerCredentialRejected => "worker_credential_rejected",
             Self::WorkerDeliveryConnectionExpired => "worker_delivery_connection_expired",
             Self::RunEnded => "run_ended",
@@ -422,6 +424,9 @@ impl std::fmt::Display for LedgerError {
             Self::MemberObservationUnavailable => {
                 f.write_str("The current Member observation is temporarily unavailable.")
             }
+            Self::DeliveryObservationUnavailable => f.write_str(
+                "The current Delivery destination observation is temporarily unavailable.",
+            ),
             Self::WorkerCredentialRejected => f.write_str("Worker credential rejected."),
             Self::WorkerDeliveryConnectionExpired => {
                 f.write_str("The Worker delivery subscription is no longer current.")

@@ -2616,6 +2616,7 @@ fn delivery_rpc_error(error: ConnectError) -> ClientError {
         ErrorCode::FailedPrecondition => match error.message.as_deref() {
             Some("delivery_invalid_transition") => "delivery_invalid_transition",
             Some("delivery_destination_changed") => "delivery_destination_changed",
+            Some("delivery_observation_unavailable") => "delivery_observation_unavailable",
             Some("delivery_receipt_evidence_invalid") => "delivery_receipt_evidence_invalid",
             Some("delivery_outcome_recorded") => "delivery_outcome_recorded",
             Some("assignment_already_closed") => "assignment_already_closed",

@@ -3148,6 +3148,8 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
             WORKER_DELIVERY_INPUT_CAPABILITY.into(),
             WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
             WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+            azami_protocol::WORKER_RETIREMENT_CAPABILITY.into(),
         ],
     );
     let begin = |session_id: &str| {
@@ -3305,25 +3307,54 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
             .text()
             .await
             .unwrap()
-            .contains("delivery_destination_changed")
+            .contains("delivery_observation_unavailable")
     );
-    for (sequence, session, continuity_only) in [
-        (1, None, false),
-        (2, Some("different-session"), false),
-        (3, Some("session"), true),
+    for (sequence, session, continuity_only, reason) in [
+        (1, None, false, "delivery_observation_unavailable"),
+        (
+            2,
+            Some("different-session"),
+            false,
+            "delivery_destination_changed",
+        ),
+        (3, Some("session"), true, "delivery_observation_unavailable"),
     ] {
         publish(sequence, session, continuity_only);
         let error = begin("session").await.unwrap();
         assert_eq!(error.status(), StatusCode::BAD_REQUEST);
-        assert!(
-            error
-                .text()
-                .await
-                .unwrap()
-                .contains("delivery_destination_changed")
-        );
+        assert!(error.text().await.unwrap().contains(reason));
     }
     publish(4, Some("session"), false);
+    use azami_protocol::azami::v1::worker_retirement::Action;
+    let retirement = |action| {
+        transport
+            .connections
+            .update_retirement("node", "before", "switch", action)
+            .unwrap();
+    };
+    retirement(Action::Pause);
+    assert!(matches!(
+        transport.connections.reserve_task_offer(
+            &SeatBinding {
+                node_id: "node".into(),
+                pane_id: "pane".into(),
+                session_id: "session".into(),
+            },
+            None,
+        ),
+        Err(DeliveryDeferralReason::WorkerMaintenance),
+    ));
+    let paused = begin("session").await.unwrap();
+    assert_eq!(paused.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        paused
+            .text()
+            .await
+            .unwrap()
+            .contains("delivery_destination_changed")
+    );
+    retirement(Action::Release);
+
     let admitted = begin("session").await.unwrap();
     assert_eq!(admitted.status(), StatusCode::OK);
     let admitted = azami_protocol::azami::v1::BeginDeliveryInputResponseOwnedView::decode(

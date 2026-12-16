@@ -39,7 +39,8 @@ struct ClaudeEvidence {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Default)]
 struct ClaudeReconciliation {
-    cursor: Option<String>,
+    known_cursor: Option<String>,
+    discovery_cursor: Option<String>,
     evidence: BTreeMap<String, ClaudeEvidence>,
     provider_sessions: BTreeMap<String, Option<SessionId>>,
 }
@@ -47,26 +48,28 @@ struct ClaudeReconciliation {
 pub(crate) async fn observe(
     socket: Arc<PathBuf>,
 ) -> Result<ObservationSubscription, HostUnavailable> {
-    tokio::time::timeout(OBSERVATION_SNAPSHOT_BUDGET, subscribe(socket))
-        .await
-        .map_err(|_| {
-            tracing::warn!("Herdr observation subscription timed out before a stable snapshot");
-            HostUnavailable
-        })?
-        .map(Updates::into_subscription)
+    subscribe(socket).await.map(Updates::into_subscription)
 }
 
 async fn subscribe(socket: Arc<PathBuf>) -> Result<Updates, HostUnavailable> {
-    let mut stream = subscribe_lifecycle(&socket)
-        .await
-        .map_err(|_| HostUnavailable)?;
-    let mut current = read_stable_snapshot(&socket, &mut stream)
-        .await
-        .map_err(|_| HostUnavailable)?;
+    let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
+    let (stream, mut current) = tokio::time::timeout_at(deadline, async {
+        let mut stream = subscribe_lifecycle(&socket).await?;
+        let panes = read_stable_snapshot(&socket, &mut stream).await?;
+        Ok::<_, ContinuityLost>((stream, panes))
+    })
+    .await
+    .map_err(|_| {
+        tracing::warn!("Herdr observation subscription timed out before a stable snapshot");
+        HostUnavailable
+    })?
+    .map_err(|_| HostUnavailable)?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (claude, continuity_only) = {
         let mut claude = ClaudeReconciliation::default();
-        claude.refresh(&socket, &mut current, &Panes::new()).await;
+        claude
+            .refresh(&socket, &mut current, &Panes::new(), deadline)
+            .await;
         let continuity_only = claude.continuity_only();
         (claude, continuity_only)
     };
@@ -116,8 +119,9 @@ impl Updates {
 
     async fn refresh(&mut self) -> Result<(), ContinuityLost> {
         self.needs_refresh = true;
-        let result = tokio::time::timeout(
-            OBSERVATION_SNAPSHOT_BUDGET,
+        let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
+        let result = tokio::time::timeout_at(
+            deadline,
             read_stable_snapshot(&self.socket, &mut self.stream),
         )
         .await
@@ -136,7 +140,7 @@ impl Updates {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.claude
-                .refresh(&self.socket, &mut refreshed, &self.current)
+                .refresh(&self.socket, &mut refreshed, &self.current, deadline)
                 .await;
             let continuity_only = self.claude.continuity_only();
             self.pending = differences(&self.current, &refreshed);
@@ -211,8 +215,14 @@ impl ClaudeReconciliation {
             .collect()
     }
 
-    async fn refresh(&mut self, socket: &Path, panes: &mut Panes, previous: &Panes) {
-        self.reconcile(socket, panes, previous, |socket, pane, prior| {
+    async fn refresh(
+        &mut self,
+        socket: &Path,
+        panes: &mut Panes,
+        previous: &Panes,
+        deadline: Instant,
+    ) {
+        self.reconcile(socket, panes, previous, deadline, |socket, pane, prior| {
             Box::pin(resolve_claude_pane(socket, pane, prior))
         })
         .await;
@@ -223,6 +233,7 @@ impl ClaudeReconciliation {
         socket: &Path,
         panes: &mut Panes,
         previous: &Panes,
+        deadline: Instant,
         mut resolve: impl for<'a> FnMut(
             &'a Path,
             &'a mut PaneObservation,
@@ -244,7 +255,6 @@ impl ClaudeReconciliation {
             .collect();
         let cold = previous.is_empty();
         let earlier = std::mem::take(&mut self.evidence);
-        let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
         let (mut known, unknown): (Vec<_>, Vec<_>) = provider_sessions.keys().partition(|id| {
             provider_sessions.get(*id).is_some_and(Option::is_some)
                 || earlier.contains_key(*id)
@@ -253,11 +263,19 @@ impl ClaudeReconciliation {
                     .get(*id)
                     .is_some_and(|prior| Some(prior) != provider_sessions.get(*id))
         });
-        // Resolve changed provider facts first, then refresh previously confirmed
-        // panes independently of the budget for discovering unlabelled panes.
-        known.sort_by_key(|id| self.provider_sessions.get(*id) == provider_sessions.get(*id));
-        let first =
-            unknown.partition_point(|id| self.cursor.as_ref().is_some_and(|cursor| *id <= cursor));
+        // Resume after a budget cutoff. On a fresh pass, check changed provider
+        // facts first. Unchecked panes lose their input evidence in either order.
+        if let Some(cursor) = self.known_cursor.take() {
+            let first = known.partition_point(|id| **id < cursor);
+            known.rotate_left(first);
+        } else {
+            known.sort_by_key(|id| self.provider_sessions.get(*id) == provider_sessions.get(*id));
+        }
+        let first = unknown.partition_point(|id| {
+            self.discovery_cursor
+                .as_ref()
+                .is_some_and(|cursor| *id <= cursor)
+        });
         let discover = unknown
             .iter()
             .cycle()
@@ -267,16 +285,20 @@ impl ClaudeReconciliation {
         let known_deadline = if unknown.is_empty() {
             deadline
         } else {
-            deadline - PANE_BUDGET
+            deadline - PANE_BUDGET.min(deadline.saturating_duration_since(Instant::now()) / 2)
         };
         let known = known.into_iter().map(|id| (id, known_deadline, false));
         let discover = discover.map(|id| (id, deadline, true));
-        for (id, deadline, rotating) in known.chain(discover) {
+        for (id, deadline, discovering) in known.chain(discover) {
             if Instant::now() >= deadline {
+                if discovering {
+                    break;
+                }
+                self.known_cursor.get_or_insert_with(|| id.clone());
                 continue;
             }
-            if rotating {
-                self.cursor = Some(id.clone());
+            if discovering {
+                self.discovery_cursor = Some(id.clone());
             }
             let pane = panes.get_mut(id).expect("candidate came from panes");
             let prior = previous
@@ -1302,6 +1324,52 @@ mod tests {
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test(start_paused = true)]
+    async fn snapshot_keeps_finished_checks_and_resumes_at_the_first_unchecked_pane() {
+        let raw = claude_panes(9);
+        let mut previous = Panes::new();
+        let mut state = ClaudeReconciliation::default();
+        let proof = ClaudeEvidence {
+            process: (1, std::num::NonZeroU64::MIN),
+            continuity_only: false,
+        };
+
+        for expected in ["pane-1", "pane-3", "pane-8"] {
+            let mut refreshed = raw.clone();
+            let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
+            // Charge snapshot collection to the same clock as the pane checks.
+            tokio::time::sleep(Duration::from_millis(1725)).await;
+            state
+                .reconcile(
+                    Path::new("unused"),
+                    &mut refreshed,
+                    &previous,
+                    deadline,
+                    |_, pane, _| {
+                        let fast = matches!(
+                            pane.target.0.as_str(),
+                            "pane-1" | "pane-3" | "pane-5" | "pane-8"
+                        );
+                        Box::pin(async move {
+                            if !fast {
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                            }
+                            Some(proof)
+                        })
+                    },
+                )
+                .await;
+            assert_eq!(Instant::now(), deadline);
+            assert!(refreshed[expected].session.is_some());
+            assert!(refreshed["pane-0"].session.is_none());
+            assert_eq!(refreshed["pane-8"].session.is_some(), expected == "pane-8");
+            assert_eq!(refreshed["pane-1"].session.is_some(), expected == "pane-1");
+            assert_eq!(refreshed["pane-5"].session.is_some(), expected == "pane-3");
+            previous = refreshed;
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(start_paused = true)]
     async fn changed_ninth_pane_is_checked_first_and_its_old_identity_is_withdrawn() {
         let raw = claude_panes(9);
         let mut previous = raw.clone();
@@ -1315,6 +1383,7 @@ mod tests {
                 Path::new("unused"),
                 &mut previous,
                 &Panes::new(),
+                Instant::now() + OBSERVATION_SNAPSHOT_BUDGET,
                 |_, _, _| Box::pin(std::future::ready(Some(proof))),
             )
             .await;
@@ -1334,6 +1403,7 @@ mod tests {
                     Path::new("unused"),
                     &mut refreshed,
                     &previous,
+                    Instant::now() + OBSERVATION_SNAPSHOT_BUDGET,
                     |_, pane, _| {
                         checked.push(pane.target.clone());
                         let changed = pane.target.0 == "pane-8";
@@ -1365,6 +1435,7 @@ mod tests {
                 Path::new("unused"),
                 &mut panes,
                 &Panes::new(),
+                Instant::now() + OBSERVATION_SNAPSHOT_BUDGET,
                 |_, pane, prior| {
                     assert!(prior.is_none());
                     assert_eq!(pane.session.as_ref().unwrap().id.0, "A");
