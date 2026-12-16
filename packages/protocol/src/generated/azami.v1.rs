@@ -1817,6 +1817,9 @@ pub enum FormationEntryRoute {
     FORMATION_ENTRY_ROUTE_TEAM_SHOW = 7i32,
     FORMATION_ENTRY_ROUTE_MESSAGE_READ = 8i32,
     FORMATION_ENTRY_ROUTE_MESSAGE_WRITE = 9i32,
+    FORMATION_ENTRY_ROUTE_TEAM_LIST = 10i32,
+    FORMATION_ENTRY_ROUTE_MEMBER_LIST = 11i32,
+    FORMATION_ENTRY_ROUTE_PANE_LIST = 12i32,
 }
 impl FormationEntryRoute {
     ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -1849,6 +1852,15 @@ impl FormationEntryRoute {
     ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const MessageWrite: Self = Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE;
+    ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_TEAM_LIST`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const TeamList: Self = Self::FORMATION_ENTRY_ROUTE_TEAM_LIST;
+    ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_MEMBER_LIST`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const MemberList: Self = Self::FORMATION_ENTRY_ROUTE_MEMBER_LIST;
+    ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_PANE_LIST`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const PaneList: Self = Self::FORMATION_ENTRY_ROUTE_PANE_LIST;
 }
 impl ::core::default::Default for FormationEntryRoute {
     fn default() -> Self {
@@ -1872,6 +1884,11 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             9i32 => {
                 ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE)
             }
+            10i32 => ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TEAM_LIST),
+            11i32 => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MEMBER_LIST)
+            }
+            12i32 => ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_PANE_LIST),
             _ => ::core::option::Option::None,
         }
     }
@@ -1900,6 +1917,11 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE => {
                 "FORMATION_ENTRY_ROUTE_MESSAGE_WRITE"
             }
+            Self::FORMATION_ENTRY_ROUTE_TEAM_LIST => "FORMATION_ENTRY_ROUTE_TEAM_LIST",
+            Self::FORMATION_ENTRY_ROUTE_MEMBER_LIST => {
+                "FORMATION_ENTRY_ROUTE_MEMBER_LIST"
+            }
+            Self::FORMATION_ENTRY_ROUTE_PANE_LIST => "FORMATION_ENTRY_ROUTE_PANE_LIST",
         }
     }
     fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -1934,6 +1956,15 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             "FORMATION_ENTRY_ROUTE_MESSAGE_WRITE" => {
                 ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE)
             }
+            "FORMATION_ENTRY_ROUTE_TEAM_LIST" => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TEAM_LIST)
+            }
+            "FORMATION_ENTRY_ROUTE_MEMBER_LIST" => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MEMBER_LIST)
+            }
+            "FORMATION_ENTRY_ROUTE_PANE_LIST" => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_PANE_LIST)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -1949,6 +1980,9 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             Self::FORMATION_ENTRY_ROUTE_TEAM_SHOW,
             Self::FORMATION_ENTRY_ROUTE_MESSAGE_READ,
             Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE,
+            Self::FORMATION_ENTRY_ROUTE_TEAM_LIST,
+            Self::FORMATION_ENTRY_ROUTE_MEMBER_LIST,
+            Self::FORMATION_ENTRY_ROUTE_PANE_LIST,
         ]
     }
 }
@@ -23173,6 +23207,26 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                         += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                             + inner as u64;
                 }
+                __buffa::oneof::execute_formation_entry_request::Command::ListTeams(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+                __buffa::oneof::execute_formation_entry_request::Command::ListPanes(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
             }
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -23270,6 +23324,26 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                 ) => {
                     ::buffa::types::put_len_delimited_header(
                         9u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_request::Command::ListTeams(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        10u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_request::Command::ListPanes(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        11u32,
                         u64::from(__cache.consume_next()),
                         buf,
                     );
@@ -23483,6 +23557,50 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                     ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
                     self.command = ::core::option::Option::Some(
                         __buffa::oneof::execute_formation_entry_request::Command::SubmitMessage(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            10u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_request::Command::ListTeams(
+                        ref mut existing,
+                    ),
+                ) = self.command
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.command = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_request::Command::ListTeams(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            11u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_request::Command::ListPanes(
+                        ref mut existing,
+                    ),
+                ) = self.command
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.command = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_request::Command::ListPanes(
                             ::buffa::alloc::boxed::Box::new(val),
                         ),
                     );
@@ -24516,6 +24634,22 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                         += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                             + inner as u64;
                 }
+                __buffa::oneof::execute_formation_entry_response::Result::Teams(x) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+                __buffa::oneof::execute_formation_entry_response::Result::Panes(x) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
             }
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -24603,6 +24737,22 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                 __buffa::oneof::execute_formation_entry_response::Result::Message(x) => {
                     ::buffa::types::put_len_delimited_header(
                         8u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_response::Result::Teams(x) => {
+                    ::buffa::types::put_len_delimited_header(
+                        9u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_response::Result::Panes(x) => {
+                    ::buffa::types::put_len_delimited_header(
+                        10u32,
                         u64::from(__cache.consume_next()),
                         buf,
                     );
@@ -24794,6 +24944,50 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                     ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
                     self.result = ::core::option::Option::Some(
                         __buffa::oneof::execute_formation_entry_response::Result::Message(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_response::Result::Teams(
+                        ref mut existing,
+                    ),
+                ) = self.result
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.result = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_response::Result::Teams(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            10u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_response::Result::Panes(
+                        ref mut existing,
+                    ),
+                ) = self.result
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.result = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_response::Result::Panes(
                             ::buffa::alloc::boxed::Box::new(val),
                         ),
                     );
@@ -67097,6 +67291,68 @@ pub mod __buffa {
                             );
                         }
                     }
+                    10u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ListTeams(
+                                ref mut existing,
+                            ),
+                        ) = view.command
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.command = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ListTeams(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::ListActiveTeamsRequestView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
+                    11u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ListPanes(
+                                ref mut existing,
+                            ),
+                        ) = view.command
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.command = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ListPanes(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::ListMemberPanesRequestView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -67206,6 +67462,24 @@ pub mod __buffa {
                                         v,
                                     ) => {
                                         super::super::__buffa::oneof::execute_formation_entry_request::Command::SubmitMessage(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ListTeams(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_request::Command::ListTeams(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ListPanes(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_request::Command::ListPanes(
                                             ::buffa::alloc::boxed::Box::new(
                                                 v.to_owned_from_source(__buffa_src)?,
                                             ),
@@ -67322,6 +67596,26 @@ pub mod __buffa {
                                 += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                                     + inner as u64;
                         }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ListTeams(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ListPanes(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
                     }
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -67422,6 +67716,26 @@ pub mod __buffa {
                         ) => {
                             ::buffa::types::put_len_delimited_header(
                                 9u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ListTeams(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                10u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ListPanes(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                11u32,
                                 u64::from(__cache.consume_next()),
                                 buf,
                             );
@@ -69864,6 +70178,68 @@ pub mod __buffa {
                             );
                         }
                     }
+                    9u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_response::Result::Teams(
+                                ref mut existing,
+                            ),
+                        ) = view.result
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.result = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_response::Result::Teams(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::ListActiveTeamsResponseView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
+                    10u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_response::Result::Panes(
+                                ref mut existing,
+                            ),
+                        ) = view.result
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.result = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_response::Result::Panes(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::ListMemberPanesResponseView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -69964,6 +70340,24 @@ pub mod __buffa {
                                         v,
                                     ) => {
                                         super::super::__buffa::oneof::execute_formation_entry_response::Result::Message(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_response::Result::Teams(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_response::Result::Teams(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_response::Result::Panes(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_response::Result::Panes(
                                             ::buffa::alloc::boxed::Box::new(
                                                 v.to_owned_from_source(__buffa_src)?,
                                             ),
@@ -70070,6 +70464,26 @@ pub mod __buffa {
                                 += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                                     + inner as u64;
                         }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::Teams(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::Panes(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
                     }
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -70160,6 +70574,26 @@ pub mod __buffa {
                         ) => {
                             ::buffa::types::put_len_delimited_header(
                                 8u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::Teams(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                9u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::Panes(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                10u32,
                                 u64::from(__cache.consume_next()),
                                 buf,
                             );
@@ -70546,6 +70980,20 @@ pub mod __buffa {
                             >,
                         >,
                     ),
+                    ListTeams(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::ListActiveTeamsRequestView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                    ListPanes(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::ListMemberPanesRequestView<
+                                'a,
+                            >,
+                        >,
+                    ),
                 }
             }
             pub mod wait_report_visit_result {
@@ -70624,6 +71072,20 @@ pub mod __buffa {
                     Message(
                         ::buffa::alloc::boxed::Box<
                             super::super::super::super::__buffa::view::TeamMessageResponseView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                    Teams(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::ListActiveTeamsResponseView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                    Panes(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::ListMemberPanesResponseView<
                                 'a,
                             >,
                         >,
@@ -70957,6 +71419,16 @@ pub mod __buffa {
                 SubmitMessage(
                     ::buffa::alloc::boxed::Box<super::super::super::SubmitTeamMessage>,
                 ),
+                ListTeams(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::ListActiveTeamsRequest,
+                    >,
+                ),
+                ListPanes(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::ListMemberPanesRequest,
+                    >,
+                ),
             }
             impl ::buffa::Oneof for Command {}
             impl From<super::super::super::CreateAssignmentRequest> for Command {
@@ -71058,6 +71530,28 @@ pub mod __buffa {
                     Self::Some(Command::from(v))
                 }
             }
+            impl From<super::super::super::ListActiveTeamsRequest> for Command {
+                fn from(v: super::super::super::ListActiveTeamsRequest) -> Self {
+                    Self::ListTeams(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::ListActiveTeamsRequest>
+            for ::core::option::Option<Command> {
+                fn from(v: super::super::super::ListActiveTeamsRequest) -> Self {
+                    Self::Some(Command::from(v))
+                }
+            }
+            impl From<super::super::super::ListMemberPanesRequest> for Command {
+                fn from(v: super::super::super::ListMemberPanesRequest) -> Self {
+                    Self::ListPanes(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::ListMemberPanesRequest>
+            for ::core::option::Option<Command> {
+                fn from(v: super::super::super::ListMemberPanesRequest) -> Self {
+                    Self::Some(Command::from(v))
+                }
+            }
         }
         pub mod wait_report_visit_result {
             #[allow(unused_imports)]
@@ -71122,6 +71616,16 @@ pub mod __buffa {
                 ),
                 Message(
                     ::buffa::alloc::boxed::Box<super::super::super::TeamMessageResponse>,
+                ),
+                Teams(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::ListActiveTeamsResponse,
+                    >,
+                ),
+                Panes(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::ListMemberPanesResponse,
+                    >,
                 ),
             }
             impl ::buffa::Oneof for Result {}
@@ -71210,6 +71714,28 @@ pub mod __buffa {
             impl From<super::super::super::TeamMessageResponse>
             for ::core::option::Option<Result> {
                 fn from(v: super::super::super::TeamMessageResponse) -> Self {
+                    Self::Some(Result::from(v))
+                }
+            }
+            impl From<super::super::super::ListActiveTeamsResponse> for Result {
+                fn from(v: super::super::super::ListActiveTeamsResponse) -> Self {
+                    Self::Teams(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::ListActiveTeamsResponse>
+            for ::core::option::Option<Result> {
+                fn from(v: super::super::super::ListActiveTeamsResponse) -> Self {
+                    Self::Some(Result::from(v))
+                }
+            }
+            impl From<super::super::super::ListMemberPanesResponse> for Result {
+                fn from(v: super::super::super::ListMemberPanesResponse) -> Self {
+                    Self::Panes(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::ListMemberPanesResponse>
+            for ::core::option::Option<Result> {
+                fn from(v: super::super::super::ListMemberPanesResponse) -> Self {
                     Self::Some(Result::from(v))
                 }
             }
@@ -76277,6 +76803,7 @@ pub trait FormationService: ::std::marker::Send + ::std::marker::Sync + 'static 
     > + ::std::marker::Send;
     /// Minimal deployment inventory for a verified active Member.
     /// Requires formation.member-pane-list.
+    /// Remove in the next release after the shared-entry CLI is deployed.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
     ///

@@ -215,6 +215,13 @@ impl Client {
             ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable)
         } else if transient_connect_failure(&error) || response_interrupted(&error) {
             ClientError::Unavailable
+        } else if let Some(cursor) = super::RunRejection::exact(
+            &error,
+            ErrorCode::InvalidArgument,
+            super::RunRejection::TEAM_DIRECTORY_CURSOR,
+            2,
+        ) {
+            cursor
         } else {
             super::team_messages::shared_rejection(&error)
                 .unwrap_or_else(|| self.classify_run_rpc_error(error))
