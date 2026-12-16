@@ -57,8 +57,10 @@ An enrolled Team creator previously received only vacant panes with a
 binding revision. The filtering hid pending panes from label resolution
 and made an initial seat look like an invalid label. Pending observations
 can pass the same enrollment and vacancy filters for diagnosis without
-supplying a binding revision. Team creation lists every blocked Role and
-pane together and asks each pane's user to complete the first turn.
+supplying a binding revision. Team creation and Member addition report
+any other selection error first. If pending identity alone blocks a
+batch, the CLI lists every blocked Role and pane together and asks each
+pane's user to complete the first turn.
 
 ## Smallest safe change
 

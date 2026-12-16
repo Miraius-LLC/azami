@@ -2400,9 +2400,7 @@ impl MemberAddArgs {
                 });
             }
         } else {
-            let mut changes = Vec::with_capacity(self.additions.len());
-            let mut targets = std::collections::BTreeSet::new();
-            for (index, item) in self.additions.iter().enumerate() {
+            let selections = self.additions.iter().enumerate().map(|(index, item)| {
                 let known = seating.role_ids.contains(&item.role);
                 if creates_role {
                     if known {
@@ -2423,27 +2421,20 @@ impl MemberAddArgs {
                         return Err(Failure::MemberAddRoleOccupied { inspect: inspect() });
                     }
                 }
-                let member_id = added_member_id(&id, index, &item.role);
-                let addition = SeatSelection {
+                Ok(SeatSelection {
                     role: item.role.clone(),
-                    member: member_id.clone(),
+                    member: added_member_id(&id, index, &item.role),
                     label: item.label.clone(),
-                }
-                .resolve(&view, "member-add")?;
-                let target = addition
-                    .target
-                    .as_option()
-                    .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
-                if !targets.insert((target.node_id.clone(), target.pane_id.clone())) {
-                    return Err(Failure::InvalidSeatingSelection {
-                        subcommand: "member-add",
-                    });
-                }
+                })
+            });
+            let additions = resolve_seat_batch(selections, &view, "member-add")?;
+            let mut changes = Vec::with_capacity(additions.len());
+            for addition in additions {
                 added.push(AddedMember {
-                    role_id: item.role.clone(),
-                    member_id,
-                    node_id: target.node_id.clone(),
-                    pane_id: target.pane_id.clone(),
+                    role_id: addition.role_id.clone(),
+                    member_id: addition.member_id.clone(),
+                    node_id: addition.target.node_id.clone(),
+                    pane_id: addition.target.pane_id.clone(),
                 });
                 changes.push(SeatingChange {
                     action: addition.into(),
@@ -2589,15 +2580,31 @@ impl SeatSelection {
     }
 }
 
-fn resolve_initial_seats(
-    seats: impl IntoIterator<Item = SeatSelection>,
+fn resolve_seat_batch(
+    seats: impl IntoIterator<Item = Result<SeatSelection, Failure>>,
     view: &ReadPickerViewResponse,
+    subcommand: &'static str,
 ) -> Result<Vec<SeatAdd>, Failure> {
+    use std::collections::BTreeSet;
+
+    let invalid = || Failure::InvalidSeatingSelection { subcommand };
     let mut ready = Vec::new();
     let mut pending = Vec::new();
     let mut first_error = None;
-    for seat in seats {
-        match seat.resolve(view, "start") {
+    let mut labels = BTreeSet::new();
+    let mut panes = BTreeSet::new();
+    for selection in seats {
+        let seat = selection.and_then(|seat| {
+            if !labels.insert(seat.label.clone()) {
+                return Err(invalid());
+            }
+            let seat = seat.resolve(view, subcommand)?;
+            if !panes.insert((seat.target.node_id.clone(), seat.target.pane_id.clone())) {
+                return Err(invalid());
+            }
+            Ok(seat)
+        });
+        match seat {
             Ok(seat) => ready.push(seat),
             Err(Failure::SeatingIdentityPending { seats, .. }) => pending.push(seats),
             Err(error) => {
@@ -2605,13 +2612,16 @@ fn resolve_initial_seats(
             }
         }
     }
+    if let Some(error) = first_error {
+        return Err(error);
+    }
     if !pending.is_empty() {
         return Err(Failure::SeatingIdentityPending {
-            subcommand: "start",
+            subcommand,
             seats: pending.join(", "),
         });
     }
-    first_error.map_or(Ok(ready), Err)
+    Ok(ready)
 }
 
 /// A move that preserves the current Member and session of the source Role.
@@ -3102,7 +3112,7 @@ impl RunSubcommand {
             let view = read_enrolled_panes(client, &source)
                 .await
                 .map_err(failure)?;
-            let initial_seats = resolve_initial_seats(seats.iter().cloned(), &view)?;
+            let initial_seats = resolve_seat_batch(seats.iter().cloned().map(Ok), &view, "start")?;
             submit_enrolled_create(client, source, &id, name, formation_toml, initial_seats)
                 .await
                 .map_err(failure)?
@@ -3598,7 +3608,7 @@ async fn start_run(
         .map_err(Failure::InvalidFormation)?;
     let subcommand = "start";
     let view = picker_view(client, subcommand, source_run_id.clone()).await?;
-    let initial_seats = resolve_initial_seats(seats, &view)?;
+    let initial_seats = resolve_seat_batch(seats.into_iter().map(Ok), &view, subcommand)?;
     client
         .start_run(StartRunRequest {
             command_id: command_id.into(),
@@ -4396,12 +4406,12 @@ mod tests {
             let json = serde_json::to_value(&report).unwrap();
             assert_eq!(json["recovery_action"], "interact_with_agent");
             assert!(report.message.contains("“reviewer” @ “Codex”"));
-            assert!(report.message.contains("finish its first turn"));
+            assert!(report.message.contains("finish the first turn"));
             assert!(
                 failure
                     .terminal_report(Language::Japanese)
                     .message
-                    .contains("最初のやり取りを終えてもらってください")
+                    .contains("初回のやり取りを終えてもらい、同じコマンドを再実行")
             );
         }
 

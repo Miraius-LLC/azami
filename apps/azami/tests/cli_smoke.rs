@@ -4214,7 +4214,7 @@ mod worker_connection {
             .await
             .unwrap();
         let _delivery = worker.subscribe_deliveries().await.unwrap();
-        let report_panes = |sequence, verification_session: Option<&'static str>| {
+        let report_panes = |sequence, verification_session: Option<&'static str>, duplicate| {
             let worker = &worker;
             async move {
                 let panes = [
@@ -4223,6 +4223,10 @@ mod worker_connection {
                 ]
                 .into_iter()
                 .chain(test_pending_seats.then_some(("observe-pane", "observer desk", None)))
+                .chain(bool::then_some(
+                    duplicate,
+                    ("other-pane", "observer desk", None),
+                ))
                 .map(|(pane, label, session)| ObservedPane {
                     pane_id: pane.into(),
                     label: Some(label.into()),
@@ -4247,7 +4251,7 @@ mod worker_connection {
                     .unwrap();
             }
         };
-        report_panes(1, popup.is_some().then_some("verify-session")).await;
+        report_panes(1, popup.is_some().then_some("verify-session"), false).await;
 
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
@@ -4297,7 +4301,7 @@ mod worker_connection {
             match scenario {
                 picker::Scenario::Create(language) => {
                     picker::exercise(&fixture, &socket, &operator, language, &prompts, || async {
-                        report_panes(2, Some("replacement-session")).await;
+                        report_panes(2, Some("replacement-session"), false).await;
                     })
                     .await;
                 }
@@ -4357,8 +4361,25 @@ mod worker_connection {
         assert_eq!(error["recovery_action"], "interact_with_agent");
         let message = error["message"].as_str().unwrap();
         assert!(message.contains("“verify” @ “verify desk”, “observe” @ “observer desk”"));
-        assert!(message.contains("finish its first turn"));
+        assert!(message.contains("finish the first turn"));
         assert!(!message.contains("lead desk"));
+        let duplicate = invoke(
+            &["--json"],
+            "pending-team",
+            "pending-initial-seat",
+            false,
+            &[
+                "--seat",
+                "verify=verify-member@verify desk",
+                "--seat",
+                "observe=observe-member@lead desk",
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(duplicate.status.code(), Some(2), "{duplicate:?}");
+        let duplicate: serde_json::Value = serde_json::from_slice(&duplicate.stderr).unwrap();
+        assert_eq!(duplicate["code"], "invalid_arguments");
         let absent = operator
             .read_run_status(azami_client::ReadRunStatusRequest {
                 run_id: azami_client::start_run_id("pending-initial-seat"),
@@ -4367,8 +4388,6 @@ mod worker_connection {
             .await
             .unwrap_err();
         assert_eq!(absent.code(), "run_not_found");
-        report_panes(2, Some("verify-session")).await;
-
         let denied = invoke(&["--json"], "enrolled-team", "enrolled-start", true, &[])
             .await
             .unwrap();
@@ -4481,6 +4500,50 @@ mod worker_connection {
         assert_eq!(status.team_name.as_deref(), Some("enrolled-team"));
         assert_eq!(status.seated_roles, 1);
         assert_eq!(status.ledger_sequence, before.ledger_sequence);
+
+        let add_pending = || {
+            let mut command = fixture.directory.azami();
+            command
+                .env_remove("AZAMI_SERVER_URL")
+                .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .env("HERDR_PANE_ID", "lead-pane")
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .args([
+                    "--json",
+                    "member",
+                    "add",
+                    "--team",
+                    &status.run_id,
+                    "--add",
+                    "verify@verify desk",
+                    "observe@observer desk",
+                ]);
+            tokio::task::spawn_blocking(move || command.output().unwrap())
+        };
+        let pending = add_pending().await.unwrap();
+        assert_eq!(pending.status.code(), Some(5), "{pending:?}");
+        let pending: serde_json::Value = serde_json::from_slice(&pending.stderr).unwrap();
+        assert_eq!(pending["code"], "seat_identity_pending");
+        assert!(
+            pending["message"]
+                .as_str()
+                .unwrap()
+                .contains("“verify” @ “verify desk”, “observe” @ “observer desk”")
+        );
+        report_panes(2, None, true).await;
+        let duplicate = add_pending().await.unwrap();
+        assert_eq!(duplicate.status.code(), Some(2), "{duplicate:?}");
+        let duplicate: serde_json::Value = serde_json::from_slice(&duplicate.stderr).unwrap();
+        assert_eq!(duplicate["code"], "invalid_arguments");
+        let unchanged = operator
+            .read_run_status(azami_client::ReadRunStatusRequest {
+                run_id: status.run_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(unchanged.ledger_sequence, status.ledger_sequence);
+        report_panes(3, Some("verify-session"), false).await;
 
         let follow_on = invoke(
             &["--json"],
