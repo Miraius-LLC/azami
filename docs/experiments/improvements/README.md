@@ -19,6 +19,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-16 | cli | Qualify five-second Task wait holds | Adopted | The candidate passed the registered gates, received approval, and was integrated and deployed. | [Record](../cli/held-task-wait-qualification.md) |
+| 2026-12-16 | cli | Use shared Formation entry for seated lists | Adopted | All three seated lists used one connection and two RPCs instead of three and seven. Their JSON outputs agreed. | [Record](../cli/seated-list-entry.md#results) |
 | 2026-12-16 | storage | Remove the writer fence from Message reads | Adopted | All 48 contended reads finished before writer completion, up from zero. Access and body retention checks still pass. | [Record](../storage/message-read-snapshot.md#results) |
 | 2026-12-16 | storage | Restore each Team once per Message notice scan | Adopted | Three notices across two Teams need two history reads instead of three. Notice order and attempts matched. | [Record](../storage/message-read-snapshot.md#results) |
 | 2026-12-16 | storage | Measure shared Formation entry for Message commands | Adopted | All three reads used one connection and two RPCs instead of three and six. Only the lookup timing improvement cleared the baseline A/A spread. | [Record](../storage/message-shared-entry.md#results) |
@@ -130,7 +131,6 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-16 | cli | Use shared Formation entry for seated lists | In progress | Compare the three seated list forms with the existing credential exchange on the same fixture. | [Record](../cli/seated-list-entry.md#preregistration) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
