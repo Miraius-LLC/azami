@@ -1361,7 +1361,7 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
 #[cfg(unix)]
 #[tokio::test]
 async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child_replacement() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use azami_client::{BindDeliverySessionRequest, WorkerRetirementAction};
     use azami_message::DeliveryFrame;
@@ -1379,6 +1379,7 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
     const NATIVE_SESSION: &str = "host-native-session";
     struct Provider {
         inputs: AtomicUsize,
+        changed: AtomicBool,
     }
     impl WorkerHost for Provider {
         fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
@@ -1388,12 +1389,22 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
         fn native_sessions(
             &self,
         ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
-            Box::pin(std::future::ready(Ok(vec![NativeSessionIdentity {
+            let session = if self.changed.load(Ordering::SeqCst) {
+                "new-session"
+            } else {
+                NATIVE_SESSION
+            };
+            let entry = |id: &str| NativeSessionIdentity {
                 target: TargetId("pane".into()),
                 binding: SessionId(SESSION.into()),
                 agent_label: "codex".into(),
-                id: NATIVE_SESSION.into(),
-            }])))
+                id: id.into(),
+            };
+            Box::pin(std::future::ready(Ok(vec![
+                entry(session),
+                entry("ambiguous"),
+                entry("ambiguous"),
+            ])))
         }
 
         fn submit<'a>(&'a self, request: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
@@ -1485,6 +1496,7 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
 
     let provider = Provider {
         inputs: AtomicUsize::new(0),
+        changed: AtomicBool::new(false),
     };
     let budget = Duration::from_millis(300);
     let frame = DeliveryFrame::new(DELIVERY, &token)
@@ -1524,10 +1536,21 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
     store.select_node(&original.node).unwrap();
     let host = ReceiptHost::new(store).unwrap();
 
-    // There is no forwarding child attached while the listener validates and ACKs.
+    drop(subscription);
+    wait_for_disconnect(&worker).await;
+    provider.changed.store(true, Ordering::SeqCst);
+    let current = client
+        .connect_input_worker(handshake(), false)
+        .await
+        .unwrap();
+    let current_subscription = current.subscribe_deliveries().await.unwrap();
+    let current_child = identity(&current, "current-child");
+    assert_ne!(original.generation, current_child.generation);
+
+    // The first intake happens after the old session and connection are gone.
     for (session, observer, expected) in [
         (
-            "different-session",
+            "ambiguous",
             Some(&provider as &dyn WorkerHost),
             Some(HookReceiptValidationError::SessionMismatch),
         ),
@@ -1564,9 +1587,27 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
             }
         }
     }
-    host.attach(original.clone()).unwrap();
-    let claim = host.claim(&original).unwrap().unwrap();
-    let committed = worker
+    host.attach(current_child.clone()).unwrap();
+    let claim = host.claim(&current_child).unwrap().unwrap();
+    assert!(claim.request().require_input_admission);
+    assert!(
+        worker
+            .record_delivery_receipt(claim.request().clone())
+            .await
+            .is_err()
+    );
+    let mut wrong = claim.request().clone();
+    wrong.hook_evidence.get_or_insert_default().token_digest = vec![9; 32];
+    assert_eq!(
+        current
+            .record_delivery_receipt(wrong)
+            .await
+            .unwrap_err()
+            .code(),
+        "delivery_receipt_evidence_invalid"
+    );
+    assert!(receipt_events(&database_url, &run).await.is_empty());
+    let committed = current
         .record_delivery_receipt(claim.request().clone())
         .await
         .unwrap();
@@ -1577,19 +1618,23 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
 
     // The server committed, but the queue owner gets no reply. Retire the
     // original forwarding generation without settling its claim.
-    worker
-        .retire_delivery_generation("activation", WorkerRetirementAction::Seal)
+    current
+        .retire_delivery_generation("current", WorkerRetirementAction::Pause)
+        .await
+        .unwrap();
+    current
+        .retire_delivery_generation("current", WorkerRetirementAction::Seal)
         .await
         .unwrap();
     assert!(
-        worker
-            .retire_delivery_generation("activation", WorkerRetirementAction::Release)
+        current
+            .retire_delivery_generation("current", WorkerRetirementAction::Release)
             .await
             .is_err()
     );
-    host.detach(&original);
-    drop(subscription);
-    wait_for_disconnect(&worker).await;
+    host.detach(&current_child);
+    drop(current_subscription);
+    wait_for_disconnect(&current).await;
     let next = client.connect_worker(handshake()).await.unwrap();
     let replacement_subscription = next.subscribe_deliveries().await.unwrap();
     let replacement = identity(&next, "second-child");

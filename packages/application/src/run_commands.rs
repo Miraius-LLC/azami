@@ -51,6 +51,7 @@ pub struct DeliveryCommand<'a> {
 pub enum DeliveryReceiptEvidence {
     PaneHandoff,
     AgentHook(DeliveryHookEvidence),
+    LateAgentHook(DeliveryHookEvidence),
 }
 
 #[derive(Debug, Error)]
@@ -145,7 +146,7 @@ impl RunLifecycle {
         self.write_delivery_command(
             (node_id, credential),
             command,
-            (None, generation),
+            (None, generation, false),
             confirm_connection,
             |_| RunTransition::BindDeliverySession {
                 delivery: command.delivery.clone(),
@@ -205,13 +206,15 @@ impl RunLifecycle {
         evidence: DeliveryReceiptEvidence,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
+        let require_input_admission = matches!(evidence, DeliveryReceiptEvidence::LateAgentHook(_));
         let (stage, source, hook_evidence) = match evidence {
             DeliveryReceiptEvidence::PaneHandoff => (
                 DeliveryReceiptStage::Received,
                 DeliveryReceiptSource::Worker,
                 None,
             ),
-            DeliveryReceiptEvidence::AgentHook(hook) => (
+            DeliveryReceiptEvidence::AgentHook(hook)
+            | DeliveryReceiptEvidence::LateAgentHook(hook) => (
                 DeliveryReceiptStage::TurnStarted,
                 DeliveryReceiptSource::AgentHook,
                 Some(hook),
@@ -220,7 +223,7 @@ impl RunLifecycle {
         self.write_delivery_command(
             (node_id, credential),
             command,
-            (source_at, None),
+            (source_at, None, require_input_admission),
             confirm_connection,
             |event_id| RunTransition::RecordDeliveryReceipt {
                 delivery: command.delivery.clone(),
@@ -313,7 +316,7 @@ impl RunLifecycle {
         &self,
         (node_id, credential): DeliveryWorker<'_>,
         command: &DeliveryCommand<'_>,
-        (source_at, generation): (Option<i64>, Option<&str>),
+        (source_at, generation, require_input_admission): (Option<i64>, Option<&str>, bool),
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
         transition: impl FnOnce(String) -> RunTransition,
     ) -> Result<String, DeliveryReceiptError> {
@@ -340,10 +343,11 @@ impl RunLifecycle {
             },
         };
         self.storage
-            .append_worker_delivery_evidence_with_credential(
+            .append_worker_delivery_evidence_checked(
                 &entry,
                 generation,
                 credential,
+                require_input_admission,
                 confirm_connection,
             )
             .await?;

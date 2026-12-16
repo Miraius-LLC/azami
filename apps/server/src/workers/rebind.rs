@@ -3,6 +3,7 @@
 use azami_formation::{MemberId, RunId, SeatBinding};
 use azami_protocol::azami::v1::{
     MemberRebindCandidate, MemberRebindPreview, MemberRebindResult, PickerSeat, RebindMember,
+    RegisteredRebindDelivery,
 };
 use azami_storage::{LedgerError, MemberRebind, RebindAuthority, RebindOutcome};
 use connectrpc::ConnectError;
@@ -27,6 +28,11 @@ impl Target {
     fn decode(reference: &str) -> Option<Self> {
         let bytes = hex::decode(reference.strip_prefix("rebind-v1-")?).ok()?;
         serde_json::from_slice(&bytes).ok()
+    }
+
+    fn reference(&self) -> Result<String, LedgerError> {
+        let encoded = serde_json::to_vec(self).map_err(|_| LedgerError::Read)?;
+        Ok(format!("rebind-v1-{}", hex::encode(encoded)))
     }
 
     fn binding(&self) -> SeatBinding {
@@ -95,8 +101,7 @@ impl WorkerTransport {
                         hex::encode(tag.finalize().into_bytes())
                     )
                 } else {
-                    let encoded = serde_json::to_vec(&target).map_err(|_| LedgerError::Read)?;
-                    format!("rebind-v1-{}", hex::encode(encoded))
+                    target.reference()?
                 };
                 candidates.push(MemberRebindCandidate {
                     short_session_id: short_session,
@@ -152,7 +157,12 @@ impl WorkerTransport {
                 },
                 authority,
                 async |old| {
-                    let guard = self.connections.create_observations.read().await;
+                    let guard = self
+                        .connections
+                        .create_observations
+                        .clone()
+                        .read_owned()
+                        .await;
                     let checked =
                         self.connections
                             .check_rebind(&old, &destination, &target.revision);
@@ -196,17 +206,37 @@ impl WorkerTransport {
     }
 }
 
+pub(super) fn recorded_rebind_reference(
+    team: &str,
+    member: &MemberId,
+    previous: &str,
+    binding: &SeatBinding,
+    revision: &str,
+) -> Result<String, ConnectError> {
+    Target {
+        team: team.into(),
+        member: member.0.clone(),
+        previous: previous.into(),
+        node: binding.node_id.clone(),
+        target: binding.pane_id.clone(),
+        session: binding.session_id.clone(),
+        revision: revision.into(),
+    }
+    .reference()
+    .map_err(rebind_error)
+}
+
 pub(super) fn rebind_result(
     outcome: RebindOutcome,
     member: &MemberId,
 ) -> Result<MemberRebindResult, ConnectError> {
-    let target = outcome
-        .projection
-        .seat_binding(member)
-        .ok_or_else(|| rebind_error(LedgerError::InvalidEvent))?;
     let role = outcome
         .projection
         .member_role(member)
+        .ok_or_else(|| rebind_error(LedgerError::InvalidEvent))?;
+    let target = outcome
+        .projection
+        .seat_binding(member)
         .ok_or_else(|| rebind_error(LedgerError::InvalidEvent))?;
     Ok(MemberRebindResult {
         restored: Some(PickerSeat {
@@ -222,8 +252,17 @@ pub(super) fn rebind_result(
             .projection
             .open_tasks_for(member)
             .into_iter()
-            .filter(|id| !outcome.continued.contains(id))
+            .filter(|id| !outcome.continued.iter().any(|(task, _)| task == *id))
             .map(|id| id.0.clone())
+            .collect(),
+        registered_deliveries: outcome
+            .continued
+            .into_iter()
+            .map(|(task, delivery)| RegisteredRebindDelivery {
+                task_id: task.0,
+                delivery_id: delivery.0,
+                ..Default::default()
+            })
             .collect(),
         ..Default::default()
     })

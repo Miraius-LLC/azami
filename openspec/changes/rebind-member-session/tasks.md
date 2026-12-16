@@ -31,3 +31,14 @@
 - The unchecked items retain additional coverage cases, including cross-Node
   revocation during a placement write and old Receipt recovery across a
   real Worker reconnect.
+- The review follow-up uses a PostgreSQL deferred trigger to park a real
+  COMMIT, drop the requesting future, contend for the observation guard,
+  and inspect the committed Command ID. Both backends exercise destination
+  Node revocation on either side of the write and reject the original read
+  and write placement after explicit A→B→A.
+- The CLI fixture covers read-only reconciliation after a stale placement
+  rollback and a lost committed reply. The Worker fixtures cover a new
+  late intake after reconnect, refusal of wrong correlation and definitive
+  non-submission, and a single Receipt on the original Delivery with no
+  new input admission. The existing live runtime checks above describe
+  the earlier implementation candidate.

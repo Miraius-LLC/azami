@@ -62,10 +62,8 @@ async fn seed_team_with_name(
         storage,
         id,
         owner,
-        node,
-        worker_id,
         name,
-        ["lead", "worker"],
+        [("lead", node, worker_id), ("worker", node, worker_id)],
     )
     .await
 }
@@ -74,13 +72,11 @@ async fn seed_team_with_roles<const N: usize>(
     storage: &Storage,
     id: &str,
     owner: &str,
-    node: &str,
-    worker_id: u8,
     name: Option<TeamName>,
-    roles: [&str; N],
+    roles: [(&str, &str, u8); N],
 ) -> [Seat; N] {
     let team = RunId(id.into());
-    let seats = roles.map(|role| Seat {
+    let seats = roles.map(|(role, node, worker_id)| Seat {
         placement: MemberPlacement {
             seat: ActiveMemberSeat {
                 run: team.clone(),
@@ -833,6 +829,7 @@ async fn contract(storage: Storage) {
     notice_scan_restores_each_team_once(&storage).await;
     announcement_contract(&storage).await;
     coordinator_notice_rebind_preserves_schedule(&storage).await;
+    rebind_writer_order(&storage).await;
 }
 
 async fn announcement_contract(storage: &Storage) {
@@ -1091,10 +1088,12 @@ async fn same_team_members_exchange_messages(storage: &Storage) {
         storage,
         "run:peer",
         "owner",
-        "node-a",
-        1,
         None,
-        ["lead", "worker", "peer"],
+        [
+            ("lead", "node-a", 1),
+            ("worker", "node-a", 1),
+            ("peer", "node-a", 1),
+        ],
     )
     .await;
     let notice = send(
@@ -2202,4 +2201,256 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             .await,
         Err(LedgerError::TargetSessionIneligible)
     ));
+}
+
+async fn rebind_writer_order(storage: &Storage) {
+    use crate::{
+        MemberEntryQuery, MemberReadScope, MemberRebind, MemberWriteAdmission, RebindAuthority,
+        RecordedMemberCommand,
+    };
+    use std::{sync::Arc, time::Duration};
+
+    for (label, revoke_first, node, id) in [
+        ("revoke-first", true, "node-revoke-first", 78),
+        ("rebind-first", false, "node-rebind-first", 79),
+    ] {
+        worker(storage, node, id).await;
+        let [lead, member] = seed_team_with_roles(
+            storage,
+            &format!("run:{label}"),
+            "owner",
+            None,
+            [("lead", "node-a", 1), ("worker", node, id)],
+        )
+        .await;
+        let team = lead.team();
+        let query = MemberEntryQuery {
+            binding: &lead.binding,
+            team: Some(&team),
+            team_name: None,
+            authorize: None,
+            allow_ended_coordinator: false,
+            infer_task: false,
+        };
+        let consume = |placements: &[MemberPlacement]| {
+            placements
+                .iter()
+                .any(|seat| seat.event_id == lead.placement.event_id)
+                .then_some(())
+                .ok_or(LedgerError::SeatBindingChanged)
+        };
+        let admission = || MemberWriteAdmission {
+            query,
+            credential: (ORIGIN, &lead.digest),
+            consume: &consume,
+            confirm_live: &|| Ok(()),
+            record_outcome: &|_| {},
+        };
+        let changed = SeatBinding {
+            session_id: "replacement".into(),
+            ..member.binding.clone()
+        };
+        let command = |id, previous, destination| MemberRebind {
+            run: &team,
+            member: &member.placement.seat.member,
+            previous_placement: previous,
+            destination,
+            binding_revision: "fixture",
+            command_id: id,
+            occurred_at: 5,
+        };
+        if revoke_first {
+            storage.revoke_worker_registration(node).await.unwrap();
+            assert!(matches!(
+                storage
+                    .rebind_member::<()>(
+                        command(label, &member.placement.event_id, &changed),
+                        RebindAuthority::Coordinator {
+                            placement: &lead.placement,
+                            admission: Some(admission())
+                        },
+                        async |_| panic!("revoked Node must be refused before confirmation")
+                    )
+                    .await,
+                Err(LedgerError::TargetSessionIneligible)
+            ));
+            continue;
+        }
+
+        let confirm = async |_| Ok(((), Ok(())));
+        storage
+            .rebind_member(
+                command(label, &member.placement.event_id, &changed),
+                RebindAuthority::Coordinator {
+                    placement: &lead.placement,
+                    admission: Some(admission()),
+                },
+                confirm,
+            )
+            .await
+            .unwrap();
+        storage
+            .rebind_member(
+                command(
+                    "rebind-to-original",
+                    "member-rebind:rebind-first",
+                    &member.binding,
+                ),
+                RebindAuthority::Coordinator {
+                    placement: &lead.placement,
+                    admission: Some(admission()),
+                },
+                confirm,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            storage
+                .read_member_entry_history(
+                    &team,
+                    MemberReadScope {
+                        placement: &member.placement,
+                        binding: &member.binding,
+                        credential: (ORIGIN, &member.digest),
+                        confirm_live: &|| Ok(()),
+                        proof_access: None,
+                    }
+                )
+                .await,
+            Err(LedgerError::SeatBindingChanged)
+        ));
+        let mut writer = storage.begin_ledger_write().await.unwrap();
+        let old_write = MemberWriteAdmission {
+            query: MemberEntryQuery {
+                binding: &member.binding,
+                ..query
+            },
+            credential: (ORIGIN, &member.digest),
+            consume: &|placements| {
+                placements
+                    .contains(&member.placement)
+                    .then_some(())
+                    .ok_or(LedgerError::SeatBindingChanged)
+            },
+            ..admission()
+        };
+        assert!(matches!(
+            super::super::member_entry::admit_member_write_in_transaction(&mut writer, &old_write)
+                .await,
+            Err(LedgerError::SeatBindingChanged)
+        ));
+        writer.finish(Ok(())).await.unwrap();
+
+        if let Pool::Postgres(pool) = &storage.pool {
+            // A deferred trigger blocks PostgreSQL's real COMMIT, after the
+            // guarded transaction has appended its command and placement.
+            sqlx::raw_sql(
+                "CREATE FUNCTION hold_rebind_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_xact_lock(19763); RETURN NEW; END $$;
+                CREATE CONSTRAINT TRIGGER hold_rebind_commit AFTER INSERT ON azami_ledger_events
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+                WHEN (NEW.command_id = 'delayed-rebind') EXECUTE FUNCTION hold_rebind_commit();",
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+            let mut blocker = pool.begin().await.unwrap();
+            sqlx::query("SELECT pg_advisory_xact_lock(19763)")
+                .execute(&mut *blocker)
+                .await
+                .unwrap();
+            let observations = Arc::new(tokio::sync::RwLock::new(()));
+            let mut request = Box::pin(storage.rebind_member(
+                command(
+                    "delayed-rebind",
+                    "member-rebind:rebind-to-original",
+                    &changed,
+                ),
+                RebindAuthority::Coordinator {
+                    placement: &lead.placement,
+                    admission: Some(admission()),
+                },
+                async |_| Ok((Arc::clone(&observations).read_owned().await, Ok(()))),
+            ));
+            tokio::select! {
+                result = &mut request => panic!("COMMIT must still be blocked: {}", result.is_ok()),
+                result = tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        let waiting: bool = sqlx::query_scalar(
+                            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+                             AND classid = 0 AND objid = 19763 AND NOT granted)"
+                        ).fetch_one(pool).await.unwrap();
+                        if waiting { break; }
+                        tokio::task::yield_now().await;
+                    }
+                }) => { result.unwrap(); }
+            }
+            drop(request);
+            assert!(
+                observations.try_write().is_err(),
+                "a disconnected request must keep the observation fenced"
+            );
+            blocker.rollback().await.unwrap();
+            let _updated = tokio::time::timeout(Duration::from_secs(5), observations.write())
+                .await
+                .unwrap();
+            storage
+                .with_member_command_reconciliation(
+                    query,
+                    (ORIGIN, &lead.digest),
+                    "delayed-rebind",
+                    |record| {
+                        assert!(matches!(
+                            record,
+                            Some((_, RecordedMemberCommand::Rebind { .. }))
+                        ));
+                        Ok(())
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                storage
+                    .read_run_events(&team)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .filter(|row| { row.entry.command_id.as_deref() == Some("delayed-rebind") })
+                    .count(),
+                1
+            );
+        }
+
+        storage.revoke_worker_registration(node).await.unwrap();
+        let current = storage
+            .read_rebind_placement(
+                &team,
+                &RebindAuthority::Coordinator {
+                    placement: &lead.placement,
+                    admission: None,
+                },
+                &member.placement.seat.member,
+            )
+            .await
+            .unwrap();
+        assert!(
+            current
+                .0
+                .seat_binding(&member.placement.seat.member)
+                .is_some()
+        );
+        assert!(
+            storage
+                .with_member_entry(
+                    MemberEntryQuery {
+                        binding: &member.binding,
+                        ..query
+                    },
+                    (ORIGIN, &member.digest),
+                    |_| Ok(())
+                )
+                .await
+                .is_err()
+        );
+    }
 }
