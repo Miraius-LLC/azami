@@ -35,7 +35,7 @@ the verified foreground identity over conflicting provider metadata.
 
 - **WHEN** local verification reaches the deadline shared with snapshot collection
 - **THEN** the Worker publishes the evidence it obtained and withholds unchecked identities from seating
-- **AND** the next refresh resumes the interrupted rotation of known panes
+- **AND** the next refresh starts at the first known pane skipped or interrupted by that deadline
 
 ### Requirement: Keep session observation separate from seat authorization
 
@@ -62,3 +62,15 @@ strength of the session observation.
 - **WHEN** the current target temporarily lacks full observation at BeginInput
 - **THEN** the Server refuses without committing input admission and the Worker records an observation deferral
 - **AND** once matching full observation returns, an eligible Delivery can recover on the same Worker generation
+
+#### Scenario: A Worker enters retirement preparation after an offer
+
+- **WHEN** a matching Task Delivery reaches BeginInput during a retirement pause
+- **THEN** the Server refuses without committing input admission and the Worker records a maintenance deferral
+- **AND** after the pause is released, eligible Delivery recovery can resume on the same Worker generation
+
+#### Scenario: A bound Message notice temporarily loses observation
+
+- **WHEN** BeginInput definitively refuses a bound Message notice because its destination observation is incomplete
+- **THEN** the Worker can request admission again with the same Bind within the original deadline
+- **AND** a changed destination or an unconfirmed admission does not authorize another attempt

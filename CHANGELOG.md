@@ -4,7 +4,8 @@
 
 ## Unreleased
 
-- **Recover Delivery after a brief observation gap**: Keep verified pane observations when a refresh reaches its deadline. If the destination observation becomes incomplete before input admission, wait for it to recover before attempting Delivery.
+- **Recover Delivery after a brief observation gap**: Keep verified pane observations when a refresh reaches its deadline. A bound Message notice can wait for its destination observation to return within the original admission deadline.
+- **Resume Task Delivery after a Worker retirement pause**: A Task offered before a pause can be delivered after the same Worker generation resumes.
 
 - **Announce to active coordinators**: `message write --all-coordinators` (or `--all`) records one Message for each seated coordinator of the active Teams in one request. A coordinator's own seat is excluded; `--operator` reaches every eligible coordinator. Look up the outcome with the first Command ID. Ask for replies in the body when needed.
 - **Wait for every open Task**: `task wait --team TEAM` without Task IDs returns the next Report on any open Task of the Team, including Tasks created during the wait.

@@ -3351,8 +3351,19 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
             .text()
             .await
             .unwrap()
+            .contains("delivery_worker_maintenance")
+    );
+    publish(5, Some("different-session"), false);
+    let changed_during_pause = begin("session").await.unwrap();
+    assert_eq!(changed_during_pause.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        changed_during_pause
+            .text()
+            .await
+            .unwrap()
             .contains("delivery_destination_changed")
     );
+    publish(6, Some("session"), false);
     retirement(Action::Release);
 
     let admitted = begin("session").await.unwrap();

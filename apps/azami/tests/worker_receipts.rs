@@ -714,15 +714,38 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
 #[cfg(unix)]
 #[tokio::test]
 async fn observation_loss_at_begin_input_recovers_on_the_same_worker() {
+    verify_begin_input_recovery(None, false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn retirement_pause_at_begin_input_recovers_on_the_same_worker() {
+    verify_begin_input_recovery(None, true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_retirement_pause_at_begin_input_recovers_on_the_same_worker() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
+        .expect("the PostgreSQL check requires an isolated database URL");
+    verify_begin_input_recovery(Some(&url), true).await;
+}
+
+#[cfg(unix)]
+async fn verify_begin_input_recovery(database_url: Option<&str>, retirement: bool) {
     use azami_client::{
         CreateAssignmentRequest, DeliveryAction, DeliveryHookEvidence, DeliveryReceipt,
         MemberCredentialBinding, ObservedPane, ObservedSession, ReceiptSource, ReceiptStage,
         RecordDeliveryReceiptRequest, WorkerObservationOutcome, WorkerObservationReport,
+        WorkerRetirementAction,
     };
+    use azami_formation::DeliveryDeferralReason;
     use sha2::{Digest as _, Sha256};
     use std::os::unix::fs::PermissionsExt as _;
 
     const MARKER: &str = "AZAMI_TEST_RECOVERED_QUEUE_INPUT";
+    const SUMMARY: &str = "Check recovery after input refusal";
     let root = tempfile::tempdir().unwrap();
     let Some(marker) = std::env::var_os(MARKER) else {
         let codex = root.path().join("codex");
@@ -732,12 +755,13 @@ async fn observation_loss_at_begin_input_recovers_on_the_same_worker() {
         )
         .unwrap();
         std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let case = match (database_url.is_some(), retirement) {
+            (true, _) => "postgres_retirement_pause_at_begin_input_recovers_on_the_same_worker",
+            (false, true) => "retirement_pause_at_begin_input_recovers_on_the_same_worker",
+            (false, false) => "observation_loss_at_begin_input_recovers_on_the_same_worker",
+        };
         let output = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "observation_loss_at_begin_input_recovers_on_the_same_worker",
-                "--nocapture",
-            ])
+            .args(["--exact", case, "--include-ignored", "--nocapture"])
             .env("PATH", root.path())
             .env(MARKER, root.path().join("submitted"))
             .kill_on_drop(true)
@@ -754,10 +778,12 @@ async fn observation_loss_at_begin_input_recovers_on_the_same_worker() {
     };
     let listeners = ServerListeners::reserve();
     let origin = format!("http://{}", listeners.api_address());
-    let database_url = format!(
-        "sqlite://{}?mode=rwc",
-        root.path().join("ledger.db").display()
-    );
+    let database_url = database_url.map(str::to_owned).unwrap_or_else(|| {
+        format!(
+            "sqlite://{}?mode=rwc",
+            root.path().join("ledger.db").display()
+        )
+    });
     let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
     let server = listeners.start(&config).await;
     let operator = Client::new(
@@ -770,7 +796,7 @@ async fn observation_loss_at_begin_input_recovers_on_the_same_worker() {
     let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
         .await
         .unwrap();
-    let run = RunId("run:observation-loss".into());
+    let run = RunId(format!("run:begin-input-recovery:{}", enrollment.node_id));
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     seed_receipt_run(&lifecycle, &run, &enrollment.node_id, DELIVERY).await;
@@ -824,7 +850,17 @@ async fn observation_loss_at_begin_input_recovers_on_the_same_worker() {
                 );
             };
             if first {
-                publish(2, None).await;
+                if retirement {
+                    worker
+                        .retire_delivery_generation(
+                            "test-retirement",
+                            WorkerRetirementAction::Pause,
+                        )
+                        .await
+                        .unwrap();
+                } else {
+                    publish(2, None).await;
+                }
             }
             azami_worker::native_input::handle_offer(
                 &CodexPayloadFixtureHost,
@@ -838,31 +874,46 @@ async fn observation_loss_at_begin_input_recovers_on_the_same_worker() {
             if first {
                 assert!(!Path::new(&marker).exists());
                 let events = storage.read_run_events(&run).await.unwrap();
-                assert!(events.iter().any(|row| matches!(&row.entry.event.transition,
-                    RunTransition::DeferDelivery { delivery, reason: azami_formation::DeliveryDeferralReason::ObservationUnavailable, .. }
-                    if delivery.0 == id)));
+                let expected = if retirement {
+                    DeliveryDeferralReason::WorkerMaintenance
+                } else {
+                    DeliveryDeferralReason::ObservationUnavailable
+                };
+                assert!(
+                    events
+                        .iter()
+                        .any(|row| matches!(&row.entry.event.transition,
+                    RunTransition::DeferDelivery { delivery, reason, .. }
+                    if delivery.0 == id && *reason == expected))
+                );
                 assert!(!events.iter().any(|row| matches!(
                     row.entry.event.transition,
                     RunTransition::AdmitDeliveryInput { .. }
                 )));
-                publish(
-                    3,
-                    Some(ObservedSession {
-                        session_id: SESSION.into(),
-                        ..Default::default()
-                    }),
-                )
-                .await;
+                if retirement {
+                    worker
+                        .retire_delivery_generation(
+                            "test-retirement",
+                            WorkerRetirementAction::Release,
+                        )
+                        .await
+                        .unwrap();
+                } else {
+                    publish(
+                        3,
+                        Some(ObservedSession {
+                            session_id: SESSION.into(),
+                            ..Default::default()
+                        }),
+                    )
+                    .await;
+                }
             } else if action == DeliveryAction::HandOff {
                 let (original, generation) = original.lock().unwrap().clone().unwrap();
                 assert_ne!(id, original);
                 assert_eq!(worker.generation(), generation);
                 let text = std::fs::read_to_string(&marker).unwrap();
-                assert_eq!(
-                    text.matches("Check recovery after observation loss")
-                        .count(),
-                    1
-                );
+                assert_eq!(text.matches(SUMMARY).count(), 1);
                 let frame = azami_message::DeliveryFrame::parse(text.trim_end()).unwrap();
                 assert_eq!(frame.delivery_id(), id);
                 let event = worker
@@ -909,10 +960,10 @@ async fn observation_loss_at_begin_input_recovers_on_the_same_worker() {
         let member = replacement_fixture_member(&client, &origin, &binding).await;
         member
             .create_task(CreateAssignmentRequest {
-                command_id: "assign-observation-loss".into(),
+                command_id: format!("{}:assign", run.0),
                 run_id: run.0.clone(),
                 member_id: "member".into(),
-                summary: "Check recovery after observation loss".into(),
+                summary: SUMMARY.into(),
                 acceptance_criteria: vec!["The recovered offer yields one Receipt".into()],
                 ..Default::default()
             })

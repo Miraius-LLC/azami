@@ -43,8 +43,9 @@ the selected target for their local check.
 
 Take one absolute deadline before starting the snapshot, on both the
 initial subscription and later refreshes. Publish the stable snapshot
-with the evidence obtained by that deadline. Resume interrupted checks
-of known panes from the pane after the last attempt on the next refresh.
+with the evidence obtained by that deadline. Start the next refresh with
+the first known pane skipped or interrupted by the shared budget. A pane
+that reached its own per-pane limit has used its turn.
 
 ### Preserve a matching seat during a socket outage
 
@@ -83,7 +84,14 @@ If the Server temporarily lacks full observation when answering
 BeginInput, it rolls back admission and the Worker records an
 observation deferral. Recovery uses the existing Delivery rules. An
 actual destination change still refuses input. A retirement pause
-continues to block both new reservations and input.
+blocks new reservations and input. If an already offered Task Delivery
+reaches BeginInput during the pause, the Worker records the existing
+maintenance deferral. After release, normal recovery can resume on the
+same generation using the current binding and original Delivery evidence.
+A private Message notice that receives a definitive observation refusal
+after Bind retries BeginInput with the same Bind and within the original
+deadline. Its pre-bind reoffer path does not reopen this reservation.
+Cancellation notices use their existing generation-scoped reoffer.
 
 Receipt intake uses the local peer and its Claude registration or the
 existing provider session snapshot. It does not open the native input
