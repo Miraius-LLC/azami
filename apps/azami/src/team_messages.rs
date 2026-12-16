@@ -469,17 +469,13 @@ fn notice_status(state: &str) -> &'static str {
     }
 }
 
-fn notice_follow_up(state: &str, language: Language) -> Option<String> {
+fn notice_needs_follow_up(state: &str) -> bool {
     matches!(notice_status(state), "held" | "not_delivered" | "unknown")
-        .then(|| render(language, "cli-message-notice-follow-up", &[]))
 }
 
-fn add_notice_json(result: &mut Value, state: &str, language: Language) {
+fn add_notice_json(result: &mut Value, state: &str) {
     result["notice_state"] = json!(state);
     result["notice_status"] = json!(notice_status(state));
-    if let Some(next) = notice_follow_up(state, language) {
-        result["notice_next"] = json!(next);
-    }
 }
 
 fn write_announcement(
@@ -506,6 +502,11 @@ fn render_announcement(
     command: &str,
     recovery: &str,
 ) -> io::Result<()> {
+    let next = receipt
+        .recipients
+        .iter()
+        .any(|recipient| notice_needs_follow_up(&recipient.notice_state))
+        .then(|| render(language, "cli-message-announcement-follow-up", &[]));
     if json {
         let recipients: Vec<_> = receipt
             .recipients
@@ -513,17 +514,18 @@ fn render_announcement(
             .map(|recipient| {
                 let mut result =
                     json!({"team_id": recipient.team_id, "member_id": recipient.member_id});
-                add_notice_json(&mut result, &recipient.notice_state, language);
+                add_notice_json(&mut result, &recipient.notice_state);
                 result
             })
             .collect();
-        write_json(
-            &mut output,
-            &json!({"result": {
-                "command_id": command, "recorded": recipients.len(), "recipients": recipients,
-                "lookup_command": recovery,
-            }}),
-        )?;
+        let mut result = json!({
+            "command_id": command, "recorded": recipients.len(), "recipients": recipients,
+            "lookup_command": recovery,
+        });
+        if let Some(next) = next {
+            result["notice_next"] = json!(next);
+        }
+        write_json(&mut output, &json!({"result": result}))?;
     } else {
         let count = receipt.recipients.len().to_string();
         writeln!(
@@ -544,11 +546,7 @@ fn render_announcement(
                 render(language, &notice_label(&recipient.notice_state, true), &[])
             )?;
         }
-        if let Some(next) = receipt
-            .recipients
-            .iter()
-            .find_map(|recipient| notice_follow_up(&recipient.notice_state, language))
-        {
+        if let Some(next) = next {
             writeln!(output, "{next}")?;
             writeln!(
                 output,
@@ -569,9 +567,20 @@ fn write_receipt(
     recovery: String,
 ) -> Result<(), Failure> {
     let mut output = io::stdout().lock();
+    let next = notice_needs_follow_up(&receipt.notice_state).then(|| {
+        let team = quote_shell_word(&receipt.recipient_team_id);
+        render(
+            language,
+            "cli-message-notice-follow-up",
+            &[("team", azami_i18n::MessageValue::Text(&team))],
+        )
+    });
     let result = if json {
         let mut result = message_metadata_json(receipt);
-        add_notice_json(&mut result, &receipt.notice_state, language);
+        add_notice_json(&mut result, &receipt.notice_state);
+        if let Some(next) = next {
+            result["notice_next"] = json!(next);
+        }
         result["command_id"] = json!(command_id);
         result["lookup_command"] = json!(recovery);
         write_json(&mut output, &json!({"result": result}))
@@ -587,7 +596,7 @@ fn write_receipt(
                 render(language, "cli-message-notice", &[]),
                 render(language, &notice_label(&receipt.notice_state, false), &[]),
             )?;
-            if let Some(next) = notice_follow_up(&receipt.notice_state, language) {
+            if let Some(next) = next {
                 writeln!(output, "{next}")?;
             }
             writeln!(
@@ -726,8 +735,8 @@ mod tests {
         let command = "message-write-fixture";
         let lookup = lookup_command("run:fixture", command);
         for (language, received, deferred) in [
-            (Language::English, "Handed off", "Deferred"),
-            (Language::Japanese, "引き渡し済み", "保留"),
+            (Language::English, "Handed off", "Could not notify"),
+            (Language::Japanese, "引き渡し済み", "通知不可"),
         ] {
             for states in [
                 ["received", "pending", "turn_started"],
