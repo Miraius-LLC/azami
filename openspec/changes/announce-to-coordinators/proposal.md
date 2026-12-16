@@ -1,0 +1,39 @@
+# Announce to coordinators
+
+## Why
+
+An operational update such as a scheduled restart should reach the active
+coordinators without creating Tasks or sending the same Message by hand
+to each Team.
+
+## What Changes
+
+- Add `azami message write --all-coordinators` for a seated coordinator and
+  the same destination with `--operator` for an authenticated Operator.
+- Address only current coordinator seats on active Teams under that
+  Operator on the connected Server. Reuse private Messages and native
+  notices for each recipient.
+- Return one Command ID for lookup and show the Message and notice outcome
+  separately for each recipient. Any reply address comes from the text
+  supplied by the sender.
+
+## Capabilities
+
+### New Capabilities
+
+None.
+
+### Modified Capabilities
+
+- `team-messages` (introduced by `add-team-messages`): one explicit
+  announcement destination, Operator authorship, and recipient-scoped
+  results under the existing Message write and lookup flow.
+
+## Impact
+
+CLI parsing and diagnostics, Formation entry authority, Message storage
+and receipts, and notice text. Every recipient uses the existing mailbox
+and Delivery; there is no separate command, broadcast service, or reply
+workflow.
+
+Depends on [Add Team Messages](../add-team-messages/proposal.md).
