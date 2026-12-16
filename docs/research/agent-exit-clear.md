@@ -109,21 +109,48 @@ demonstrated for either provider.
 
 | External surface | Interrupt, exit, clear, or compact | Session identity and saved state | Safe from outside the pane? |
 | --- | --- | --- | --- |
-| POSIX `SIGINT` | A documented turn interrupt for headless Claude. In one idle interactive trial per provider, both Claude Code 2.1.348 and Codex 0.178.0 exited. Interruption of an active TUI turn was not tested. | The signal itself selects no session and requests no clear or compaction. Draft recovery and transcript flush were not established. | Only for an owned process when its exit is an acceptable result. A terminal shortcut and an OS signal are different paths. [Claude headless signal contract](https://code.claude.com/docs/en/headless#stop-a-run-with-sigterm) |
-| POSIX `SIGTERM`, `SIGHUP` | TERM exited both interactive children in the restart trials. HUP exited both idle children in a separate trial. Neither performs clear or compaction by itself. | The old saved Claude fixture transcript survived TERM, and a fresh launch chose a new ID. In-progress writes and unsent draft recovery were not tested. Headless Claude documents that TERM leaves an unfinished turn with no result. | Use an owned child and a stop guard. HUP had no demonstrated benefit over TERM. A successful signal call is separate from observing process exit. [Claude headless signal contract](https://code.claude.com/docs/en/headless#stop-a-run-with-sigterm) |
-| Claude Code lifecycle hooks | `SessionStart`, `SessionEnd`, `Stop`, and compaction hooks observe lifecycle events. Some hooks can veto ongoing actions. They supply no external interrupt, exit, clear, or compact request. | Hooks report the native session ID and event reason where supported. A completed turn leaves room for an unsent draft. | Useful as evidence when tied to an owned launch. They do not supply draft state or stop admission. [Claude Code hooks](https://code.claude.com/docs/en/hooks) |
+| POSIX `SIGINT` | A documented turn interrupt for headless Claude. Both tested interactive CLIs exited when idle and while waiting for a model response. It did not leave either interactive process ready for another turn. | The started request was canceled; the submitted prompt remained in the original saved session. No clear or compaction. Draft recovery and general transcript durability were not established. | Use only for an owned process when its exit is permitted. A terminal shortcut and an OS signal are different paths. [Claude headless signal contract](https://code.claude.com/docs/en/headless#stop-a-run-with-sigterm) |
+| POSIX `SIGTERM`, `SIGHUP` | Both exited the interactive children in the live-turn trial. Neither performs clear or compaction by itself. | The submitted prompt survived in each original fixture history. A subsequent fresh launch chose a new ID. Headless Claude documents that TERM leaves an unfinished turn with no result. | Use an owned child and a stop guard. A successful signal call is separate from observing process exit. Unsent drafts were outside the trial. [Claude headless signal contract](https://code.claude.com/docs/en/headless#stop-a-run-with-sigterm) |
+| Claude Code lifecycle hooks | Hooks run at provider-defined events. The fixture injected context with `UserPromptSubmit` and denied a tool at `PreToolUse`; the same turn continued. Writing an external file while the model request was held did not fire a hook. No external interrupt, exit, clear, or compact command was available through hooks. | Submission, veto, and completion hooks carried the same native ID. A completed turn leaves room for an unsent draft. | Use them as evidence tied to an owned launch or as in-turn policy gates. They supply no draft state or stop admission. [Claude Code hooks](https://code.claude.com/docs/en/hooks) |
 | Claude Code Remote Control | An authenticated UI can continue or steer an enabled local session. A supported machine endpoint for these four operations or for draft state was not established. | The UI shares the local conversation. A signed-out disposable test could not start Remote Control. | No unattended Azami path established. [Remote Control](https://code.claude.com/docs/en/remote-control) |
 | Owned Claude SDK or stream-JSON process | SDK interrupt and close apply to its own process. The earlier loopback fixture also ran `/clear` and `/compact` on its owned print-mode stream. | Clear created a new ID; compact kept the ID. Resuming a transcript in another process gave no control over the already-running TUI. | Applicable to a future SDK-owned session with its own input and authority. Existing TUI seat control is outside that contract. [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode), [headless signal contract](https://code.claude.com/docs/en/headless#stop-a-run-with-sigterm) |
-| Codex App Server | `turn/interrupt` cancels the named turn. `thread/compact/start` compacts a loaded thread. `thread/start` creates a new thread without switching an existing TUI. None exits that TUI. | Interrupt and compact target the same thread. Observe a terminal turn result and, for compact, the compaction item. | Only when the endpoint and target thread are bound to the current TUI attachment. A stale thread can survive clear. [Codex App Server](https://learn.chatgpt.com/docs/app-server) |
+| Codex App Server | `turn/interrupt` canceled the active turn of a real TUI attached to a private server; the TUI stayed alive. Earlier trials confirmed `thread/compact/start` on a loaded thread. `thread/start` creates a new thread without switching an existing TUI. | Interrupt ended the turn as `interrupted` and kept its thread ID. Compact keeps the thread ID and emits a compaction item. Neither proves draft state. | Only when the endpoint and target thread are bound to the current TUI attachment. A stale thread can survive clear. [Codex App Server](https://learn.chatgpt.com/docs/app-server) |
 | Claude messaging socket and Codex native queue | Earlier loopback trials delivered slash strings as ordinary turns. No lifecycle operation was observed. | Delivery targeted the original session. Text acceptance proves nothing about drafts, termination, or compaction. | Continue using these routes for text and exclude them from lifecycle control. |
 
-The signal trials used a verified fixture child in its own Herdr pane,
-with no pane input. The additional INT and HUP trials used one idle
-instance per signal and provider. A first attempt to confirm Claude
-startup through its Herdr session report timed out, and no signal was
-sent in that attempt. The repeat confirmed the idle Claude screen
-before signaling. Active turns, unsent drafts, and shutdown durability
-were outside these trials.
+### What the running-turn fixture observed
+
+The bootstrap prompt was a process argument in a disposable Herdr
+instance. A loopback endpoint held the model response open, so the
+fixture could observe an active turn before signaling a verified child.
+No pane input, real model request, or draft was used. There were two
+active runs per provider and signal. The second run also captured the
+child's shell status.
+
+| Provider | SIGINT | SIGTERM | SIGHUP |
+| --- | --- | --- | --- |
+| Claude Code 2.1.348 | Exited (0) | Exited (143) | Exited (129) |
+| Codex 0.178.0 | Exited (1) | Exited (143) | Exited (129) |
+
+Every signal canceled the open model response and left the submitted
+prompt in the fixture history. Claude emitted `SessionEnd` with reason
+`other` for all three. An exit status of 0 did not mean that the turn
+finished. These observations do not establish persistence of partial
+tool results or unsent input.
+
+In the Claude hook run, a marker added by the submit hook reached the
+loopback server. A file written while the request was held produced no
+additional hook event during the observation window. When the stub
+released a tool request, `PreToolUse` ran, its denial reached the
+model as a tool error, the tool did not run, and `Stop` followed on
+the same session. Hook context and decisions take effect at an event.
+
+For the Codex RPC run, the fixture matched the TUI's native status-line
+ID to the active turn in local fixture history. The server listed two
+loaded thread IDs, so selecting a thread from that list alone would
+have been ambiguous. The RPC canceled the open request and the same
+thread emitted `turn/completed` with status `interrupted`. The TUI
+PID remained alive. This exercise used an already attached TUI on a
+private App Server and a controlled attachment with no session switch.
 
 ## A Herdr-only path
 
