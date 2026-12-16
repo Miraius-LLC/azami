@@ -1374,7 +1374,7 @@ pub(crate) async fn run_host(
                     .await
                 {
                     Ok(()) => fault.store(false, Ordering::Release),
-                    Err(ReceiptHostError::Validation(_)) => {}
+                    Err(ReceiptHostError::Full | ReceiptHostError::Validation(_)) => {}
                     Err(_) => {
                         fault.store(true, Ordering::Release);
                         tokio::time::sleep(Duration::from_millis(100)).await;

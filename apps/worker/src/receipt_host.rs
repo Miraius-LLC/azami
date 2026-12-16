@@ -93,6 +93,16 @@ struct Queue {
     claim: Option<ReceiptClaim>,
 }
 
+impl Queue {
+    fn at_capacity(&self, require_input_admission: bool) -> bool {
+        self.pending
+            .iter()
+            .filter(|item| item.request.require_input_admission == require_input_admission)
+            .count()
+            >= MAX_PENDING_RECEIPTS
+    }
+}
+
 /// Owns the validated durable intake independently of the forwarding child.
 ///
 /// The service host keeps this object and the existing listener alive across
@@ -105,10 +115,11 @@ impl ReceiptHost {
     /// Check that the selected Node still has a writable queue before handoff.
     ///
     /// # Errors
-    /// The queue is full, has no selected Node, or its directory is unwritable.
+    /// The ordinary queue is full, there is no selected Node, or its
+    /// directory is unwritable.
     pub fn check_intake(&self) -> Result<(), ReceiptHostError> {
         let queue = self.queue.lock().expect("receipt host queue");
-        if queue.pending.len() >= MAX_PENDING_RECEIPTS {
+        if queue.at_capacity(false) {
             return Err(ReceiptHostError::Full);
         }
         queue
@@ -217,7 +228,7 @@ impl ReceiptHost {
     fn save(&self, request: RecordDeliveryReceiptRequest) -> Result<(), ReceiptHostError> {
         let mut queue = self.queue.lock().expect("receipt host queue");
         let duplicate = queue.pending.iter().any(|item| item.request == request);
-        if !duplicate && queue.pending.len() >= MAX_PENDING_RECEIPTS {
+        if !duplicate && queue.at_capacity(request.require_input_admission) {
             return Err(ReceiptHostError::Full);
         }
         queue
