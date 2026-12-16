@@ -1,5 +1,31 @@
 # Managed Claude Code verification
 
+## Final candidate on December 16, 2026
+
+Ran the native trial once on clean build `6deceae3` with Claude Code
+2.1.348, Herdr 0.9.5, a disposable Server and Worker, and a separate
+SQLite Ledger. Claude used a private configuration, loopback-only
+network access, and a synthetic API input. The normal Herdr session
+hook and Azami Receipt hook were enabled.
+
+The original seat received one native input and one correlated Receipt.
+After settling its Task, the operator exited Claude in the fixture
+terminal. The coordinator sent a fresh restart and repeated the same
+Command ID through Prepare and Execute. Both requests succeeded and
+the Ledger contained one restart reservation. The successor ran in
+the same terminal. Its foreground PID belonged to the original
+launcher, and its launch arguments and Claude session registry agreed
+on the reserved successor UUID.
+
+Herdr continued to report the original UUID for that pane. The Worker
+therefore lacked the observation required to seat the successor. The
+reservation settled as `unseated`, with zero Transfers. This run
+reached the foreground PID check for the original launch. The
+successor's UUID mismatch prevented the corresponding Worker check
+and Transfer. Successor input and Receipts were both zero. The
+successor Task and the old-seat Prepare and Delivery checks after
+retirement were unexecuted because the original seat remained in place.
+
 ## Isolated native trial
 
 Used Claude Code 2.1.348, Herdr 0.9.5, a disposable Azami Server
