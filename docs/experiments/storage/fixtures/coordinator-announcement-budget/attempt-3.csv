@@ -1,0 +1,17 @@
+cohort,authority,sample,recipients,action,sql_upper_bound,max_writer_ms,max_response_bytes,ordinary_writer_commits
+typical,coordinator,0,1,send,45,21,175,0
+typical,coordinator,0,1,lookup,14,0,95,0
+typical,operator,0,2,send,54,22,109,0
+typical,operator,0,2,lookup,11,0,73,0
+typical,coordinator,1,1,send,45,24,175,0
+typical,coordinator,1,1,lookup,14,0,95,0
+typical,operator,1,2,send,54,31,109,0
+typical,operator,1,2,lookup,11,0,73,0
+typical,coordinator,2,1,send,45,27,175,0
+typical,coordinator,2,1,lookup,14,0,95,0
+typical,operator,2,2,send,61,16,109,0
+typical,operator,2,2,lookup,11,0,73,0
+typical,coordinator,3,1,send,45,37,175,0
+typical,coordinator,3,1,lookup,14,0,95,0
+typical,operator,3,2,send,54,36,109,0
+typical,operator,3,2,lookup,11,0,73,0

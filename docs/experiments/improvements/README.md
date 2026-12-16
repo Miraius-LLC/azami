@@ -20,6 +20,7 @@ for the source format.
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-16 | cli | Count the Formation entry calls for a coordinator announcement | Adopted | Both authorities used one connection and two shared-entry RPCs on SQLite and PostgreSQL. | [Record](../cli/coordinator-announcement-entry.md) |
 | 2026-12-16 | cli | Qualify five-second Task wait holds | Adopted | The candidate passed the registered gates, received approval, and was integrated and deployed. | [Record](../cli/held-task-wait-qualification.md) |
+| 2026-12-16 | storage | Qualify coordinator announcement resource budgets | Adopted | Batched collision checks kept maximum-audience sends and lookups within the preregistered targets in the measured PostgreSQL fixture. | [Record](../storage/coordinator-announcement-budget.md) |
 | 2026-12-16 | storage | Remove the writer fence from Message reads | Adopted | All 48 contended reads finished before writer completion, up from zero. Access and body retention checks still pass. | [Record](../storage/message-read-snapshot.md#results) |
 | 2026-12-16 | storage | Restore each Team once per Message notice scan | Adopted | Three notices across two Teams need two history reads instead of three. Notice order and attempts matched. | [Record](../storage/message-read-snapshot.md#results) |
 | 2026-12-16 | storage | Measure shared Formation entry for Message commands | Adopted | All three reads used one connection and two RPCs instead of three and six. Only the lookup timing improvement cleared the baseline A/A spread. | [Record](../storage/message-shared-entry.md#results) |
@@ -131,7 +132,6 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-16 | storage | Qualify coordinator announcement resource budgets | In progress | Check the statement, writer hold, and response size targets at the supported audience limit. | [Record](../storage/coordinator-announcement-budget.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
