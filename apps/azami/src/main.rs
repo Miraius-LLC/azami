@@ -1624,6 +1624,10 @@ async fn write_pane_contexts(
         writeln!(terminal, "Operator").map_err(Failure::OutputFailed)?;
         terminal.extend(bytes);
     } else {
+        let classify = |error| Failure::SelectedActor {
+            mode: "member",
+            error: Box::new(seated_list_failure(error, OperatorRead::PaneList)),
+        };
         #[cfg(unix)]
         {
             let prepared = formation_entry::contexts(
@@ -1632,10 +1636,10 @@ async fn write_pane_contexts(
                 &mut None,
             )
             .await
-            .map_err(|error| seated_list_failure(error, OperatorRead::PaneList))?
-            .ok_or_else(formation_entry::incompatible)?;
+            .map_err(classify)?
+            .ok_or_else(|| classify(formation_entry::incompatible()))?;
             let formation_entry::ContextViews::Panes(view) = prepared.views else {
-                return Err(formation_entry::incompatible());
+                return Err(classify(formation_entry::incompatible()));
             };
             for actor in prepared.actors {
                 let mut bytes = Vec::new();
@@ -1645,10 +1649,7 @@ async fn write_pane_contexts(
             }
         }
         #[cfg(not(unix))]
-        return Err(seated_list_failure(
-            unsupported_seated_list(),
-            OperatorRead::PaneList,
-        ));
+        return Err(classify(unsupported_seated_list()));
         if json {
             return serde_json::to_writer(
                 output,

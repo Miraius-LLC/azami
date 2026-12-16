@@ -1227,7 +1227,7 @@ async fn seated_list_parity_and_authority() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_seated_list_parity_and_authority() {
-    let database = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_SEATED_LIST_URL").unwrap();
     if let Some(baseline) = std::env::var_os("AZAMI_TEST_LIST_BASELINE") {
         let baseline_database =
             azami_storage::test_postgres_url("AZAMI_TEST_MESSAGE_BASELINE_URL").unwrap();
@@ -1339,6 +1339,25 @@ async fn check_seated_lists(database: Option<&str>) {
             _ => unreachable!(),
         }
     }
+    trace.take_requests();
+    let members = successful_member(&fixture, binary, PANE, &["member", "list"], None).await;
+    assert_eq!(trace.take_requests(), (1, 2));
+    let contexts = members["result"]["contexts"].as_array().unwrap();
+    assert_eq!(contexts.len(), 1);
+    assert_eq!(
+        contexts[0]["actor"],
+        serde_json::json!({"mode":"member","team_id":TEAM,"member_id":"leader"})
+    );
+    let overview = &contexts[0]["result"]["member_overview"];
+    assert_eq!(overview["scope"], "run");
+    let ids = overview["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["member_id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["leader", "reviewer"]);
+
     for args in [
         vec!["team", "list", "--page-token", "invalid"],
         vec!["member", "list", "--team", "run:unrelated"],
@@ -1395,19 +1414,20 @@ async fn check_seated_lists(database: Option<&str>) {
             .await
             .unwrap();
     };
-    let denied = async |proofs: Vec<(azami_client::formation_entry::PreparedFormationEntry, _)>| {
-        for (proof, command) in proofs {
+    let denied = async |change,
+                        proofs: Vec<(azami_client::formation_entry::PreparedFormationEntry, _)>,
+                        team_error| {
+        assert_eq!(proofs.len(), 3);
+        for ((proof, command), (route, expected)) in proofs.into_iter().zip([
+            ("team list", team_error),
+            ("member list", "client_member_credential_rejected"),
+            ("pane list", "client_member_credential_rejected"),
+        ]) {
             let error = proof
                 .execute(command)
                 .await
                 .expect_err("stale seat returned list data");
-            assert!(
-                !matches!(
-                    error,
-                    ClientError::Unavailable | ClientError::DeadlineExceeded
-                ),
-                "{error}"
-            );
+            assert_eq!(error.code(), expected, "{change}: {route}: {error}");
         }
     };
 
@@ -1433,7 +1453,7 @@ async fn check_seated_lists(database: Option<&str>) {
         )],
     )
     .await;
-    denied(proofs).await;
+    denied("seat moved", proofs, "run_actor_required").await;
     reseat(
         "list-return",
         &[transfer(
@@ -1460,7 +1480,7 @@ async fn check_seated_lists(database: Option<&str>) {
         }],
     )
     .await;
-    denied(proofs).await;
+    denied("seat removed", proofs, "run_actor_required").await;
     let proofs = prepared_lists(&fixture.origin, &saved_worker.secret, PANE, SESSION, TEAM).await;
     lifecycle
         .end(
@@ -1475,13 +1495,17 @@ async fn check_seated_lists(database: Option<&str>) {
         )
         .await
         .unwrap();
-    denied(proofs).await;
-    for (_, args) in list_commands(TEAM) {
+    denied("Team ended", proofs, "run_actor_required").await;
+    for (kind, args) in list_commands(TEAM) {
         let (exit, value) = fixture.invoke_from(binary, PANE, &args, None, false).await;
         assert!(
             !exit.success() && value.get("result").is_none(),
             "{args:?}: {value}"
         );
+        if kind == "pane" {
+            assert_eq!(value["code"], "member_selection_no_match");
+            assert_eq!(value["actor"], serde_json::json!({"mode":"member"}));
+        }
     }
 
     const NEXT: &str = "run:next-list-fixture";
@@ -1521,7 +1545,7 @@ async fn check_seated_lists(database: Option<&str>) {
             .await
             .unwrap()
     );
-    denied(proofs).await;
+    denied("Worker revoked", proofs, "client_authentication_failed").await;
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
