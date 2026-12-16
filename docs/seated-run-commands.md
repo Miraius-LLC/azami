@@ -88,7 +88,13 @@ Role, Tasks, and access to unexpired private Messages. If the observation or
 placement changes, run the preview again.
 
 From the restored Member's seat, run the returned `azami task list` command
-to continue any Tasks whose input was kept without resending.
+to continue any Tasks whose input was kept without resending. A registered
+replacement Delivery has unconfirmed input at registration. Use the returned
+`azami team show` command for its current state.
+
+If the rebind response is lost, append `--reconcile` and the original
+`--command-id` to the command with its original TARGET and immutable Team ID.
+The current coordinator can inspect the recorded result without writing.
 
 ## Close and recover
 

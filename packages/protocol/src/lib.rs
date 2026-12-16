@@ -51,6 +51,9 @@ pub const WORKER_OBSERVATIONS_CAPABILITY: &str = "worker.observations";
 /// Negotiated support for durable Worker Delivery bindings and Receipts.
 pub const WORKER_DELIVERY_RECEIPTS_CAPABILITY: &str = "worker.delivery-receipts";
 
+/// Durable verification of a hook whose session is absent from local observation.
+pub const WORKER_LATE_RECEIPTS_CAPABILITY: &str = "worker.late-receipts";
+
 /// Ability to receive verified Assignment offers and report a pre-input deferral.
 pub const WORKER_DELIVERY_OFFERS_CAPABILITY: &str = "worker.delivery-offers";
 /// Worker and server can consume an expiring, one-time native input admission.

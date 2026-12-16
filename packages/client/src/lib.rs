@@ -747,6 +747,7 @@ pub struct ConnectedWorker {
     generation: String,
     observations_supported: bool,
     receipts_supported: bool,
+    late_receipts_supported: bool,
     delivery_input_supported: bool,
     delivery_offers_supported: bool,
     delivery_payload_size_supported: bool,
@@ -1140,6 +1141,9 @@ impl ConnectedWorker {
         mut request: RecordDeliveryReceiptRequest,
     ) -> Result<String, ClientError> {
         if !self.supports_delivery_receipts() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        if request.require_input_admission && !self.late_receipts_supported {
             return Err(ClientError::ProtocolIncompatible);
         }
         request.connection_generation = Some(self.generation.clone());
@@ -1693,6 +1697,11 @@ impl Client {
                     .capabilities
                     .iter()
                     .any(|capability| capability == WORKER_DELIVERY_INPUT_CAPABILITY),
+            late_receipts_supported: response
+                .peer
+                .capabilities
+                .iter()
+                .any(|capability| capability == azami_protocol::WORKER_LATE_RECEIPTS_CAPABILITY),
             receipts_supported: response
                 .peer
                 .capabilities

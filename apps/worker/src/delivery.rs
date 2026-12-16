@@ -687,6 +687,8 @@ pub mod native_input {
         EvidenceMissing,
         #[error("live session observation unavailable")]
         ObservationUnavailable,
+        #[error("hook session is absent from current observation")]
+        SessionMissing,
         #[error("hook session did not match exactly one live session")]
         SessionMismatch,
     }
@@ -715,7 +717,7 @@ pub mod native_input {
         budget: Duration,
     ) -> Result<RecordDeliveryReceiptRequest, HookReceiptValidationError> {
         use HookReceiptValidationError::{
-            EvidenceMissing, ObservationUnavailable, SessionMismatch,
+            EvidenceMissing, ObservationUnavailable, SessionMismatch, SessionMissing,
         };
 
         let evidence = request.hook_evidence.as_option().ok_or(EvidenceMissing)?;
@@ -741,7 +743,10 @@ pub mod native_input {
         let mut matches = sessions
             .iter()
             .filter(|session| session.id == evidence.session_id);
-        if matches.next().is_none() || matches.next().is_some() {
+        if matches.next().is_none() {
+            return Err(SessionMissing);
+        }
+        if matches.next().is_some() {
             return Err(SessionMismatch);
         }
         Ok(request)
@@ -3433,7 +3438,7 @@ exit 1
                     Duration::from_millis(250),
                 )
                 .await,
-                Err(HookReceiptValidationError::SessionMismatch)
+                Err(HookReceiptValidationError::SessionMissing)
             ));
             assert_eq!(host.changes.load(Ordering::Relaxed), 1);
             assert!(
@@ -4158,16 +4163,21 @@ pub mod hook_receipts {
         };
 
         let delivery_id = receipt_delivery_id(&request).map(str::to_owned);
-        validate_hook_receipt_with_budget(provider, request, budget)
-            .await
-            .inspect_err(|error| {
-                let reason = match error {
-                    Error::EvidenceMissing => "evidence_missing",
-                    Error::ObservationUnavailable => "observation_unavailable",
-                    Error::SessionMismatch => "session_mismatch",
-                };
-                log_intake_failure("verify_session", reason, delivery_id.as_deref(), None);
-            })
+        let checked = validate_hook_receipt_with_budget(provider, request.clone(), budget).await;
+        if matches!(checked, Err(Error::SessionMissing)) {
+            return Ok(RecordDeliveryReceiptRequest {
+                require_input_admission: true,
+                ..request
+            });
+        }
+        checked.inspect_err(|error| {
+            let reason = match error {
+                Error::EvidenceMissing => "evidence_missing",
+                Error::ObservationUnavailable => "observation_unavailable",
+                Error::SessionMissing | Error::SessionMismatch => "session_mismatch",
+            };
+            log_intake_failure("verify_session", reason, delivery_id.as_deref(), None);
+        })
     }
 
     pub(crate) async fn acknowledge_intake(peer: &mut (impl tokio::io::AsyncWrite + Unpin)) {
@@ -4522,6 +4532,8 @@ pub mod hook_receipts {
         command_id: String,
         delivery_id: String,
         native_session: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        require_input_admission: bool,
         token_digest: [u8; 32],
         source_at: Option<(i64, i32)>,
     }
@@ -4555,6 +4567,7 @@ pub mod hook_receipts {
                 command_id: request.command_id.clone(),
                 delivery_id: receipt.delivery_id.clone(),
                 native_session: evidence.session_id.clone(),
+                require_input_admission: request.require_input_admission,
                 token_digest: evidence
                     .token_digest
                     .clone()
@@ -4578,6 +4591,7 @@ pub mod hook_receipts {
             }
             RecordDeliveryReceiptRequest {
                 command_id: self.command_id,
+                require_input_admission: self.require_input_admission,
                 receipt: receipt.into(),
                 hook_evidence: DeliveryHookEvidence {
                     session_id: self.native_session,

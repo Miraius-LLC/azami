@@ -1436,7 +1436,8 @@ pub(super) async fn rebind_member(
             member: &args.member,
         },
     };
-    if args.member.trim().is_empty()
+    if (args.reconcile && !selector.run.starts_with("run:"))
+        || args.member.trim().is_empty()
         || args
             .team
             .as_ref()
@@ -1455,7 +1456,7 @@ pub(super) async fn rebind_member(
         &selector,
         intent,
         command_id.as_deref(),
-        false,
+        args.reconcile,
         binding,
         deadline()?,
     )
@@ -1477,16 +1478,26 @@ pub(super) async fn rebind_member(
         }),
     };
     let team = azami_cli::quote_shell_word(&selected.run);
-    let preview = format!(
-        "azami member rebind {} --team {team}",
-        azami_cli::quote_shell_word(&args.member)
-    );
+    let member = azami_cli::quote_shell_word(&args.member);
+    let candidate_command = |target: &str| {
+        format!(
+            "azami member rebind {member} {} --team {team}",
+            azami_cli::quote_shell_word(target),
+        )
+    };
+    let preview = format!("azami member rebind {member} --team {team}");
     let response = prepared.execute(request).await.map_err(|error| {
         let inspect = if matches!(
             error.code(),
             "target_session_ineligible" | "seat_binding_changed"
         ) {
             preview
+        } else if let (Some(target), Some(id)) = (&args.target, &command_id) {
+            format!(
+                "{} --command-id {} --reconcile",
+                candidate_command(target),
+                azami_cli::quote_shell_word(id)
+            )
         } else {
             azami_cli::team_inspection_command(&selected.run, false)
         };
@@ -1506,6 +1517,16 @@ pub(super) async fn rebind_member(
             "node_id": seat.node_id, "target_id": seat.pane_id, "short_session_id": seat.session_id,
         })
     };
+    let seat_text = |seat: &azami_client::PickerSeat| {
+        format!(
+            "{} ({}) {} / {} [{}]",
+            seat.member_id.escape_debug(),
+            seat.role_id.escape_debug(),
+            seat.node_id.escape_debug(),
+            seat.pane_id.escape_debug(),
+            seat.session_id.escape_debug(),
+        )
+    };
     match response {
         WireResult::MemberRebindPreview(result) => {
             let seat = result.previous.as_option().ok_or_else(incompatible)?;
@@ -1515,22 +1536,14 @@ pub(super) async fn rebind_member(
                 let candidates: Vec<_> = result.candidates.iter().map(|candidate| serde_json::json!({
                     "node_id": candidate.node_id, "target_id": candidate.target_id, "label": candidate.label,
                     "short_session_id": candidate.short_session_id, "target": candidate.target,
-                    "next_command": format!("azami member rebind {} {} --team {team}",
-                        azami_cli::quote_shell_word(&args.member), azami_cli::quote_shell_word(&candidate.target)),
+                    "next_command": candidate_command(&candidate.target),
                 })).collect();
                 azami_cli::write_json(&mut output, &serde_json::json!({"result":{
                     "team_id": selected.run, "previous": seat_value(seat), "candidates": candidates,
                     "guidance": if candidates.is_empty() { &no_candidates } else { &guidance },
                 }})).map_err(Failure::OutputFailed)?;
             } else {
-                line(format!(
-                    "{} ({}) {} / {} [{}]",
-                    seat.member_id.escape_debug(),
-                    seat.role_id.escape_debug(),
-                    seat.node_id.escape_debug(),
-                    seat.pane_id.escape_debug(),
-                    seat.session_id.escape_debug()
-                ))?;
+                line(seat_text(seat))?;
                 line(if result.candidates.is_empty() {
                     no_candidates
                 } else {
@@ -1544,11 +1557,7 @@ pub(super) async fn rebind_member(
                         candidate.label.as_deref().unwrap_or("").escape_debug(),
                         candidate.short_session_id.escape_debug()
                     ))?;
-                    line(format!(
-                        "  azami member rebind {} {} --team {team}",
-                        azami_cli::quote_shell_word(&args.member),
-                        azami_cli::quote_shell_word(&candidate.target)
-                    ))?;
+                    line(format!("  {}", candidate_command(&candidate.target)))?;
                 }
             }
         }
@@ -1556,26 +1565,43 @@ pub(super) async fn rebind_member(
             let seat = result.restored.as_option().ok_or_else(incompatible)?;
             let next = format!("azami task list --team {team}");
             let guidance = rebind_message(language, "continue");
+            let inspect = azami_cli::team_inspection_command(&selected.run, false);
+            let registrations = &result.registered_deliveries;
+            let next_commands = if registrations.is_empty() {
+                vec![&next]
+            } else {
+                vec![&next, &inspect]
+            };
             if json {
                 azami_cli::write_json(&mut output, &serde_json::json!({"result":{
                     "team_id": selected.run, "command_id": command_id, "restored": seat_value(seat),
-                    "unsent_task_ids": result.unsent_task_ids, "next_commands": [next], "guidance": guidance,
+                    "unsent_task_ids": result.unsent_task_ids,
+                    "registered_deliveries": registrations.iter().map(|row| serde_json::json!({
+                        "task_id": row.task_id, "delivery_id": row.delivery_id, "state": "input_unconfirmed_at_registration",
+                    })).collect::<Vec<_>>(), "next_commands": next_commands, "guidance": guidance,
                 }})).map_err(Failure::OutputFailed)?;
             } else {
                 line(format!(
-                    "{} {} ({}) {} / {} [{}]",
+                    "{} {}",
                     rebind_message(language, "restored"),
-                    seat.member_id.escape_debug(),
-                    seat.role_id.escape_debug(),
-                    seat.node_id.escape_debug(),
-                    seat.pane_id.escape_debug(),
-                    seat.session_id.escape_debug()
+                    seat_text(seat)
                 ))?;
                 if !result.unsent_task_ids.is_empty() {
                     line(rebind_message(language, "unsent"))?;
                     for task in result.unsent_task_ids {
                         line(format!("  {}", task.escape_debug()))?;
                     }
+                }
+                if !registrations.is_empty() {
+                    line(rebind_message(language, "registered"))?;
+                    for row in registrations {
+                        line(format!(
+                            "  {} / {}",
+                            row.task_id.escape_debug(),
+                            row.delivery_id.escape_debug()
+                        ))?;
+                    }
+                    line(format!("  {inspect}"))?;
                 }
                 line(guidance)?;
                 line(format!("  {next}"))?;

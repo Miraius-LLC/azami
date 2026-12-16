@@ -4899,7 +4899,8 @@ async fn check_member_rebind(database: Option<&str>) {
         )
         .await;
     assert_eq!(wrong_team.1["code"], "target_session_ineligible");
-    seed_rebind_non_submission(&storage).await;
+    seed_rebind_admission(&storage, "fixture-non-submission", true).await;
+    seed_rebind_admission(&storage, "fixture-unresolved", false).await;
     let mut apply = [
         "member",
         "rebind",
@@ -4930,12 +4931,61 @@ async fn check_member_rebind(database: Option<&str>) {
         .as_str()
         .unwrap();
     assert_ne!(apply[3], target);
-    let restored = successful_member(&fixture, binary, PANE, &apply, None).await;
+    let mut inspect = apply.to_vec();
+    inspect.push("--reconcile");
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::Interrupted, false, 0);
+    let failed = fixture.invoke_from(binary, PANE, &apply, None, false).await;
+    assert!(!failed.0.success(), "{}", failed.1);
+    let absent = fixture
+        .invoke_from(binary, PANE, &inspect, None, false)
+        .await;
+    assert!(!absent.0.success(), "{}", absent.1);
+    assert!(
+        !history(&storage)
+            .await
+            .iter()
+            .any(|row| row.entry.command_id.as_deref() == Some("fixture-rebind"))
+    );
+
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
+    let lost = fixture.invoke_from(binary, PANE, &apply, None, false).await;
+    assert!(!lost.0.success(), "{}", lost.1);
+    assert_eq!(lost.1["retry_safe"], false);
+    assert!(
+        lost.1["next_commands"].to_string().contains("--reconcile"),
+        "{}",
+        lost.1
+    );
+    let restored = successful_member(&fixture, binary, PANE, &inspect, None).await;
     assert_eq!(restored["result"]["restored"]["member_id"], "reviewer");
     assert_eq!(restored["result"]["restored"]["target_id"], SUCCESSOR_PANE);
     assert_eq!(
+        restored["result"]["registered_deliveries"][0]["task_id"],
+        "task:fixture-non-submission"
+    );
+    assert_eq!(
+        restored["result"]["registered_deliveries"][0]["state"],
+        "input_unconfirmed_at_registration"
+    );
+    assert!(
+        restored["result"]["next_commands"][1]
+            .as_str()
+            .unwrap()
+            .starts_with("azami team show ")
+    );
+    let mut wrong_intent = inspect.clone();
+    wrong_intent[3] = target;
+    assert!(
+        !fixture
+            .invoke_from(binary, PANE, &wrong_intent, None, false)
+            .await
+            .0
+            .success()
+    );
+    assert_eq!(
         restored["result"]["unsent_task_ids"],
-        serde_json::json!(["task:matrix-task"])
+        serde_json::json!(["task:fixture-unresolved", "task:matrix-task"])
     );
     assert!(
         restored["result"]["next_commands"][0]
@@ -4963,7 +5013,7 @@ async fn check_member_rebind(database: Option<&str>) {
         .env("HERDR_PANE_ID", PANE)
         .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
         .args(["--lang", "ja"])
-        .args(apply)
+        .args(&inspect)
         .output()
         .await
         .unwrap();
@@ -5000,12 +5050,18 @@ async fn check_member_rebind(database: Option<&str>) {
             RunTransition::RegisterReboundDelivery {
                 predecessor,
                 destination,
-                ..
-            } => Some((
-                predecessor.0.as_str(),
-                destination.pane_id.as_str(),
-                row.entry.causation_id.as_deref(),
-            )),
+                delivery,
+            } => {
+                assert_eq!(
+                    restored["result"]["registered_deliveries"][0]["delivery_id"],
+                    delivery.0
+                );
+                Some((
+                    predecessor.0.as_str(),
+                    destination.pane_id.as_str(),
+                    row.entry.causation_id.as_deref(),
+                ))
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -5019,11 +5075,83 @@ async fn check_member_rebind(database: Option<&str>) {
     );
 
     stop(&mut worker).await;
+    let credentials = azami_config::CredentialStore::new(
+        Some(fixture.directory.path().join("data/azami/credentials")),
+        azami_config::OsKeyring,
+    );
+    let address =
+        azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
+            .unwrap();
+    let client = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Worker(
+            credentials
+                .resolve(&address, None, None, false)
+                .unwrap()
+                .unwrap()
+                .secret,
+        ),
+    )
+    .unwrap()
+    .with_delivery_offers();
+    let current = client
+        .connect_worker(azami_client::WorkerHandshake {
+            heartbeat_interval_ms: 200,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let _subscription = current.subscribe_deliveries().await.unwrap();
+    let receipt = |id: &str, token| azami_client::RecordDeliveryReceiptRequest {
+        command_id: format!("hook-turn-started:delivery:{id}"),
+        receipt: azami_client::DeliveryReceipt {
+            delivery_id: format!("delivery:{id}"),
+            stage: azami_client::ReceiptStage::TurnStarted.into(),
+            source: azami_client::ReceiptSource::AgentHook.into(),
+            ..Default::default()
+        }
+        .into(),
+        hook_evidence: azami_client::DeliveryHookEvidence {
+            session_id: "old-native-session".into(),
+            token_digest: vec![token; 32],
+            ..Default::default()
+        }
+        .into(),
+        require_input_admission: true,
+        ..Default::default()
+    };
+    for rejected in [
+        receipt("fixture-unresolved", 8),
+        receipt("fixture-non-submission", 7),
+    ] {
+        assert!(current.record_delivery_receipt(rejected).await.is_err());
+    }
+    let committed = current
+        .record_delivery_receipt(receipt("fixture-unresolved", 7))
+        .await
+        .unwrap();
+    assert_eq!(
+        current
+            .record_delivery_receipt(receipt("fixture-unresolved", 7))
+            .await
+            .unwrap(),
+        committed
+    );
+    let rows = history(&storage).await;
+    assert_eq!(rows.iter().filter(|row| matches!(&row.entry.event.transition,
+        RunTransition::RecordDeliveryReceipt { delivery, .. } if delivery.0 == "delivery:fixture-unresolved")).count(), 1);
+    assert!(!rows.iter().any(|row| matches!(&row.entry.event.transition,
+        RunTransition::AdmitDeliveryInput { delivery, .. } if delivery.0.starts_with("delivery:rebind-"))));
     stop(&mut fixture.server).await;
     replacement.abort();
 }
 
-async fn seed_rebind_non_submission(storage: &Arc<azami_storage::Storage>) {
+async fn seed_rebind_admission(
+    storage: &Arc<azami_storage::Storage>,
+    id: &str,
+    non_submission: bool,
+) {
     use azami_application::{DeliveryCommand, RunCommand, RunLifecycle, RunPrincipal};
     use azami_formation::{
         DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputBinding,
@@ -5037,7 +5165,6 @@ async fn seed_rebind_non_submission(storage: &Arc<azami_storage::Storage>) {
     let reviewer = MemberId("reviewer".into());
     let projection = lifecycle.load_run(&team).await.unwrap().unwrap();
     let binding = projection.seat_binding(&reviewer).unwrap();
-    let id = "fixture-non-submission";
     lifecycle
         .create_task_with_fenced_delivery(
             &RunCommand {
@@ -5063,8 +5190,9 @@ async fn seed_rebind_non_submission(storage: &Arc<azami_storage::Storage>) {
         .await
         .unwrap();
     let delivery = DeliveryId(format!("delivery:{id}"));
+    let bind_command = format!("{id}-hook");
     let command = DeliveryCommand {
-        command_id: "fixture-non-submission-hook",
+        command_id: &bind_command,
         delivery: &delivery,
         occurred_at: 2,
     };
@@ -5097,6 +5225,9 @@ async fn seed_rebind_non_submission(storage: &Arc<azami_storage::Storage>) {
         .await
         .unwrap()
         .unwrap();
+    if !non_submission {
+        return;
+    }
     lifecycle
         .defer_delivery(
             &binding.node_id,

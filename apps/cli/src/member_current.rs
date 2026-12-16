@@ -39,6 +39,9 @@ pub struct RebindArgs {
     /// Reuse the original Command ID while checking a previous submission.
     #[arg(long, requires = "target")]
     pub command_id: Option<String>,
+    /// Inspect the original ID and confirmed target without writing.
+    #[arg(long, requires_all = ["command_id", "target", "team"])]
+    pub reconcile: bool,
 }
 
 impl RebindArgs {

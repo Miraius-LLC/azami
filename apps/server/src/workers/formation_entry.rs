@@ -113,7 +113,10 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             Route::TaskWait => !request.target_ids.is_empty(),
             _ => request.target_ids.is_empty(),
         };
-        let reconcilable = matches!(route, Route::TaskCreate | Route::TaskWrite);
+        let reconcilable = matches!(
+            route,
+            Route::TaskCreate | Route::TaskWrite | Route::MemberRebind
+        );
         let writes = reconcilable || Self::spends_write_proof_on_refusal(route);
         let message_write = route == Route::MessageWrite;
         if !valid_target_count
@@ -634,13 +637,19 @@ impl WorkerTransport {
                                 }
                                 Err(_) => return Ok(Err(unknown_command_outcome())),
                             };
-                            if let Err(error) = validate_recorded_intent(&scope, &record) {
-                                return Ok(Err(error));
-                            }
                             let mut scope = scope;
                             scope.team = Some(placement.seat.run.0.clone());
-                            if let RecordedMemberCommand::Report { task, .. } = record {
-                                scope.targets = vec![task.0];
+                            if let RecordedMemberCommand::Report { task, .. } = &record {
+                                // Preserve explicit targets during validation.
+                                let inferred = scope.targets.is_empty().then(|| task.0.clone());
+                                if let Some(task) = inferred {
+                                    scope.targets.push(task);
+                                }
+                            }
+                            if let Err(error) =
+                                validate_recorded_intent(&scope, &placement.seat.run.0, record)
+                            {
+                                return Ok(Err(error));
                             }
                             Ok(self.prepare_observed_scope(
                                 scope,
@@ -1139,7 +1148,11 @@ impl WorkerTransport {
                     };
                     (admission.consume)(std::slice::from_ref(&placement))?;
                     (admission.confirm_live)()?;
-                    Ok(validate_recorded_intent(&pending.request, &record))
+                    Ok(validate_recorded_intent(
+                        &pending.request,
+                        &placement.seat.run.0,
+                        record,
+                    ))
                 },
             )
             .await
@@ -1228,6 +1241,11 @@ impl WorkerTransport {
                         target: &request.target,
                     },
                 )?;
+                if pending.request.reconcile_only {
+                    return self
+                        .reconcile_prepared_write(pending, admission, &request.command_id)
+                        .await;
+                }
                 let result = self.execute_rebind(*request, placement, admission).await?;
                 Ok(WireResult::MemberRebound(Box::new(result)))
             }
@@ -2089,7 +2107,8 @@ fn unknown_command_outcome() -> ConnectError {
 
 fn validate_recorded_intent(
     scope: &RequestedEntry,
-    record: &RecordedMemberCommand,
+    team: &str,
+    record: RecordedMemberCommand,
 ) -> Result<WireResult, ConnectError> {
     let matches_target = |target: &str| {
         scope.targets.is_empty()
@@ -2127,13 +2146,37 @@ fn validate_recorded_intent(
                     azami_protocol::azami::v1::ReportKind::Result
                 }
             };
-            let digest = azami_protocol::formation_entry::report_payload_digest(kind, *body_sha256);
+            let digest = azami_protocol::formation_entry::report_payload_digest(kind, body_sha256);
             if scope.payload_digest == digest && matches_target(&task.0) {
                 return Ok(WireResult::WrittenTask(Box::new(
                     azami_protocol::azami::v1::SubmitReportResponse {
                         report_id: report_id.0.clone(),
                         ..Default::default()
                     },
+                )));
+            }
+        }
+        RecordedMemberCommand::Rebind {
+            member,
+            previous_placement,
+            destination,
+            binding_revision,
+            outcome,
+        } if scope.route == Route::MemberRebind && matches_target(&member.0) => {
+            let target = super::rebind::recorded_rebind_reference(
+                team,
+                &member,
+                &previous_placement,
+                &destination,
+                &binding_revision,
+            )?;
+            let intent = Intent::MemberRebind {
+                member: &member.0,
+                target: &target,
+            };
+            if scope.payload_digest == intent.payload_digest() {
+                return Ok(WireResult::MemberRebound(Box::new(
+                    super::rebind::rebind_result(*outcome, &member)?,
                 )));
             }
         }

@@ -675,6 +675,9 @@ message RecordDeliveryReceiptRequest {
 
   // Required for TURN_STARTED and absent for RECEIVED.
   DeliveryHookEvidence hook_evidence = 4;
+  // The original hook session is absent from the current Worker observation.
+  // Accept new evidence only against an unresolved input admission.
+  bool require_input_admission = 5;
 }
 
 // Identifies the server's durable record of the Receipt.
@@ -1547,6 +1550,12 @@ message MemberRebindPreview {
 message MemberRebindResult {
   PickerSeat restored = 1;
   repeated string unsent_task_ids = 2;
+  repeated RegisteredRebindDelivery registered_deliveries = 3;
+}
+
+message RegisteredRebindDelivery {
+  string task_id = 1;
+  string delivery_id = 2;
 }
 
 message OpenPreparedReportReader {}
