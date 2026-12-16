@@ -89,6 +89,14 @@ the logical recipient stays the same. See
 `packages/storage/src/ledger/message_notices.rs:304–328,411–506`
 and `domain/formation/src/run.rs:1547–1551`.
 
+The companion probe observed a changed recipient session with the
+original placement still recorded. Both Message write and same-ID
+lookup reported a recorded Message and a pending notice. The Ledger
+had no offer reservation because the old binding check stopped the
+scanner before the Worker saw the notice. Use this as the recovery
+fixture. Pending output alone is insufficient evidence for replay.
+Confirm the prior admission state in the writer.
+
 In the rebind write, fence the old notice and carry an eligible
 pending body-free pointer forward to a new Delivery ID for the exact
 replacement, correlated with the original notice and same Message.
@@ -120,13 +128,16 @@ retry can explain a hold. Those live reasons cannot prove that earlier
 input was never admitted. Terminal and uncertain outcomes retain
 precedence over live observations.
 
-Ordinary observation of the original binding still follows the
-ordinary retry rules. Only the explicit owner recovery write can
+While the original placement remains current in the Ledger, recovery
+of its original binding follows the ordinary retry rules with the
+original Delivery ID. Only the explicit owner recovery write can
 retire the original notice and schedule a replacement for the new
-binding. A read-only lookup then reports the current notice without
+binding. Once that write commits, seeing the retired binding again
+cannot reoffer its old notice. A read-only lookup reports the current notice without
 changing its destination or creating a retry. Keep raw recipient
 binding details out of the receipt. Preserve the remaining capacity,
-expiry and retry bounds.
+expiry and retry bounds. Confirm these two cases independently against
+the companion held-notice results before implementing the integration.
 
 ## Terminal-independent contract
 
