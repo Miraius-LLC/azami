@@ -1425,6 +1425,7 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_TEAM_SHOW = 7;
   FORMATION_ENTRY_ROUTE_MESSAGE_READ = 8;
   FORMATION_ENTRY_ROUTE_MESSAGE_WRITE = 9;
+  FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN = 10;
 }
 
 message PrepareFormationEntryRequest {
@@ -1472,6 +1473,7 @@ message ExecuteFormationEntryRequest {
     ReadWaitReportBatch read_wait_batch = 7;
     TeamMessageRequest read_message = 8;
     SubmitTeamMessage submit_message = 9;
+    ReadOpenTaskWait read_open_wait = 10;
   }
 }
 
@@ -1483,6 +1485,19 @@ message ReadWaitReportBatch {
   repeated WaitReportVisit visits = 2;
   // Zero requests an immediate read.
   uint32 hold_ms = 3;
+}
+
+message ReadOpenTaskWait {
+  int64 after = 1;
+  bool progress = 2;
+  uint32 hold_ms = 3;
+}
+
+message OpenTaskWait {
+  AssignmentReport report = 1;
+  uint64 previous_sequence = 2;
+  bool has_open_tasks = 3;
+  bool held = 4;
 }
 
 message WaitReportVisit {
@@ -1530,5 +1545,6 @@ message ExecuteFormationEntryResponse {
     OpenPreparedReportReader report_reader = 6;
     WaitReportBatch wait_batch = 7;
     TeamMessageResponse message = 8;
+    OpenTaskWait open_wait = 9;
   }
 }

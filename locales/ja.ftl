@@ -63,6 +63,7 @@ cli-option-touching = 編集を許可するリポジトリ相対パスです。�
 cli-option-acceptance = 結果を受け入れるための条件を示します。条件ごとに --acceptance を指定します。
 cli-option-task = Task を ID で指定します。
 cli-option-kind = 進捗または結果を選びます。本文は標準入力から読み取ります。
+cli-option-task-wait-after = 通常の待機と --progress のどちらでも next_cursor から続けます。Task を省いた待機では、受け取り済みの Result も飛ばします。
 cli-option-after = 前のページが返したシーケンスの次から読み取ります。
 cli-option-task-list-after = 同じ席の前のページが返したカーソルで続きを読む。
 cli-option-task-list-all = 終了済み・取り消し済みの Task と、取り消しや配送の履歴を表示します。
@@ -470,6 +471,14 @@ cli-service-linger = ログイン前の起動を希望する場合（アカウ�
 
 cli-service-linux-login = ユーザーのサービス管理機能とともに起動します。既存の linger 設定によりログイン前にも起動できます。異常終了後は自動再起動しません。
 cli-error-task-wait-timeout = 制限時間までに条件に合う報告を確認できませんでした。
+cli-task-wait-timeout-empty = 期限に達しました。最後の確認では、報告を読める未完了の Task がありませんでした。
+cli-task-wait-timeout-open = 最後の確認では未完了の Task がありました。期限までに該当する報告は届きませんでした。
+cli-task-wait-timeout-unchecked = 未完了の Task を確認する前に待機の期限に達しました。
+cli-task-wait-coordinator = Task の指定を省けるのは現在の司令塔です。この席から待つには、報告を読める Task を指定してください。
+cli-task-wait-invalid-cursor = 続きの印が選んだ Team、Member または報告の種類と一致しません。元の待機で使うか、--after を外してやり直してください。
+cli-task-wait-unsupported = この Server は Task を指定しない待機に対応していません。Task を指定して待つか、管理者に Server の更新を頼んでください。
+cli-task-wait-review-and-close = 結果を確認し、閉じてよければ実行してください。
+cli-task-wait-read-on = Task を開いたまま続きを読む場合は、次を実行してください。
 cli-error-task-wait-interrupted = Task の報告待機を中断しました。
 cli-task-wait-progress = 進捗（完了ではありません）
 cli-task-wait-remove-rejected = 失敗した Task を外し、次のコマンドで残りを待ってください。
@@ -632,7 +641,9 @@ cli-command-task-close = 結果を受理し、明示した Task を閉じます�
 
 cli-command-task-cancel = 明示した Task を取り消し、理由を記録します。
 
-cli-command-task-wait = 指定した Task の報告を待ち、本文を表示します。--after は通常の待機と --progress のどちらでも使えます。Result は隠れません。
+cli-command-task-wait =
+    この Team の未完了 Task の結果を待ちます。待っている間に追加された Task も含みます。結果を確認して Task を閉じたら、同じコマンドで次を待てます。Task を開いたまま続きを読む場合は、表示された続きのコマンドを使ってください。続きのコマンドが手元になければ同じ wait をやり直せます。未完了 Task の報告が再表示されることがあります。
+    現在の司令塔は Task を省略できます。対象を絞るときは Task を指定します。--progress では途中経過も返ります。
 
 cli-example-member-add = 窓の label は azami pane list で確認します（席からは --operator を付けません）。identity_pending ならその窓の人に1ターン終えてもらってから見直します。
 cli-examples-member-add =

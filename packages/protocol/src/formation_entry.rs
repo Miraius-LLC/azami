@@ -19,6 +19,7 @@ pub enum Route {
     TeamShow = 7,
     MessageRead = 8,
     MessageWrite = 9,
+    TaskWaitOpen = 10,
 }
 
 /// How the Server resolves the caller, independently of any target.
@@ -44,6 +45,7 @@ impl Route {
             Self::TeamShow,
             Self::MessageRead,
             Self::MessageWrite,
+            Self::TaskWaitOpen,
         ]
         .into_iter()
         .find(|route| *route as u8 == code)
@@ -61,7 +63,7 @@ impl Route {
         }
         Some(match self {
             Self::TaskList | Self::MemberShow | Self::TeamShow => Authority::OwnContexts,
-            Self::TaskWait => Authority::ReportReader,
+            Self::TaskWait | Self::TaskWaitOpen => Authority::ReportReader,
             _ => Authority::SingleSeat,
         })
     }
@@ -106,6 +108,7 @@ pub enum Intent<'a> {
     },
     MemberShow,
     TeamShow,
+    TaskWaitOpen,
     MessageRead(&'a TeamMessageRequest),
     MessageWrite([u8; 32]),
 }
@@ -119,6 +122,7 @@ impl<'a> Intent<'a> {
             Self::TaskWrite { .. } => Route::TaskWrite,
             Self::TaskRead { .. } => Route::TaskRead,
             Self::TaskWait { .. } => Route::TaskWait,
+            Self::TaskWaitOpen => Route::TaskWaitOpen,
             Self::TaskList { .. } => Route::TaskList,
             Self::MemberShow => Route::MemberShow,
             Self::TeamShow => Route::TeamShow,
@@ -247,7 +251,9 @@ mod tests {
         assert_eq!(intent.route().authority(true), None);
         assert_eq!(Route::from_code(1), Some(Route::TaskCreate));
         assert_eq!(Route::from_code(0), None);
-        assert_eq!(Route::from_code(10), None);
+        assert_eq!(Route::from_code(4), Some(Route::TaskWait));
+        assert_eq!(Route::from_code(10), Some(Route::TaskWaitOpen));
+        assert_eq!(Route::from_code(11), None);
         assert_eq!(Route::TeamShow.authority(true), Some(Authority::Operator));
         assert_eq!(
             Route::MemberShow.authority(false),

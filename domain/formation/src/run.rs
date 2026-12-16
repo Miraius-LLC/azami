@@ -646,6 +646,10 @@ impl Run {
         self.occupants.get(role)
     }
 
+    pub fn has_open_tasks(&self) -> bool {
+        self.tasks.values().any(|state| !state.is_closed())
+    }
+
     pub fn task(&self, task: &TaskId) -> Option<&TaskState> {
         self.tasks.get(task)
     }
@@ -812,7 +816,7 @@ impl Run {
             }
             RunTransition::End => {
                 self.require_no_unresolved_input(None)?;
-                if self.tasks.values().any(|state| !state.is_closed()) {
+                if self.has_open_tasks() {
                     return Err(TransitionError::RunHasOpenTasks);
                 }
                 self.ended = true;

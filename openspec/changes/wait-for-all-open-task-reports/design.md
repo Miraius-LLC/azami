@@ -24,7 +24,10 @@ delivery metadata or issuance evidence.
 ### Use the enrolled seat and one Team
 
 An omitted target list selects a typed all-open mode on the existing prepared
-wait path. Explicit empty IDs remain invalid. Resolve the Team using the
+wait path. The wire contract adds a Prepare route and Execute request and
+response variants. The explicit route retains its wire tags and behavior.
+A Server without the new route directs callers to explicit waits or a Server
+upgrade. Explicit empty IDs remain invalid. Resolve the Team using the
 ordinary seat selector and pin its immutable ID, Member and placement. Each
 snapshot uses the current coordinator and Report-read checks. A verified
 regular Member gets the existing Team actor refusal (`team_actor_required`,

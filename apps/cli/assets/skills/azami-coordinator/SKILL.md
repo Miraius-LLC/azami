@@ -27,10 +27,10 @@ Keep `result.task_id` and the Command ID. Put the request in `--summary` instead
 ## Watch and read
 
 ```sh
-azami --json task wait '[FIRST TASK ID]' '[SECOND TASK ID]' --team '[TEAM ID]' --progress
+azami --json task wait --team '[TEAM ID]' --progress
 ```
 
-Wait defaults to Results. `--progress` includes questions and blockers. Use the matched Report text in `result.body`. If `result.body_read_command` is present, follow it to read that Report. Continue with `--after '[NEXT CURSOR]'` from `result.next_cursor`, keeping the Tasks, Team and `--progress`. Stop on accepted or canceled Tasks. Resolve blockers and verify completion.
+Wait covers open Tasks. Review the Report body and close accepted work, then repeat the same wait. To keep a Task open, follow the continuation in result.next_commands. Use result.body_read_command when present. Progress can include questions or blockers.
 
 Before resending, inspect Team state, reports and Delivery evidence. Follow recovery using the original identity and input. Avoid duplicate writes. Reports do not prove receipt.
 

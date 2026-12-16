@@ -7,6 +7,7 @@ use azami_protocol::{
         OpenPreparedReportReader, execute_formation_entry_request::Command,
         execute_formation_entry_response::Result as WireResult,
     },
+    formation_entry::Route,
 };
 
 use super::*;
@@ -15,10 +16,11 @@ pub use azami_protocol::formation_entry::{
 };
 
 pub use azami_protocol::azami::v1::{
-    ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, FormationEntryActor,
-    PrepareFormationEntryRequest, PrepareFormationEntryResponse, ReadWaitReportBatch,
-    WaitReportBatch, WaitReportRejection, WaitReportVisit, WaitReportVisitResult,
-    execute_formation_entry_request, execute_formation_entry_response, wait_report_visit_result,
+    ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, FormationEntryActor, OpenTaskWait,
+    PrepareFormationEntryRequest, PrepareFormationEntryResponse, ReadOpenTaskWait,
+    ReadWaitReportBatch, WaitReportBatch, WaitReportRejection, WaitReportVisit,
+    WaitReportVisitResult, execute_formation_entry_request, execute_formation_entry_response,
+    wait_report_visit_result,
 };
 
 tokio::task_local! {
@@ -145,6 +147,13 @@ impl Client {
                 {
                     return Ok(None);
                 }
+                return Err(ClientError::ProtocolIncompatible);
+            }
+            Err(error)
+                if request.route.to_i32() == i32::from(Route::TaskWaitOpen as u8)
+                    && error.code == ErrorCode::InvalidArgument
+                    && error.message.as_deref() == Some("Invalid Formation command scope") =>
+            {
                 return Err(ClientError::ProtocolIncompatible);
             }
             Err(error) if error.message.as_deref() == Some("formation_outcome_unknown") => {
@@ -408,6 +417,26 @@ impl PreparedReportReader {
         let deadline = deadline.min(deadline_after(self.owner.unary_budget)?);
         match self.read_command(Command::from(request), deadline).await? {
             WireResult::WaitBatch(batch) => Ok(*batch),
+            _ => Err(ClientError::ProtocolIncompatible),
+        }
+    }
+
+    /// Wait for one Report across all readable open Tasks.
+    /// # Errors
+    /// Returns the typed read or transport failure.
+    pub async fn read_open_wait(
+        &self,
+        mut request: azami_protocol::azami::v1::ReadOpenTaskWait,
+        deadline: Instant,
+    ) -> Result<azami_protocol::azami::v1::OpenTaskWait, ClientError> {
+        if Duration::from_millis(request.hold_ms.into()) + Duration::from_millis(100)
+            > self.owner.unary_budget
+        {
+            request.hold_ms = 0;
+        }
+        let deadline = deadline.min(deadline_after(self.owner.unary_budget)?);
+        match self.read_command(Command::from(request), deadline).await? {
+            WireResult::OpenWait(response) => Ok(*response),
             _ => Err(ClientError::ProtocolIncompatible),
         }
     }

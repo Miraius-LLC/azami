@@ -29,6 +29,7 @@ read on when they leave that work open.
 ### Modified Capabilities
 
 - `formation-cli` — define targetless Task waits, authorization, and continuation.
+- `team-interface` — preserve explicit write targets while allowing targetless wait.
 
 ## Impact
 
