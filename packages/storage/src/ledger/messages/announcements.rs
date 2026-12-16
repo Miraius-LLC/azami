@@ -1,10 +1,10 @@
 use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, MessageEndpoint,
-    MessageError, MessageOutcome, MessagePlacement, MessageRecord, MessageScope, NewLedgerEvent,
-    RunEvent, RunId, RunTransition, SeatBinding, SenderColumns, Sha256, Storage, check_new_ids,
-    check_sender_recipient_rate, close_submission, database_time_ms, encode, finish, intent_digest,
-    load_team, message_id, message_notices, message_savepoint, new_command_id, placement,
-    preparation, record_message, recorded, recorded_range, reserve_preparation, source,
+    MessageError, MessageNotice, MessageOutcome, MessagePlacement, MessageRecord, MessageScope,
+    NewLedgerEvent, RunEvent, RunId, RunTransition, SeatBinding, SenderColumns, Sha256, Storage,
+    check_new_ids, check_sender_recipient_rate, close_submission, database_time_ms, encode, finish,
+    intent_digest, load_team, message_id, message_notices, message_savepoint, new_command_id,
+    placement, preparation, record_message, recorded, recorded_range, reserve_preparation, source,
     validate_message_body,
 };
 use azami_formation::SeatingActor;
@@ -74,7 +74,7 @@ pub struct AnnouncementReceipt {
 #[derive(Debug, PartialEq, Eq)]
 pub struct AnnouncementRecipient {
     pub endpoint: MessageEndpoint,
-    pub notice_state: &'static str,
+    pub notice: MessageNotice,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -291,7 +291,7 @@ async fn receipt(
     {
         recipients.push(AnnouncementRecipient {
             endpoint: placement.endpoint,
-            notice_state: message_notices::state(tx, command).await?,
+            notice: message_notices::state(tx, command).await?,
         });
     }
     Ok(AnnouncementReceipt { recipients })
@@ -561,7 +561,7 @@ async fn write(
             },
         )
         .await?;
-        let notice_state = message_notices::register_with_capacity(
+        let notice = message_notices::register_with_capacity(
             tx,
             command,
             &event.event_id,
@@ -571,10 +571,7 @@ async fn write(
             notice_slots.take(&endpoint),
         )
         .await?;
-        recipients.push(AnnouncementRecipient {
-            endpoint,
-            notice_state,
-        });
+        recipients.push(AnnouncementRecipient { endpoint, notice });
     }
     scope.confirm(&intent.sender)?;
     Ok(AnnouncementReceipt { recipients })

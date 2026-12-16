@@ -6317,6 +6317,26 @@ mod worker_connection {
             assert!(listed.status.success(), "{listed:?}");
             print_count();
             assert!(String::from_utf8_lossy(&listed.stdout).contains(target));
+            // Change only the observation. The recorded destination seat still
+            // belongs to the original session when the coordinator sends.
+            target_worker
+                .report_observations(
+                    2,
+                    WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: "work-a-pane".into(),
+                            session: ObservedSession {
+                                session_id: "fixture-remote-session".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    })),
+                )
+                .await
+                .unwrap();
             const PRIVATE_TEXT: &str = "Distinct private cross-Team Message text";
             start_count("message write by name");
             let sent = invoke_with_format(
@@ -6331,6 +6351,18 @@ mod worker_connection {
             print_count();
             let sent = String::from_utf8(sent.stdout).unwrap();
             assert!(sent.contains(recorded_label), "{sent}");
+            assert!(
+                sent.contains("azami team show --operator --team TEAM"),
+                "{sent}"
+            );
+            assert!(
+                sent.contains(if language_flag == "ja" {
+                    "保留中です"
+                } else {
+                    "Held because"
+                }),
+                "{sent}"
+            );
             assert!(!sent.contains(PRIVATE_TEXT), "{sent}");
             let lookup_line = sent.lines().last().unwrap();
             let sent_command = lookup_line
@@ -6340,6 +6372,23 @@ mod worker_connection {
                 .and_then(|command| command.strip_suffix("' </dev/null"))
                 .expect("successful send prints the sender's exact lookup command");
             println!("send ({language_flag}): {}", sent.trim());
+            let held = invoke_seated(
+                "lead-pane",
+                &[
+                    "message",
+                    "write",
+                    "--team",
+                    run,
+                    "--command-id",
+                    sent_command,
+                ],
+            )
+            .await
+            .unwrap();
+            assert!(held.status.success(), "{held:?}");
+            let held: serde_json::Value = serde_json::from_slice(&held.stdout).unwrap();
+            assert_eq!(held["result"]["notice_status"], "held");
+            assert_eq!(held["result"]["notice_state"], "binding_changed");
             // The commit must be recoverable without a first reservation.
             heartbeat.finish().await;
             server.abort();
@@ -6502,6 +6551,7 @@ mod worker_connection {
                 let result: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
                 assert_eq!(result["result"]["message_id"], message.message_id);
                 assert_eq!(result["result"]["notice_state"], "input_unknown");
+                assert_eq!(result["result"]["notice_status"], "unknown");
                 assert_eq!(result["result"]["command_id"], command);
                 let storage = azami_storage::Storage::connect(&fixture.database_url)
                     .await
