@@ -493,6 +493,7 @@ const PATHS: &[&str] = &[
     "FormationService/CancelAssignment",
     "FormationService/RenameTeam",
     "FormationService/EndRun",
+    APPLY_SEATING_PLAN,
     "FormationService/SubmitReport",
     "FormationService/ListAssignmentReports",
 ];
@@ -502,6 +503,7 @@ const EXCHANGE_CREDENTIAL: &str = "WorkerService/ExchangeMemberCredential";
 const PREPARE_ENTRY: &str = "WorkerService/PrepareFormationEntry";
 const EXECUTE_ENTRY: &str = "WorkerService/ExecuteFormationEntry";
 const BASELINE_TEAM_MESSAGE: &str = "WorkerService/TeamMessage";
+const APPLY_SEATING_PLAN: &str = "FormationService/ApplySeatingPlan";
 const DISCOVER_SEATS: &str = "WorkerService/DiscoverMemberSeats";
 
 #[derive(Clone, Copy)]
@@ -940,22 +942,52 @@ async fn start_worker(
     (worker, seats)
 }
 
-const LEGACY_RENAME: &[&str] = &[
-    "team",
-    "rename",
-    "--team",
-    TEAM,
-    "--name",
-    "fixture-renamed",
-    "--command-id",
-    "rename-credential-fixture",
-];
+async fn transfer_fixture_coordinator(fixture: &Fixture) {
+    use azami_application::{RunLifecycle, SeatingCommand};
+    use azami_formation::{MemberId, RoleId, RunId, SeatBinding, SeatingActor, SeatingChange};
+
+    let storage = Arc::new(
+        azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap(),
+    );
+    let lifecycle = RunLifecycle::new(storage);
+    let team = RunId(TEAM.into());
+    let run = lifecycle.load_run(&team).await.unwrap().unwrap();
+    let outgoing = MemberId("leader".into());
+    let changes = [SeatingChange::Transfer {
+        role: RoleId("lead".into()),
+        binding: SeatBinding {
+            pane_id: "successor-pane".into(),
+            session_id: "successor-session".into(),
+            ..run.seat_binding(&outgoing).unwrap().clone()
+        },
+        outgoing,
+        successor: MemberId("successor".into()),
+        tasks: vec![],
+    }];
+    lifecycle
+        .apply_seating_plan(
+            &SeatingCommand {
+                run: &team,
+                command_id: "fixture-transfer",
+                occurred_at: 2,
+                actor: &SeatingActor::Operator {
+                    operator_id: "operator".into(),
+                },
+            },
+            &run.seating_revision(&changes),
+            &changes,
+            |_| true,
+        )
+        .await
+        .unwrap();
+}
+
+const LEGACY_MEMBER_DELETE: &[&str] = &["member", "delete", "reviewer", "--team", TEAM];
 
 #[tokio::test]
 async fn rejected_member_exchange_reprepares_only_the_original_seat() {
-    use azami_application::{RunLifecycle, SeatingCommand};
-    use azami_formation::{MemberId, RoleId, Run, RunId, SeatBinding, SeatingActor, SeatingChange};
-
     #[derive(Debug, Clone, Copy)]
     enum Change {
         Restart,
@@ -992,7 +1024,7 @@ async fn rejected_member_exchange_reprepares_only_the_original_seat() {
             .env("HERDR_PANE_ID", PANE)
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, cli_socket)
             .arg("--json")
-            .args(LEGACY_RENAME)
+            .args(LEGACY_MEMBER_DELETE)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1017,53 +1049,15 @@ async fn rejected_member_exchange_reprepares_only_the_original_seat() {
                         EXCHANGE_CREDENTIAL,
                         PREPARE_CREDENTIAL,
                         EXCHANGE_CREDENTIAL,
-                        "FormationService/RenameTeam",
+                        APPLY_SEATING_PLAN,
                     ],
                 )
             }
             Change::Transfer => {
-                let storage = Arc::new(
-                    azami_storage::Storage::connect(&fixture.database_url)
-                        .await
-                        .unwrap(),
-                );
-                let history = history(&storage)
-                    .await
-                    .into_iter()
-                    .map(|row| row.entry.event)
-                    .collect::<Vec<_>>();
-                let run = Run::replay(&history).unwrap();
-                let outgoing = MemberId("leader".into());
-                let changes = [SeatingChange::Transfer {
-                    role: RoleId("lead".into()),
-                    binding: SeatBinding {
-                        pane_id: "successor-pane".into(),
-                        session_id: "successor-session".into(),
-                        ..run.seat_binding(&outgoing).unwrap().clone()
-                    },
-                    outgoing,
-                    successor: MemberId("successor".into()),
-                    tasks: vec![],
-                }];
-                RunLifecycle::new(storage)
-                    .apply_seating_plan(
-                        &SeatingCommand {
-                            run: &RunId(TEAM.into()),
-                            command_id: "fixture-transfer",
-                            occurred_at: 2,
-                            actor: &SeatingActor::Operator {
-                                operator_id: "operator".into(),
-                            },
-                        },
-                        &run.seating_revision(&changes),
-                        &changes,
-                        |_| true,
-                    )
-                    .await
-                    .unwrap();
+                transfer_fixture_coordinator(&fixture).await;
                 (
-                    5,
-                    Some("seat_binding_changed"),
+                    15,
+                    Some("client_member_credential_rejected"),
                     vec![PREPARE_CREDENTIAL, EXCHANGE_CREDENTIAL, PREPARE_CREDENTIAL],
                 )
             }
@@ -1084,8 +1078,8 @@ async fn rejected_member_exchange_reprepares_only_the_original_seat() {
             Change::RefuseTwice => {
                 trace.refuse(EXCHANGE_CREDENTIAL, PERMISSION_DENIED, true);
                 (
-                    5,
-                    Some("seat_binding_changed"),
+                    15,
+                    Some("client_member_credential_rejected"),
                     vec![
                         PREPARE_CREDENTIAL,
                         EXCHANGE_CREDENTIAL,
@@ -1634,45 +1628,51 @@ async fn compare_seated_lists(baseline: &Path, baseline_url: &str, candidate_url
 }
 
 #[tokio::test]
-async fn team_rename_restarts_credential_preparation_on_unavailable() {
-    check_read_credential_refusal(
+async fn member_delete_restarts_credential_preparation_on_unavailable() {
+    check_legacy_credential_refusal(
         PREPARE_CREDENTIAL,
         READER_UNAVAILABLE,
+        None,
         &[
             PREPARE_CREDENTIAL,
             PREPARE_CREDENTIAL,
             EXCHANGE_CREDENTIAL,
-            "FormationService/RenameTeam",
+            APPLY_SEATING_PLAN,
         ],
     )
     .await;
 }
 
 #[tokio::test]
-async fn team_rename_prepares_a_new_proof_after_an_unavailable_exchange() {
-    check_read_credential_refusal(
+async fn member_delete_prepares_a_new_proof_after_an_unavailable_exchange() {
+    check_legacy_credential_refusal(
         EXCHANGE_CREDENTIAL,
         OBSERVATION_UNAVAILABLE,
+        None,
         &[
             PREPARE_CREDENTIAL,
             EXCHANGE_CREDENTIAL,
             PREPARE_CREDENTIAL,
             EXCHANGE_CREDENTIAL,
-            "FormationService/RenameTeam",
+            APPLY_SEATING_PLAN,
         ],
     )
     .await;
 }
 
 #[tokio::test]
-async fn team_rename_does_not_retry_a_definitive_credential_refusal() {
-    for message in ["member_observation_changed", "member_preparation_expired"] {
-        check_read_credential_refusal(
+async fn member_delete_does_not_retry_a_definitive_credential_refusal() {
+    for (message, reason) in [
+        ("member_observation_changed", "member_binding_changed"),
+        ("member_preparation_expired", "member_preparation_expired"),
+    ] {
+        check_legacy_credential_refusal(
             EXCHANGE_CREDENTIAL,
             Refusal {
                 status: 403,
                 message,
             },
+            Some(reason),
             &[PREPARE_CREDENTIAL, EXCHANGE_CREDENTIAL],
         )
         .await;
@@ -1844,7 +1844,7 @@ async fn check_message_send(database: Option<&str>) {
         "message", "write", "member", "--member", "reviewer", "--team", TEAM,
     ];
     let (arrived, resume) = trace.pause_execute();
-    let mut sending = message_child_command(&fixture, PANE, &destination)
+    let mut sending = seated_json_command(&fixture, PANE, &destination)
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
@@ -1903,7 +1903,7 @@ async fn check_message_send(database: Option<&str>) {
     let trace = fixture.trace.as_ref().unwrap();
     let before = history(&storage).await.len();
     let (arrived, resume) = trace.pause_execute();
-    let mut sending = message_child_command(
+    let mut sending = seated_json_command(
         &fixture,
         REVIEW_PANE,
         &["message", "write", "coordinator", "--team", TEAM],
@@ -2201,26 +2201,122 @@ async fn team_mutations_use_shared_entry() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_team_mutations_use_shared_entry() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL").unwrap();
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL").unwrap();
     check_team_mutations(Some(&url)).await;
+}
+
+#[tokio::test]
+async fn team_mutations_render_member_context_on_the_terminal() {
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let expected = format!("Member: leader | Team: {TEAM}\n");
+    for operation in ["rename", "close"] {
+        let mut args = vec!["team", operation, "--team", TEAM, "--command-id", operation];
+        if operation == "rename" {
+            args.extend(["--name", "fixture-renamed"]);
+        }
+        let output = fixture_command(fixture.directory.path(), Path::new(CURRENT))
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env("HERDR_PANE_ID", PANE)
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+            .args(["--lang", "en"])
+            .args(args)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stdout.starts_with(expected.as_bytes()), "{output:?}");
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn team_mutations_reject_a_transferred_coordinator_before_and_after_prepare() {
+    let binary = Path::new(CURRENT);
+    for (operation, no_seat) in [
+        ("rename", "seat_binding_changed"),
+        ("close", "member_selection_no_match"),
+    ] {
+        let (mut fixture, mut worker, herdr) = credential_fixture().await;
+        let storage = azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap();
+        let trace = fixture.trace.as_ref().unwrap();
+        trace.take();
+        let mut args = vec!["team", operation, "--team", TEAM, "--command-id", operation];
+        if operation == "rename" {
+            args.extend(["--name", "fixture-renamed"]);
+        }
+
+        let (arrived, resume) = trace.pause_execute();
+        let child = seated_json_command(&fixture, PANE, &args).spawn().unwrap();
+        timeout(Duration::from_secs(5), arrived)
+            .await
+            .unwrap()
+            .unwrap();
+        transfer_fixture_coordinator(&fixture).await;
+        let after_transfer = history(&storage).await;
+        resume.send(()).unwrap();
+        let output = timeout(Duration::from_secs(10), child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!output.status.success(), "{operation}: {output:?}");
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["actor"]["mode"], "member", "{operation}: {error}");
+        assert_eq!(error["actor"]["team_id"], TEAM, "{operation}: {error}");
+        assert_eq!(
+            error["actor"]["member_id"], "leader",
+            "{operation}: {error}"
+        );
+        assert_eq!(
+            error["actor"]["selection"], "selected",
+            "{operation}: {error}"
+        );
+        assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+        assert_eq!(history(&storage).await, after_transfer);
+
+        let (status, error) = fixture.invoke_from(binary, PANE, &args, None, false).await;
+        assert!(!status.success(), "{operation}: {error}");
+        assert_eq!(error["code"], no_seat, "{operation}: {error}");
+        assert_eq!(
+            error["actor"],
+            serde_json::json!({"mode": "member"}),
+            "{operation}: {error}"
+        );
+        assert_eq!(trace.take(), [PREPARE_ENTRY]);
+        assert_eq!(history(&storage).await, after_transfer);
+        stop(&mut worker).await;
+        stop(&mut fixture.server).await;
+        herdr.abort();
+    }
 }
 
 async fn check_team_mutations(database: Option<&str>) {
     let candidate = Path::new(CURRENT);
     let baseline = std::env::var_os("AZAMI_TEST_TEAM_MUTATION_BASELINE").map(PathBuf::from);
-    if let Some(old) = baseline.as_deref() {
+    let previous = if let Some(old) = baseline.as_deref() {
         let old_database = database.map(|_| {
             azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_TEAM_MUTATION_BASELINE_URL")
                 .unwrap()
         });
         assert!(old_database.is_none() || old_database.as_deref() != database);
-        team_mutation_samples(old, old, old_database.as_deref(), "old", 2).await;
+        Some(team_mutation_samples(old, old, old_database.as_deref(), "old", 2).await)
+    } else {
+        None
+    };
+    let current = team_mutation_samples(candidate, candidate, database, "new", 2).await;
+    if let Some(previous) = previous {
+        assert_eq!(current, previous);
     }
-    team_mutation_samples(candidate, candidate, database, "new", 2).await;
     if database.is_none()
         && let Some(old) = baseline.as_deref()
     {
-        team_mutation_samples(candidate, old, None, "preceding-cli", 1).await;
+        let mixed = team_mutation_samples(candidate, old, None, "preceding-cli", 1).await;
+        assert_eq!(mixed.as_slice(), &current[..2]);
     }
 }
 
@@ -2230,7 +2326,8 @@ async fn team_mutation_samples(
     database: Option<&str>,
     arm: &str,
     samples: usize,
-) {
+) -> Vec<serde_json::Value> {
+    let mut results = Vec::new();
     let mut fixture = Fixture::start_with_database(server, false, database, true).await;
     let herdr = start_fake_herdr(&fixture.socket);
     let operator =
@@ -2271,6 +2368,10 @@ async fn team_mutation_samples(
             let result = successful_member(&fixture, cli, PANE, &args, None).await;
             let paths = trace.take_all();
             let counts = trace.take_requests();
+            assert_eq!(
+                result["actor"],
+                serde_json::json!({"mode": "member", "team_id": team.0, "member_id": "leader"})
+            );
             assert_eq!(result["result"]["team_id"], team.0);
             assert_eq!(result["result"]["command_id"], id);
             if operation == "rename" {
@@ -2281,7 +2382,7 @@ async fn team_mutation_samples(
                 assert_eq!(counts, (1, 2));
                 if operation == "rename" {
                     let retry = successful_member(&fixture, cli, PANE, &args, None).await;
-                    assert_eq!(retry["result"], result["result"]);
+                    assert_eq!(retry, result);
                 }
             } else {
                 assert!(paths.contains(&EXCHANGE_CREDENTIAL));
@@ -2297,6 +2398,7 @@ async fn team_mutation_samples(
                     )
             });
             assert_eq!(committed.count(), 1);
+            results.push(result);
             println!(
                 "TEAM_MUTATION_SAMPLE,{},{arm},{sample},{operation},{},{},{}",
                 if database.is_some() {
@@ -2313,6 +2415,7 @@ async fn team_mutation_samples(
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
+    results
 }
 
 async fn compare_message_sends(baseline: &Path, baseline_url: &str, candidate_url: &str) {
@@ -2465,7 +2568,7 @@ async fn seed_message(fixture: &Fixture, binary: &Path) -> (String, String) {
     )
 }
 
-fn message_child_command(fixture: &Fixture, pane: &str, args: &[&str]) -> Command {
+fn seated_json_command(fixture: &Fixture, pane: &str, args: &[&str]) -> Command {
     let mut command = fixture_command(fixture.directory.path(), Path::new(CURRENT));
     command
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
@@ -2604,7 +2707,7 @@ async fn wait_for_paused_message(
     arrived: tokio::sync::oneshot::Receiver<()>,
 ) -> impl Future<Output = std::io::Result<std::process::Output>> + use<> {
     let mut output = Box::pin(
-        message_child_command(fixture, pane, args)
+        seated_json_command(fixture, pane, args)
             .spawn()
             .unwrap()
             .wait_with_output(),
@@ -2663,7 +2766,7 @@ async fn typed_credential_unavailability_retains_its_reason_at_the_deadline() {
         trace.take();
         trace.refuse(PREPARE_CREDENTIAL, refusal, true);
         let (_, report) = fixture
-            .invoke_from(binary, PANE, LEGACY_RENAME, None, false)
+            .invoke_from(binary, PANE, LEGACY_MEMBER_DELETE, None, false)
             .await;
         let attempts = trace
             .take()
@@ -2682,15 +2785,10 @@ async fn typed_credential_unavailability_retains_its_reason_at_the_deadline() {
     }
 }
 
-async fn check_read_credential_refusal(route: &'static str, refusal: Refusal, expected: &[&str]) {
-    check_credential_refusal(route, refusal, LEGACY_RENAME, None, expected).await;
-}
-
-async fn check_credential_refusal(
+async fn check_legacy_credential_refusal(
     route: &'static str,
     refusal: Refusal,
-    command: &[&str],
-    body: Option<&str>,
+    expected_rejection: Option<&str>,
     expected: &[&str],
 ) {
     let binary = Path::new(CURRENT);
@@ -2699,29 +2797,27 @@ async fn check_credential_refusal(
     trace.take();
     trace.refuse(route, refusal, false);
     let (status, report) = fixture
-        .invoke_from(binary, PANE, command, body, false)
+        .invoke_from(binary, PANE, LEGACY_MEMBER_DELETE, None, false)
         .await;
     let paths = trace.take();
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
-    if refusal.status == 503 {
+    if let Some(reason) = expected_rejection {
+        assert_eq!(status.code(), Some(15), "{report}");
+        assert_eq!(
+            report["code"], "client_member_credential_rejected",
+            "{report}"
+        );
+        assert_eq!(report["diagnostic"]["reason"], reason, "{report}");
+    } else {
         assert!(status.success(), "{status}: {report}; {paths:?}");
         assert!(report["result"].to_string().contains(TEAM), "{report}");
-    } else {
-        assert_eq!(status.code(), Some(5), "{report}");
-        assert_eq!(report["code"], "seat_binding_changed", "{status}: {report}");
     }
-    let attempts = paths
-        .iter()
-        .copied()
-        .filter(|path| {
-            matches!(
-                *path,
-                PREPARE_CREDENTIAL | EXCHANGE_CREDENTIAL | "FormationService/RenameTeam"
-            )
-        })
-        .collect::<Vec<_>>();
+    let attempts: Vec<_> = paths
+        .into_iter()
+        .filter(|path| *path != DISCOVER_SEATS)
+        .collect();
     assert_eq!(attempts, expected);
 }
 

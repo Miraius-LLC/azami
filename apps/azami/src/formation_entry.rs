@@ -529,22 +529,28 @@ pub(super) async fn dispatch_team_mutation(
     let rename = matches!(intent, Intent::TeamRename { .. });
     let prepared = prepare(&selector, intent, Some(&id), false, binding, deadline()?)
         .await
-        .map_err(|error| match error.report().code {
-            "member_selection_no_match" if rename => Failure::TeamRenameAuthorityLost {
-                inspect: azami_cli::team_inspection_command(&selector.run, true),
-            },
-            "member_selection_no_match" => Failure::SelectedActor {
-                mode: "member",
-                error: Box::new(Failure::ExplicitTeamSeatUnavailable {
+        .and_then(|prepared| prepared.ok_or_else(incompatible))
+        .map_err(|error| {
+            if matches!(error, Failure::SelectedMember { .. }) {
+                return error;
+            }
+            let error = match error.report().code {
+                "member_selection_no_match" if rename => Failure::TeamRenameAuthorityLost {
+                    inspect: azami_cli::team_inspection_command(&selector.run, true),
+                },
+                "member_selection_no_match" => Failure::ExplicitTeamSeatUnavailable {
                     inspect: format!(
                         "azami team show --operator --team {}",
                         azami_cli::quote_shell_word(&selector.run)
                     ),
-                }),
-            },
-            _ => error,
-        })?
-        .ok_or_else(incompatible)?;
+                },
+                _ => error,
+            };
+            Failure::SelectedActor {
+                mode: "member",
+                error: Box::new(error),
+            }
+        })?;
     let selected = actor(&prepared)?;
     let result = prepared.execute(request).await.map_err(|error| {
         if rename {
@@ -570,17 +576,13 @@ pub(super) async fn dispatch_team_mutation(
         }
         _ => return Err(incompatible().for_member(&selected)),
     };
-    std::io::stdout()
-        .lock()
-        .write_all(&output)
-        .map_err(|error| {
-            let error = Failure::OutputFailed(error);
-            match &recorded {
-                Some(recorded) => recorded.output_failure(error),
-                None => error,
-            }
-            .for_member(&selected)
-        })?;
+    publish_single_member_result(
+        io::stdout().lock(),
+        &output,
+        &selected,
+        recorded.as_ref(),
+        json,
+    )?;
     Ok(true)
 }
 
@@ -918,7 +920,7 @@ pub(super) async fn dispatch_single_task(
         }
         _ => return Ok(false),
     };
-    publish_single_task_result(
+    publish_single_member_result(
         io::stdout().lock(),
         &output,
         &selected,
@@ -928,7 +930,7 @@ pub(super) async fn dispatch_single_task(
     Ok(true)
 }
 
-fn publish_single_task_result(
+fn publish_single_member_result(
     mut stdout: impl Write,
     output: &[u8],
     selected: &MemberArgs,
@@ -1019,7 +1021,7 @@ fn shared_task_writes_keep_inspection_context_when_stdout_fails() {
             ),
         ] {
             let failure =
-                publish_single_task_result(ClosedOutput, &output, &actor, Some(&recorded), json)
+                publish_single_member_result(ClosedOutput, &output, &actor, Some(&recorded), json)
                     .unwrap_err();
             let report = failure.report();
             assert_eq!(

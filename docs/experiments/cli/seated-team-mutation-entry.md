@@ -32,7 +32,7 @@ For the integration recheck, build the baseline in a separate target
 directory with `cargo build --locked -p azami --bin azami`. Set
 `AZAMI_TEST_TEAM_MUTATION_BASELINE` to the absolute path of that executable.
 On a disposable PostgreSQL instance, provide separate empty databases in
-`AZAMI_TEST_POSTGRES_REPORT_E2E_URL` (candidate) and
+`AZAMI_TEST_POSTGRES_TEAM_MUTATION_URL` (candidate) and
 `AZAMI_TEST_POSTGRES_TEAM_MUTATION_BASELINE_URL` (baseline), and set
 `AZAMI_TEST_POSTGRES_DISPOSABLE=1`. Run from the candidate checkout:
 
@@ -110,6 +110,16 @@ the baseline and one connection and two RPCs on the candidate.
 The preceding CLI completed both operations against the candidate SQLite
 Server. Real Execute requests with the same proof also confirmed that a
 refused Team mutation spends the proof.
+
+## Actor output recheck
+
+After restoring the Member actor in JSON and terminal output, the
+candidate executable had SHA-256
+`6d95b61a72fe9d6ae3f5d623c5d02972be67041dcfce78f338791f782b0352fa`.
+Use the dedicated PostgreSQL databases in the preregistered command.
+The preceding and candidate CLI returned identical JSON, including
+`actor`. All 18 sample rows still matched the recorded CSV. A separate
+fixture checked the Member and Team line in terminal output.
 
 ## Decision
 
