@@ -6,6 +6,10 @@ use azami_client::formation_entry::{
     execute_formation_entry_request::Command as WireCommand,
     execute_formation_entry_response::Result as WireResult,
 };
+use azami_client::team_messages::{
+    LookupTeamMessage, MessageCallError, PrepareTeamMessage, SubmitTeamMessage, TeamMessageRequest,
+    team_message_request::Action, team_message_response::Result as MessageResult,
+};
 use tokio::time::Instant;
 
 use super::*;
@@ -17,6 +21,32 @@ async fn prepare(
     reconcile_only: bool,
     binding: &mut Option<MemberConnectionBinding>,
     deadline: Instant,
+) -> Result<Option<PreparedFormationEntry>, Failure> {
+    prepare_entry(
+        actor,
+        intent,
+        command_id,
+        reconcile_only,
+        binding,
+        deadline,
+        None,
+    )
+    .await
+}
+
+struct MessagePreparation<'a> {
+    request: PrepareTeamMessage,
+    accepted: &'a mut Option<(MemberArgs, String)>,
+}
+
+async fn prepare_entry(
+    actor: &MemberArgs,
+    intent: Intent<'_>,
+    command_id: Option<&str>,
+    reconcile_only: bool,
+    binding: &mut Option<MemberConnectionBinding>,
+    deadline: Instant,
+    message: Option<MessagePreparation<'_>>,
 ) -> Result<Option<PreparedFormationEntry>, Failure> {
     use azami_client::formation_entry::Targets;
 
@@ -56,6 +86,10 @@ async fn prepare(
                 command_id: command_id.unwrap_or_default().to_owned(),
                 payload_digest: intent.payload_digest().to_vec(),
                 reconcile_only,
+                message_write: message
+                    .as_ref()
+                    .map(|message| message.request.clone())
+                    .into(),
                 ..Default::default()
             },
             deadline,
@@ -83,6 +117,16 @@ async fn prepare(
             }
         })?;
     if prepared.is_some() {
+        if let (Some(message), Some(proof)) = (message, &prepared) {
+            let id = &proof.scope.message_command_id;
+            if id.is_empty()
+                || id.chars().any(char::is_control)
+                || command_id.is_some_and(|expected| expected != id)
+            {
+                return Err(incompatible());
+            }
+            *message.accepted = Some((self::actor(proof)?, id.clone()));
+        }
         let (_, current) = tokio::time::timeout_at(
             deadline,
             observe_member_connection(&configuration.pane, &configuration.resolve()?),
@@ -92,6 +136,138 @@ async fn prepare(
         verify_selected_binding(Some(&selected), &current)?;
     }
     Ok(prepared)
+}
+
+pub(super) async fn send_message(
+    team: Option<&str>,
+    draft: PrepareTeamMessage,
+    body: Vec<u8>,
+) -> Result<(MemberArgs, String, Result<MessageResult, MessageCallError>), Failure> {
+    use MessageCallError as Error;
+    let selector = MemberArgs {
+        run: team.unwrap_or_default().into(),
+        as_member: String::new(),
+    };
+    let digest = draft
+        .body_sha256
+        .as_slice()
+        .try_into()
+        .map_err(|_| Failure::InvalidArguments)?;
+    let intent = Intent::MessageWrite(digest);
+    let mut binding = None;
+    let deadline = deadline()?;
+    let mut accepted = None;
+    let proof = prepare_entry(
+        &selector,
+        intent,
+        None,
+        false,
+        &mut binding,
+        deadline,
+        Some(MessagePreparation {
+            request: draft,
+            accepted: &mut accepted,
+        }),
+    )
+    .await;
+    let Some((actor, id)) = accepted else {
+        return Err(proof.err().unwrap_or_else(incompatible));
+    };
+    let Ok(Some(proof)) = proof else {
+        return Ok((actor, id, Err(Error::Unknown)));
+    };
+    let submit = WireCommand::SubmitMessage(Box::new(SubmitTeamMessage {
+        command_id: id.clone(),
+        body,
+        ..Default::default()
+    }));
+    let result = match submit_message(proof, submit.clone()).await {
+        Err(error) if message_needs_lookup(error) => {
+            recover_message(&actor, &id, digest, submit, &mut binding, deadline).await
+        }
+        result => result,
+    };
+    Ok((actor, id, result))
+}
+
+fn message_needs_lookup(error: MessageCallError) -> bool {
+    use MessageCallError as Error;
+    matches!(
+        error,
+        Error::Unknown | Error::Source | Error::OutcomeUnavailable | Error::Connection(_)
+    )
+}
+
+async fn submit_message(
+    proof: PreparedFormationEntry,
+    command: WireCommand,
+) -> Result<MessageResult, MessageCallError> {
+    match proof
+        .execute(command)
+        .await
+        .map_err(MessageCallError::from_shared)?
+    {
+        WireResult::Message(message) => match message.result {
+            Some(result @ MessageResult::Recorded(_)) => Ok(result),
+            _ => Err(MessageCallError::Unknown),
+        },
+        _ => Err(MessageCallError::Unknown),
+    }
+}
+
+async fn recover_message(
+    actor: &MemberArgs,
+    id: &str,
+    digest: [u8; 32],
+    submit: WireCommand,
+    binding: &mut Option<MemberConnectionBinding>,
+    deadline: Instant,
+) -> Result<MessageResult, MessageCallError> {
+    use MessageCallError as Error;
+    let lookup = TeamMessageRequest {
+        action: Some(Action::Lookup(Box::new(LookupTeamMessage {
+            command_id: id.to_owned(),
+            ..Default::default()
+        }))),
+        ..Default::default()
+    };
+    let (_, outcome) = read_message_from(actor, &lookup, binding, deadline)
+        .await
+        .map_err(|_| Error::Unknown)?;
+    match outcome {
+        Ok(WireResult::Message(message)) => match message.result {
+            Some(result @ MessageResult::Recorded(_)) => return Ok(result),
+            Some(MessageResult::Pending(_)) => {}
+            _ => return Err(Error::Unknown),
+        },
+        _ => return Err(Error::Unknown),
+    }
+    let request = PrepareTeamMessage {
+        body_sha256: digest.to_vec(),
+        ..Default::default()
+    };
+    let proof = prepare_entry(
+        actor,
+        Intent::MessageWrite(digest),
+        Some(id),
+        false,
+        binding,
+        deadline,
+        Some(MessagePreparation {
+            request,
+            accepted: &mut None,
+        }),
+    )
+    .await
+    .map_err(|_| Error::Unknown)?
+    .ok_or(Error::Unknown)?;
+    submit_message(proof, submit).await.map_err(|error| {
+        if message_needs_lookup(error) {
+            Error::Unknown
+        } else {
+            error
+        }
+    })
 }
 
 pub(super) fn actor(prepared: &PreparedFormationEntry) -> Result<MemberArgs, Failure> {
@@ -648,6 +824,34 @@ fn shared_task_writes_keep_inspection_context_when_stdout_fails() {
             assert!(report.message.contains(id));
         }
     }
+}
+
+pub(super) async fn read_message(
+    team: Option<&str>,
+    request: &azami_client::team_messages::TeamMessageRequest,
+) -> Result<(MemberArgs, Result<WireResult, Failure>), Failure> {
+    let selector = MemberArgs {
+        run: team.unwrap_or_default().into(),
+        as_member: String::new(),
+    };
+    let deadline = deadline()?;
+    read_message_from(&selector, request, &mut None, deadline).await
+}
+
+async fn read_message_from(
+    selector: &MemberArgs,
+    request: &TeamMessageRequest,
+    binding: &mut Option<MemberConnectionBinding>,
+    deadline: Instant,
+) -> Result<(MemberArgs, Result<WireResult, Failure>), Failure> {
+    let intent = Intent::MessageRead(request);
+    let Some(proof) = prepare(selector, intent, None, false, binding, deadline).await? else {
+        return Err(incompatible());
+    };
+    let actor = actor(&proof)?;
+    let command = WireCommand::ReadMessage(Box::new(request.clone()));
+    let result = execute_read(proof, &actor, command, intent, binding, deadline).await;
+    Ok((actor, result))
 }
 
 pub(super) enum ContextViews {

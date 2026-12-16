@@ -1,6 +1,4 @@
-//! Typed access to the verified-seat Message RPC.
-
-use azami_protocol::MESSAGE_MEMBER_AUTHORIZATION;
+//! Typed failures for verified-seat Message commands.
 
 use super::*;
 use azami_protocol::azami::v1::TeamMessageRefusal;
@@ -11,7 +9,7 @@ pub use azami_protocol::azami::v1::{
 };
 
 /// Redacted failures from a Message call.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Copy, Debug, thiserror::Error)]
 pub enum MessageCallError {
     #[error("invalid Message inputs")]
     InvalidInput,
@@ -53,112 +51,108 @@ pub enum MessageCallError {
     Connection(#[from] ClientError),
 }
 
-impl Client {
-    /// Execute one Message request with Worker and independent Member authority.
-    ///
-    /// # Errors
-    /// Returns a redacted failure. The client never repeats a submission.
-    pub async fn team_message(
-        &self,
-        member: &Client,
-        request: TeamMessageRequest,
-    ) -> Result<team_message_response::Result, MessageCallError> {
-        if !matches!(self.credential, Credential::Worker(_))
-            || !matches!(member.credential, Credential::Member(_))
-            || self.origin != member.origin
-        {
-            return Err(MessageCallError::Source);
+impl MessageCallError {
+    /// Recover the typed Message refusal classified by shared entry.
+    #[must_use]
+    pub fn from_shared(error: ClientError) -> Self {
+        if error == ClientError::MemberCredentialRejected {
+            return Self::Source;
         }
-        let submit = matches!(
-            request.action,
-            Some(team_message_request::Action::Submit(_))
-        );
-        let deadline = deadline_after(self.unary_budget)?;
-        let (transport, config, bearer) = self.prepare()?;
-        let response_failed = Arc::new(AtomicBool::new(false));
-        let transport =
-            transport.observe_body(BodyObservation::Error(Arc::clone(&response_failed)));
-        let options = call_options(&bearer, deadline)?.with_header(
-            MESSAGE_MEMBER_AUTHORIZATION,
-            member.credential.bearer_header()?,
-        );
-        let client = WorkerServiceClient::new(transport, config);
-        let response = timeout_at(deadline, client.team_message_with_options(request, options))
-            .await
-            .map_err(|_| {
-                if submit {
-                    MessageCallError::Unknown
-                } else {
-                    ClientError::DeadlineExceeded.into()
-                }
-            })?
-            .map_err(|error| {
-                classify(self, error, submit, response_failed.load(Ordering::Relaxed))
-            })?;
-        let (_, body, _) = response.into_owned_parts();
-        body.result.ok_or(if submit {
-            MessageCallError::Unknown
-        } else {
-            ClientError::ProtocolIncompatible.into()
-        })
+        if let ClientError::MessageRateLimited(retry_after_ms) = error {
+            return Self::Rate { retry_after_ms };
+        }
+        if error == ClientError::OutcomeUnknown {
+            return Self::Unknown;
+        }
+        REFUSALS
+            .iter()
+            .find(|(_, code, _, _)| *code == error.code())
+            .map_or(Self::Connection(error), |&(_, _, _, failure)| failure)
     }
 }
 
-fn classify(
-    client: &Client,
-    error: ConnectError,
-    submit: bool,
-    response_failed: bool,
-) -> MessageCallError {
+const REFUSALS: &[(ErrorCode, &str, u8, MessageCallError)] = {
+    use ErrorCode::*;
     use MessageCallError as Failure;
+    &[
+        (
+            InvalidArgument,
+            "message_invalid_input",
+            2,
+            Failure::InvalidInput,
+        ),
+        (InvalidArgument, "message_page_invalid", 2, Failure::Page),
+        (
+            PermissionDenied,
+            "message_source_seat_required",
+            6,
+            Failure::Source,
+        ),
+        (
+            FailedPrecondition,
+            "message_outcome_unavailable",
+            9,
+            Failure::OutcomeUnavailable,
+        ),
+        (NotFound, "message_not_found", 5, Failure::NotFound),
+        (DataLoss, "message_body_missing", 5, Failure::BodyMissing),
+        (InvalidArgument, "message_body_blank", 2, Failure::Blank),
+        (
+            InvalidArgument,
+            "message_body_too_large",
+            2,
+            Failure::TooLarge,
+        ),
+        (
+            InvalidArgument,
+            "message_body_encoding",
+            2,
+            Failure::Encoding,
+        ),
+        (
+            InvalidArgument,
+            "ledger_contains_secret",
+            2,
+            Failure::Secret,
+        ),
+        (
+            FailedPrecondition,
+            "message_destination_unavailable",
+            5,
+            Failure::DestinationUnavailable,
+        ),
+        (
+            FailedPrecondition,
+            "message_destination_changed",
+            5,
+            Failure::DestinationChanged,
+        ),
+        (
+            FailedPrecondition,
+            "ledger_command_conflict",
+            5,
+            Failure::Conflict,
+        ),
+        (
+            ResourceExhausted,
+            "message_capacity_exhausted",
+            5,
+            Failure::Capacity,
+        ),
+    ]
+};
+
+pub(super) fn shared_rejection(error: &ConnectError) -> Option<ClientError> {
     match (error.code, error.message.as_deref()) {
-        (ErrorCode::InvalidArgument, Some("message_invalid_input")) => Failure::InvalidInput,
-        (ErrorCode::InvalidArgument, Some("message_body_blank")) => Failure::Blank,
-        (ErrorCode::InvalidArgument, Some("message_body_too_large")) => Failure::TooLarge,
-        (ErrorCode::InvalidArgument, Some("message_body_encoding")) => Failure::Encoding,
-        (ErrorCode::InvalidArgument, Some("ledger_contains_secret")) => Failure::Secret,
-        (ErrorCode::PermissionDenied, Some("message_source_seat_required")) => Failure::Source,
-        (ErrorCode::FailedPrecondition, Some("message_destination_unavailable")) => {
-            Failure::DestinationUnavailable
+        (ErrorCode::FailedPrecondition, Some("message_commit_unknown")) => {
+            Some(ClientError::OutcomeUnknown)
         }
-        (ErrorCode::FailedPrecondition, Some("message_destination_changed")) => {
-            Failure::DestinationChanged
+        (ErrorCode::ResourceExhausted, Some("message_rate_limited")) => {
+            Some(ClientError::MessageRateLimited(rate_detail(error)))
         }
-        (ErrorCode::FailedPrecondition, Some("ledger_command_conflict")) => Failure::Conflict,
-        (ErrorCode::FailedPrecondition, Some("message_commit_unknown")) => Failure::Unknown,
-        (ErrorCode::FailedPrecondition, Some("message_outcome_unavailable")) => {
-            Failure::OutcomeUnavailable
-        }
-        (ErrorCode::NotFound, Some("message_not_found")) => Failure::NotFound,
-        (ErrorCode::DataLoss, Some("message_body_missing")) => Failure::BodyMissing,
-        (ErrorCode::InvalidArgument, Some("message_page_invalid")) => Failure::Page,
-        (ErrorCode::ResourceExhausted, Some("message_capacity_exhausted")) => Failure::Capacity,
-        (ErrorCode::ResourceExhausted, Some("message_rate_limited")) => Failure::Rate {
-            retry_after_ms: rate_detail(&error),
-        },
-        (ErrorCode::Unimplemented, _) => ClientError::ProtocolIncompatible.into(),
-        (ErrorCode::Unauthenticated, _) => Failure::Source,
-        (ErrorCode::Internal, _) if !submit && response_interrupted(&error) => {
-            ClientError::Unavailable.into()
-        }
-        _ => {
-            let unsent =
-                connect_failed_before_dispatch(&error) || ledger_reader_unavailable(&error);
-            let failure = client.classify_rpc_error(error);
-            if submit
-                && !unsent
-                && (response_failed
-                    || failure.retry_safe()
-                    || matches!(
-                        failure,
-                        ClientError::ServerErrorUnknown | ClientError::OutcomeUnknown
-                    ))
-            {
-                Failure::Unknown
-            } else {
-                failure.into()
-            }
-        }
+        _ => REFUSALS
+            .iter()
+            .find_map(|&(status, code, exit, _)| RunRejection::exact(error, status, code, exit)),
     }
 }
 
@@ -185,98 +179,14 @@ fn rate_detail(error: &ConnectError) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Router, body::Body, response::Response, routing::post};
-
-    #[tokio::test]
-    async fn message_connection_refusal_is_a_proven_unsent_request() {
-        use team_message_request::Action;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
-        let worker =
-            Client::new(&origin, 1_000, Credential::Worker("fixture-worker".into())).unwrap();
-        let member =
-            Client::new(&origin, 1_000, Credential::Member("fixture-member".into())).unwrap();
-        for action in [
-            Action::Prepare(Box::default()),
-            Action::Submit(Box::default()),
-            Action::Lookup(Box::default()),
-        ] {
-            let result = worker
-                .team_message(
-                    &member,
-                    TeamMessageRequest {
-                        action: Some(action),
-                        ..Default::default()
-                    },
-                )
-                .await;
-            assert!(
-                matches!(
-                    result,
-                    Err(MessageCallError::Connection(ClientError::Unavailable))
-                ),
-                "{result:?}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn message_submit_does_not_repeat_when_the_reply_has_no_outcome() {
-        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let record = Arc::clone(&requests);
-        let router = Router::new().route(
-            "/azami.v1.WorkerService/TeamMessage",
-            post(move || {
-                let record = Arc::clone(&record);
-                async move {
-                    record.fetch_add(1, Ordering::Relaxed);
-                    Response::builder()
-                        .header("content-type", "application/proto")
-                        .body(Body::empty())
-                        .unwrap()
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let worker =
-            Client::new(&origin, 1_000, Credential::Worker("fixture-worker".into())).unwrap();
-        let member =
-            Client::new(&origin, 1_000, Credential::Member("fixture-member".into())).unwrap();
-        let request = TeamMessageRequest {
-            action: Some(team_message_request::Action::Submit(Box::new(
-                SubmitTeamMessage {
-                    command_id: "synthetic-command".into(),
-                    body: b"synthetic body".to_vec(),
-                    ..Default::default()
-                },
-            ))),
-            ..Default::default()
-        };
-        assert!(matches!(
-            worker.team_message(&member, request).await,
-            Err(MessageCallError::Unknown)
-        ));
-        assert_eq!(requests.load(Ordering::Relaxed), 1);
-        server.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
-    }
 
     #[test]
     fn missing_live_body_and_invisible_message_remain_distinct() {
-        let client = Client::new(
-            "http://127.0.0.1:1",
-            1_000,
-            Credential::Worker("fixture".into()),
-        )
-        .unwrap();
         for (error, missing_body) in [
             (ConnectError::data_loss("message_body_missing"), true),
             (ConnectError::not_found("message_not_found"), false),
         ] {
-            let actual = classify(&client, error, false, false);
+            let actual = MessageCallError::from_shared(shared_rejection(&error).unwrap());
             assert!(if missing_body {
                 matches!(actual, MessageCallError::BodyMissing)
             } else {
