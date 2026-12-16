@@ -4946,6 +4946,27 @@ async fn check_member_rebind(database: Option<&str>) {
         .as_str()
         .unwrap();
     assert_ne!(apply[3], target);
+    let alternate = format!(
+        "rebind-v1-{}",
+        apply[3]
+            .strip_prefix("rebind-v1-")
+            .unwrap()
+            .to_ascii_uppercase(),
+    );
+    assert_ne!(apply[3], alternate);
+    let mut noncanonical = apply;
+    noncanonical[3] = &alternate;
+    let refused = fixture
+        .invoke_from(binary, PANE, &noncanonical, None, false)
+        .await;
+    assert!(!refused.0.success());
+    assert_eq!(refused.1["code"], "target_session_ineligible");
+    assert!(
+        !history(&storage)
+            .await
+            .iter()
+            .any(|row| row.entry.command_id.as_deref() == Some("fixture-rebind"))
+    );
     let mut inspect = apply.to_vec();
     inspect.push("--reconcile");
     let trace = fixture.trace.as_ref().unwrap();
