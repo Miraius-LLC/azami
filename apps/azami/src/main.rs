@@ -38,11 +38,17 @@ use azami_server::{
 use secrecy::{ExposeSecret as _, SecretString};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod managed_claude;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_worker;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker_service;
 
 fn main() -> ExitCode {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Some(code) = managed_claude::internal_invocation() {
+        return code;
+    }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if managed_worker::probe_invocation() {
         return ExitCode::SUCCESS;
@@ -958,6 +964,10 @@ async fn run_command(
             )
             .await
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Command::Member(azami_cli::member_current::MemberCommand::Restart(args)) => {
+            managed_claude::request_restart(args, &mut binding, output, json, language).await
+        }
         Command::Task(TaskCommand::Wait(args)) => {
             run_task_wait(
                 args,
@@ -1216,6 +1226,14 @@ async fn run_command(
         Command::Worker { config, action } => {
             run_worker(config.as_deref(), action, json, language, worker_output).await
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Command::Agent {
+            action: azami_cli::AgentCommand::Run { .. },
+        } => managed_claude::run()
+            .await
+            .map_err(|error| Failure::AgentLaunch {
+                diagnostic: error.to_string(),
+            }),
         Command::Help { .. } => Err(Failure::InvalidArguments),
         Command::Hooks {
             action: azami_cli::HooksCommand::Install,
@@ -2062,6 +2080,35 @@ async fn observe_member_connection(
             MemberBindingFailure::ObservationMissing,
         ))
     };
+    let host = member_host(settings)?;
+    let deadline = member_phase_deadline(settings)?;
+    let observation = tokio::time::timeout_at(deadline, host.observe())
+        .await
+        .map_err(|_| Failure::MemberPreparationTimedOut)?
+        .map_err(|_| {
+            Failure::MemberConnection(ClientError::MemberBinding(
+                MemberBindingFailure::ObservationUnavailable,
+            ))
+        })?;
+    let session = azami_worker::observed_member_session(&observation.initial.panes, pane)
+        .ok_or_else(no_observation)?;
+    let binding = MemberConnectionBinding {
+        origin: settings
+            .server_url
+            .as_ref()
+            .ok_or(Failure::MemberConnection(ClientError::InvalidConfiguration))?
+            .value
+            .to_string(),
+        pane: pane.clone(),
+        session: session.clone(),
+    };
+    Ok((host, binding))
+}
+
+#[cfg(unix)]
+fn member_host(
+    settings: &ResolvedSettings<'_>,
+) -> Result<azami_plugin_herdr::HerdrWorkerHost, Failure> {
     let unavailable = || {
         Failure::MemberConnection(ClientError::MemberBinding(
             MemberBindingFailure::ObservationUnavailable,
@@ -2076,32 +2123,14 @@ async fn observe_member_connection(
         None
     }
     .unwrap_or_default();
-    let host = provider
+    provider
         .host(
             settings
                 .worker_provider_socket
                 .as_ref()
                 .map(|socket| socket.value.as_path()),
         )
-        .map_err(|_| unavailable())?;
-    let deadline = member_phase_deadline(settings)?;
-    let observation = tokio::time::timeout_at(deadline, host.observe())
-        .await
-        .map_err(|_| Failure::MemberPreparationTimedOut)?
-        .map_err(|_| unavailable())?;
-    let session = azami_worker::observed_member_session(&observation.initial.panes, pane)
-        .ok_or_else(no_observation)?;
-    let binding = MemberConnectionBinding {
-        origin: settings
-            .server_url
-            .as_ref()
-            .ok_or(Failure::MemberConnection(ClientError::InvalidConfiguration))?
-            .value
-            .to_string(),
-        pane: pane.clone(),
-        session: session.clone(),
-    };
-    Ok((host, binding))
+        .map_err(|_| unavailable())
 }
 
 #[cfg(not(unix))]

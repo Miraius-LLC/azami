@@ -3,6 +3,101 @@
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(i32)]
+pub enum ManagedClaudePhase {
+    MANAGED_CLAUDE_PHASE_UNSPECIFIED = 0i32,
+    MANAGED_CLAUDE_PHASE_RUNNING = 1i32,
+    MANAGED_CLAUDE_PHASE_EXITED = 2i32,
+    MANAGED_CLAUDE_PHASE_STARTED = 3i32,
+    MANAGED_CLAUDE_PHASE_NO_START = 4i32,
+    MANAGED_CLAUDE_PHASE_UNSEATED = 5i32,
+}
+impl ManagedClaudePhase {
+    ///Idiomatic alias for [`Self::MANAGED_CLAUDE_PHASE_UNSPECIFIED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Unspecified: Self = Self::MANAGED_CLAUDE_PHASE_UNSPECIFIED;
+    ///Idiomatic alias for [`Self::MANAGED_CLAUDE_PHASE_RUNNING`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Running: Self = Self::MANAGED_CLAUDE_PHASE_RUNNING;
+    ///Idiomatic alias for [`Self::MANAGED_CLAUDE_PHASE_EXITED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Exited: Self = Self::MANAGED_CLAUDE_PHASE_EXITED;
+    ///Idiomatic alias for [`Self::MANAGED_CLAUDE_PHASE_STARTED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Started: Self = Self::MANAGED_CLAUDE_PHASE_STARTED;
+    ///Idiomatic alias for [`Self::MANAGED_CLAUDE_PHASE_NO_START`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const NoStart: Self = Self::MANAGED_CLAUDE_PHASE_NO_START;
+    ///Idiomatic alias for [`Self::MANAGED_CLAUDE_PHASE_UNSEATED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Unseated: Self = Self::MANAGED_CLAUDE_PHASE_UNSEATED;
+}
+impl ::core::default::Default for ManagedClaudePhase {
+    fn default() -> Self {
+        Self::MANAGED_CLAUDE_PHASE_UNSPECIFIED
+    }
+}
+impl ::buffa::Enumeration for ManagedClaudePhase {
+    fn from_i32(value: i32) -> ::core::option::Option<Self> {
+        match value {
+            0i32 => ::core::option::Option::Some(Self::MANAGED_CLAUDE_PHASE_UNSPECIFIED),
+            1i32 => ::core::option::Option::Some(Self::MANAGED_CLAUDE_PHASE_RUNNING),
+            2i32 => ::core::option::Option::Some(Self::MANAGED_CLAUDE_PHASE_EXITED),
+            3i32 => ::core::option::Option::Some(Self::MANAGED_CLAUDE_PHASE_STARTED),
+            4i32 => ::core::option::Option::Some(Self::MANAGED_CLAUDE_PHASE_NO_START),
+            5i32 => ::core::option::Option::Some(Self::MANAGED_CLAUDE_PHASE_UNSEATED),
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn to_i32(&self) -> i32 {
+        *self as i32
+    }
+    fn proto_name(&self) -> &'static str {
+        match self {
+            Self::MANAGED_CLAUDE_PHASE_UNSPECIFIED => "MANAGED_CLAUDE_PHASE_UNSPECIFIED",
+            Self::MANAGED_CLAUDE_PHASE_RUNNING => "MANAGED_CLAUDE_PHASE_RUNNING",
+            Self::MANAGED_CLAUDE_PHASE_EXITED => "MANAGED_CLAUDE_PHASE_EXITED",
+            Self::MANAGED_CLAUDE_PHASE_STARTED => "MANAGED_CLAUDE_PHASE_STARTED",
+            Self::MANAGED_CLAUDE_PHASE_NO_START => "MANAGED_CLAUDE_PHASE_NO_START",
+            Self::MANAGED_CLAUDE_PHASE_UNSEATED => "MANAGED_CLAUDE_PHASE_UNSEATED",
+        }
+    }
+    fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+        match name {
+            "MANAGED_CLAUDE_PHASE_UNSPECIFIED" => {
+                ::core::option::Option::Some(Self::MANAGED_CLAUDE_PHASE_UNSPECIFIED)
+            }
+            "MANAGED_CLAUDE_PHASE_RUNNING" => {
+                ::core::option::Option::Some(Self::MANAGED_CLAUDE_PHASE_RUNNING)
+            }
+            "MANAGED_CLAUDE_PHASE_EXITED" => {
+                ::core::option::Option::Some(Self::MANAGED_CLAUDE_PHASE_EXITED)
+            }
+            "MANAGED_CLAUDE_PHASE_STARTED" => {
+                ::core::option::Option::Some(Self::MANAGED_CLAUDE_PHASE_STARTED)
+            }
+            "MANAGED_CLAUDE_PHASE_NO_START" => {
+                ::core::option::Option::Some(Self::MANAGED_CLAUDE_PHASE_NO_START)
+            }
+            "MANAGED_CLAUDE_PHASE_UNSEATED" => {
+                ::core::option::Option::Some(Self::MANAGED_CLAUDE_PHASE_UNSEATED)
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn values() -> &'static [Self] {
+        &[
+            Self::MANAGED_CLAUDE_PHASE_UNSPECIFIED,
+            Self::MANAGED_CLAUDE_PHASE_RUNNING,
+            Self::MANAGED_CLAUDE_PHASE_EXITED,
+            Self::MANAGED_CLAUDE_PHASE_STARTED,
+            Self::MANAGED_CLAUDE_PHASE_NO_START,
+            Self::MANAGED_CLAUDE_PHASE_UNSEATED,
+        ]
+    }
+}
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
 pub enum EnrollmentScope {
     ENROLLMENT_SCOPE_UNSPECIFIED = 0i32,
     ENROLLMENT_SCOPE_CLIENT = 1i32,
@@ -2135,6 +2230,578 @@ impl ::buffa::Enumeration for WaitReportRejection {
             Self::WAIT_REPORT_REJECTION_INVALID_POSITION,
             Self::WAIT_REPORT_REJECTION_PAGE_TOO_LARGE,
         ]
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct RequestManagedRestartRequest {
+    /// Field 1: `team_id`
+    pub team_id: ::buffa::alloc::string::String,
+    /// Field 2: `member_id`
+    pub member_id: ::buffa::alloc::string::String,
+    /// Field 3: `command_id`
+    pub command_id: ::buffa::alloc::string::String,
+    /// Field 4: `fresh`
+    pub fresh: bool,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for RequestManagedRestartRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("RequestManagedRestartRequest")
+            .field("team_id", &self.team_id)
+            .field("member_id", &self.member_id)
+            .field("command_id", &self.command_id)
+            .field("fresh", &self.fresh)
+            .finish()
+    }
+}
+impl RequestManagedRestartRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.RequestManagedRestartRequest";
+}
+::buffa::impl_default_instance!(RequestManagedRestartRequest);
+impl ::buffa::MessageName for RequestManagedRestartRequest {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "RequestManagedRestartRequest";
+    const FULL_NAME: &'static str = "azami.v1.RequestManagedRestartRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.RequestManagedRestartRequest";
+}
+impl ::buffa::Message for RequestManagedRestartRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.team_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.team_id) as u64;
+        }
+        if !self.member_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.member_id) as u64;
+        }
+        if !self.command_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.command_id) as u64;
+        }
+        if self.fresh {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.team_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.team_id, buf);
+        }
+        if !self.member_id.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.member_id, buf);
+        }
+        if !self.command_id.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.command_id, buf);
+        }
+        if self.fresh {
+            ::buffa::types::put_bool_field(4u32, self.fresh, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.team_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.member_id, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.command_id, buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.fresh = ::buffa::types::decode_bool(buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.team_id.clear();
+        self.member_id.clear();
+        self.command_id.clear();
+        self.fresh = false;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for RequestManagedRestartRequest {
+    const PROTO_FQN: &'static str = "azami.v1.RequestManagedRestartRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct ReportManagedClaudeRequest {
+    /// Field 1: `pane_id`
+    pub pane_id: ::buffa::alloc::string::String,
+    /// Field 2: `parent_id`
+    pub parent_id: ::buffa::alloc::string::String,
+    /// Field 3: `session_id`
+    pub session_id: ::buffa::alloc::string::String,
+    /// Field 4: `phase`
+    pub phase: ::buffa::EnumValue<ManagedClaudePhase>,
+    /// Set only for the proved replacement of a previously claimed child.
+    ///
+    /// Field 5: `command_id`
+    pub command_id: ::buffa::alloc::string::String,
+    /// Field 6: `exited_session_id`
+    pub exited_session_id: ::buffa::alloc::string::String,
+    /// Existing provider identity, independently observed by the enrolled Worker.
+    ///
+    /// Field 7: `binding_session_id`
+    pub binding_session_id: ::buffa::alloc::string::String,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ReportManagedClaudeRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ReportManagedClaudeRequest")
+            .field("pane_id", &self.pane_id)
+            .field("parent_id", &self.parent_id)
+            .field("session_id", &self.session_id)
+            .field("phase", &self.phase)
+            .field("command_id", &self.command_id)
+            .field("exited_session_id", &self.exited_session_id)
+            .field("binding_session_id", &self.binding_session_id)
+            .finish()
+    }
+}
+impl ReportManagedClaudeRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportManagedClaudeRequest";
+}
+::buffa::impl_default_instance!(ReportManagedClaudeRequest);
+impl ::buffa::MessageName for ReportManagedClaudeRequest {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "ReportManagedClaudeRequest";
+    const FULL_NAME: &'static str = "azami.v1.ReportManagedClaudeRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportManagedClaudeRequest";
+}
+impl ::buffa::Message for ReportManagedClaudeRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.pane_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.pane_id) as u64;
+        }
+        if !self.parent_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.parent_id) as u64;
+        }
+        if !self.session_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.session_id) as u64;
+        }
+        {
+            let val = self.phase.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if !self.command_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.command_id) as u64;
+        }
+        if !self.exited_session_id.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.exited_session_id) as u64;
+        }
+        if !self.binding_session_id.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.binding_session_id)
+                        as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.pane_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.pane_id, buf);
+        }
+        if !self.parent_id.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.parent_id, buf);
+        }
+        if !self.session_id.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.session_id, buf);
+        }
+        {
+            let val = self.phase.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(4u32, val, buf);
+            }
+        }
+        if !self.command_id.is_empty() {
+            ::buffa::types::put_string_field(5u32, &self.command_id, buf);
+        }
+        if !self.exited_session_id.is_empty() {
+            ::buffa::types::put_string_field(6u32, &self.exited_session_id, buf);
+        }
+        if !self.binding_session_id.is_empty() {
+            ::buffa::types::put_string_field(7u32, &self.binding_session_id, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.pane_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.parent_id, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.session_id, buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.phase = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.command_id, buf)?;
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.exited_session_id, buf)?;
+            }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.binding_session_id, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.pane_id.clear();
+        self.parent_id.clear();
+        self.session_id.clear();
+        self.phase = ::buffa::EnumValue::from(0);
+        self.command_id.clear();
+        self.exited_session_id.clear();
+        self.binding_session_id.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ReportManagedClaudeRequest {
+    const PROTO_FQN: &'static str = "azami.v1.ReportManagedClaudeRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct ManagedRestartStatus {
+    /// Field 1: `command_id`
+    pub command_id: ::buffa::alloc::string::String,
+    /// Field 2: `team_id`
+    pub team_id: ::buffa::alloc::string::String,
+    /// Field 3: `member_id`
+    pub member_id: ::buffa::alloc::string::String,
+    /// Field 4: `phase`
+    pub phase: ::buffa::alloc::string::String,
+    /// Field 5: `successor_session_id`
+    pub successor_session_id: ::buffa::alloc::string::String,
+    /// Field 6: `successor_member_id`
+    pub successor_member_id: ::buffa::alloc::string::String,
+    /// Field 7: `role_id`
+    pub role_id: ::buffa::alloc::string::String,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ManagedRestartStatus {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ManagedRestartStatus")
+            .field("command_id", &self.command_id)
+            .field("team_id", &self.team_id)
+            .field("member_id", &self.member_id)
+            .field("phase", &self.phase)
+            .field("successor_session_id", &self.successor_session_id)
+            .field("successor_member_id", &self.successor_member_id)
+            .field("role_id", &self.role_id)
+            .finish()
+    }
+}
+impl ManagedRestartStatus {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ManagedRestartStatus";
+}
+::buffa::impl_default_instance!(ManagedRestartStatus);
+impl ::buffa::MessageName for ManagedRestartStatus {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "ManagedRestartStatus";
+    const FULL_NAME: &'static str = "azami.v1.ManagedRestartStatus";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ManagedRestartStatus";
+}
+impl ::buffa::Message for ManagedRestartStatus {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.command_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.command_id) as u64;
+        }
+        if !self.team_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.team_id) as u64;
+        }
+        if !self.member_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.member_id) as u64;
+        }
+        if !self.phase.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.phase) as u64;
+        }
+        if !self.successor_session_id.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.successor_session_id)
+                        as u64;
+        }
+        if !self.successor_member_id.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.successor_member_id)
+                        as u64;
+        }
+        if !self.role_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.role_id) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.command_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.command_id, buf);
+        }
+        if !self.team_id.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.team_id, buf);
+        }
+        if !self.member_id.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.member_id, buf);
+        }
+        if !self.phase.is_empty() {
+            ::buffa::types::put_string_field(4u32, &self.phase, buf);
+        }
+        if !self.successor_session_id.is_empty() {
+            ::buffa::types::put_string_field(5u32, &self.successor_session_id, buf);
+        }
+        if !self.successor_member_id.is_empty() {
+            ::buffa::types::put_string_field(6u32, &self.successor_member_id, buf);
+        }
+        if !self.role_id.is_empty() {
+            ::buffa::types::put_string_field(7u32, &self.role_id, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.command_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.team_id, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.member_id, buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.phase, buf)?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.successor_session_id, buf)?;
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.successor_member_id, buf)?;
+            }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.role_id, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.command_id.clear();
+        self.team_id.clear();
+        self.member_id.clear();
+        self.phase.clear();
+        self.successor_session_id.clear();
+        self.successor_member_id.clear();
+        self.role_id.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ManagedRestartStatus {
+    const PROTO_FQN: &'static str = "azami.v1.ManagedRestartStatus";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
     }
 }
 #[derive(Clone, PartialEq, Default)]
@@ -26193,6 +26860,1117 @@ pub mod __buffa {
     pub mod view {
         #[allow(unused_imports)]
         use super::*;
+        #[derive(Clone, Debug, Default)]
+        pub struct RequestManagedRestartRequestView<'a> {
+            /// Field 1: `team_id`
+            pub team_id: &'a str,
+            /// Field 2: `member_id`
+            pub member_id: &'a str,
+            /// Field 3: `command_id`
+            pub command_id: &'a str,
+            /// Field 4: `fresh`
+            pub fresh: bool,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for RequestManagedRestartRequestView<'a> {
+            type Owned = super::super::RequestManagedRestartRequest;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.team_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.member_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.command_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.fresh = ::buffa::types::decode_bool(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::RequestManagedRestartRequest,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::RequestManagedRestartRequest,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::RequestManagedRestartRequest {
+                    team_id: self.team_id.to_string(),
+                    member_id: self.member_id.to_string(),
+                    command_id: self.command_id.to_string(),
+                    fresh: self.fresh,
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for RequestManagedRestartRequestView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.team_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.team_id) as u64;
+                }
+                if !self.member_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.member_id) as u64;
+                }
+                if !self.command_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.command_id)
+                                as u64;
+                }
+                if self.fresh {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.team_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.team_id, buf);
+                }
+                if !self.member_id.is_empty() {
+                    ::buffa::types::put_string_field(2u32, &self.member_id, buf);
+                }
+                if !self.command_id.is_empty() {
+                    ::buffa::types::put_string_field(3u32, &self.command_id, buf);
+                }
+                if self.fresh {
+                    ::buffa::types::put_bool_field(4u32, self.fresh, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for RequestManagedRestartRequestView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "RequestManagedRestartRequest";
+            const FULL_NAME: &'static str = "azami.v1.RequestManagedRestartRequest";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.RequestManagedRestartRequest";
+        }
+        ::buffa::impl_default_view_instance!(RequestManagedRestartRequestView);
+        ::buffa::impl_view_reborrow!(RequestManagedRestartRequestView);
+        /** Self-contained, `'static` owned view of a `RequestManagedRestartRequest` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`RequestManagedRestartRequestView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`RequestManagedRestartRequestView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct RequestManagedRestartRequestOwnedView(
+            ::buffa::OwnedView<RequestManagedRestartRequestView<'static>>,
+        );
+        impl RequestManagedRestartRequestOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    RequestManagedRestartRequestOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    RequestManagedRestartRequestOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::RequestManagedRestartRequest,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    RequestManagedRestartRequestOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`RequestManagedRestartRequestView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &RequestManagedRestartRequestView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(
+                &self,
+            ) -> super::super::RequestManagedRestartRequest {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `team_id`
+            #[must_use]
+            pub fn team_id(&self) -> &'_ str {
+                self.0.reborrow().team_id
+            }
+            /// Field 2: `member_id`
+            #[must_use]
+            pub fn member_id(&self) -> &'_ str {
+                self.0.reborrow().member_id
+            }
+            /// Field 3: `command_id`
+            #[must_use]
+            pub fn command_id(&self) -> &'_ str {
+                self.0.reborrow().command_id
+            }
+            /// Field 4: `fresh`
+            #[must_use]
+            pub fn fresh(&self) -> bool {
+                self.0.reborrow().fresh
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<RequestManagedRestartRequestView<'static>>,
+        > for RequestManagedRestartRequestOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<RequestManagedRestartRequestView<'static>>,
+            ) -> Self {
+                RequestManagedRestartRequestOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<RequestManagedRestartRequestOwnedView>
+        for ::buffa::OwnedView<RequestManagedRestartRequestView<'static>> {
+            fn from(wrapper: RequestManagedRestartRequestOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<RequestManagedRestartRequestView<'static>>,
+        > for RequestManagedRestartRequestOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<RequestManagedRestartRequestView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::RequestManagedRestartRequest {
+            type View<'a> = RequestManagedRestartRequestView<'a>;
+            type ViewHandle = RequestManagedRestartRequestOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct ReportManagedClaudeRequestView<'a> {
+            /// Field 1: `pane_id`
+            pub pane_id: &'a str,
+            /// Field 2: `parent_id`
+            pub parent_id: &'a str,
+            /// Field 3: `session_id`
+            pub session_id: &'a str,
+            /// Field 4: `phase`
+            pub phase: ::buffa::EnumValue<super::super::ManagedClaudePhase>,
+            /// Set only for the proved replacement of a previously claimed child.
+            ///
+            /// Field 5: `command_id`
+            pub command_id: &'a str,
+            /// Field 6: `exited_session_id`
+            pub exited_session_id: &'a str,
+            /// Existing provider identity, independently observed by the enrolled Worker.
+            ///
+            /// Field 7: `binding_session_id`
+            pub binding_session_id: &'a str,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for ReportManagedClaudeRequestView<'a> {
+            type Owned = super::super::ReportManagedClaudeRequest;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.pane_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.parent_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.session_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.phase = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.command_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.exited_session_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    7u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.binding_session_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::ReportManagedClaudeRequest,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::ReportManagedClaudeRequest,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::ReportManagedClaudeRequest {
+                    pane_id: self.pane_id.to_string(),
+                    parent_id: self.parent_id.to_string(),
+                    session_id: self.session_id.to_string(),
+                    phase: self.phase,
+                    command_id: self.command_id.to_string(),
+                    exited_session_id: self.exited_session_id.to_string(),
+                    binding_session_id: self.binding_session_id.to_string(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for ReportManagedClaudeRequestView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.pane_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.pane_id) as u64;
+                }
+                if !self.parent_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.parent_id) as u64;
+                }
+                if !self.session_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.session_id)
+                                as u64;
+                }
+                {
+                    let val = self.phase.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                if !self.command_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.command_id)
+                                as u64;
+                }
+                if !self.exited_session_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.exited_session_id)
+                                as u64;
+                }
+                if !self.binding_session_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(
+                                &self.binding_session_id,
+                            ) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.pane_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.pane_id, buf);
+                }
+                if !self.parent_id.is_empty() {
+                    ::buffa::types::put_string_field(2u32, &self.parent_id, buf);
+                }
+                if !self.session_id.is_empty() {
+                    ::buffa::types::put_string_field(3u32, &self.session_id, buf);
+                }
+                {
+                    let val = self.phase.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(4u32, val, buf);
+                    }
+                }
+                if !self.command_id.is_empty() {
+                    ::buffa::types::put_string_field(5u32, &self.command_id, buf);
+                }
+                if !self.exited_session_id.is_empty() {
+                    ::buffa::types::put_string_field(6u32, &self.exited_session_id, buf);
+                }
+                if !self.binding_session_id.is_empty() {
+                    ::buffa::types::put_string_field(
+                        7u32,
+                        &self.binding_session_id,
+                        buf,
+                    );
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for ReportManagedClaudeRequestView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "ReportManagedClaudeRequest";
+            const FULL_NAME: &'static str = "azami.v1.ReportManagedClaudeRequest";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReportManagedClaudeRequest";
+        }
+        ::buffa::impl_default_view_instance!(ReportManagedClaudeRequestView);
+        ::buffa::impl_view_reborrow!(ReportManagedClaudeRequestView);
+        /** Self-contained, `'static` owned view of a `ReportManagedClaudeRequest` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`ReportManagedClaudeRequestView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`ReportManagedClaudeRequestView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct ReportManagedClaudeRequestOwnedView(
+            ::buffa::OwnedView<ReportManagedClaudeRequestView<'static>>,
+        );
+        impl ReportManagedClaudeRequestOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReportManagedClaudeRequestOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReportManagedClaudeRequestOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::ReportManagedClaudeRequest,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ReportManagedClaudeRequestOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`ReportManagedClaudeRequestView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &ReportManagedClaudeRequestView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::ReportManagedClaudeRequest {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `pane_id`
+            #[must_use]
+            pub fn pane_id(&self) -> &'_ str {
+                self.0.reborrow().pane_id
+            }
+            /// Field 2: `parent_id`
+            #[must_use]
+            pub fn parent_id(&self) -> &'_ str {
+                self.0.reborrow().parent_id
+            }
+            /// Field 3: `session_id`
+            #[must_use]
+            pub fn session_id(&self) -> &'_ str {
+                self.0.reborrow().session_id
+            }
+            /// Field 4: `phase`
+            #[must_use]
+            pub fn phase(&self) -> ::buffa::EnumValue<super::super::ManagedClaudePhase> {
+                self.0.reborrow().phase
+            }
+            /// Set only for the proved replacement of a previously claimed child.
+            ///
+            /// Field 5: `command_id`
+            #[must_use]
+            pub fn command_id(&self) -> &'_ str {
+                self.0.reborrow().command_id
+            }
+            /// Field 6: `exited_session_id`
+            #[must_use]
+            pub fn exited_session_id(&self) -> &'_ str {
+                self.0.reborrow().exited_session_id
+            }
+            /// Existing provider identity, independently observed by the enrolled Worker.
+            ///
+            /// Field 7: `binding_session_id`
+            #[must_use]
+            pub fn binding_session_id(&self) -> &'_ str {
+                self.0.reborrow().binding_session_id
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<ReportManagedClaudeRequestView<'static>>,
+        > for ReportManagedClaudeRequestOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<ReportManagedClaudeRequestView<'static>>,
+            ) -> Self {
+                ReportManagedClaudeRequestOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<ReportManagedClaudeRequestOwnedView>
+        for ::buffa::OwnedView<ReportManagedClaudeRequestView<'static>> {
+            fn from(wrapper: ReportManagedClaudeRequestOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<ReportManagedClaudeRequestView<'static>>,
+        > for ReportManagedClaudeRequestOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<ReportManagedClaudeRequestView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::ReportManagedClaudeRequest {
+            type View<'a> = ReportManagedClaudeRequestView<'a>;
+            type ViewHandle = ReportManagedClaudeRequestOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct ManagedRestartStatusView<'a> {
+            /// Field 1: `command_id`
+            pub command_id: &'a str,
+            /// Field 2: `team_id`
+            pub team_id: &'a str,
+            /// Field 3: `member_id`
+            pub member_id: &'a str,
+            /// Field 4: `phase`
+            pub phase: &'a str,
+            /// Field 5: `successor_session_id`
+            pub successor_session_id: &'a str,
+            /// Field 6: `successor_member_id`
+            pub successor_member_id: &'a str,
+            /// Field 7: `role_id`
+            pub role_id: &'a str,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for ManagedRestartStatusView<'a> {
+            type Owned = super::super::ManagedRestartStatus;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.command_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.team_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.member_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.phase = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.successor_session_id = ::buffa::types::borrow_str(
+                            &mut cur,
+                        )?;
+                    }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.successor_member_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    7u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.role_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::ManagedRestartStatus,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::ManagedRestartStatus,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::ManagedRestartStatus {
+                    command_id: self.command_id.to_string(),
+                    team_id: self.team_id.to_string(),
+                    member_id: self.member_id.to_string(),
+                    phase: self.phase.to_string(),
+                    successor_session_id: self.successor_session_id.to_string(),
+                    successor_member_id: self.successor_member_id.to_string(),
+                    role_id: self.role_id.to_string(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for ManagedRestartStatusView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.command_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.command_id)
+                                as u64;
+                }
+                if !self.team_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.team_id) as u64;
+                }
+                if !self.member_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.member_id) as u64;
+                }
+                if !self.phase.is_empty() {
+                    size
+                        += 1u64 + ::buffa::types::string_encoded_len(&self.phase) as u64;
+                }
+                if !self.successor_session_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(
+                                &self.successor_session_id,
+                            ) as u64;
+                }
+                if !self.successor_member_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(
+                                &self.successor_member_id,
+                            ) as u64;
+                }
+                if !self.role_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.role_id) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.command_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.command_id, buf);
+                }
+                if !self.team_id.is_empty() {
+                    ::buffa::types::put_string_field(2u32, &self.team_id, buf);
+                }
+                if !self.member_id.is_empty() {
+                    ::buffa::types::put_string_field(3u32, &self.member_id, buf);
+                }
+                if !self.phase.is_empty() {
+                    ::buffa::types::put_string_field(4u32, &self.phase, buf);
+                }
+                if !self.successor_session_id.is_empty() {
+                    ::buffa::types::put_string_field(
+                        5u32,
+                        &self.successor_session_id,
+                        buf,
+                    );
+                }
+                if !self.successor_member_id.is_empty() {
+                    ::buffa::types::put_string_field(
+                        6u32,
+                        &self.successor_member_id,
+                        buf,
+                    );
+                }
+                if !self.role_id.is_empty() {
+                    ::buffa::types::put_string_field(7u32, &self.role_id, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for ManagedRestartStatusView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "ManagedRestartStatus";
+            const FULL_NAME: &'static str = "azami.v1.ManagedRestartStatus";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ManagedRestartStatus";
+        }
+        ::buffa::impl_default_view_instance!(ManagedRestartStatusView);
+        ::buffa::impl_view_reborrow!(ManagedRestartStatusView);
+        /** Self-contained, `'static` owned view of a `ManagedRestartStatus` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`ManagedRestartStatusView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`ManagedRestartStatusView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct ManagedRestartStatusOwnedView(
+            ::buffa::OwnedView<ManagedRestartStatusView<'static>>,
+        );
+        impl ManagedRestartStatusOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ManagedRestartStatusOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ManagedRestartStatusOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::ManagedRestartStatus,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ManagedRestartStatusOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`ManagedRestartStatusView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &ManagedRestartStatusView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::ManagedRestartStatus {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `command_id`
+            #[must_use]
+            pub fn command_id(&self) -> &'_ str {
+                self.0.reborrow().command_id
+            }
+            /// Field 2: `team_id`
+            #[must_use]
+            pub fn team_id(&self) -> &'_ str {
+                self.0.reborrow().team_id
+            }
+            /// Field 3: `member_id`
+            #[must_use]
+            pub fn member_id(&self) -> &'_ str {
+                self.0.reborrow().member_id
+            }
+            /// Field 4: `phase`
+            #[must_use]
+            pub fn phase(&self) -> &'_ str {
+                self.0.reborrow().phase
+            }
+            /// Field 5: `successor_session_id`
+            #[must_use]
+            pub fn successor_session_id(&self) -> &'_ str {
+                self.0.reborrow().successor_session_id
+            }
+            /// Field 6: `successor_member_id`
+            #[must_use]
+            pub fn successor_member_id(&self) -> &'_ str {
+                self.0.reborrow().successor_member_id
+            }
+            /// Field 7: `role_id`
+            #[must_use]
+            pub fn role_id(&self) -> &'_ str {
+                self.0.reborrow().role_id
+            }
+        }
+        impl ::core::convert::From<::buffa::OwnedView<ManagedRestartStatusView<'static>>>
+        for ManagedRestartStatusOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<ManagedRestartStatusView<'static>>,
+            ) -> Self {
+                ManagedRestartStatusOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<ManagedRestartStatusOwnedView>
+        for ::buffa::OwnedView<ManagedRestartStatusView<'static>> {
+            fn from(wrapper: ManagedRestartStatusOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<ManagedRestartStatusView<'static>>,
+        > for ManagedRestartStatusOwnedView {
+            fn as_ref(&self) -> &::buffa::OwnedView<ManagedRestartStatusView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::ManagedRestartStatus {
+            type View<'a> = ManagedRestartStatusView<'a>;
+            type ViewHandle = ManagedRestartStatusOwnedView;
+        }
         #[derive(Clone, Debug, Default)]
         pub struct TeamMessageRequestView<'a> {
             pub action: ::core::option::Option<
@@ -75102,6 +76880,18 @@ pub mod __buffa {
     }
 }
 #[doc(inline)]
+pub use self::__buffa::view::RequestManagedRestartRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::RequestManagedRestartRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ReportManagedClaudeRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::ReportManagedClaudeRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ManagedRestartStatusView;
+#[doc(inline)]
+pub use self::__buffa::view::ManagedRestartStatusOwnedView;
+#[doc(inline)]
 pub use self::__buffa::view::TeamMessageRequestView;
 #[doc(inline)]
 pub use self::__buffa::view::TeamMessageRequestOwnedView;
@@ -75794,6 +77584,18 @@ pub type OwnedInspectWorkerEnrollmentRequestView = ::buffa::view::OwnedView<
 pub type OwnedInspectWorkerEnrollmentResponseView = ::buffa::view::OwnedView<
     __buffa::view::InspectWorkerEnrollmentResponseView<'static>,
 >;
+///Shorthand for `OwnedView<RequestManagedRestartRequestView<'static>>`.
+pub type OwnedRequestManagedRestartRequestView = ::buffa::view::OwnedView<
+    __buffa::view::RequestManagedRestartRequestView<'static>,
+>;
+///Shorthand for `OwnedView<ManagedRestartStatusView<'static>>`.
+pub type OwnedManagedRestartStatusView = ::buffa::view::OwnedView<
+    __buffa::view::ManagedRestartStatusView<'static>,
+>;
+///Shorthand for `OwnedView<ReportManagedClaudeRequestView<'static>>`.
+pub type OwnedReportManagedClaudeRequestView = ::buffa::view::OwnedView<
+    __buffa::view::ReportManagedClaudeRequestView<'static>,
+>;
 ///Shorthand for `OwnedView<StartRunRequestView<'static>>`.
 pub type OwnedStartRunRequestView = ::buffa::view::OwnedView<
     __buffa::view::StartRunRequestView<'static>,
@@ -76445,6 +78247,38 @@ impl ::connectrpc::Encodable<InspectWorkerEnrollmentResponse>
 for ::buffa::view::OwnedView<
     __buffa::view::InspectWorkerEnrollmentResponseView<'static>,
 > {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
+impl ::connectrpc::Encodable<ManagedRestartStatus>
+for __buffa::view::ManagedRestartStatusView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<ManagedRestartStatus>
+for ::buffa::view::OwnedView<__buffa::view::ManagedRestartStatusView<'static>> {
     fn encode(
         &self,
         codec: ::connectrpc::CodecFormat,
@@ -77845,6 +79679,18 @@ pub const WORKER_SERVICE_INSPECT_WORKER_ENROLLMENT_SPEC: ::connectrpc::Spec = ::
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `RequestManagedRestart` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const WORKER_SERVICE_REQUEST_MANAGED_RESTART_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.WorkerService/RequestManagedRestart",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `ReportManagedClaude` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const WORKER_SERVICE_REPORT_MANAGED_CLAUDE_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.WorkerService/ReportManagedClaude",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
 /// Streams Deliveries to Workers and accepts Receipts and observations.
 ///
 /// # Implementing handlers
@@ -78197,6 +80043,47 @@ pub trait WorkerService: ::std::marker::Send + ::std::marker::Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 InspectWorkerEnrollmentResponse,
+            > + ::std::marker::Send + use<'a, Self>,
+        >,
+    > + ::std::marker::Send;
+    /// Reserve a fresh launch or inspect its outcome as the current coordinator.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn request_managed_restart<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<'_, RequestManagedRestartRequest>,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                ManagedRestartStatus,
+            > + ::std::marker::Send + use<'a, Self>,
+        >,
+    > + ::std::marker::Send;
+    /// Report startup or exit from an enrolled Node. This cannot mint a seat
+    /// without the independent current observation and a coordinator request.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn report_managed_claude<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<'_, ReportManagedClaudeRequest>,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                ManagedRestartStatus,
             > + ::std::marker::Send + use<'a, Self>,
         >,
     > + ::std::marker::Send;
@@ -78608,6 +80495,56 @@ impl<S: WorkerService> WorkerServiceExt for S {
                 },
             )
             .with_spec(WORKER_SERVICE_INSPECT_WORKER_ENROLLMENT_SPEC)
+            .route_view(
+                WORKER_SERVICE_SERVICE_NAME,
+                "RequestManagedRestart",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            __buffa::view::RequestManagedRestartRequestView<'static>,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                RequestManagedRestartRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.request_managed_restart(ctx, sreq)
+                                .await?
+                                .encode::<ManagedRestartStatus>(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(WORKER_SERVICE_REQUEST_MANAGED_RESTART_SPEC)
+            .route_view(
+                WORKER_SERVICE_SERVICE_NAME,
+                "ReportManagedClaude",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            __buffa::view::ReportManagedClaudeRequestView<'static>,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                ReportManagedClaudeRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.report_managed_claude(ctx, sreq)
+                                .await?
+                                .encode::<ManagedRestartStatus>(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(WORKER_SERVICE_REPORT_MANAGED_CLAUDE_SPEC)
     }
 }
 /// Type-inference marker used by [`Router::add_service`](::connectrpc::Router::add_service).
@@ -78750,6 +80687,18 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
                 ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(WORKER_SERVICE_INSPECT_WORKER_ENROLLMENT_SPEC),
+                )
+            }
+            "RequestManagedRestart" => {
+                ::std::option::Option::Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(WORKER_SERVICE_REQUEST_MANAGED_RESTART_SPEC),
+                )
+            }
+            "ReportManagedClaude" => {
+                ::std::option::Option::Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(WORKER_SERVICE_REPORT_MANAGED_CLAUDE_SPEC),
                 )
             }
             _ => ::std::option::Option::None,
@@ -79018,6 +80967,42 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
                     svc.inspect_worker_enrollment(ctx, req)
                         .await?
                         .encode::<InspectWorkerEnrollmentResponse>(format)
+                })
+            }
+            "RequestManagedRestart" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                ::std::boxed::Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        RequestManagedRestartRequest,
+                    >(request.encoded()?, format)?;
+                    let req: __buffa::view::RequestManagedRestartRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        RequestManagedRestartRequest,
+                    >::from_parts(&req, &body);
+                    svc.request_managed_restart(ctx, req)
+                        .await?
+                        .encode::<ManagedRestartStatus>(format)
+                })
+            }
+            "ReportManagedClaude" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                ::std::boxed::Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        ReportManagedClaudeRequest,
+                    >(request.encoded()?, format)?;
+                    let req: __buffa::view::ReportManagedClaudeRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        ReportManagedClaudeRequest,
+                    >::from_parts(&req, &body);
+                    svc.report_managed_claude(ctx, req)
+                        .await?
+                        .encode::<ManagedRestartStatus>(format)
                 })
             }
             _ => ::connectrpc::dispatcher::codegen::unimplemented_unary(path),
@@ -79786,6 +81771,80 @@ where
                 &self.transport,
                 &self.config,
                 WORKER_SERVICE_INSPECT_WORKER_ENROLLMENT_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the RequestManagedRestart RPC. Sends a request to /azami.v1.WorkerService/RequestManagedRestart.
+    pub async fn request_managed_restart(
+        &self,
+        request: RequestManagedRestartRequest,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::ManagedRestartStatusView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.request_managed_restart_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the RequestManagedRestart RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn request_managed_restart_with_options(
+        &self,
+        request: RequestManagedRestartRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::ManagedRestartStatusView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                WORKER_SERVICE_REQUEST_MANAGED_RESTART_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the ReportManagedClaude RPC. Sends a request to /azami.v1.WorkerService/ReportManagedClaude.
+    pub async fn report_managed_claude(
+        &self,
+        request: ReportManagedClaudeRequest,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::ManagedRestartStatusView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.report_managed_claude_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the ReportManagedClaude RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn report_managed_claude_with_options(
+        &self,
+        request: ReportManagedClaudeRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> ::std::result::Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<__buffa::view::ManagedRestartStatusView<'static>>,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                WORKER_SERVICE_REPORT_MANAGED_CLAUDE_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

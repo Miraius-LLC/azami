@@ -1,0 +1,475 @@
+//! Durable authorization for replacing a human-exited managed Claude child.
+
+use super::*;
+
+pub(super) const READER_CAPABILITY: &str = "managed_restart_holds";
+
+macro_rules! in_ledger {
+    ($connection:expr, |$db:ident| $query:expr) => {
+        match $connection {
+            LedgerConnection::Sqlite($db) => $query.await,
+            LedgerConnection::Postgres($db) => $query.await,
+        }
+    };
+}
+
+/// Identifies the parent and the particular child it has already reaped.
+#[derive(Clone)]
+pub struct ExitedLaunch {
+    pub parent: String,
+    pub session: String,
+}
+
+/// The durable phase of a restart. A claimed reservation never allows another launch.
+#[derive(Debug, Clone, FromRow)]
+pub struct RestartReservation {
+    pub command_id: String,
+    pub run_id: String,
+    pub coordinator_id: String,
+    pub coordinator_placement: String,
+    pub member_id: String,
+    pub placement: String,
+    pub role_id: String,
+    pub node_id: String,
+    pub pane_id: String,
+    pub parent_id: String,
+    pub exited_session: String,
+    pub successor_session: String,
+    pub successor_id: String,
+    pub expires_at: i64,
+    pub phase: String,
+}
+
+impl RestartReservation {
+    fn old_binding(&self) -> SeatBinding {
+        self.binding(self.exited_session.clone())
+    }
+
+    fn binding(&self, session_id: String) -> SeatBinding {
+        SeatBinding {
+            node_id: self.node_id.clone(),
+            pane_id: self.pane_id.clone(),
+            session_id,
+        }
+    }
+
+    fn matches_placement(&self, projection: &Run, rows: &[LedgerEvent]) -> bool {
+        let member = MemberId(self.member_id.clone());
+        !projection.is_ended()
+            && projection.seat_binding(&member) == Some(&self.old_binding())
+            && placement_event_id(rows, &member) == Some(&self.placement)
+    }
+
+    fn matches_coordinator(&self, projection: &Run, rows: &[LedgerEvent]) -> bool {
+        let coordinator = MemberId(self.coordinator_id.clone());
+        projection.occupant(&projection.start_facts().definition.coordinator) == Some(&coordinator)
+            && placement_event_id(rows, &coordinator) == Some(&self.coordinator_placement)
+    }
+}
+
+use super::member_entry::placement_event_id;
+
+async fn load_run(
+    tx: &mut LedgerWriteTx,
+    run: &RunId,
+) -> Result<(Run, Vec<LedgerEvent>), LedgerError> {
+    let rows = read_run_events_through(tx.connection(), run, i64::MAX).await?;
+    let projection = replay_delivery_projection(
+        &rows
+            .iter()
+            .map(|row| row.entry.event.clone())
+            .collect::<Vec<_>>(),
+    )?;
+    Ok((projection, rows))
+}
+
+async fn by_command(
+    tx: &mut LedgerWriteTx,
+    command: &str,
+) -> Result<Option<RestartReservation>, LedgerError> {
+    in_ledger!(tx.connection(), |db| {
+        sqlx::query_as("SELECT * FROM azami_managed_restarts WHERE command_id = $1")
+            .bind(command)
+            .fetch_optional(db)
+    })
+    .map_err(|_| LedgerError::Read)
+}
+
+async fn set_phase(
+    tx: &mut LedgerWriteTx,
+    reservation: &mut RestartReservation,
+    phase: &str,
+) -> Result<(), LedgerError> {
+    in_ledger!(tx.connection(), |db| {
+        sqlx::query_scalar::<_, String>(
+            "UPDATE azami_managed_restarts SET phase = $2 WHERE command_id = $1 RETURNING phase",
+        )
+        .bind(&reservation.command_id)
+        .bind(phase)
+        .fetch_optional(db)
+    })
+    .map_err(|_| LedgerError::Write)?;
+    phase.clone_into(&mut reservation.phase);
+    Ok(())
+}
+
+/// The new identities are issued once by the Server. Inspection omits this intent.
+pub struct RestartIntent<'a> {
+    pub successor_session: &'a str,
+    pub successor_member: &'a str,
+    pub origin: &'a str,
+}
+
+impl Storage {
+    /// Reserve a verified coordinator's request or inspect its original outcome.
+    ///
+    /// # Errors
+    /// Returns a typed ledger rejection for stale authority, unsettled work, or
+    /// unavailable launch evidence.
+    pub async fn managed_restart_request(
+        &self,
+        command: &str,
+        target: &MemberId,
+        (team, coordinator, binding): (&RunId, &MemberId, &SeatBinding),
+        intent: Option<RestartIntent<'_>>,
+        exited: impl FnOnce(&SeatBinding) -> Result<ExitedLaunch, LedgerError> + Send,
+        confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Option<RestartReservation>, LedgerError> {
+        let mut tx = self.begin_ledger_write().await?;
+        let result = async {
+            let (run, rows) = load_run(&mut tx, team).await?;
+            let role = &run.start_facts().definition.coordinator;
+            if run.is_ended()
+                || run.occupant(role) != Some(coordinator)
+                || run.seat_binding(coordinator) != Some(binding)
+            {
+                return Err(LedgerError::RunActorRequired);
+            }
+            if let Some(mut existing) = by_command(&mut tx, command).await? {
+                confirm_actor()?;
+                if existing.run_id != team.0 || existing.member_id != target.0 {
+                    return Ok(None);
+                }
+                if existing.phase == "reserved"
+                    && (!existing.matches_placement(&run, &rows)
+                        || !existing.matches_coordinator(&run, &rows)
+                        || database_time_ms(&mut tx).await? >= existing.expires_at
+                        || !exited(&existing.old_binding()).is_ok_and(|launch| launch.parent == existing.parent_id))
+                {
+                    // Inspection is read-only. Claim persists this closure if
+                    // a late parent report arrives.
+                    "closed".clone_into(&mut existing.phase);
+                }
+                return Ok(Some(existing));
+            }
+            let Some(intent) = intent else {
+                confirm_actor()?;
+                return Ok(None);
+            };
+            if recorded_range(tx.connection(), command).await?.is_some() || target == coordinator {
+                return Err(LedgerError::InvalidCommand);
+            }
+            let target_binding = run.seat_binding(target).ok_or(LedgerError::SeatBindingChanged)?;
+            if !run.can_restart_member(target, target_binding) {
+                return Err(LedgerError::ManagedRestartWorkUnresolved);
+            }
+            let placement = placement_event_id(&rows, target).ok_or(LedgerError::InvalidEvent)?;
+            let coordinator_placement = placement_event_id(&rows, coordinator).ok_or(LedgerError::InvalidEvent)?;
+            let role = run.member_role(target).ok_or(LedgerError::InvalidEvent)?;
+            if !crate::workers::active_enrolled_node(tx.connection(), intent.origin, &target_binding.node_id).await? {
+                return Err(LedgerError::WorkerCredentialRejected);
+            }
+            let launch = exited(target_binding)?;
+            if launch.session != target_binding.session_id {
+                return Err(LedgerError::ManagedParentUnavailable);
+            }
+            require_active(&mut tx, READER_CAPABILITY, SCHEMA_VERSION).await?;
+            let now = database_time_ms(&mut tx).await?;
+            let expires = now.saturating_add(5_000);
+            let saved = in_ledger!(tx.connection(), |db| {
+                sqlx::query_as("INSERT INTO azami_managed_restarts
+                    (command_id, run_id, coordinator_id, coordinator_placement, member_id, placement,
+                     role_id, node_id, pane_id, parent_id, exited_session, successor_session,
+                     successor_id, expires_at, phase)
+                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'reserved')
+                    ON CONFLICT DO NOTHING RETURNING *")
+                    .bind(command).bind(&team.0).bind(&coordinator.0)
+                    .bind(coordinator_placement).bind(&target.0).bind(placement)
+                    .bind(&role.0).bind(&target_binding.node_id).bind(&target_binding.pane_id)
+                    .bind(&launch.parent).bind(&launch.session).bind(intent.successor_session)
+                    .bind(intent.successor_member).bind(expires)
+                    .fetch_optional(db)
+            })
+            .map_err(|_| LedgerError::Write)?
+            .ok_or(LedgerError::CommandConflict)?;
+            confirm_actor()?;
+            Ok(Some(saved))
+        }
+        .await;
+        tx.finish(result).await
+    }
+
+    /// Claim at most one launch for this exact reaped child.
+    ///
+    /// # Errors
+    /// Rejects a stale Worker credential or failed ledger transaction.
+    pub async fn claim_managed_restart<G: Send, F: Future<Output = Option<G>> + Send>(
+        &self,
+        node: &str,
+        credential: WorkerCredential<'_>,
+        launch: &ExitedLaunch,
+        live_claim: impl FnOnce(String, SeatBinding) -> F + Send,
+    ) -> Result<Option<RestartReservation>, LedgerError> {
+        let mut tx = self.begin_ledger_write().await?;
+        let result = async {
+            crate::workers::require_worker(&mut tx, node, credential.0, credential.1).await?;
+            let Some(mut candidate) = in_ledger!(tx.connection(), |db| {
+                sqlx::query_as::<_, RestartReservation>("SELECT * FROM azami_managed_restarts
+                    WHERE node_id = $1 AND parent_id = $2 AND exited_session = $3 AND phase = 'reserved'")
+                    .bind(node).bind(&launch.parent).bind(&launch.session).fetch_optional(db)
+            }).map_err(|_| LedgerError::Read)? else {
+                return Ok(None);
+            };
+            let (run, rows) = load_run(&mut tx, &RunId(candidate.run_id.clone())).await?;
+            let coordinator = run.seat_binding(&MemberId(candidate.coordinator_id.clone()));
+            let coordinator_enrolled = if let Some(binding) = coordinator {
+                crate::workers::active_enrolled_node(tx.connection(), credential.0, &binding.node_id).await?
+            } else {
+                false
+            };
+            let guard = if database_time_ms(&mut tx).await? < candidate.expires_at
+                && candidate.matches_placement(&run, &rows)
+                && candidate.matches_coordinator(&run, &rows)
+                && run.can_restart_member(&MemberId(candidate.member_id.clone()), &candidate.old_binding())
+                && coordinator_enrolled
+                && let Some(binding) = coordinator
+            {
+                live_claim(candidate.parent_id.clone(), binding.clone()).await
+            } else {
+                None
+            };
+            let Some(guard) = guard else {
+                set_phase(&mut tx, &mut candidate, "closed").await?;
+                return Ok(None);
+            };
+            set_phase(&mut tx, &mut candidate, "claimed").await?;
+            Ok(Some((candidate, guard)))
+        }
+        .await;
+        tx.finish(result)
+            .await
+            .map(|saved| saved.map(|(saved, _guard)| saved))
+    }
+
+    /// Settle an authenticated claim with an ordinary Role Transfer.
+    ///
+    /// # Errors
+    /// Rejects stale claims, failed registration checks or obsolete observations.
+    pub async fn complete_managed_restart<
+        G: Send,
+        F: Future<Output = Result<G, LedgerError>> + Send,
+    >(
+        &self,
+        node: &str,
+        credential: WorkerCredential<'_>,
+        (command, launch): (&str, &ExitedLaunch),
+        (replacement, native_uuid): (&SeatBinding, &str),
+        confirm: impl FnOnce(SeatBinding) -> F + Send,
+    ) -> Result<RestartReservation, LedgerError> {
+        let mut tx = self.begin_ledger_write().await?;
+        let result = async {
+            crate::workers::require_worker(&mut tx, node, credential.0, credential.1).await?;
+            let mut saved = by_command(&mut tx, command)
+                .await?
+                .filter(|saved| {
+                    saved.node_id == node
+                        && saved.parent_id == launch.parent
+                        && saved.exited_session == launch.session
+                        && saved.node_id == replacement.node_id
+                        && saved.pane_id == replacement.pane_id
+                        && saved.exited_session != replacement.session_id
+                        && saved.successor_session == native_uuid
+                })
+                .ok_or(LedgerError::InvalidCommand)?;
+            if matches!(saved.phase.as_str(), "seated" | "unseated" | "no_start") {
+                return Ok((saved, None));
+            }
+            if saved.phase != "claimed" {
+                return Err(LedgerError::InvalidCommand);
+            }
+            let team = RunId(saved.run_id.clone());
+            let (run, rows) = load_run(&mut tx, &team).await?;
+            let coordinator_role = &run.start_facts().definition.coordinator;
+            let coordinator = MemberId(saved.coordinator_id.clone());
+            let old_member = MemberId(saved.member_id.clone());
+            let valid = saved.matches_coordinator(&run, &rows)
+                && saved.matches_placement(&run, &rows)
+                && run.can_restart_member(&old_member, &saved.old_binding());
+            if !valid {
+                set_phase(&mut tx, &mut saved, "unseated").await?;
+                return Ok((saved, None));
+            }
+            let coordinator_binding = run
+                .seat_binding(&coordinator)
+                .ok_or(LedgerError::InvalidEvent)?;
+            if !crate::workers::active_enrolled_node(
+                tx.connection(),
+                credential.0,
+                &coordinator_binding.node_id,
+            )
+            .await?
+            {
+                set_phase(&mut tx, &mut saved, "unseated").await?;
+                return Ok((saved, None));
+            }
+            let actor = SeatingActor::Member {
+                member: coordinator,
+                role: coordinator_role.clone(),
+                session_id: coordinator_binding.session_id.clone(),
+            };
+            let now = database_time_ms(&mut tx).await?;
+            let change = SeatingChange::Transfer {
+                role: RoleId(saved.role_id.clone()),
+                outgoing: old_member,
+                successor: MemberId(saved.successor_id.clone()),
+                binding: replacement.clone(),
+                tasks: vec![],
+            };
+            let revision = run.seating_revision(std::slice::from_ref(&change));
+            let entries = [
+                RunTransition::SeatingPlanApplied { entries: 1 },
+                RunTransition::ChangeSeat(change),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, transition)| NewLedgerEvent {
+                event_id: format!("seating:{command}:{index}"),
+                occurred_at: now,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: None,
+                command_id: Some(command.into()),
+                causation_id: None,
+                event: RunEvent {
+                    run: team.clone(),
+                    transition,
+                },
+            })
+            .collect::<Vec<_>>();
+            let proposed = append_in_transaction(
+                &mut tx,
+                &entries,
+                &entries[0],
+                command,
+                CommandWrite::Seating(SeatingPreconditions {
+                    actor: &actor,
+                    expected_revision: Some(&revision),
+                    intent_digest: None,
+                    binding_is_current: Box::new(|_| true),
+                }),
+            )
+            .await?;
+            if !matches!(proposed, CommandAppend::Recorded(_, false)) {
+                return Err(LedgerError::CommandConflict);
+            }
+            let guard = confirm(coordinator_binding.clone()).await?;
+            set_phase(&mut tx, &mut saved, "seated").await?;
+            Ok((saved, Some(guard)))
+        }
+        .await;
+        tx.finish(result).await.map(|(saved, _guard)| saved)
+    }
+
+    /// A matching parent can settle a claim it will never use to seat a child.
+    ///
+    /// # Errors
+    /// Rejects a wrong Worker or mismatched original launch.
+    pub async fn finish_managed_restart_unseated(
+        &self,
+        node: &str,
+        credential: WorkerCredential<'_>,
+        (command, launch, native_uuid): (&str, &ExitedLaunch, &str),
+        known_no_start: bool,
+    ) -> Result<RestartReservation, LedgerError> {
+        let mut tx = self.begin_ledger_write().await?;
+        let result = async {
+            crate::workers::require_worker(&mut tx, node, credential.0, credential.1).await?;
+            let mut saved = by_command(&mut tx, command)
+                .await?
+                .filter(|saved| {
+                    saved.node_id == node
+                        && saved.parent_id == launch.parent
+                        && saved.exited_session == launch.session
+                        && saved.successor_session == native_uuid
+                })
+                .ok_or(LedgerError::InvalidCommand)?;
+            if saved.phase == "claimed" {
+                let phase = if known_no_start {
+                    "no_start"
+                } else {
+                    "unseated"
+                };
+                set_phase(&mut tx, &mut saved, phase).await?;
+            }
+            Ok(saved)
+        }
+        .await;
+        tx.finish(result).await
+    }
+}
+
+pub(super) async fn holds_for(
+    tx: &mut LedgerWriteTx,
+    run: &RunId,
+    member: &MemberId,
+) -> Result<Vec<RestartReservation>, LedgerError> {
+    in_ledger!(tx.connection(), |db| {
+        sqlx::query_as::<_, RestartReservation>(
+            "SELECT restart.* FROM azami_managed_restarts AS restart
+             JOIN azami_worker_registrations AS worker ON worker.node_id = restart.node_id
+             WHERE restart.run_id = $1 AND restart.member_id = $2
+               AND restart.phase IN ('reserved', 'claimed') AND NOT worker.revoked",
+        )
+        .bind(&run.0)
+        .bind(&member.0)
+        .fetch_all(db)
+    })
+    .map_err(|_| LedgerError::Read)
+}
+
+pub(super) async fn reject_held_delivery(
+    tx: &mut LedgerWriteTx,
+    run: &Run,
+    rows: &[LedgerEvent],
+    delivery: &DeliveryId,
+) -> Result<(), LedgerError> {
+    if let Some(destination) = run.delivery_destination(delivery)
+        && let Some(member) = run
+            .effective_roles()
+            .filter_map(|role| run.occupant(&role.id))
+            .find(|member| run.seat_binding(member) == Some(destination))
+    {
+        let holds = holds_for(tx, run.id(), member).await?;
+        reject_held_seat(tx, run, rows, holds).await?;
+    }
+    Ok(())
+}
+
+/// Fence new work and input at the same commit boundary as a restart claim.
+pub(super) async fn reject_held_seat(
+    tx: &mut LedgerWriteTx,
+    run: &Run,
+    rows: &[LedgerEvent],
+    reservations: Vec<RestartReservation>,
+) -> Result<(), LedgerError> {
+    for reservation in reservations {
+        if reservation.matches_placement(run, rows)
+            && (reservation.phase == "claimed"
+                || reservation.matches_coordinator(run, rows)
+                    && database_time_ms(tx).await? < reservation.expires_at)
+        {
+            return Err(LedgerError::ManagedRestartPending);
+        }
+    }
+    Ok(())
+}

@@ -17,12 +17,34 @@ pub enum MemberCommand {
     Delete(crate::member_commands::Delete),
     /// Move Members to destination Roles; unfinished Tasks prevent moving.
     Move(crate::member_commands::Move),
+    /// Open a new Claude Code conversation after the person exits the old one.
+    Restart(RestartArgs),
     /// Discover all active seats for the current local pane.
     #[command(name = "show")]
     Current(ShowArgs),
     /// List authorized Member rows in the selected Team.
     #[command(alias = "ls")]
     List(ListArgs),
+}
+
+#[derive(Args)]
+pub struct RestartArgs {
+    /// The current Member whose terminal the coordinator wants to restart.
+    #[arg(required = true)]
+    pub member: String,
+    /// Select the Team by name or immutable ID.
+    #[arg(long)]
+    pub team: Option<String>,
+    /// Open a fresh conversation and seat a new Member in the same Role.
+    #[arg(
+        long,
+        required_unless_present = "command_id",
+        conflicts_with = "command_id"
+    )]
+    pub fresh: bool,
+    /// Inspect an existing request without starting another conversation.
+    #[arg(long, requires = "team")]
+    pub command_id: Option<String>,
 }
 
 #[derive(Args)]

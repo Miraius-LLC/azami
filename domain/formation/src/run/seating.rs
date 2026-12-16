@@ -171,6 +171,17 @@ pub struct SeatingPlanError {
 }
 
 impl Run {
+    /// Whether an explicit fresh restart can leave this seat without work or
+    /// an unresolved input admission.
+    #[must_use]
+    pub fn can_restart_member(&self, member: &MemberId, binding: &SeatBinding) -> bool {
+        matches!(self.unique_open_task_for(member), Ok(None))
+            && !self
+                .deliveries
+                .values()
+                .any(|delivery| delivery.destination == *binding && delivery.input_unresolved())
+    }
+
     /// Check the authenticated principal against the pre-command Run state.
     pub fn can_manage_seating(&self, actor: &SeatingActor) -> bool {
         if self.is_ended() {

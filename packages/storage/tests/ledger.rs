@@ -3119,3 +3119,224 @@ async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
         "{case:?}"
     );
 }
+
+#[tokio::test]
+async fn managed_restart_claim_is_single_and_transfer_retires_old_seat() {
+    managed_restart_contract(Fixture::new().await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+async fn postgres_managed_restart_claim_is_single_and_transfer_retires_old_seat() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let mut control = PgConnection::connect(&url).await.unwrap();
+    sqlx::query("CREATE SCHEMA azami_managed_restart_test")
+        .execute(&mut control)
+        .await
+        .unwrap();
+    let mut isolated = url::Url::parse(&url).unwrap();
+    isolated
+        .query_pairs_mut()
+        .append_pair("options", "-csearch_path=azami_managed_restart_test");
+    let storage = Storage::connect(isolated.as_str()).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    managed_restart_contract(Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await)
+        .await;
+    sqlx::query("DROP SCHEMA azami_managed_restart_test CASCADE")
+        .execute(&mut control)
+        .await
+        .unwrap();
+}
+
+async fn managed_restart_contract(f: Fixture) {
+    use azami_storage::managed_restart::{ExitedLaunch, RestartIntent};
+    let origin = "https://fixture.invalid";
+    let token = [2; 32];
+    assert!(
+        f.storage
+            .create_worker_pairing("node", origin, &[1; 32], std::time::Duration::from_secs(60),)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        f.storage
+            .redeem_worker_pairing(origin, &[1; 32], &token)
+            .await
+            .unwrap(),
+        azami_storage::WorkerPairingOutcome::Enrolled("node".into())
+    );
+    let launch = ExitedLaunch {
+        parent: "parent".into(),
+        session: f.worker_binding.session_id.clone(),
+    };
+    let intent = || RestartIntent {
+        origin,
+        successor_session: "replacement-session",
+        successor_member: "replacement",
+    };
+    let actor = (&f.run, &f.lead, &f.lead_binding);
+    let replacement = SeatBinding {
+        session_id: "replacement-provider-binding".into(),
+        ..f.worker_binding.clone()
+    };
+    assert!(matches!(
+        f.storage
+            .managed_restart_request(
+                "restart",
+                &f.worker,
+                actor,
+                Some(intent()),
+                |_| Err(LedgerError::ManagedParentUnavailable),
+                || Ok(()),
+            )
+            .await,
+        Err(LedgerError::ManagedParentUnavailable)
+    ));
+    let first = f
+        .storage
+        .managed_restart_request(
+            "restart",
+            &f.worker,
+            actor,
+            Some(intent()),
+            |_| Ok(launch.clone()),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.phase, "reserved");
+    assert!(matches!(
+        f.storage
+            .managed_restart_request(
+                "restart",
+                &f.worker,
+                (&f.run, &f.worker, &f.worker_binding),
+                None,
+                |_| Err(LedgerError::ManagedParentUnavailable),
+                || Ok(()),
+            )
+            .await,
+        Err(LedgerError::RunActorRequired)
+    ));
+    let replay = f
+        .storage
+        .managed_restart_request(
+            "restart",
+            &f.worker,
+            actor,
+            Some(intent()),
+            |_| Ok(launch.clone()),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.successor_session, replay.successor_session);
+    assert!(matches!(
+        f.storage
+            .managed_restart_request(
+                "competing",
+                &f.worker,
+                actor,
+                Some(intent()),
+                |_| Ok(launch.clone()),
+                || Ok(()),
+            )
+            .await,
+        Err(LedgerError::CommandConflict)
+    ));
+    assert_eq!(
+        f.storage
+            .append_bound_member_command(&f.create_task(), &f.lead_binding)
+            .await,
+        Err(LedgerError::ManagedRestartPending)
+    );
+
+    let claimed = f
+        .storage
+        .claim_managed_restart("node", (origin, &token), &launch, |_, _| async { Some(()) })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.phase, "claimed");
+    assert!(
+        f.storage
+            .claim_managed_restart("node", (origin, &token), &launch, |_, _| async { Some(()) })
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let completed = f
+        .storage
+        .complete_managed_restart(
+            "node",
+            (origin, &token),
+            ("restart", &launch),
+            (&replacement, "replacement-session"),
+            |_| async { Err::<(), _>(LedgerError::TargetSessionIneligible) },
+        )
+        .await;
+    assert!(
+        matches!(completed, Err(LedgerError::TargetSessionIneligible)),
+        "{completed:?}"
+    );
+    let completed = f
+        .storage
+        .complete_managed_restart(
+            "node",
+            (origin, &token),
+            ("restart", &launch),
+            (&replacement, "replacement-session"),
+            |_| async { Ok(()) },
+        )
+        .await
+        .unwrap();
+    assert_eq!(completed.phase, "seated");
+    let repeated = f
+        .storage
+        .complete_managed_restart(
+            "node",
+            (origin, &token),
+            ("restart", &launch),
+            (&replacement, "replacement-session"),
+            |_| async { Err::<(), _>(LedgerError::CommandConflict) },
+        )
+        .await
+        .unwrap();
+    assert_eq!(repeated.successor_id, completed.successor_id);
+    let late_disposition = f
+        .storage
+        .finish_managed_restart_unseated(
+            "node",
+            (origin, &token),
+            ("restart", &launch, "replacement-session"),
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(late_disposition.phase, "seated");
+    let history = f.storage.read_run_events(&f.run).await.unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .filter(|row| matches!(
+                row.entry.event.transition,
+                RunTransition::ChangeSeat(SeatingChange::Transfer { .. })
+            ))
+            .count(),
+        1
+    );
+    let run = Run::replay(
+        &history
+            .into_iter()
+            .map(|row| row.entry.event)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert_eq!(
+        run.occupant(&RoleId("worker".into())),
+        Some(&MemberId("replacement".into()))
+    );
+    assert_eq!(run.seat_binding(&f.worker), None);
+}

@@ -23,6 +23,7 @@ const OBJECTS: &[(&str, &[&str])] = &[
     ),
     ("message", &["write", "read"]),
     ("pane", &["list"]),
+    ("agent", &["run"]),
     ("skills", &["show"]),
 ];
 
@@ -53,6 +54,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (Some("team" | "member" | "task" | "message"), _) => {
             format!("cli-command-{}-{name}", parent.unwrap())
         }
+        (Some("agent"), "run") => "cli-command-agent-run".to_owned(),
         (Some("skills"), _) => format!("cli-command-skills-{name}"),
         (None, "azami") => "cli-about".to_owned(),
         (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
