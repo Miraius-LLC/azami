@@ -41,9 +41,10 @@ pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, RecordedWrite, ReportArgs,
     RunSubcommand, TaskReportsArgs, end_run, enrolled_create_id, enrolled_create_source,
     list_member_panes, list_panes, lookup_enrolled_create, member_client, operator_client,
-    read_enrolled_panes, read_report_input, submit_enrolled_create, team_inspection_command,
-    write_member_status, write_prepared_member_status, write_run_end_result, write_run_status,
-    write_task_create_result, write_task_report_result, write_task_reports,
+    read_enrolled_panes, read_report_input, submit_enrolled_create, task_completion_failure,
+    team_inspection_command, write_member_status, write_prepared_member_status,
+    write_run_end_result, write_run_status, write_task_create_result, write_task_report_result,
+    write_task_reports,
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};

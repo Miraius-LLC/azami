@@ -441,6 +441,33 @@ fn report_outcome_unknown(command_id: &str, team: &str) -> Failure {
     }
 }
 
+async fn complete_task(
+    selector: &MemberArgs,
+    intent: Intent<'_>,
+    id: &str,
+    subcommand: &'static str,
+    request: impl FnOnce(&MemberArgs) -> WireCommand,
+    binding: &mut Option<MemberConnectionBinding>,
+) -> Result<(MemberArgs, String, WireResult), Failure> {
+    let prepared = prepare(selector, intent, Some(id), false, binding, deadline()?)
+        .await?
+        .ok_or_else(incompatible)?;
+    let selected = actor(&prepared)?;
+    let result = prepared
+        .execute_task_completion(request(&selected))
+        .await
+        .map_err(|error| {
+            azami_cli::task_completion_failure(
+                error,
+                subcommand,
+                id,
+                azami_cli::team_inspection_command(&selected.run, false),
+            )
+            .for_member(&selected)
+        })?;
+    Ok((selected, id.to_owned(), result))
+}
+
 pub(super) async fn dispatch_single_task(
     command: &mut Command,
     binding: &mut Option<MemberConnectionBinding>,
@@ -450,6 +477,70 @@ pub(super) async fn dispatch_single_task(
 ) -> Result<bool, Failure> {
     let mut output = Vec::new();
     let (selected, recorded) = match command {
+        Command::Task(TaskCommand::Close(args)) => {
+            let request = args.prepare_request();
+            let (selected, id, result) = complete_task(
+                &args.actor,
+                Intent::TaskClose {
+                    task: &request.assignment_id,
+                },
+                &request.command_id,
+                "close",
+                |selected| {
+                    let mut request = request.clone();
+                    request.run_id.clone_from(&selected.run);
+                    WireCommand::from(request)
+                },
+                binding,
+            )
+            .await?;
+            let WireResult::ClosedTask(result) = result else {
+                return Err(incompatible());
+            };
+            let recorded = azami_cli::CloseArgs::write_result(
+                &mut output,
+                *result,
+                id,
+                azami_cli::team_inspection_command(&selected.run, false),
+                json,
+                language,
+            )
+            .map_err(|error| error.for_member(&selected))?;
+            (selected, Some(recorded))
+        }
+        Command::Task(TaskCommand::Cancel(args)) if args.member_actor().is_some() => {
+            let selector = args.member_actor().ok_or(Failure::InvalidArguments)?;
+            let request = args.prepare_request();
+            let (selected, id, result) = complete_task(
+                &selector,
+                Intent::TaskCancel {
+                    task: &request.assignment_id,
+                    reason: &request.reason,
+                },
+                &request.command_id,
+                "cancel",
+                |selected| {
+                    let mut request = request.clone();
+                    request.run_id.clone_from(&selected.run);
+                    WireCommand::from(request)
+                },
+                binding,
+            )
+            .await?;
+            let WireResult::CanceledTask(result) = result else {
+                return Err(incompatible());
+            };
+            let recorded = azami_cli::CancelArgs::write_result(
+                &mut output,
+                *result,
+                id,
+                azami_cli::team_inspection_command(&selected.run, false),
+                json,
+                language,
+            )
+            .map_err(|error| error.for_member(&selected))?;
+            (selected, Some(recorded))
+        }
         Command::Task(TaskCommand::Create(args)) => {
             let deadline = deadline()?;
             let reconcile_only = args.has_explicit_command_id() && args.actor.run.is_empty();

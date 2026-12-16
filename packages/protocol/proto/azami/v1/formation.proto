@@ -1425,6 +1425,8 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_TEAM_SHOW = 7;
   FORMATION_ENTRY_ROUTE_MESSAGE_READ = 8;
   FORMATION_ENTRY_ROUTE_MESSAGE_WRITE = 9;
+  FORMATION_ENTRY_ROUTE_TASK_CLOSE = 10;
+  FORMATION_ENTRY_ROUTE_TASK_CANCEL = 11;
 }
 
 message PrepareFormationEntryRequest {
@@ -1472,6 +1474,8 @@ message ExecuteFormationEntryRequest {
     ReadWaitReportBatch read_wait_batch = 7;
     TeamMessageRequest read_message = 8;
     SubmitTeamMessage submit_message = 9;
+    CloseAssignmentRequest close_task = 10;
+    CancelAssignmentRequest cancel_task = 11;
   }
 }
 
@@ -1530,5 +1534,7 @@ message ExecuteFormationEntryResponse {
     OpenPreparedReportReader report_reader = 6;
     WaitReportBatch wait_batch = 7;
     TeamMessageResponse message = 8;
+    CloseAssignmentResponse closed_task = 9;
+    CancelAssignmentResponse canceled_task = 10;
   }
 }

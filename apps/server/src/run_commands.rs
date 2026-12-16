@@ -884,6 +884,16 @@ async fn close_task(
     request: CloseAssignmentRequest,
 ) -> ServiceResult<CloseAssignmentResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
+    close_task_with_authority(lifecycle, workers, principal, request, None).await
+}
+
+pub(crate) async fn close_task_with_authority(
+    lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
+    principal: RunPrincipal,
+    request: CloseAssignmentRequest,
+    admission: Option<azami_storage::MemberWriteAdmission<'_>>,
+) -> ServiceResult<CloseAssignmentResponse> {
     if request.run_id.trim().is_empty()
         || request.assignment_id.trim().is_empty()
         || request.command_id.trim().is_empty()
@@ -894,7 +904,7 @@ async fn close_task(
     let task = TaskId(request.assignment_id);
     let abandoned = std::sync::Mutex::new(Vec::new());
     lifecycle
-        .close_task(
+        .close_task_with_entry(
             &RunCommand {
                 run: &run,
                 command_id: &request.command_id,
@@ -916,6 +926,7 @@ async fn close_task(
                     .push(delivery.clone());
                 Ok(())
             },
+            admission,
         )
         .await
         .map_err(command_error)?;
@@ -936,6 +947,15 @@ async fn cancel_task(
     request: CancelAssignmentRequest,
 ) -> ServiceResult<CancelAssignmentResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
+    cancel_task_with_authority(lifecycle, principal, request, None).await
+}
+
+pub(crate) async fn cancel_task_with_authority(
+    lifecycle: &RunLifecycle,
+    principal: RunPrincipal,
+    request: CancelAssignmentRequest,
+    admission: Option<azami_storage::MemberWriteAdmission<'_>>,
+) -> ServiceResult<CancelAssignmentResponse> {
     if (request.run_id.trim().is_empty() == request.team_name.is_none())
         || request.assignment_id.trim().is_empty()
         || request.command_id.trim().is_empty()
@@ -959,7 +979,7 @@ async fn cancel_task(
             .await
     } else {
         lifecycle
-            .cancel_task(
+            .cancel_task_with_entry(
                 &RunCommand {
                     run: &RunId(request.run_id),
                     command_id: &request.command_id,
@@ -968,6 +988,7 @@ async fn cancel_task(
                 &principal,
                 task.clone(),
                 request.reason,
+                admission,
             )
             .await
     }

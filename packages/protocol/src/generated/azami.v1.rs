@@ -1817,6 +1817,8 @@ pub enum FormationEntryRoute {
     FORMATION_ENTRY_ROUTE_TEAM_SHOW = 7i32,
     FORMATION_ENTRY_ROUTE_MESSAGE_READ = 8i32,
     FORMATION_ENTRY_ROUTE_MESSAGE_WRITE = 9i32,
+    FORMATION_ENTRY_ROUTE_TASK_CLOSE = 10i32,
+    FORMATION_ENTRY_ROUTE_TASK_CANCEL = 11i32,
 }
 impl FormationEntryRoute {
     ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -1849,6 +1851,12 @@ impl FormationEntryRoute {
     ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const MessageWrite: Self = Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE;
+    ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_TASK_CLOSE`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const TaskClose: Self = Self::FORMATION_ENTRY_ROUTE_TASK_CLOSE;
+    ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_TASK_CANCEL`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const TaskCancel: Self = Self::FORMATION_ENTRY_ROUTE_TASK_CANCEL;
 }
 impl ::core::default::Default for FormationEntryRoute {
     fn default() -> Self {
@@ -1871,6 +1879,10 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             }
             9i32 => {
                 ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE)
+            }
+            10i32 => ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TASK_CLOSE),
+            11i32 => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TASK_CANCEL)
             }
             _ => ::core::option::Option::None,
         }
@@ -1899,6 +1911,10 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             }
             Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE => {
                 "FORMATION_ENTRY_ROUTE_MESSAGE_WRITE"
+            }
+            Self::FORMATION_ENTRY_ROUTE_TASK_CLOSE => "FORMATION_ENTRY_ROUTE_TASK_CLOSE",
+            Self::FORMATION_ENTRY_ROUTE_TASK_CANCEL => {
+                "FORMATION_ENTRY_ROUTE_TASK_CANCEL"
             }
         }
     }
@@ -1934,6 +1950,12 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             "FORMATION_ENTRY_ROUTE_MESSAGE_WRITE" => {
                 ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE)
             }
+            "FORMATION_ENTRY_ROUTE_TASK_CLOSE" => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TASK_CLOSE)
+            }
+            "FORMATION_ENTRY_ROUTE_TASK_CANCEL" => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_TASK_CANCEL)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -1949,6 +1971,8 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             Self::FORMATION_ENTRY_ROUTE_TEAM_SHOW,
             Self::FORMATION_ENTRY_ROUTE_MESSAGE_READ,
             Self::FORMATION_ENTRY_ROUTE_MESSAGE_WRITE,
+            Self::FORMATION_ENTRY_ROUTE_TASK_CLOSE,
+            Self::FORMATION_ENTRY_ROUTE_TASK_CANCEL,
         ]
     }
 }
@@ -23173,6 +23197,26 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                         += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                             + inner as u64;
                 }
+                __buffa::oneof::execute_formation_entry_request::Command::CloseTask(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+                __buffa::oneof::execute_formation_entry_request::Command::CancelTask(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
             }
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -23270,6 +23314,26 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                 ) => {
                     ::buffa::types::put_len_delimited_header(
                         9u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_request::Command::CloseTask(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        10u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_request::Command::CancelTask(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        11u32,
                         u64::from(__cache.consume_next()),
                         buf,
                     );
@@ -23483,6 +23547,50 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                     ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
                     self.command = ::core::option::Option::Some(
                         __buffa::oneof::execute_formation_entry_request::Command::SubmitMessage(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            10u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_request::Command::CloseTask(
+                        ref mut existing,
+                    ),
+                ) = self.command
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.command = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_request::Command::CloseTask(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            11u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_request::Command::CancelTask(
+                        ref mut existing,
+                    ),
+                ) = self.command
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.command = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_request::Command::CancelTask(
                             ::buffa::alloc::boxed::Box::new(val),
                         ),
                     );
@@ -24516,6 +24624,26 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                         += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                             + inner as u64;
                 }
+                __buffa::oneof::execute_formation_entry_response::Result::ClosedTask(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+                __buffa::oneof::execute_formation_entry_response::Result::CanceledTask(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
             }
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -24603,6 +24731,26 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                 __buffa::oneof::execute_formation_entry_response::Result::Message(x) => {
                     ::buffa::types::put_len_delimited_header(
                         8u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_response::Result::ClosedTask(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        9u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_response::Result::CanceledTask(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        10u32,
                         u64::from(__cache.consume_next()),
                         buf,
                     );
@@ -24794,6 +24942,50 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                     ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
                     self.result = ::core::option::Option::Some(
                         __buffa::oneof::execute_formation_entry_response::Result::Message(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_response::Result::ClosedTask(
+                        ref mut existing,
+                    ),
+                ) = self.result
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.result = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_response::Result::ClosedTask(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            10u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_response::Result::CanceledTask(
+                        ref mut existing,
+                    ),
+                ) = self.result
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.result = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_response::Result::CanceledTask(
                             ::buffa::alloc::boxed::Box::new(val),
                         ),
                     );
@@ -67097,6 +67289,68 @@ pub mod __buffa {
                             );
                         }
                     }
+                    10u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_request::Command::CloseTask(
+                                ref mut existing,
+                            ),
+                        ) = view.command
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.command = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_request::Command::CloseTask(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::CloseAssignmentRequestView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
+                    11u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_request::Command::CancelTask(
+                                ref mut existing,
+                            ),
+                        ) = view.command
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.command = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_request::Command::CancelTask(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::CancelAssignmentRequestView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -67206,6 +67460,24 @@ pub mod __buffa {
                                         v,
                                     ) => {
                                         super::super::__buffa::oneof::execute_formation_entry_request::Command::SubmitMessage(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_request::Command::CloseTask(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_request::Command::CloseTask(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_request::Command::CancelTask(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_request::Command::CancelTask(
                                             ::buffa::alloc::boxed::Box::new(
                                                 v.to_owned_from_source(__buffa_src)?,
                                             ),
@@ -67322,6 +67594,26 @@ pub mod __buffa {
                                 += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                                     + inner as u64;
                         }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::CloseTask(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::CancelTask(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
                     }
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -67422,6 +67714,26 @@ pub mod __buffa {
                         ) => {
                             ::buffa::types::put_len_delimited_header(
                                 9u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::CloseTask(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                10u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::CancelTask(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                11u32,
                                 u64::from(__cache.consume_next()),
                                 buf,
                             );
@@ -69864,6 +70176,68 @@ pub mod __buffa {
                             );
                         }
                     }
+                    9u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_response::Result::ClosedTask(
+                                ref mut existing,
+                            ),
+                        ) = view.result
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.result = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_response::Result::ClosedTask(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::CloseAssignmentResponseView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
+                    10u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_response::Result::CanceledTask(
+                                ref mut existing,
+                            ),
+                        ) = view.result
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.result = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_response::Result::CanceledTask(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::CancelAssignmentResponseView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -69964,6 +70338,24 @@ pub mod __buffa {
                                         v,
                                     ) => {
                                         super::super::__buffa::oneof::execute_formation_entry_response::Result::Message(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_response::Result::ClosedTask(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_response::Result::ClosedTask(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_response::Result::CanceledTask(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_response::Result::CanceledTask(
                                             ::buffa::alloc::boxed::Box::new(
                                                 v.to_owned_from_source(__buffa_src)?,
                                             ),
@@ -70070,6 +70462,26 @@ pub mod __buffa {
                                 += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                                     + inner as u64;
                         }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::ClosedTask(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::CanceledTask(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
                     }
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -70160,6 +70572,26 @@ pub mod __buffa {
                         ) => {
                             ::buffa::types::put_len_delimited_header(
                                 8u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::ClosedTask(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                9u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::CanceledTask(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                10u32,
                                 u64::from(__cache.consume_next()),
                                 buf,
                             );
@@ -70546,6 +70978,20 @@ pub mod __buffa {
                             >,
                         >,
                     ),
+                    CloseTask(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::CloseAssignmentRequestView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                    CancelTask(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::CancelAssignmentRequestView<
+                                'a,
+                            >,
+                        >,
+                    ),
                 }
             }
             pub mod wait_report_visit_result {
@@ -70624,6 +71070,20 @@ pub mod __buffa {
                     Message(
                         ::buffa::alloc::boxed::Box<
                             super::super::super::super::__buffa::view::TeamMessageResponseView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                    ClosedTask(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::CloseAssignmentResponseView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                    CanceledTask(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::CancelAssignmentResponseView<
                                 'a,
                             >,
                         >,
@@ -70957,6 +71417,16 @@ pub mod __buffa {
                 SubmitMessage(
                     ::buffa::alloc::boxed::Box<super::super::super::SubmitTeamMessage>,
                 ),
+                CloseTask(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::CloseAssignmentRequest,
+                    >,
+                ),
+                CancelTask(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::CancelAssignmentRequest,
+                    >,
+                ),
             }
             impl ::buffa::Oneof for Command {}
             impl From<super::super::super::CreateAssignmentRequest> for Command {
@@ -71058,6 +71528,28 @@ pub mod __buffa {
                     Self::Some(Command::from(v))
                 }
             }
+            impl From<super::super::super::CloseAssignmentRequest> for Command {
+                fn from(v: super::super::super::CloseAssignmentRequest) -> Self {
+                    Self::CloseTask(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::CloseAssignmentRequest>
+            for ::core::option::Option<Command> {
+                fn from(v: super::super::super::CloseAssignmentRequest) -> Self {
+                    Self::Some(Command::from(v))
+                }
+            }
+            impl From<super::super::super::CancelAssignmentRequest> for Command {
+                fn from(v: super::super::super::CancelAssignmentRequest) -> Self {
+                    Self::CancelTask(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::CancelAssignmentRequest>
+            for ::core::option::Option<Command> {
+                fn from(v: super::super::super::CancelAssignmentRequest) -> Self {
+                    Self::Some(Command::from(v))
+                }
+            }
         }
         pub mod wait_report_visit_result {
             #[allow(unused_imports)]
@@ -71122,6 +71614,16 @@ pub mod __buffa {
                 ),
                 Message(
                     ::buffa::alloc::boxed::Box<super::super::super::TeamMessageResponse>,
+                ),
+                ClosedTask(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::CloseAssignmentResponse,
+                    >,
+                ),
+                CanceledTask(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::CancelAssignmentResponse,
+                    >,
                 ),
             }
             impl ::buffa::Oneof for Result {}
@@ -71210,6 +71712,28 @@ pub mod __buffa {
             impl From<super::super::super::TeamMessageResponse>
             for ::core::option::Option<Result> {
                 fn from(v: super::super::super::TeamMessageResponse) -> Self {
+                    Self::Some(Result::from(v))
+                }
+            }
+            impl From<super::super::super::CloseAssignmentResponse> for Result {
+                fn from(v: super::super::super::CloseAssignmentResponse) -> Self {
+                    Self::ClosedTask(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::CloseAssignmentResponse>
+            for ::core::option::Option<Result> {
+                fn from(v: super::super::super::CloseAssignmentResponse) -> Self {
+                    Self::Some(Result::from(v))
+                }
+            }
+            impl From<super::super::super::CancelAssignmentResponse> for Result {
+                fn from(v: super::super::super::CancelAssignmentResponse) -> Self {
+                    Self::CanceledTask(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::CancelAssignmentResponse>
+            for ::core::option::Option<Result> {
+                fn from(v: super::super::super::CancelAssignmentResponse) -> Self {
                     Self::Some(Result::from(v))
                 }
             }

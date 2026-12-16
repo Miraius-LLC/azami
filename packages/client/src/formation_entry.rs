@@ -228,8 +228,28 @@ impl PreparedFormationEntry {
     /// # Errors
     /// Returns a typed failure or an unknown outcome after a possible write.
     pub async fn execute(self, command: Command) -> Result<WireResult, ClientError> {
-        let (_, result) = self.send(command).await?;
+        let (_, result) = self.send(command, &mut None).await?;
         Ok(result)
+    }
+
+    /// Execute a prepared closure or cancellation and retain unresolved input details.
+    ///
+    /// # Errors
+    /// Returns the typed Task completion failure or an unknown write outcome.
+    pub async fn execute_task_completion(
+        self,
+        command: Command,
+    ) -> Result<WireResult, super::TaskCompletionError> {
+        let mut delivery = None;
+        match self.send(command, &mut delivery).await {
+            Ok((_, result)) => Ok(result),
+            Err(error) => match delivery {
+                Some(delivery_id) => {
+                    Err(super::TaskCompletionError::UnresolvedInput { delivery_id })
+                }
+                None => Err(error.into()),
+            },
+        }
     }
 
     /// Exchange a wait preparation for its scoped page reader.
@@ -253,7 +273,10 @@ impl PreparedFormationEntry {
         // Count from before the open RPC so transit time cannot extend the lifetime.
         let started = Instant::now();
         let (headers, result) = self
-            .send(Command::from(OpenPreparedReportReader::default()))
+            .send(
+                Command::from(OpenPreparedReportReader::default()),
+                &mut None,
+            )
             .await?;
         if !matches!(result, WireResult::ReportReader(_)) {
             return Err(ClientError::ProtocolIncompatible);
@@ -283,11 +306,17 @@ impl PreparedFormationEntry {
         })
     }
 
-    async fn send(&self, command: Command) -> Result<(http::HeaderMap, WireResult), ClientError> {
+    async fn send(
+        &self,
+        command: Command,
+        unresolved: &mut Option<String>,
+    ) -> Result<(http::HeaderMap, WireResult), ClientError> {
         let report = matches!(command, Command::WriteTask(_));
+        let completion = matches!(command, Command::CloseTask(_) | Command::CancelTask(_));
         let message_submit = matches!(command, Command::SubmitMessage(_));
         let write = message_submit
-            || !self.reconcile_only && (report || matches!(command, Command::CreateTask(_)));
+            || !self.reconcile_only
+                && (report || completion || matches!(command, Command::CreateTask(_)));
         let reply = retry_unavailable(self.deadline, async |deadline| {
             let options = call_options(&self.bearer, deadline)?
                 .with_header(FORMATION_PREPARATION_HEADER, self.proof.clone());
@@ -330,6 +359,9 @@ impl PreparedFormationEntry {
                 };
             }
             let unsent = connect_failed_before_dispatch(&error);
+            if completion {
+                *unresolved = super::unresolved_delivery(&error);
+            }
             let failure = if message_submit {
                 super::team_messages::shared_rejection(&error)
                     .unwrap_or_else(|| self.owner.classify_rpc_error(error))
