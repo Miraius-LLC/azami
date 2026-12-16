@@ -34,7 +34,7 @@ jobs:
 
   check:
     needs: revision
-    uses: fujimogn/develop-tools-action/.github/workflows/platform-check.yml@b17d2347c44b7aa25789d46c65f1ee819e2d4bb4 # v0.3.12
+    uses: fujimogn/develop-tools-action/.github/workflows/platform-check.yml@580673a748158e54d5787b5ca90816434ce84a72 # v0.3.13
 
   plugin-compatibility:
     needs: revision
