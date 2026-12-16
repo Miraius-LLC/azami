@@ -80,7 +80,34 @@ the normal Herdr startup hook and the Azami Receipt hook enabled.
    the check, record it as unverified and use the unexpired-proof
    regression test for that assertion. Stop only the fixture processes.
 
-The combined native trial is pending.
+### Combined result on December 16, 2026
+
+Built clean merge `69ff0ba1` from exit-clear `8af6db64` and observation
+`7e449c1f`. The managed restart relay used the observation provider's
+target-specific native lookup. Ran with Claude Code 2.1.348, Herdr 0.9.5,
+a private HOME and configuration, loopback-only Claude network access,
+and a disposable SQLite Server and Worker.
+
+The first setup waited at Claude's workspace trust prompt past the
+launcher startup deadline. The coordinator's fresh request returned
+`managed_parent_unavailable` and made no reservation. After accepting
+trust, the trial used a newly seated original child and a new Team in
+the disposable Ledger.
+
+| Check | Observation |
+| --- | --- |
+| Manual exit and duplicate fresh | The original child exited and its launcher stayed in the same terminal. Both fresh requests succeeded with the same Command ID and produced one reservation. |
+| Foreground and Transfer | The successor's foreground PID belonged to the same launcher. Its Claude PID registration and successful startup hook agreed with the reserved UUID. Herdr's raw pane UUID stayed unchanged. The verified binding produced one Transfer to a new Member in the original Role. |
+| Successor seat and Delivery | Ordinary `member show` returned the new Member. Its new Task produced one matching transcript input, one admission, and one correlated `turn_started` Receipt with the successor UUID. |
+| Old UUID resumed | Claude reported a real resume of the original UUID. A new Prepare was denied because the binding was no longer current. The previous Delivery's admission was denied with `assignment_already_closed`. There was no additional matching input, admission, or Receipt. |
+| Saved Prepare proof | Execute was denied 52 seconds after Prepare, beyond the 30-second maximum lifetime. This run did not establish rejection of an unexpired proof. |
+
+The focused unexpired-proof regression failed on the merge before the
+proof check. Its synthetic child produced a pane observation without a
+Claude PID registration or a native socket peer, so the managed relay
+reported `unobserved` instead of `running`. The test that rejects Member
+commands without foreground evidence passed. The fixture processes
+were stopped.
 
 ## Isolated native trial
 
