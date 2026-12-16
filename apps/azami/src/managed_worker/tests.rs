@@ -132,7 +132,7 @@ impl Fixture {
         let executable = root.join("candidate");
         std::fs::write(
             &executable,
-            format!("#!/bin/sh\nprintf 'azami-managed-worker:{VERSION}\\n'\n"),
+            format!("#!/bin/sh\nprintf 'azami-managed-worker:{CHILD_VERSION}\\n'\n"),
         )
         .unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o500)).unwrap();
@@ -200,6 +200,10 @@ impl Fixture {
     }
 
     async fn save_receipt(&self) {
+        self.save_receipt_for("test-session").await;
+    }
+
+    async fn save_receipt_for(&self, session: &str) {
         let path = self.plan.state.join("hooks/receipt.sock");
         let listener = Listener::bind(&path).unwrap();
         let budget = Duration::from_secs(1);
@@ -208,7 +212,7 @@ impl Fixture {
             .append_to("fixture input");
         let (saved, acknowledged) = tokio::join!(
             self.receipts.receive(&listener, Some(&Provider), budget),
-            try_forward_until(&path, "test-session", &prompt, Instant::now() + budget),
+            try_forward_until(&path, session, &prompt, Instant::now() + budget),
         );
         saved.unwrap();
         acknowledged.unwrap();
@@ -317,7 +321,7 @@ async fn installer_disconnect_before_commit_leaves_the_old_child() {
     let mut recovery = None;
     let (installer, client) = UnixStream::pair().unwrap();
     let request = Install {
-        version: VERSION,
+        version: HOST_VERSION,
         host_pid: std::process::id(),
         target: fingerprint(&fixture.plan.executable).unwrap(),
         inspect: false,
@@ -370,6 +374,56 @@ async fn installer_disconnect_before_commit_leaves_the_old_child() {
         timeout(Duration::from_millis(25), recv::<ToChild>(&mut peer))
             .await
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn previous_child_protocol_is_refused_before_flushing_late_receipts() {
+    let fixture = Fixture::new();
+    let (current, mut peer) = fixture.child();
+    let pid = current.process.id();
+    let identity = current.identity.clone().unwrap();
+    fixture.save_receipt_for("retired-session").await;
+    let candidate = &fixture.plan.executable;
+    std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(candidate, "#!/bin/sh\nprintf 'azami-managed-worker:1\\n'\n").unwrap();
+    let target = fingerprint(candidate).unwrap();
+    assert!(matches!(
+        pin_image(&fixture.plan, &target).await,
+        Err(Error::ChildProtocolMismatch)
+    ));
+
+    let mut child = Some(current);
+    let mut recovery = None;
+    let (installer, _client) = UnixStream::pair().unwrap();
+    let result = activate(
+        Install {
+            version: HOST_VERSION,
+            host_pid: std::process::id(),
+            target,
+            inspect: false,
+        },
+        &installer,
+        &mut child,
+        &mut recovery,
+        &fixture.activation(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, InstallResult::ChildUnavailable);
+    assert!(recovery.is_none());
+    assert_eq!(child.as_ref().unwrap().process.id(), pid);
+    assert!(child.as_ref().unwrap().opened);
+    assert!(
+        timeout(Duration::from_millis(25), recv::<ToChild>(&mut peer))
+            .await
+            .is_err()
+    );
+    let pending = fixture.receipts.claim(&identity).unwrap().unwrap();
+    assert!(pending.request().require_input_admission);
+    assert_eq!(
+        pending.request().command_id,
+        "hook-turn-started:test-delivery"
     );
 }
 

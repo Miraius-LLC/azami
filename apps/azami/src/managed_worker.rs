@@ -42,7 +42,9 @@ pub(crate) const CHILD_TOKEN: &str = "AZAMI_MANAGED_WORKER_CHILD_TOKEN";
 const CHILD_SOCKET: &str = "AZAMI_MANAGED_WORKER_CHILD_SOCKET";
 const CHILD_ADMISSION_STATUS: &str = "AZAMI_MANAGED_WORKER_ADMISSION_STATUS";
 const CHILD_REPLACEMENT: &str = "AZAMI_MANAGED_WORKER_REPLACEMENT";
-const VERSION: u32 = 1;
+// The installer and activation record retain their existing format.
+const HOST_VERSION: u32 = 1;
+const CHILD_VERSION: u32 = 2;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
 pub(crate) fn probe_invocation() -> bool {
@@ -50,7 +52,7 @@ pub(crate) fn probe_invocation() -> bool {
     if !args.next().is_some_and(|arg| arg == PROBE) || args.next().is_some() {
         return false;
     }
-    println!("azami-managed-worker:{VERSION}");
+    println!("azami-managed-worker:{CHILD_VERSION}");
     true
 }
 const FRAME_LIMIT: usize = 32 * 1024;
@@ -65,6 +67,10 @@ pub(crate) enum Error {
     Io(#[from] io::Error),
     #[error("managed Worker control protocol rejected the message")]
     Protocol,
+    #[error(
+        "managed Worker host and delivery child use different protocols; start them from the same build"
+    )]
+    ChildProtocolMismatch,
     #[error("managed Worker phase timed out")]
     Timeout,
     #[error("managed Worker replacement was refused")]
@@ -586,7 +592,7 @@ pub(crate) async fn install(
         return Err(Error::Protocol);
     }
     let request = Install {
-        version: VERSION,
+        version: HOST_VERSION,
         host_pid,
         target,
         inspect: false,
@@ -620,7 +626,7 @@ pub(crate) async fn status(receipt: &Path, host_pid: u32) -> Option<Status> {
         send(
             &mut stream,
             &Install {
-                version: VERSION,
+                version: HOST_VERSION,
                 host_pid,
                 target: String::new(),
                 inspect: true,
@@ -687,8 +693,8 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     })
     .await
     .map_err(|_| Error::Timeout)??;
-    if !passed.success() || output != format!("azami-managed-worker:{VERSION}\n").as_bytes() {
-        return Err(Error::Protocol);
+    if !passed.success() || output != format!("azami-managed-worker:{CHILD_VERSION}\n").as_bytes() {
+        return Err(Error::ChildProtocolMismatch);
     }
     Ok(PinnedImage {
         directory,
@@ -722,7 +728,7 @@ async fn spawn_child(
     let greeting = timeout(START_BUDGET, async {
         let mut stream = control.accept().await?;
         let hello: Hello = recv(&mut stream).await?;
-        if hello.version != VERSION || hello.token != token || hello.fingerprint != selected {
+        if hello.version != CHILD_VERSION || hello.token != token || hello.fingerprint != selected {
             return Err(Error::Protocol);
         }
         Ok(stream)
@@ -954,7 +960,7 @@ impl Recovery {
         serde_json::to_writer(
             &mut pending,
             &serde_json::json!({
-                "version": VERSION, "host": std::process::id(), "transition": self.transition,
+                "version": HOST_VERSION, "host": std::process::id(), "transition": self.transition,
                 "phase": phase, "target": self.target, "origin": self.old.origin,
                 "node": self.old.node, "child": self.old.instance, "generation": self.old.generation
             }),
@@ -1138,7 +1144,7 @@ async fn activate(
         intake_fault,
         ..
     } = *context;
-    if request.version != VERSION || request.host_pid != std::process::id() {
+    if request.version != HOST_VERSION || request.host_pid != std::process::id() {
         return Err(Error::Protocol);
     }
     let Some(current) = child.as_mut() else {
@@ -1396,7 +1402,7 @@ async fn serve_control(
         else {
             continue;
         };
-        if request.version != VERSION || request.host_pid != std::process::id() {
+        if request.version != HOST_VERSION || request.host_pid != std::process::id() {
             continue;
         }
         if request.inspect {
@@ -1558,7 +1564,7 @@ pub(crate) async fn run_child(
     send(
         &mut stream,
         &Hello {
-            version: VERSION,
+            version: CHILD_VERSION,
             token,
             fingerprint: fingerprint(&std::env::current_exe()?)?,
         },
