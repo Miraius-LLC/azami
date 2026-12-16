@@ -9,11 +9,9 @@ The operator's authenticated Remote Control check kept its session ID.
 That is a separate result from the fork reproduction and leaves the
 cause of the earlier production continuation open.
 
-The CLI currently uses `host.observe()` and compares the provider
-session with the caller session. The Worker independently validates
-the native socket, but compares the PID registration against Herdr's
-session ID. An ordinary Member command does not currently depend on a
-working native socket.
+Previously the CLI compared a caller with the provider's session ID
+and the Worker used that ID to validate native input. Ordinary Member
+commands could keep working without a native socket.
 
 ## Goals / Non-Goals
 
@@ -27,48 +25,21 @@ Placement recovery and process control remain separate changes.
 
 ### Refresh through the existing observation subscription
 
-On install, add Claude SessionStart for
-`startup|resume|clear|compact|fork` beside UserPromptSubmit. Reuse the
-bounded hook intake and the owner-only Worker Unix socket. Intake
-classifies lifecycle frames separately from Receipts and acknowledges
-only receipt of the hint. Send the event source, reported ID and an
-optional target hint. The socket uses the existing peer UID check.
-For a targeted hint, verify the kernel peer PID and a bounded parent
-chain (including the hook shell) to the foreground Claude generation
-at that target. Payload PID and target values convey no authority.
-If that association cannot be proven, ignore the hint and use the
-normal observation path. Only the current verified registration can
-supply an observed ID. Coalesce refresh requests and leave Claude and
-Receipt intake independent of hint availability.
+Use the existing snapshot, lifecycle events and quiet reconciliation.
+Keep the launcher-scoped startup hook used by managed restart separate.
+A lifecycle report has no role in the first implementation's Worker
+observation. Adding an immediate wake-up can be evaluated separately
+if the existing refresh misses the restart budget. A future hint could
+request a fresh check without assigning identity or holding a refusal.
 
-Use the existing snapshot, lifecycle updates and quiet reconciliation
-for discovery. A conflicting hint invalidates evidence sampled before
-the hint. Resolve the target again after receiving it, with independent
-foreground, registry and peer evidence. If those checks agree on A,
-publish A even when the hint reported B. This covers A to B to A in
-one foreground generation, with a late B hint and a lost A hint. A
-timer or the provider's session value cannot clear the conflict.
-A managed supervisor that accepts targeted hints forwards this
-evidence over the existing private link to a compatible active child.
-The child rechecks the generation before using it. Treat the frame
-as a one-way hint with no persistence. If the child cannot support it,
-leave targeted hints disabled and rely on quiet reconciliation.
-The first managed implementation uses quiet reconciliation and leaves
-the private child link unchanged. No Server RPC, credential, durable
-queue or extra process is required.
-
-Build the Worker candidate set from current provider Claude metadata,
-previously verified Claude targets still present, and present panes
-with no reliable runtime identification. Inspect new or changed
-candidates first. Resolve unidentified panes in bounded rotating
-batches within the existing snapshot budget so a silent, initially
-unlabelled pane becomes eligible even when no hook arrives. Retain an
-identified Claude target for subsequent quiet checks until it closes
-or a foreground check identifies another runtime. Treat an empty or
-temporarily uninspectable result as unresolved. Do not query every
-pane's process tree on each quiet refresh. The CLI resolves only its
-selected target, even if it has no Claude label. Delivery can check
-its offered target directly.
+Recheck known Claude panes outside the discovery rotation. Prioritize
+a pane whose provider observation now indicates a different or missing
+ID. Bound the separate discovery rotation to eight unclassified panes
+per pass, and bound the entire reconciliation with a deadline. Publish
+unresolved panes without a session. Never carry forward fully verified
+evidence from a skipped or timed-out check. This invalidates a previously
+issued picker reference when the check fails. The CLI and Delivery use
+the selected target for their local check.
 
 ### Preserve a matching seat during a socket outage
 
@@ -76,7 +47,8 @@ Use the same local resolver in the CLI, the Worker snapshot path, and
 the native route. For an existing seat on A, the ordinary caller and
 ledger placement checks still apply. When the foreground process and
 registration identify A and the provider agrees, absence of a usable
-socket alone permits continuity of that exact placement. During a
+socket alone permits continuity of that exact placement, including in
+the first snapshot after a Worker restart. During a
 socket-only interruption, a continuously observed, previously
 verified A can also remain current if the foreground generation and
 registration are unchanged. This result cannot establish a new
@@ -94,18 +66,22 @@ placement from it. Match the occupied Team, Member, Node, target,
 session and placement checks as today. Keep the binding revision for
 unchanged A while withholding reuse as a new seat candidate.
 
-A new ID, a foreground replacement, contradictory evidence, or loss
-of observation continuity requires fresh verification. If an
-authenticated foreground hook reports B while the registry still
-reports A, invalidate evidence sampled before the hint. A fresh,
-complete check after the hint can establish A again. Once a
-contradiction is known, withhold A from subsequent checks while the
-provider continues to report that stale value. Only fresh foreground
-verification of A can establish that Claude actually returned to A.
-Unknown cannot establish loss of the previous seat for recovery.
-The CLI also keeps its caller UUID and pinned-binding checks. It
-cannot assume that a provider ID identifies a new caller while the
-Worker is reconciling.
+Published evidence carries its restriction on the ordered observation
+subscription. The plugin session struct is unchanged. The existing
+wire capability hides continuity-only observations from older peers.
+
+A new ID, replacement foreground process or contradictory evidence
+requires fresh verification. The current Worker snapshot supplies the
+binding for both Task and Message admission. Unknown, missing,
+mismatched and continuity-only evidence cannot authorize input.
+
+Receipt intake uses the local peer and its Claude registration or the
+existing provider session snapshot. It does not open the native input
+socket or wait for verification of other panes. The authenticated
+Worker, original native session and correlation token still have to
+match the saved Delivery and admission through the existing ledger
+checks. Loss of the input socket after submission does not invalidate
+Receipt evidence.
 
 ### Verify the ID as close to publication and input as possible
 
@@ -117,11 +93,9 @@ Worker is reconciling.
    with the existing platform checks. Recheck the foreground generation
    and the socket identity. Read the registration again immediately
    before publication while checking that it still matches that
-   foreground generation, socket and peer. A change during the check,
-   or a hint received after sampling began, leaves identity unknown
-   until a new independent check completes. The hook value alone
-   cannot establish B. A verified B takes precedence over a stale or
-   missing Herdr ID.
+   foreground generation, socket and peer. A change during the check
+   leaves identity unknown until a new independent check completes.
+   A verified B takes precedence over a stale or missing Herdr ID.
 3. Before native input, keep the existing admission fence and repeat
    the final check against the Delivery's exact target and session.
    Address the envelope to that original session. If verification
@@ -175,8 +149,7 @@ scan. These are design inputs and provide no measured convergence
 bound. Delivery stays blocked until someone completes recovery.
 
 The local account remains the trust boundary for its private
-configuration and registry. The hook frame adds no permission within
-that boundary.
+configuration and registry. The refresh adds no permission within that boundary.
 
 ## Provider evidence
 
@@ -207,3 +180,34 @@ the foreground PID and socket inode but did not run Azami's kernel peer
 verification or test Linux. An earlier run stopped at startup because
 the isolated hook could not use a tool shim. The scored run passed the
 installed executable directly.
+
+### Delayed registration with a running Worker
+
+A second isolated macOS trial ran the candidate Server and Worker,
+Herdr 0.9.5, and two stock Claude Code 2.1.348 panes. It used a private
+HOME, a disposable SQLite ledger and a loopback model stub. A control
+Task produced one user input and one correlated Receipt. After
+`/clear`, the receiving pane reported a new session. Its PID and
+socket stayed the same. The probe held only that PID's registration
+at the old session value and offered a second Task to the original
+placement.
+
+The Worker obtained one admission. The old UUID produced zero user
+inputs in the fixture transcripts and zero correlated Receipts in the
+ledger. The trial restored the current registration and stopped the
+fixture processes. This exercises the real Worker and Claude's UUID
+check with stale registration. It does not establish that zero bytes
+were written to the socket or that the admitted outcome was known.
+
+In a separate run the lead's socket path was temporarily unavailable
+when the Worker restarted. With the lead still in the foreground and
+its registration unchanged, the recovered seat could list Tasks and
+create a Task for the other Member. The Server regression checks that
+this evidence refuses seating and admission.
+
+The receipt control also passed with the receiving pane's socket path
+temporarily removed before starting the installed prompt hook. The
+real Worker and Server recorded one accepted input and one Receipt.
+The integration regression holds the provider's full native enumeration
+open while checking that the scoped Receipt still survives lost replies
+and Worker child replacement.

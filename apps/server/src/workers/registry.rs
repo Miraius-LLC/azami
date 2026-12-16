@@ -416,7 +416,7 @@ impl WorkerConnections {
         Some(nodes.get(node)?.projection.is_current())
     }
 
-    pub(super) fn confirm_message_notice_binding(
+    pub(super) fn confirm_input_binding(
         &self,
         destination: &SeatBinding,
         generation: &str,
@@ -426,14 +426,6 @@ impl WorkerConnections {
             .ok_or(LedgerError::DeliveryTransition(
                 azami_formation::TransitionError::InvalidDeliveryDestination,
             ))
-    }
-
-    pub(super) fn continuity_only(&self, destination: &SeatBinding) -> bool {
-        self.nodes().get(&destination.node_id).is_some_and(|node| {
-            matches!(node.projection.pane(&destination.pane_id), PaneView::Current(pane)
-                if pane.observation.session.as_ref().is_some_and(|session|
-                    session.session_id == destination.session_id && session.continuity_only))
-        })
     }
 
     fn recovery_binding(
@@ -1407,7 +1399,7 @@ mod tests {
         assert_eq!(connections.check_seating_bindings(&selection), Ok(()));
         assert!(
             connections
-                .confirm_message_notice_binding(&binding, "generation")
+                .confirm_input_binding(&binding, "generation")
                 .is_ok()
         );
 
@@ -1434,10 +1426,9 @@ mod tests {
         );
         assert!(
             connections
-                .confirm_message_notice_binding(&binding, "generation")
+                .confirm_input_binding(&binding, "generation")
                 .is_err()
         );
-        assert!(connections.continuity_only(&binding));
     }
 
     #[test]

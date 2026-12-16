@@ -714,6 +714,15 @@ pub mod native_input {
         request: RecordDeliveryReceiptRequest,
         budget: Duration,
     ) -> Result<RecordDeliveryReceiptRequest, HookReceiptValidationError> {
+        validate_hook_receipt_from_peer(host, request, budget, None).await
+    }
+
+    pub(super) async fn validate_hook_receipt_from_peer(
+        host: Option<&dyn WorkerHost>,
+        request: RecordDeliveryReceiptRequest,
+        budget: Duration,
+        peer_pid: Option<u32>,
+    ) -> Result<RecordDeliveryReceiptRequest, HookReceiptValidationError> {
         use HookReceiptValidationError::{
             EvidenceMissing, ObservationUnavailable, SessionMismatch,
         };
@@ -728,20 +737,18 @@ pub mod native_input {
         let retry_reserve = MAX_RECEIPT_RETRY_RESERVE.min(budget / 2);
         let retry_delay = MAX_RECEIPT_RETRY_DELAY.min(retry_reserve / 2);
         let first_deadline = deadline - retry_reserve;
-        let sessions = match until(first_deadline, host.native_sessions()).await {
-            Some(Ok(sessions)) => sessions,
+        let observed = || host.receipt_session_matches(&evidence.session_id, peer_pid);
+        let matches = match until(first_deadline, observed()).await {
+            Some(Ok(matches)) => matches,
             _ => {
                 tokio::time::sleep(retry_delay).await;
-                until(deadline, host.native_sessions())
+                until(deadline, observed())
                     .await
                     .and_then(Result::ok)
                     .ok_or(ObservationUnavailable)?
             }
         };
-        let mut matches = sessions
-            .iter()
-            .filter(|session| session.id == evidence.session_id);
-        if matches.next().is_none() || matches.next().is_some() {
+        if !matches {
             return Err(SessionMismatch);
         }
         Ok(request)
@@ -1699,23 +1706,17 @@ pub mod native_input {
         }
         let current = until(
             request.deadline,
-            host.native_socket_diagnostic(request.target),
+            host.native_socket_with_identity(request.target),
         )
         .await;
         match current {
-            Some(Ok(current)) if &current == socket => {}
+            Some(Ok((current, observed))) if &current == socket => {
+                if let Err(reason) = compare_native_identity(identity, &observed) {
+                    return defer_claude_input(offer, reason);
+                }
+            }
             Some(Err(reason)) => return defer_claude_input(offer, reason),
             _ => return defer_claude_input(offer, NativeRouteRejection::ObservationUnavailable),
-        }
-        let Some(Ok(sessions)) =
-            until(request.deadline, host.native_sessions_at(request.target)).await
-        else {
-            return defer_claude_input(offer, NativeRouteRejection::ObservationUnavailable);
-        };
-        if let Err(reason) = bound_session(sessions, request.target, request.expected_session)
-            .and_then(|current| compare_native_identity(identity, &current))
-        {
-            return defer_claude_input(offer, reason);
         }
         let payload = claude_payload(&identity.id, request.text);
         if Instant::now() >= request.deadline {
@@ -4230,13 +4231,14 @@ pub mod hook_receipts {
         provider: Option<&dyn azami_plugin::WorkerHost>,
         request: RecordDeliveryReceiptRequest,
         budget: Duration,
+        peer: &UnixStream,
     ) -> Result<RecordDeliveryReceiptRequest, super::native_input::HookReceiptValidationError> {
         use super::native_input::{
-            HookReceiptValidationError as Error, validate_hook_receipt_with_budget,
+            HookReceiptValidationError as Error, validate_hook_receipt_from_peer,
         };
 
         let delivery_id = receipt_delivery_id(&request).map(str::to_owned);
-        validate_hook_receipt_with_budget(provider, request, budget)
+        validate_hook_receipt_from_peer(provider, request, budget, hook_peer_pid(peer))
             .await
             .inspect_err(|error| {
                 let reason = match error {
@@ -4315,52 +4317,6 @@ pub mod hook_receipts {
         session_id: Cow<'a, str>,
         #[serde(borrow)]
         correlation_token: Cow<'a, str>,
-    }
-
-    #[derive(Deserialize, Serialize)]
-    #[serde(deny_unknown_fields)]
-    struct ClaudeSessionStart {
-        target: String,
-        session_id: String,
-        source: String,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum HookFrame<'a> {
-        Receipt(#[serde(borrow)] HookReport<'a>),
-        ClaudeSessionStart(ClaudeSessionStart),
-    }
-
-    /// Notify the local Worker without creating Delivery evidence.
-    pub async fn forward_claude_session_start(
-        path: &Path,
-        target: String,
-        session_id: String,
-        source: String,
-        deadline: Instant,
-    ) {
-        let report = ClaudeSessionStart {
-            target,
-            session_id,
-            source,
-        };
-        let Ok(bytes) = serde_json::to_vec(&report) else {
-            return;
-        };
-        if bytes.len() > MAX_REPORT_BYTES {
-            return;
-        }
-        let _ = timeout_at(deadline, async {
-            let mut stream = UnixStream::connect(path).await?;
-            if is_same_user(&stream, local_uid()) {
-                stream.write_all(&bytes).await?;
-                stream.shutdown().await?;
-                stream.read_exact(&mut [0]).await?;
-            }
-            Ok::<_, io::Error>(())
-        })
-        .await;
     }
 
     /// Why a framed receipt did not receive a durable acknowledgement.
@@ -5063,15 +5019,6 @@ pub mod hook_receipts {
             &self,
             read_budget: Duration,
         ) -> io::Result<(RecordDeliveryReceiptRequest, UnixStream)> {
-            self.receive_with_hints(read_budget, None).await
-        }
-
-        /// Accept lifecycle hints separately from the durable Receipt path.
-        pub async fn receive_with_hints(
-            &self,
-            read_budget: Duration,
-            host: Option<&dyn azami_plugin::WorkerHost>,
-        ) -> io::Result<(RecordDeliveryReceiptRequest, UnixStream)> {
             loop {
                 let (mut stream, _) = self.socket.accept().await.inspect_err(|error| {
                     log_intake_failure("read_report", "accept_failed", None, Some(error.kind()));
@@ -5080,16 +5027,8 @@ pub mod hook_receipts {
                     log_intake_failure("read_report", "peer_rejected", None, None);
                     continue;
                 }
-                match timeout(read_budget, read_hook_frame(&mut stream)).await {
-                    Ok(Ok(ParsedHook::Receipt(request))) => return Ok((*request, stream)),
-                    Ok(Ok(ParsedHook::ClaudeSessionStart(hint))) => {
-                        if let (Some(host), Some(peer)) = (host, hook_peer_pid(&stream)) {
-                            let target = azami_plugin::TargetId(hint.target);
-                            let _ =
-                                timeout(read_budget, host.claude_session_hint(&target, peer)).await;
-                        }
-                        let _ = timeout(Duration::from_millis(25), stream.write_all(b"H")).await;
-                    }
+                match timeout(read_budget, read_report(&mut stream)).await {
+                    Ok(Ok(request)) => return Ok((request, stream)),
                     Ok(Err(error)) => error.log(),
                     Err(_) => log_intake_failure("read_report", "read_timed_out", None, None),
                 }
@@ -5126,11 +5065,6 @@ pub mod hook_receipts {
         }
     }
 
-    enum ParsedHook {
-        Receipt(Box<RecordDeliveryReceiptRequest>),
-        ClaudeSessionStart(ClaudeSessionStart),
-    }
-
     fn hook_peer_pid(stream: &UnixStream) -> Option<u32> {
         #[cfg(target_os = "macos")]
         let pid =
@@ -5140,19 +5074,9 @@ pub mod hook_receipts {
         u32::try_from(pid).ok()
     }
 
-    #[cfg(test)]
     async fn read_report(
         stream: &mut (impl AsyncRead + Unpin),
     ) -> Result<RecordDeliveryReceiptRequest, ReportReadError> {
-        match read_hook_frame(stream).await? {
-            ParsedHook::Receipt(request) => Ok(*request),
-            ParsedHook::ClaudeSessionStart(_) => Err(ReportReadError::Malformed),
-        }
-    }
-
-    async fn read_hook_frame(
-        stream: &mut (impl AsyncRead + Unpin),
-    ) -> Result<ParsedHook, ReportReadError> {
         let mut bytes = Vec::new();
         stream
             .take((MAX_REPORT_BYTES + 1) as u64)
@@ -5161,22 +5085,8 @@ pub mod hook_receipts {
         if bytes.len() > MAX_REPORT_BYTES {
             return Err(ReportReadError::TooLarge);
         }
-        match serde_json::from_slice(&bytes).map_err(|_| ReportReadError::Malformed)? {
-            HookFrame::Receipt(report) => request_from_report(report)
-                .map(|request| ParsedHook::Receipt(Box::new(request)))
-                .ok_or(ReportReadError::Malformed),
-            HookFrame::ClaudeSessionStart(hint)
-                if !hint.target.is_empty()
-                    && !hint.session_id.is_empty()
-                    && matches!(
-                        hint.source.as_str(),
-                        "startup" | "resume" | "clear" | "compact" | "fork"
-                    ) =>
-            {
-                Ok(ParsedHook::ClaudeSessionStart(hint))
-            }
-            HookFrame::ClaudeSessionStart(_) => Err(ReportReadError::Malformed),
-        }
+        let report = serde_json::from_slice(&bytes).map_err(|_| ReportReadError::Malformed)?;
+        request_from_report(report).ok_or(ReportReadError::Malformed)
     }
 
     fn request_from_report(report: HookReport<'_>) -> Option<RecordDeliveryReceiptRequest> {
@@ -5209,19 +5119,6 @@ pub mod hook_receipts {
         use super::*;
 
         const TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
-        #[tokio::test]
-        async fn a_lifecycle_frame_cannot_enter_the_receipt_path() {
-            let frame = br#"{"target":"pane","session_id":"B","source":"fork"}"#;
-            assert!(matches!(
-                read_hook_frame(&mut frame.as_slice()).await.unwrap(),
-                ParsedHook::ClaudeSessionStart(_)
-            ));
-            assert!(matches!(
-                read_report(&mut frame.as_slice()).await,
-                Err(ReportReadError::Malformed)
-            ));
-        }
 
         #[test]
         fn receipt_socket_uses_the_absolute_runtime_directory_or_a_short_user_path() {
@@ -5328,9 +5225,9 @@ pub mod hook_receipts {
                                 .unwrap();
                             valid.shutdown().await.unwrap();
                         });
-                    let (request, _) = incoming.unwrap();
+                    let (request, peer) = incoming.unwrap();
                     assert!(matches!(
-                        validate_intake(None, request, Duration::from_secs(1)).await,
+                        validate_intake(None, request, Duration::from_secs(1), &peer).await,
                         Err(
                             crate::native_input::HookReceiptValidationError::ObservationUnavailable
                         )

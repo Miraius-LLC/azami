@@ -128,22 +128,10 @@ fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation) {
         return;
     };
     runtime.block_on(async {
-        let event = tokio::task::spawn_blocking(|| azami_cli::read_hook_event(io::stdin().lock()));
-        let Ok(Ok(Some(event))) = timeout_at(deadline, event).await else {
-            return;
-        };
-        let submission = match event {
-            azami_cli::HookEvent::Prompt(submission) => submission,
-            azami_cli::HookEvent::ClaudeSessionStart { session_id, source } => {
-                if !installed_codex && let Ok(target) = std::env::var("HERDR_PANE_ID") {
-                    azami_worker::hook_receipts::forward_claude_session_start(
-                        &socket, target, session_id, source, deadline,
-                    ).await;
-                }
-                return;
-            }
-        };
-        if let Err((delivery_id, failure)) = try_forward_until(
+        let submission =
+            tokio::task::spawn_blocking(|| azami_cli::read_hook_submission(io::stdin().lock()));
+        if let Ok(Ok(Some(submission))) = timeout_at(deadline, submission).await
+            && let Err((delivery_id, failure)) = try_forward_until(
                 &socket,
                 &submission.session_id,
                 &submission.prompt,
@@ -2498,13 +2486,14 @@ async fn run_worker(
                 #[cfg(unix)]
                 loop {
                     let (request, peer) = hook_listener
-                        .receive_with_hints(hook_deadline, host.as_deref())
+                        .receive_for_ack(hook_deadline)
                         .await
                         .map_err(hook_accept_error)?;
                     if let Ok(request) = azami_worker::hook_receipts::validate_intake(
                         host.as_deref(),
                         request,
                         hook_deadline,
+                        &peer,
                     )
                     .await
                     {

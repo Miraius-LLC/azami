@@ -9,14 +9,15 @@
 
 ## 2. Verify observation
 
-- [x] 2.1 Install and remove Claude SessionStart beside the existing hook. Preserve user hooks, Codex handling and Receipt settlement.
+- [x] 2.1 Keep the existing hook installation. Verify Receipt evidence without the input socket or a scan of other panes.
 - [ ] 2.2 Exercise an unlabelled, still-open foreground fork with no notification and with delayed registry visibility. Verify the Worker picker reaches B and the CLI selects B without a full pane scan on each tick.
-- [ ] 2.3 Test a background or wrong-pane report, a duplicate, a replaced PID, unchanged A on compact, and missing native evidence for B. Verify the diagnostic directs users to the current native delivery setup.
-- [x] 2.4 In the same foreground generation, switch A to B and back to A. Deliver the late B hint and omit A's hint. Verify fresh foreground, registration and peer evidence restores A.
+- [ ] 2.3 Exercise background and replaced processes in an isolated Worker trial. Verify the missing native evidence diagnostic.
+- [x] 2.4 In the same foreground generation, switch A to B and back to A. Verify independent evidence restores A without any lifecycle hints.
 
 ## 3. Verify delivery recovery before declaring it available
 
 - [ ] 3.1 Separately verify coordinator-authorized Member rebind and owning-Operator coordinator recovery when those changes are available. Check one eligible Delivery and its Receipt in each flow.
 - [ ] 3.2 Confirm that an A offer or pinned CLI call cannot follow B, an expired Message notice remains expired, and an unknown input outcome stays out of automatic resend.
 - [x] 3.3 Document the distinction between observing B and restoring delivery through the appropriate placement recovery path.
-- [x] 3.4 On macOS, switch after route selection and immediately before native input. Verify zero input at the destination before enabling publication. Reject a previously issued picker reference at the final seating check after the observation becomes continuity-only.
+- [x] 3.4 On macOS, switch after route selection and immediately before native input. Confirm the guarded path sends zero bytes when its resolver observes B. Treat the real delayed-registration trial as a separate publication gate. Reject a previously issued picker reference at the final seating check after the observation becomes continuity-only.
+- [x] 3.5 Exercise delayed registration with a real macOS Worker and Claude in disposable settings. Confirm zero accepted user inputs and zero Receipts for the old UUID. Check a positive control on the same route.
