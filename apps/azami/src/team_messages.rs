@@ -438,6 +438,9 @@ fn message_metadata_json(receipt: &TeamMessageReceipt) -> Value {
 fn notice_label(state: &str, short: bool) -> String {
     let state = match state {
         "pending" => "pending",
+        "binding_changed" => "binding-changed",
+        "observation_unavailable" => "observation-unavailable",
+        "retrying" => "retrying",
         "skipped_capacity" => "capacity",
         "expired" => "expired",
         "suppressed" => "suppressed",
@@ -451,6 +454,31 @@ fn notice_label(state: &str, short: bool) -> String {
         format!("cli-message-notice-short-{state}")
     } else {
         format!("cli-message-notice-{state}")
+    }
+}
+
+fn notice_status(state: &str) -> &'static str {
+    match state {
+        "received" | "turn_started" => "delivered",
+        "pending" => "pending",
+        "binding_changed" | "observation_unavailable" | "retrying" => "held",
+        "skipped_capacity" | "expired" | "suppressed" | "deferred" | "not_registered" => {
+            "not_delivered"
+        }
+        _ => "unknown",
+    }
+}
+
+fn notice_follow_up(state: &str, language: Language) -> Option<String> {
+    matches!(notice_status(state), "held" | "not_delivered" | "unknown")
+        .then(|| render(language, "cli-message-notice-follow-up", &[]))
+}
+
+fn add_notice_json(result: &mut Value, state: &str, language: Language) {
+    result["notice_state"] = json!(state);
+    result["notice_status"] = json!(notice_status(state));
+    if let Some(next) = notice_follow_up(state, language) {
+        result["notice_next"] = json!(next);
     }
 }
 
@@ -483,16 +511,17 @@ fn render_announcement(
             .recipients
             .iter()
             .map(|recipient| {
-                json!({
-                    "team_id": recipient.team_id, "member_id": recipient.member_id,
-                    "notice_state": recipient.notice_state,
-                })
+                let mut result =
+                    json!({"team_id": recipient.team_id, "member_id": recipient.member_id});
+                add_notice_json(&mut result, &recipient.notice_state, language);
+                result
             })
             .collect();
         write_json(
             &mut output,
             &json!({"result": {
                 "command_id": command, "recorded": recipients.len(), "recipients": recipients,
+                "lookup_command": recovery,
             }}),
         )?;
     } else {
@@ -515,12 +544,12 @@ fn render_announcement(
                 render(language, &notice_label(&recipient.notice_state, true), &[])
             )?;
         }
-        if receipt.recipients.iter().any(|recipient| {
-            !matches!(
-                recipient.notice_state.as_str(),
-                "pending" | "received" | "turn_started"
-            )
-        }) {
+        if let Some(next) = receipt
+            .recipients
+            .iter()
+            .find_map(|recipient| notice_follow_up(&recipient.notice_state, language))
+        {
+            writeln!(output, "{next}")?;
             writeln!(
                 output,
                 "{}",
@@ -542,22 +571,32 @@ fn write_receipt(
     let mut output = io::stdout().lock();
     let result = if json {
         let mut result = message_metadata_json(receipt);
-        result["notice_state"] = json!(receipt.notice_state);
+        add_notice_json(&mut result, &receipt.notice_state, language);
         result["command_id"] = json!(command_id);
+        result["lookup_command"] = json!(recovery);
         write_json(&mut output, &json!({"result": result}))
     } else {
-        writeln!(
-            output,
-            "{} {} → {} / {}\n{}: {}\n{}\n{}",
-            render(language, "cli-message-recorded", &[]),
-            receipt.message_id.escape_debug(),
-            receipt.recipient_team_id.escape_debug(),
-            receipt.recipient_member_id.escape_debug(),
-            render(language, "cli-message-notice", &[]),
-            render(language, &notice_label(&receipt.notice_state, false), &[]),
-            render(language, "cli-message-recipient-can-read", &[]),
-            recovery,
-        )
+        (|| {
+            writeln!(
+                output,
+                "{} {} → {} / {}\n{}: {}",
+                render(language, "cli-message-recorded", &[]),
+                receipt.message_id.escape_debug(),
+                receipt.recipient_team_id.escape_debug(),
+                receipt.recipient_member_id.escape_debug(),
+                render(language, "cli-message-notice", &[]),
+                render(language, &notice_label(&receipt.notice_state, false), &[]),
+            )?;
+            if let Some(next) = notice_follow_up(&receipt.notice_state, language) {
+                writeln!(output, "{next}")?;
+            }
+            writeln!(
+                output,
+                "{}",
+                render(language, "cli-message-recipient-can-read", &[])
+            )?;
+            writeln!(output, "{recovery}")
+        })()
     };
     result
         .and_then(|()| output.flush())
