@@ -13,8 +13,11 @@ foreground session.
 - Accept Claude Code SessionStart notifications from Azami's installed
   hook on the existing private Worker hook socket.
 - Resolve Claude session identity from the verified foreground process
-  and its current native registration. Use the same identity for Worker
-  observation, native delivery and CLI Member binding checks.
+  and its current native registration. Reconcile panes with missing
+  provider IDs even if the lifecycle hint is lost.
+- Keep ordinary reads and writes available for a matching occupied
+  seat during a socket-only interruption. Require complete evidence
+  for selecting a replacement or sending native input.
 - Keep SessionStart independent of seat recovery. The existing explicit
   placement change remains the authority for transferring access.
 
@@ -28,5 +31,6 @@ foreground session.
 ## Impact
 
 The change affects Claude hook settings and local intake, the Worker
-observation and native route, and the CLI's local Member lookup. Server
-RPCs, ledger records and user-facing commands keep their existing shape.
+observation and native route, and the CLI's local Member lookup. The
+existing observation report may carry a continuity-only indicator.
+Server RPCs, ledger records and user-facing commands stay the same.
