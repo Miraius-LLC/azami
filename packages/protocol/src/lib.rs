@@ -108,9 +108,6 @@ pub const MEMBER_IDENTITY_CAPABILITY: &str = "worker.member_identity";
 /// Inspect the authenticated Node before replacing its enrollment.
 pub const WORKER_ENROLLMENT_INSPECTION_CAPABILITY: &str = "worker.enrollment-inspection";
 
-/// Minimal deployment pane inventory authorized by a current Member seat.
-pub const MEMBER_PANE_LIST_CAPABILITY: &str = "formation.member-pane-list";
-
 /// Optional Member evidence in the existing Run status response.
 pub const RUN_MEMBER_STATUS_CAPABILITY: &str = "formation.run-member-status";
 /// Read-only native readiness checks and linked deferred Delivery successors.

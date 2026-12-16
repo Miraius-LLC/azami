@@ -13,7 +13,7 @@ anchor = "preregistration"
 
 ## Preregistration
 
-Compare seated `team list`, `member list --team run:matrix`, and
+Compare seated `team list`, `member list --team run:entry-compat`, and
 `pane list` in JSON mode before and after moving them to shared entry.
 The primary measures are successful connections and application RPCs
 including negotiation. Require one connection and two RPCs per candidate
@@ -30,8 +30,8 @@ two-seat Team. Warm the services and start a new CLI process each time.
 Use loopback, one sample at a time, and the shared resource queue.
 Record the build revisions and binary digests, toolchain, platform,
 CPU count and competing load. Preserve the raw sample records and
-normalized output checks. Ignore cursor bytes only if the fixture
-returns different but behaviorally equivalent cursors.
+normalized output checks. Normalize the generated Node ID for the single Worker only. The
+one-Team comparison expects an empty continuation cursor.
 
 For each command take one warm-up pair, two A/A pairs, and five A/B
 pairs, alternating side order across pairs. Stop on output, authorization,

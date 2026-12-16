@@ -261,13 +261,14 @@ impl RunLifecycle {
         &self,
         principal: &RunPrincipal,
         id: &RunId,
+        entry: Option<MemberReadScope<'_>>,
     ) -> Result<Vec<String>, ReadRunError> {
         let denied = || LoadRunError::from(crate::RunAuthorizationError::Denied);
         let RunPrincipal::Member { member, role, .. } = principal else {
             return Err(denied().into());
         };
         let (run, _) = self
-            .read_projection(principal, id, RunIntent::Status, None)
+            .read_projection(principal, id, RunIntent::Status, entry)
             .await?;
         if run.is_ended() {
             return Err(denied().into());
