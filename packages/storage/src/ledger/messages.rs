@@ -7,6 +7,7 @@ use sqlx::FromRow;
 use thiserror::Error;
 
 use super::message_notices;
+pub use super::message_notices::MessageNotice;
 use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, NewLedgerEvent,
     Run, RunEvent, RunId, RunTransition, SCHEMA_VERSION, Storage, append, database_time_ms,
@@ -121,7 +122,7 @@ pub enum MessageAuthor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageWriteReceipt {
     pub receipt: MessageReceipt,
-    pub notice_state: &'static str,
+    pub notice: MessageNotice,
 }
 
 /// A preparation accepted under the original sender's verified placement.
@@ -274,7 +275,7 @@ fn receipt(
     command: &str,
     accepted_ms: i64,
     intent: Intent,
-    notice_state: &'static str,
+    notice: MessageNotice,
 ) -> MessageWriteReceipt {
     MessageWriteReceipt {
         receipt: MessageReceipt {
@@ -283,7 +284,7 @@ fn receipt(
             recipient: intent.recipient.endpoint,
             accepted_ms,
         },
-        notice_state,
+        notice,
     }
 }
 

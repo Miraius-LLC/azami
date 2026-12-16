@@ -449,7 +449,13 @@ async fn contract(storage: Storage) {
             .unwrap(),
         MessageOutcome::Unavailable
     );
-    assert_eq!(first_write.notice_state, "pending");
+    assert!(matches!(
+        first_write.notice,
+        MessageNotice::Pending {
+            retrying: false,
+            ..
+        }
+    ));
     assert_eq!(replay.unwrap(), first_write);
     let first = first_write.receipt.clone();
     assert_eq!(consumed.load(std::sync::atomic::Ordering::Relaxed), 2);
@@ -1213,7 +1219,13 @@ async fn placement_changes(
         )
         .await
         .unwrap();
-    assert_eq!(committed.notice_state, "pending");
+    assert!(matches!(
+        committed.notice,
+        MessageNotice::Pending {
+            retrying: false,
+            ..
+        }
+    ));
     let [moved, successor] = swap(storage, other, bystander, "fixture-move").await;
     let verify_old = |current: &MessagePlacement| {
         (current.epoch == other.placement.event_id && current.role == other.placement.seat.role)
@@ -1245,7 +1257,7 @@ async fn placement_changes(
     let [returned, _] = swap(storage, &moved, &successor, "fixture-return").await;
     storage.sweep_messages().await.unwrap();
     let mut suppressed = committed;
-    suppressed.notice_state = "suppressed";
+    suppressed.notice = MessageNotice::State("suppressed");
     assert_eq!(
         storage
             .lookup_message(lead.scope(), &notice.command_id)
@@ -1561,7 +1573,7 @@ async fn notice_reservations(
         panic!("expiry must preserve the Message receipt");
     };
     assert_eq!(current.receipt.id, message);
-    assert_eq!(current.notice_state, "expired");
+    assert_eq!(current.notice, MessageNotice::State("expired"));
 }
 
 async fn sweep_full_batch(storage: &Storage, lead: &Seat, route: MessageRoute) {
