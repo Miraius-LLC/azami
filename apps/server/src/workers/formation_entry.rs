@@ -1405,6 +1405,10 @@ impl WorkerTransport {
     fn confirm_wait_observation(&self, pending: &PreparedEntry) -> Result<(), LedgerError> {
         match self.formation_observation(&pending.binding) {
             Ok(Some(observation)) if observation == pending.observation => Ok(()),
+            // The session still matches, but this Reader predates the Worker connection.
+            Ok(Some((generation, _))) if generation != pending.observation.0 => {
+                Err(LedgerError::MemberObservationUnavailable)
+            }
             Ok(None) => Err(LedgerError::MemberObservationUnavailable),
             _ => Err(LedgerError::SeatBindingChanged),
         }

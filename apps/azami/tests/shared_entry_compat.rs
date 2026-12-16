@@ -1027,6 +1027,15 @@ async fn start_worker(
     binary: &Path,
     operator: &Client,
 ) -> (Child, Vec<SeatAdd>) {
+    start_worker_after(fixture, binary, operator, None).await
+}
+
+async fn start_worker_after(
+    fixture: &Fixture,
+    binary: &Path,
+    operator: &Client,
+    previous: Option<&azami_client::PickerPaneObservation>,
+) -> (Child, Vec<SeatAdd>) {
     let mut worker = fixture_command(fixture.directory.path(), binary)
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
@@ -1054,6 +1063,12 @@ async fn start_worker(
             ] {
                 if let Some(view) = view.panes.iter().find(|view| view.pane.pane_id == pane)
                     && let Some(revision) = &view.binding_revision
+                    && previous.is_none_or(|old| {
+                        pane != old.pane.pane_id
+                            || (view.node_id == old.node_id
+                                && view.pane.session.session_id == old.pane.session.session_id
+                                && old.binding_revision.as_ref() != Some(revision))
+                    })
                 {
                     seats.push(SeatAdd {
                         role_id: role.into(),
@@ -1077,7 +1092,7 @@ async fn start_worker(
         }
     })
     .await
-    .expect("real Worker published both fake panes");
+    .expect("real Worker published both fake panes with the required current revisions");
     (worker, seats)
 }
 
@@ -3602,7 +3617,13 @@ async fn check_wait_replacement(all_open: bool) {
             None,
         )
         .await;
-        reply["result"]["next_cursor"].as_str().map(str::to_owned)
+        Some(
+            reply["result"]["next_cursor"]
+                .as_str()
+                .filter(|cursor| !cursor.is_empty())
+                .expect("all-open wait returned a continuation cursor")
+                .to_owned(),
+        )
     } else {
         None
     };
@@ -3616,6 +3637,7 @@ async fn check_wait_replacement(all_open: bool) {
     if let Some(cursor) = &cursor {
         args.extend(["--progress", "--after", cursor]);
     }
+    let initial = all_open.then(|| trace.pause_execute());
     let wait = fixture_command(fixture.directory.path(), binary)
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env("HERDR_PANE_ID", PANE)
@@ -3628,13 +3650,49 @@ async fn check_wait_replacement(all_open: bool) {
         .spawn()
         .unwrap();
     let mut wait = std::pin::pin!(wait.wait_with_output());
-    // The open and first batch reach the Server before the Worker is stopped.
-    trace.wait_for_calls(EXECUTE_ENTRY, 2).await;
+    if let Some((initial, release_initial)) = initial {
+        timeout(Duration::from_secs(5), initial)
+            .await
+            .unwrap()
+            .unwrap();
+        let (held, release_held) = trace.pause_execute();
+        release_initial.send(()).unwrap();
+        timeout(Duration::from_secs(5), held)
+            .await
+            .unwrap()
+            .unwrap();
+        // Keep the issued Reader in the same Server, but replace its Worker
+        // generation before the first continuation reaches the Server.
+        let previous = operator
+            .read_picker_view(azami_client::ReadPickerViewRequest::default())
+            .await
+            .unwrap()
+            .panes
+            .into_iter()
+            .find(|pane| {
+                pane.pane.pane_id == PANE
+                    && pane.pane.session.session_id == SESSION
+                    && pane.binding_revision.is_some()
+            })
+            .expect("coordinator has a current binding before Worker shutdown");
+        stop(&mut worker).await;
+        (worker, _) = start_worker_after(&fixture, binary, &operator, Some(&previous)).await;
+        trace.take();
+        release_held.send(()).unwrap();
+        tokio::select! {
+            result = &mut wait => panic!("wait exited after the Worker reconnected: {:?}", result.unwrap()),
+            () = trace.wait_for_calls(EXECUTE_ENTRY, 2) => {}
+        }
+        assert!(trace.take().contains(&PREPARE_ENTRY));
+    } else {
+        trace.wait_for_calls(EXECUTE_ENTRY, 2).await;
+        trace.take();
+    }
     stop(&mut worker).await;
     // Force the observation gap on the outgoing Server before replacing it.
     tokio::select! {
         result = &mut wait => panic!("wait exited before the replacement: {:?}", result.unwrap()),
-        () = trace.wait_for_calls_within(PREPARE_ENTRY, 2, Duration::from_secs(10)) => {}
+        () = trace.wait_for_calls_within(PREPARE_ENTRY, 1, Duration::from_secs(10)) => {}
     }
     fixture.restart(binary).await;
     let trace = fixture.trace.as_ref().unwrap();
@@ -3672,6 +3730,52 @@ async fn check_wait_replacement(all_open: bool) {
     assert_eq!(status.code(), Some(6), "{denial}");
     assert_eq!(denial["failed_task_id"], "task:unavailable-to-the-member");
     assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY, EXECUTE_ENTRY]);
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+async fn pending_open_wait_refuses_a_closed_team_without_repreparing() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    let (initial, release_initial) = trace.pause_execute();
+    let (status, failure) = {
+        let args = ["task", "wait", "--team", TEAM, "--timeout", "8"];
+        let wait = fixture.invoke_from(binary, PANE, &args, None, false);
+        let mut wait = std::pin::pin!(wait);
+        tokio::select! {
+            result = &mut wait => panic!("wait exited before opening its Reader: {result:?}"),
+            reached = initial => reached.unwrap(),
+        }
+        let (held, release_held) = trace.pause_execute();
+        release_initial.send(()).unwrap();
+        tokio::select! {
+            result = &mut wait => panic!("wait exited before the held read: {result:?}"),
+            reached = held => reached.unwrap(),
+        }
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into()))
+            .unwrap()
+            .end_run(azami_client::EndRunRequest {
+                run_id: TEAM.into(),
+                command_id: "end-before-held-open-wait".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        trace.take();
+        release_held.send(()).unwrap();
+        timeout(Duration::from_secs(3), &mut wait).await.unwrap()
+    };
+    assert_eq!(status.code(), Some(6), "{failure}");
+    assert_eq!(failure["code"], "team_actor_required");
+    assert_eq!(failure["retry_safe"], false);
+    assert!(
+        trace.take().is_empty(),
+        "authorization failure triggered another RPC"
+    );
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
