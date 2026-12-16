@@ -65,6 +65,9 @@ impl RequestedEntry {
             Route::TaskList
             | Route::MemberShow
             | Route::TeamShow
+            | Route::TeamList
+            | Route::MemberList
+            | Route::PaneList
             | Route::MessageRead
             | Route::MessageWrite
             | Route::TaskClose
@@ -99,6 +102,8 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             || request.target_ids.iter().any(|id| !valid_id(id))
             || (!request.team_id.is_empty() && !valid_id(&request.team_id))
             || (request.team_name.is_some() && !request.team_id.is_empty())
+            || (matches!(route, Route::TeamList | Route::PaneList)
+                && (request.team_name.is_some() || !request.team_id.is_empty()))
             || (writes && !valid_id(&request.command_id))
             || (!writes && !message_write && !request.command_id.is_empty())
             || (message_write
@@ -291,7 +296,11 @@ use azami_storage::{LedgerError, MemberEntryAccess, MemberEntryAuthorization, Me
 
 fn placement_access(route: Route) -> MemberEntryAccess {
     match route {
-        Route::TeamShow | Route::MessageRead => MemberEntryAccess::ReadSnapshot,
+        Route::TeamShow
+        | Route::MessageRead
+        | Route::TeamList
+        | Route::MemberList
+        | Route::PaneList => MemberEntryAccess::ReadSnapshot,
         _ => MemberEntryAccess::WriterFence,
     }
 }
@@ -581,8 +590,14 @@ impl WorkerTransport {
                     .await
             }
             None => {
-                let distinguish_unseated =
-                    matches!(scope.route, Route::TeamShow | Route::MemberShow);
+                let distinguish_unseated = matches!(
+                    scope.route,
+                    Route::TeamShow
+                        | Route::MemberShow
+                        | Route::MemberList
+                        | Route::TeamList
+                        | Route::PaneList
+                );
                 self.storage
                     .with_member_entry_authority(
                         query,
@@ -751,7 +766,11 @@ fn operation_authorized(
             recipient: &seat.member,
         }),
         Route::TeamShow if placement.ended => permits(RunIntent::ReadLateDeliveryReceipts),
-        Route::TeamShow | Route::MemberShow => permits(RunIntent::Status),
+        Route::TeamShow
+        | Route::MemberShow
+        | Route::MemberList
+        | Route::TeamList
+        | Route::PaneList => permits(RunIntent::Status),
         Route::MessageRead | Route::MessageWrite | Route::TaskClose | Route::TaskCancel => true,
     }
 }
@@ -1220,6 +1239,56 @@ impl WorkerTransport {
         result
     }
 
+    async fn prepared_team_directory(
+        &self,
+        pending: &PreparedEntry,
+        token: &str,
+        request: &azami_protocol::azami::v1::ListActiveTeamsRequest,
+    ) -> Result<azami_protocol::azami::v1::ListActiveTeamsResponse, ConnectError> {
+        use crate::formation_reads::{read_error, team_directory_limit, team_directory_response};
+        use azami_application::{LoadRunError, ReadRunError};
+
+        let limit = self.finish_prepared_attempt(pending, token, team_directory_limit(request))?;
+        let placement = pending
+            .placements
+            .first()
+            .ok_or_else(member_selection_no_match)?;
+        let teams = self
+            .storage
+            .read_member_directory_snapshot(
+                MemberEntryQuery {
+                    binding: &pending.binding,
+                    team: None,
+                    team_name: None,
+                    authorize: None,
+                    allow_ended_coordinator: false,
+                    infer_task: false,
+                },
+                (&pending.origin, &pending.worker_digest),
+                |placements| {
+                    self.consume_read_proof(
+                        &PreparedEntry {
+                            placements,
+                            ..pending.clone()
+                        },
+                        token,
+                    )
+                },
+            )
+            .await
+            .map_err(|error| read_error(ReadRunError::Load(LoadRunError::from(error))));
+        let teams = self.finish_prepared_attempt(pending, token, teams)?;
+        let directory = azami_application::authorize_team_directory(
+            &teams,
+            &prepared_principal(pending, placement),
+            request.machine_id.as_deref(),
+        )
+        .map_err(|error| read_error(ReadRunError::Load(LoadRunError::from(error))))?;
+        self.confirm_entry_live(pending)
+            .map_err(|_| EntryError::Rejected.rpc_error())?;
+        team_directory_response(directory, request, limit)
+    }
+
     async fn execute_prepared_read(
         &self,
         command: WireCommand,
@@ -1302,7 +1371,35 @@ impl WorkerTransport {
                     ..Default::default()
                 }))
             }
-            WireCommand::Show(request) if matches!(route, Route::TeamShow | Route::MemberShow) => {
+            WireCommand::ListTeams(request) if route == Route::TeamList => {
+                pending.check_payload(Intent::TeamList(&request))?;
+                WireResult::Teams(Box::new(
+                    self.prepared_team_directory(&pending, token, &request)
+                        .await?,
+                ))
+            }
+            WireCommand::ListPanes(request)
+                if route == Route::PaneList && request.run_id.is_empty() =>
+            {
+                pending.check_payload(Intent::PaneList)?;
+                self.consume_prepared_read(&pending, token).await?;
+                let panes = crate::run_commands::member_pane_inventory(&self.connections);
+                self.confirm_entry_live(&pending)
+                    .map_err(|_| EntryError::Rejected.rpc_error())?;
+                WireResult::Panes(Box::new(panes))
+            }
+            WireCommand::Show(request)
+                if matches!(
+                    route,
+                    Route::TeamShow | Route::MemberShow | Route::MemberList
+                ) =>
+            {
+                if route == Route::MemberList {
+                    pending.check_payload(Intent::MemberList)?;
+                    if request.message_recipients_only != pending.request.team.is_some() {
+                        return Err(EntryError::Rejected.rpc_error());
+                    }
+                }
                 if pending.request.team.as_deref().unwrap_or_default() != request.run_id {
                     return Err(EntryError::Rejected.rpc_error());
                 }
@@ -1687,7 +1784,12 @@ mod tests {
 
     const NAMED_ORIGIN: &str = "https://named-team-filter.invalid";
     const NAMED_PAIRING: [u8; 32] = [173; 32];
-    const NAMED_CREDENTIAL: [u8; 32] = [174; 32];
+    const NAMED_WORKER_TOKEN: &str = "fixture-worker";
+    const NAMED_CREDENTIAL: [u8; 32] = [
+        0x49, 0xe9, 0x07, 0x71, 0x9f, 0xa5, 0x3f, 0x1b, 0x00, 0xe4, 0x3d, 0x87, 0x21, 0x62, 0x0f,
+        0x42, 0x97, 0x9c, 0x31, 0x11, 0x7e, 0xd4, 0x6d, 0xaa, 0x3f, 0xad, 0xf3, 0x20, 0xae, 0xf9,
+        0x4b, 0x4e,
+    ];
 
     async fn named_team_fixture(
         storage: &Arc<Storage>,
@@ -1999,7 +2101,7 @@ mod tests {
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let _reader = storage.register_ledger_reader().await.unwrap();
         let (lifecycle, binding, name) = named_team_fixture(&storage, false).await;
-        let transport = WorkerTransport::new(
+        let transport = Arc::new(WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(60),
             azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
@@ -2007,7 +2109,7 @@ mod tests {
                 client: None,
                 worker: None,
             },
-        );
+        ));
         transport.connections.connect(
             &binding.node_id,
             "generation",
@@ -2188,59 +2290,156 @@ mod tests {
 
         let (pending_list, list_proof) = prepare(list, Some(&lead)).await;
         let (pending_show, show_proof) = prepare(Intent::TeamShow, Some(&lead)).await;
-        let task = "task:absent";
-        for (intent, command) in [
+        let task = TaskId("task:single-use-cancel".into());
+        lifecycle
+            .create_task(
+                &RunCommand {
+                    run: &lead,
+                    command_id: "single-use-cancel",
+                    occurred_at: 3,
+                },
+                &RunPrincipal::Member {
+                    run: lead.clone(),
+                    member: MemberId("actor".into()),
+                    role: RoleId("lead".into()),
+                    binding: binding.clone(),
+                },
+                Task {
+                    id: task.clone(),
+                    member: MemberId("assignee".into()),
+                    summary: "Fixture".into(),
+                    touching: vec![],
+                    acceptance: vec!["Check the fixture".into()],
+                },
+            )
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = Arc::clone(&transport).router(true);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let request = |method| {
+            http.post(format!("http://{address}/azami.v1.WorkerService/{method}"))
+                .header(header::HOST, NAMED_ORIGIN.strip_prefix("https://").unwrap())
+                .header(header::CONTENT_TYPE, "application/proto")
+                .header("connect-protocol-version", "1")
+                .bearer_auth(NAMED_WORKER_TOKEN)
+        };
+        let missing = "task:absent";
+        for (intent, target, command, expected) in [
             (
-                Intent::TaskClose { task },
+                Intent::TaskClose { task: missing },
+                missing,
                 WireCommand::from(azami_protocol::azami::v1::CloseAssignmentRequest {
                     run_id: lead.0.clone(),
-                    assignment_id: task.into(),
+                    assignment_id: missing.into(),
                     command_id: "completion-command".into(),
                     ..Default::default()
                 }),
+                Some("assignment_not_found"),
             ),
             (
                 Intent::TaskCancel {
-                    task,
+                    task: &task.0,
                     reason: "original",
                 },
+                &task.0,
                 WireCommand::from(azami_protocol::azami::v1::CancelAssignmentRequest {
                     run_id: lead.0.clone(),
-                    assignment_id: task.into(),
+                    assignment_id: task.0.clone(),
                     command_id: "completion-command".into(),
                     reason: "changed".into(),
                     ..Default::default()
                 }),
+                Some("formation_preparation_rejected"),
+            ),
+            (
+                Intent::TaskCancel {
+                    task: &task.0,
+                    reason: "original",
+                },
+                &task.0,
+                WireCommand::from(azami_protocol::azami::v1::CancelAssignmentRequest {
+                    run_id: lead.0.clone(),
+                    assignment_id: task.0.clone(),
+                    command_id: "completion-command".into(),
+                    reason: "original".into(),
+                    ..Default::default()
+                }),
+                None,
             ),
         ] {
-            let (pending, proof) = prepare(intent, Some(&lead)).await;
-            let result = transport
-                .execute_prepared_write(
-                    command,
-                    &pending,
-                    proof.expose_secret(),
-                    NAMED_ORIGIN,
-                    &NAMED_CREDENTIAL,
+            let prepared = request("PrepareFormationEntry")
+                .body(
+                    connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
+                        version: 1,
+                        route: i32::from(intent.route() as u8).into(),
+                        team_id: lead.0.clone(),
+                        pane_id: binding.pane_id.clone(),
+                        session_id: binding.session_id.clone(),
+                        target_ids: vec![target.to_owned()],
+                        command_id: "completion-command".into(),
+                        payload_digest: intent.payload_digest().to_vec(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
                 )
-                .await;
-            let failure = transport
-                .finish_prepared_attempt(&pending, proof.expose_secret(), result)
-                .unwrap_err();
-            let expected = match intent {
-                Intent::TaskClose { .. } => "assignment_not_found",
-                _ => "formation_preparation_rejected",
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            let proof = prepared.headers()[FORMATION_PREPARATION_HEADER].clone();
+            let body = connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
+                command: Some(command),
+                ..Default::default()
+            })
+            .unwrap();
+            let execute = || {
+                request("ExecuteFormationEntry")
+                    .header(FORMATION_PREPARATION_HEADER, proof.clone())
+                    .body(body.clone())
+                    .send()
             };
-            assert_eq!(failure.message.as_deref(), Some(expected));
-            assert!(
-                transport
-                    .formation_preparations
-                    .lock()
-                    .unwrap()
-                    .inspect(proof.expose_secret(), Instant::now())
-                    .is_none()
-            );
+            let first = execute().await.unwrap();
+            if let Some(expected) = expected {
+                assert!(!first.status().is_success());
+                let error: serde_json::Value =
+                    serde_json::from_slice(&first.bytes().await.unwrap()).unwrap();
+                assert_eq!(error["message"], expected);
+            } else {
+                assert!(first.status().is_success());
+                let response: ExecuteFormationEntryResponse =
+                    connectrpc::codec::decode_proto(&first.bytes().await.unwrap()).unwrap();
+                assert!(matches!(response.result, Some(WireResult::CanceledTask(_))));
+            }
+            let replay = execute().await.unwrap();
+            assert_eq!(replay.status(), axum::http::StatusCode::FORBIDDEN);
+            let error: serde_json::Value =
+                serde_json::from_slice(&replay.bytes().await.unwrap()).unwrap();
+            assert_eq!(error["message"], "formation_preparation_rejected");
         }
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
         let before = storage.read_run_events(&lead).await.unwrap();
+        assert_eq!(
+            before
+                .iter()
+                .filter(|record| {
+                    record.entry.command_id.as_deref() == Some("completion-command")
+                        && matches!(
+                            record.entry.event.transition,
+                            azami_formation::RunTransition::CancelTask { .. }
+                        )
+                })
+                .count(),
+            1
+        );
         let other = Arc::new(WorkerTransport::new(
             Arc::new(Storage::connect(url).await.unwrap()),
             Duration::from_secs(60),

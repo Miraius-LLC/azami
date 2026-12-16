@@ -450,7 +450,11 @@ async fn complete_task(
     binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<(MemberArgs, String, WireResult), Failure> {
     let prepared = prepare(selector, intent, Some(id), false, binding, deadline()?)
-        .await?
+        .await
+        .map_err(|error| Failure::SelectedActor {
+            mode: "member",
+            error: Box::new(error),
+        })?
         .ok_or_else(incompatible)?;
     let selected = actor(&prepared)?;
     let result = prepared
@@ -948,6 +952,8 @@ async fn read_message_from(
 pub(super) enum ContextViews {
     Status(Vec<azami_client::ReadRunStatusResponse>),
     Inbox(Vec<azami_client::ReadInboxResponse>),
+    Teams(azami_client::ListActiveTeamsResponse),
+    Panes(azami_client::ListMemberPanesResponse),
 }
 
 pub(super) struct PreparedContexts {
@@ -996,9 +1002,12 @@ pub(super) async fn contexts(
                 ..Default::default()
             })
         }
-        Intent::MemberShow | Intent::TeamShow => {
+        Intent::TeamList(request) => WireCommand::from(request.clone()),
+        Intent::PaneList => WireCommand::from(azami_client::ListMemberPanesRequest::default()),
+        Intent::MemberShow | Intent::MemberList | Intent::TeamShow => {
             WireCommand::from(azami_client::ReadRunStatusRequest {
                 run_id: scoped_team,
+                message_recipients_only: matches!(intent, Intent::MemberList) && team.is_some(),
                 ..Default::default()
             })
         }
@@ -1022,16 +1031,20 @@ pub(super) async fn contexts(
         {
             ContextViews::Inbox(pages.contexts)
         }
-        (Intent::MemberShow | Intent::TeamShow, WireResult::Statuses(statuses))
-            if statuses.contexts.len() == actors.len()
-                && statuses
-                    .contexts
-                    .iter()
-                    .zip(&actors)
-                    .all(|(status, actor)| status.run_id == actor.run) =>
+        (
+            Intent::MemberShow | Intent::MemberList | Intent::TeamShow,
+            WireResult::Statuses(statuses),
+        ) if statuses.contexts.len() == actors.len()
+            && statuses
+                .contexts
+                .iter()
+                .zip(&actors)
+                .all(|(status, actor)| status.run_id == actor.run) =>
         {
             ContextViews::Status(statuses.contexts)
         }
+        (Intent::TeamList(_), WireResult::Teams(teams)) => ContextViews::Teams(*teams),
+        (Intent::PaneList, WireResult::Panes(panes)) => ContextViews::Panes(*panes),
         _ => return Err(incompatible()),
     };
     let origin = binding.as_ref().ok_or_else(incompatible)?.origin.clone();
@@ -1113,6 +1126,7 @@ pub(super) fn write_prepared_scoped_read(
             statuses = Vec::new().into_iter();
             pages = values.into_iter();
         }
+        _ => return Err(incompatible()),
     }
     let mut values = Vec::new();
     let mut terminal = Vec::new();

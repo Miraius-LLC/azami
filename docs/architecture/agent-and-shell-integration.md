@@ -14,9 +14,9 @@ describe the planned Web UI and MCP surfaces.
 
 ## Member pane inventory API
 
-The development server advertises `formation.member-pane-list` when Member
-credentials are supported. `ListMemberPanes` requires a verified current Member
-in the requested active Team. Ordinary Members and coordinators may see Node
+Seated `azami pane list` uses shared Formation Prepare and Execute. The
+Server verifies the caller's current seats in active Teams before returning
+the inventory. Ordinary Members and coordinators may see Node
 and pane IDs, labels, freshness, observation eligibility and bounded seating
 issues for the deployment, including unseated panes on enrolled Nodes. Labels
 are intentionally shared within this deployment; this is not tenant isolation.

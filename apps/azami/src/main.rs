@@ -1077,30 +1077,7 @@ async fn run_command(
                 .await
                 .map_err(Failure::for_operator)
             } else {
-                let mut seats = configured_member_seats_with_binding(&mut binding)
-                    .await
-                    .map_err(|error| error.for_operator_read(OperatorRead::TeamList))?;
-                seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
-                let anchor = seats
-                    .first()
-                    .ok_or_else(|| no_read_seat(OperatorRead::TeamList))?;
-                let actor = MemberArgs {
-                    run: anchor.run_id.clone(),
-                    as_member: anchor.member_id.clone(),
-                };
-                let client = configured_member_client(&actor, &mut binding)
-                    .await
-                    .map_err(|error| error.for_member(&actor))?;
-                let contexts:Vec<_> = seats.iter().map(|seat|serde_json::json!({"team_id":seat.run_id,"member_id":seat.member_id})).collect();
-                azami_cli::team_directory::write(
-                    &client,
-                    args,
-                    &mut *output,
-                    json,
-                    serde_json::json!({"mode":"member","contexts":contexts}),
-                )
-                .await
-                .map_err(|error| error.for_member(&actor))
+                write_seated_team_list(args, &mut binding, &mut *output, json).await
             }
         }
         Command::Run { action } => {
@@ -1409,17 +1386,29 @@ async fn write_member_contexts(
         (None, error) => error,
     };
     #[cfg(unix)]
-    let mut prepared = if operator || target.is_none() {
+    let mut prepared = if operator {
         None
     } else {
         formation_entry::contexts(
             team,
-            azami_client::formation_entry::Intent::MemberShow,
+            if target.is_none() {
+                azami_client::formation_entry::Intent::MemberList
+            } else {
+                azami_client::formation_entry::Intent::MemberShow
+            },
             &mut binding,
         )
         .await
         .map_err(classify_read)?
     };
+    if !operator && target.is_none() {
+        #[cfg(unix)]
+        if prepared.is_none() {
+            return Err(formation_entry::incompatible());
+        }
+        #[cfg(not(unix))]
+        return Err(classify_read(unsupported_seated_list()));
+    }
     let contexts = if operator {
         vec![MemberArgs {
             run: team.ok_or(Failure::InvalidArguments)?.into(),
@@ -1635,48 +1624,32 @@ async fn write_pane_contexts(
         writeln!(terminal, "Operator").map_err(Failure::OutputFailed)?;
         terminal.extend(bytes);
     } else {
-        let mut binding = None;
-        let mut seats = configured_member_seats_with_binding(&mut binding)
+        let classify = |error| Failure::SelectedActor {
+            mode: "member",
+            error: Box::new(seated_list_failure(error, OperatorRead::PaneList)),
+        };
+        #[cfg(unix)]
+        {
+            let prepared = formation_entry::contexts(
+                None,
+                azami_client::formation_entry::Intent::PaneList,
+                &mut None,
+            )
             .await
-            .map_err(|error| Failure::SelectedActor {
-                mode: "member",
-                error: Box::new(error.for_operator_read(OperatorRead::PaneList)),
-            })?;
-        seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
-        if seats.is_empty() {
-            return Err(Failure::SelectedActor {
-                mode: "member",
-                error: Box::new(no_read_seat(OperatorRead::PaneList)),
-            });
-        }
-        for seat in seats {
-            let actor = MemberArgs {
-                run: seat.run_id,
-                as_member: seat.member_id,
+            .map_err(classify)?
+            .ok_or_else(|| classify(formation_entry::incompatible()))?;
+            let formation_entry::ContextViews::Panes(view) = prepared.views else {
+                return Err(classify(formation_entry::incompatible()));
             };
-            let client = configured_member_client(&actor, &mut binding)
-                .await
-                .map_err(|error| error.for_member(&actor))?;
-            let mut bytes = Vec::new();
-            azami_cli::list_member_panes(&client, &actor, &mut bytes, machine, json, language)
-                .await
-                .map_err(|error| error.for_member(&actor))?;
-            if json {
-                let mut value: serde_json::Value = serde_json::from_slice(&bytes)
-                    .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
-                value["actor"] = serde_json::json!({"mode":"member", "team_id":actor.run,"member_id":actor.as_member});
-                contexts.push(value);
-            } else {
-                writeln!(
-                    terminal,
-                    "Member: {} | Team: {}",
-                    actor.as_member.escape_debug(),
-                    actor.run.escape_debug()
-                )
-                .map_err(Failure::OutputFailed)?;
-                terminal.extend(bytes);
+            for actor in prepared.actors {
+                let mut bytes = Vec::new();
+                azami_cli::write_member_panes(&view, &mut bytes, machine, json, language)
+                    .map_err(|error| error.for_member(&actor))?;
+                append_scoped_context(&actor, bytes, json, &mut contexts, &mut terminal)?;
             }
         }
+        #[cfg(not(unix))]
+        return Err(classify(unsupported_seated_list()));
         if json {
             return serde_json::to_writer(
                 output,
@@ -1686,6 +1659,77 @@ async fn write_pane_contexts(
         }
     }
     output.write_all(&terminal).map_err(Failure::OutputFailed)
+}
+
+#[cfg(unix)]
+async fn write_seated_team_list(
+    args: azami_cli::team_directory::ListArgs,
+    binding: &mut Option<MemberConnectionBinding>,
+    output: &mut dyn io::Write,
+    json: bool,
+) -> Result<(), Failure> {
+    let request = args.request();
+    let prepared = formation_entry::contexts(
+        None,
+        azami_client::formation_entry::Intent::TeamList(&request),
+        binding,
+    )
+    .await
+    .map_err(|error| match error {
+        Failure::MemberConnection(ref client)
+            if client.code() == "invalid_team_directory_cursor" =>
+        {
+            Failure::TeamDirectoryCursor {
+                restart: args.first_page_command(),
+            }
+        }
+        error => seated_list_failure(error, OperatorRead::TeamList),
+    })?
+    .ok_or_else(formation_entry::incompatible)?;
+    let formation_entry::ContextViews::Teams(directory) = prepared.views else {
+        return Err(formation_entry::incompatible());
+    };
+    let contexts = prepared
+        .actors
+        .iter()
+        .map(|actor| serde_json::json!({"team_id":actor.run,"member_id":actor.as_member}))
+        .collect::<Vec<_>>();
+    azami_cli::team_directory::render(
+        directory,
+        output,
+        json,
+        serde_json::json!({"mode":"member","contexts":contexts}),
+    )
+}
+
+#[cfg(not(unix))]
+async fn write_seated_team_list(
+    _: azami_cli::team_directory::ListArgs,
+    _: &mut Option<MemberConnectionBinding>,
+    _: &mut dyn io::Write,
+    _: bool,
+) -> Result<(), Failure> {
+    Err(seated_list_failure(
+        unsupported_seated_list(),
+        OperatorRead::TeamList,
+    ))
+}
+
+#[cfg(not(unix))]
+fn unsupported_seated_list() -> Failure {
+    Failure::MemberConnection(ClientError::MemberCredentialRejected)
+}
+
+fn seated_list_failure(error: Failure, read: OperatorRead) -> Failure {
+    match error {
+        Failure::MemberConnection(ref client) if client.code() == "member_pane_unseated" => {
+            no_read_seat(read)
+        }
+        Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch) => {
+            no_read_seat(read)
+        }
+        error => error.for_operator_read(read),
+    }
 }
 
 fn no_read_seat(operator_read: OperatorRead) -> Failure {

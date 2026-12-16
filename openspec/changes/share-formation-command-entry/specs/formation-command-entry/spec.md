@@ -181,3 +181,20 @@ activation behavior SHALL survive rollout and rollback.
 #### Scenario: Issuer loss after possible dispatch
 - **WHEN** a replacement Server rejects the old proof after possible dispatch
 - **THEN** any reconciliation requires fresh authority and the original ID and intent
+
+### Requirement: Use shared entry for seated list commands
+
+The CLI SHALL use shared Formation Prepare and Execute on one transport
+for seated Team, Member, and pane lists. The Server SHALL use the
+existing authorization and output projections for each list. Explicit
+Operator invocations SHALL retain their separate authority.
+
+#### Scenario: The prepared seat loses authorization
+
+- **WHEN** the prepared seat is moved or removed, or its Worker registration is revoked before Execute authorizes the read
+- **THEN** Execute SHALL refuse the stale proof without returning any list data
+
+#### Scenario: A seated list succeeds
+
+- **WHEN** a seated caller requests a Team, Member, or pane list
+- **THEN** Execute SHALL consume the proof and return the authorized list with the existing output shape and Team lifecycle rules
