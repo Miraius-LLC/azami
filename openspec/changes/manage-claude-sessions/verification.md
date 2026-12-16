@@ -26,6 +26,24 @@ and Transfer. Successor input and Receipts were both zero. The
 successor Task and the old-seat Prepare and Delivery checks after
 retirement were unexecuted because the original seat remained in place.
 
+### Repeat with confirmed process exit
+
+Ran the same isolated sequence once on clean build `3fd409f1`.
+The exit check now requires either a different process generation or
+kernel confirmation that the original PID is absent. Unit cases cover
+a living child, an absent or reused PID, and a failed observation
+without confirmed absence.
+
+The original child exited, both requests with the same Command ID
+succeeded, and the reserved successor started in the same terminal.
+A local trace forwarded the genuine Herdr SessionStart request and
+response unchanged. The successor's startup report carried the
+reserved UUID, and Herdr returned a success response. The pane
+snapshot nevertheless retained the original UUID while its foreground
+PID identified the successor. The reservation ended as `unseated`
+with zero Transfers. The prerequisite for successor Member commands,
+Delivery and Receipt was therefore unmet.
+
 ## Isolated native trial
 
 Used Claude Code 2.1.348, Herdr 0.9.5, a disposable Azami Server
