@@ -127,6 +127,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | cli | Use shared Formation entry for seated lists | In progress | Compare the three seated list forms with the existing credential exchange on the same fixture. | [Record](../cli/seated-list-entry.md#preregistration) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped

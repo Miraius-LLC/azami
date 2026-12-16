@@ -45,6 +45,12 @@ Experiments for the command-line interface in `apps/cli`.
 | Unknown | Diagnosis | Shared Linux first-output diagnosis | On hold | The profiled cost and the elapsed-time gap have different boundaries. The fixture does not isolate a removable cost. | [Record](../cli/cli-runtime-startup.md#trial-linux-profile) |
 | Unknown | Latency | Initial CLI and loopback survey | On hold | The elapsed result was inside A/A variation. The Worker did not renew its lease, and the growing Assignment workload varied with run order. | [Record](../decisions/cli-runtime-startup.md#trial-initial-loopback) |
 
+## In progress
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | Latency | Use shared Formation entry for seated lists | In progress | Compare the three seated list forms with the existing credential exchange on the same fixture. | [Record](../cli/seated-list-entry.md#preregistration) |
+
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |
