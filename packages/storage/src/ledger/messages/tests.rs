@@ -1962,7 +1962,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     storage
         .retry_message_notice(
             &pending_id,
-            ("node-a", "old-generation"),
+            (node, "old-generation"),
             1,
             (ORIGIN, &member.digest),
             || Ok(()),
