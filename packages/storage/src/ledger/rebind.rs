@@ -141,12 +141,8 @@ impl Storage {
                 .cloned()
                 .ok_or(LedgerError::SeatBindingChanged)?;
             if old.node_id != request.destination.node_id
-                || !crate::workers::active_enrolled_node(
-                    tx.connection(),
-                    admission.credential.0,
-                    &old.node_id,
-                )
-                .await?
+                || !crate::workers::active_enrolled_node(tx.connection(), None, &old.node_id)
+                    .await?
             {
                 return Err(LedgerError::TargetSessionIneligible);
             }
