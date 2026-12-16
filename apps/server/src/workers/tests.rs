@@ -864,6 +864,7 @@ fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {
             ENROLLMENT_CAPABILITY,
             WORKER_CONNECTION_CAPABILITY,
             WORKER_OBSERVATIONS_CAPABILITY,
+            azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY,
             PICKER_VIEW_CAPABILITY,
             // Team creation uses Worker enrollment independently of Member credential exchange.
             azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY,
@@ -1063,7 +1064,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
         response.outcome.unwrap()
     };
-    let observe = async |generation: &str, sequence, session: &str| {
+    let observe = async |generation: &str, sequence, session: &str, continuity_only| {
         let mut panes: Vec<_> = [
             ("pane", session),
             ("other-pane", "other-session"),
@@ -1074,6 +1075,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             pane_id: pane.into(),
             session: ObservedSession {
                 session_id: session.into(),
+                continuity_only: continuity_only && pane == "pane",
                 ..Default::default()
             }
             .into(),
@@ -1095,7 +1097,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
                 if accepted == sequence
         ));
     };
-    observe("generation", 1, "session").await;
+    observe("generation", 1, "session", false).await;
     let discover = async |pane: &str, session: &str, bearer: &str| {
         unary("WorkerService/DiscoverMemberSeats", bearer)
             .body(
@@ -1681,7 +1683,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         WorkerResources::default(),
         observation_capabilities(),
     );
-    observe("next-generation", 1, "session").await;
+    observe("next-generation", 1, "session", true).await;
     let delayed = exchange(worker, &before_reconnect, verified_binding("session"))
         .send()
         .await
@@ -1710,6 +1712,50 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     );
     let current = prepare(verified_binding("session")).await;
     assert_eq!(current.0.connection_generation, "next-generation");
+    let continuity = exchange(worker, &current, verified_binding("session"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(continuity.status(), StatusCode::OK);
+    let token = continuity.headers()[MEMBER_CREDENTIAL_HEADER]
+        .to_str()
+        .unwrap();
+    let read = unary("FormationService/ReadInbox", token)
+        .body(inbox_request("run:member-fixture", "member"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(read.status(), StatusCode::OK);
+    let replay = unary("FormationService/CreateAssignment", token)
+        .body(
+            connectrpc::codec::encode_proto(&azami_protocol::azami::v1::CreateAssignmentRequest {
+                command_id: "assign-fixture".into(),
+                run_id: run.0.clone(),
+                member_id: "other-member".into(),
+                summary: "Review the fixture".into(),
+                acceptance_criteria: vec!["Confirm the fixture".into()],
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert!(
+        transport
+            .connections
+            .picker_observations()
+            .into_iter()
+            .any(|pane| pane.pane.pane_id == "pane" && pane.binding_revision.is_none())
+    );
+    assert_eq!(
+        transport
+            .connections
+            .check_seating_bindings(&[(binding.clone(), current.0.binding_token.clone())]),
+        Err(super::registry::SeatingBindingRejection::IdentityPending)
+    );
+
     let stale = exchange(worker, &generation, verified_binding("session"))
         .send()
         .await
@@ -1727,7 +1773,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         report_observations("next-generation", 2, discontinuity).await,
         report_observations_response::Outcome::SnapshotRequired(_)
     ));
-    observe("next-generation", 3, "session").await;
+    observe("next-generation", 3, "session", false).await;
     let delayed = exchange(worker, &current, verified_binding("session"))
         .send()
         .await
@@ -1775,7 +1821,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let worker_proof = prepare(verified_binding("session")).await;
     let operator_proof = prepare(verified_binding("session")).await;
     let member_proof = prepare(verified_binding("session")).await;
-    observe(&refreshed.0.connection_generation, 4, "replacement").await;
+    observe(&refreshed.0.connection_generation, 4, "replacement", false).await;
     assert!(!transport.recheck_member_credential(&caller_headers, &caller_seat));
     assert_eq!(
         http.get(format!("{origin}/principal"))
@@ -1821,7 +1867,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     }
     // Keep the Worker and its observations current while closing the Run
     // between the exchange's seat read and the issuance boundary.
-    observe(&refreshed.0.connection_generation, 5, "session").await;
+    observe(&refreshed.0.connection_generation, 5, "session", false).await;
     let preparation = prepare(verified_binding("session")).await;
     let snapshot = transport
         .current_member_seat("node", verified_binding("session"))
@@ -3102,6 +3148,8 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
             WORKER_DELIVERY_INPUT_CAPABILITY.into(),
             WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
             WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+            azami_protocol::WORKER_RETIREMENT_CAPABILITY.into(),
         ],
     );
     let begin = |session_id: &str| {
@@ -3132,6 +3180,35 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         begin("different-session").await.unwrap().status(),
         StatusCode::BAD_REQUEST
     );
+    let publish = |sequence, session: Option<&str>, continuity_only| {
+        transport
+            .connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: "before".into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "pane".into(),
+                                session: session
+                                    .map(|id: &str| ObservedSession {
+                                        session_id: id.into(),
+                                        continuity_only,
+                                        ..Default::default()
+                                    })
+                                    .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
     if matches!(case, DeliveryWorkerRpcCase::Closure) {
         let command = |id| RunCommand {
             run: &run,
@@ -3172,31 +3249,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         assert_eq!(ended.status(), StatusCode::BAD_REQUEST);
         assert!(ended.text().await.unwrap().contains("run_ended"));
 
-        transport
-            .connections
-            .report_observations(
-                "node",
-                ReportObservationsRequest {
-                    connection_generation: "before".into(),
-                    sequence: 1,
-                    report: Some(report_observations_request::Report::Snapshot(Box::new(
-                        ObservationSnapshot {
-                            panes: vec![ObservedPane {
-                                pane_id: "pane".into(),
-                                session: ObservedSession {
-                                    session_id: "session".into(),
-                                    ..Default::default()
-                                }
-                                .into(),
-                                ..Default::default()
-                            }],
-                            ..Default::default()
-                        },
-                    ))),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+        publish(1, Some("session"), false);
         let late_receipt = |command_id| DeliveryCommand {
             command_id,
             delivery: &delivery,
@@ -3247,6 +3300,72 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         assert!(server.await.unwrap_err().is_cancelled());
         return;
     }
+    let unobserved = begin("session").await.unwrap();
+    assert_eq!(unobserved.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        unobserved
+            .text()
+            .await
+            .unwrap()
+            .contains("delivery_observation_unavailable")
+    );
+    for (sequence, session, continuity_only, reason) in [
+        (1, None, false, "delivery_observation_unavailable"),
+        (
+            2,
+            Some("different-session"),
+            false,
+            "delivery_destination_changed",
+        ),
+        (3, Some("session"), true, "delivery_observation_unavailable"),
+    ] {
+        publish(sequence, session, continuity_only);
+        let error = begin("session").await.unwrap();
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+        assert!(error.text().await.unwrap().contains(reason));
+    }
+    publish(4, Some("session"), false);
+    use azami_protocol::azami::v1::worker_retirement::Action;
+    let retirement = |action| {
+        transport
+            .connections
+            .update_retirement("node", "before", "switch", action)
+            .unwrap();
+    };
+    retirement(Action::Pause);
+    assert!(matches!(
+        transport.connections.reserve_task_offer(
+            &SeatBinding {
+                node_id: "node".into(),
+                pane_id: "pane".into(),
+                session_id: "session".into(),
+            },
+            None,
+        ),
+        Err(DeliveryDeferralReason::WorkerMaintenance),
+    ));
+    let paused = begin("session").await.unwrap();
+    assert_eq!(paused.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        paused
+            .text()
+            .await
+            .unwrap()
+            .contains("delivery_worker_maintenance")
+    );
+    publish(5, Some("different-session"), false);
+    let changed_during_pause = begin("session").await.unwrap();
+    assert_eq!(changed_during_pause.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        changed_during_pause
+            .text()
+            .await
+            .unwrap()
+            .contains("delivery_destination_changed")
+    );
+    publish(6, Some("session"), false);
+    retirement(Action::Release);
+
     let admitted = begin("session").await.unwrap();
     assert_eq!(admitted.status(), StatusCode::OK);
     let admitted = azami_protocol::azami::v1::BeginDeliveryInputResponseOwnedView::decode(

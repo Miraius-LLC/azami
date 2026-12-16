@@ -211,7 +211,7 @@ impl ReceiptHost {
             acknowledge_intake(&mut peer).await;
             return Ok(());
         }
-        let request = validate_intake(provider, request, budget).await?;
+        let request = validate_intake(provider, request, budget, &peer).await?;
         let delivery_id = receipt_delivery_id(&request).map(str::to_owned);
         self.save(request).inspect_err(|error| {
             let (reason, kind) = match error {

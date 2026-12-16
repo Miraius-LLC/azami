@@ -129,6 +129,15 @@ correlation token. See
 [Delivery and Report recovery](../adr/0004-delivery-and-state.md#updates-and-leases)
 for saving and resending accepted evidence.
 
+The Worker periodically checks the foreground Claude Code session.
+If Claude starts a different conversation in the window,
+Azami can show the replacement once its native session is verified.
+Seating the replacement still requires explicit placement recovery.
+If the new conversation cannot be verified, check `azami worker status`
+and the foreground Claude window's native delivery setup. A temporary
+socket outage can pause native input while an already verified,
+unchanged seat continues to read and write.
+
 ## Claude Code native Delivery approval
 
 If you run Claude Code with ordinary permission prompts, use the

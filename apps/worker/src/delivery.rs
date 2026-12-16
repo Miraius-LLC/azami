@@ -131,6 +131,7 @@ pub(crate) fn delivery_refused(error: &ClientError) -> bool {
 pub enum OfferDeferralReason {
     NoEligibleRoute,
     ObservationUnavailable,
+    WorkerMaintenance,
     BindingChanged,
     AtCapacity,
     PayloadTooLarge,
@@ -162,6 +163,7 @@ fn deferral_request(
         OfferDeferralReason::ObservationUnavailable => {
             DeliveryDeferralReason::ObservationUnavailable
         }
+        OfferDeferralReason::WorkerMaintenance => DeliveryDeferralReason::WorkerUnavailable,
         OfferDeferralReason::BindingChanged => DeliveryDeferralReason::BindingChanged,
         OfferDeferralReason::AtCapacity => DeliveryDeferralReason::WorkerAtCapacity,
         OfferDeferralReason::PayloadTooLarge => DeliveryDeferralReason::PayloadTooLarge,
@@ -184,6 +186,11 @@ fn deferral_request(
         },
         delivery_id: offer.delivery_id,
         reason: reason.into(),
+        waiting_detail: if reason == DeliveryDeferralReason::WorkerUnavailable {
+            DeliveryWaitingDetail::WorkerMaintenance.into()
+        } else {
+            Default::default()
+        },
         ..Default::default()
     })
 }
@@ -193,6 +200,7 @@ pub struct DeliveryInputGate {
     delivery_id: String,
     connection_generation: String,
     open: AtomicBool,
+    closed: tokio::sync::Notify,
     admission_started: AtomicBool,
 }
 
@@ -202,12 +210,14 @@ impl DeliveryInputGate {
             delivery_id: offer.delivery_id.clone(),
             connection_generation: connection_generation.to_owned(),
             open: AtomicBool::new(offer.action.as_known() == Some(DeliveryAction::HandOff)),
+            closed: tokio::sync::Notify::new(),
             admission_started: AtomicBool::new(false),
         }
     }
 
     pub(crate) fn close(&self) {
         self.open.store(false, Ordering::Release);
+        self.closed.notify_one();
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -716,6 +726,15 @@ pub mod native_input {
         request: RecordDeliveryReceiptRequest,
         budget: Duration,
     ) -> Result<RecordDeliveryReceiptRequest, HookReceiptValidationError> {
+        validate_hook_receipt_from_peer(host, request, budget, None).await
+    }
+
+    pub(super) async fn validate_hook_receipt_from_peer(
+        host: Option<&dyn WorkerHost>,
+        request: RecordDeliveryReceiptRequest,
+        budget: Duration,
+        peer_pid: Option<u32>,
+    ) -> Result<RecordDeliveryReceiptRequest, HookReceiptValidationError> {
         use HookReceiptValidationError::{
             EvidenceMissing, ObservationUnavailable, SessionMismatch, SessionMissing,
         };
@@ -730,26 +749,23 @@ pub mod native_input {
         let retry_reserve = MAX_RECEIPT_RETRY_RESERVE.min(budget / 2);
         let retry_delay = MAX_RECEIPT_RETRY_DELAY.min(retry_reserve / 2);
         let first_deadline = deadline - retry_reserve;
-        let sessions = match until(first_deadline, host.native_sessions()).await {
-            Some(Ok(sessions)) => sessions,
+        let observed = || host.receipt_session_match(&evidence.session_id, peer_pid);
+        let matches = match until(first_deadline, observed()).await {
+            Some(Ok(matches)) => matches,
             _ => {
                 tokio::time::sleep(retry_delay).await;
-                until(deadline, host.native_sessions())
+                until(deadline, observed())
                     .await
                     .and_then(Result::ok)
                     .ok_or(ObservationUnavailable)?
             }
         };
-        let mut matches = sessions
-            .iter()
-            .filter(|session| session.id == evidence.session_id);
-        if matches.next().is_none() {
-            return Err(SessionMissing);
+        use azami_plugin::worker::ReceiptSessionMatch;
+        match matches {
+            ReceiptSessionMatch::Match => Ok(request),
+            ReceiptSessionMatch::Missing => Err(SessionMissing),
+            ReceiptSessionMatch::Mismatch => Err(SessionMismatch),
         }
-        if matches.next().is_some() {
-            return Err(SessionMismatch);
-        }
-        Ok(request)
     }
 
     /// Resolve one route and request its one-time permission only after Bind.
@@ -933,7 +949,7 @@ pub mod native_input {
         let deadline = Instant::now()
             .checked_add(budget)
             .ok_or(ClientError::InvalidConfiguration)?;
-        let sessions = match until(deadline, host.native_sessions()).await {
+        let sessions = match until(deadline, host.native_sessions_at(&target)).await {
             Some(Ok(sessions)) => sessions,
             Some(Err(_)) | None => {
                 log_native_deferral(
@@ -1138,15 +1154,36 @@ pub mod native_input {
                 AdmissionStep::BindSession,
                 until(deadline, worker.bind_delivery_session(bind)).await,
             )?;
+            let begin = async || {
+                worker
+                    .begin_delivery_input(&offer.delivery_id, &binding.0, &event)
+                    .await
+            };
+            let mut retry_delay = Duration::from_millis(100);
+            let result = loop {
+                if !gate.is_open() {
+                    break None;
+                }
+                let result = until(deadline, begin()).await;
+                if !matches!(result, Some(Err(error))
+                if offer.notice_attempt != 0 && matches!(
+                    error.code(),
+                    "delivery_observation_unavailable" | "delivery_worker_maintenance"
+                )) {
+                    break result;
+                }
+                // Both refusals roll back admission. Keep the notice's bind
+                // and stop waiting if the Worker starts draining.
+                if !wait_for_admission_retry(gate, deadline, retry_delay).await {
+                    break None;
+                }
+                retry_delay = (retry_delay * 2).min(Duration::from_millis(500));
+            };
             check_admission(
                 &catalog.messages,
                 &offer.run_id,
                 AdmissionStep::BeginInput,
-                until(
-                    deadline,
-                    worker.begin_delivery_input(&offer.delivery_id, &binding.0, &event),
-                )
-                .await,
+                result,
             )
         };
         match route_delivery(gate, &selected, route, request, admission).await {
@@ -1168,6 +1205,20 @@ pub mod native_input {
                     );
                 }
                 disposition.persist_deferral(worker).await?;
+                Ok(())
+            }
+            Err(error) if error.code() == "delivery_observation_unavailable" => {
+                OfferDeferralReason::ObservationUnavailable
+                    .report(worker, offer)
+                    .await
+            }
+            Err(error) if error.code() == "delivery_worker_maintenance" => {
+                // Only work offers can recover through a deferred successor.
+                if offer.purpose.as_known() == Some(azami_client::DeliveryPurpose::Work) {
+                    OfferDeferralReason::WorkerMaintenance
+                        .report(worker, offer)
+                        .await?;
+                }
                 Ok(())
             }
             Err(error) if delivery_refused(&error) => Ok(()),
@@ -1239,8 +1290,11 @@ pub mod native_input {
                     InputOutcome::AlreadyRecorded
                 }
                 Self::Rpc(error)
-                    if delivery_refused(error)
-                        && error.code() != "delivery_input_already_admitted" =>
+                    if matches!(
+                        error.code(),
+                        "delivery_observation_unavailable" | "delivery_worker_maintenance"
+                    ) || (delivery_refused(error)
+                        && error.code() != "delivery_input_already_admitted") =>
                 {
                     InputOutcome::RefusedBeforeInput
                 }
@@ -1524,6 +1578,18 @@ pub mod native_input {
         timeout_at(deadline.into(), operation).await.ok()
     }
 
+    async fn wait_for_admission_retry(
+        gate: &DeliveryInputGate,
+        deadline: Instant,
+        delay: Duration,
+    ) -> bool {
+        tokio::select! {
+            biased;
+            () = gate.closed.notified() => false,
+            elapsed = until(deadline, tokio::time::sleep(delay)) => elapsed.is_some(),
+        }
+    }
+
     async fn codex_executable(
         session: &str,
         deadline: Instant,
@@ -1607,7 +1673,11 @@ pub mod native_input {
             request: Submission<'a>,
         ) -> HostFuture<'a, SubmissionOutcome> {
             Box::pin(async move {
-                let Some(Ok(sessions)) = until(request.deadline, self.host.native_sessions()).await
+                let Some(Ok(sessions)) = until(
+                    request.deadline,
+                    self.host.native_sessions_at(request.target),
+                )
+                .await
                 else {
                     log_native_deferral(
                         self.offer,
@@ -1700,21 +1770,17 @@ pub mod native_input {
         }
         let current = until(
             request.deadline,
-            host.native_socket_diagnostic(request.target),
+            host.native_socket_with_identity(request.target),
         )
         .await;
         match current {
-            Some(Ok(current)) if &current == socket => {}
+            Some(Ok((current, observed))) if &current == socket => {
+                if let Err(reason) = compare_native_identity(identity, &observed) {
+                    return defer_claude_input(offer, reason);
+                }
+            }
             Some(Err(reason)) => return defer_claude_input(offer, reason),
             _ => return defer_claude_input(offer, NativeRouteRejection::ObservationUnavailable),
-        }
-        let Some(Ok(sessions)) = until(request.deadline, host.native_sessions()).await else {
-            return defer_claude_input(offer, NativeRouteRejection::ObservationUnavailable);
-        };
-        if let Err(reason) = bound_session(sessions, request.target, request.expected_session)
-            .and_then(|current| compare_native_identity(identity, &current))
-        {
-            return defer_claude_input(offer, reason);
         }
         let payload = claude_payload(&identity.id, request.text);
         if Instant::now() >= request.deadline {
@@ -1885,6 +1951,78 @@ pub mod native_input {
 
         use super::*;
 
+        #[tokio::test]
+        async fn macos_switch_during_final_input_check_sends_zero_bytes() {
+            struct Switched(NativeSocket);
+            impl WorkerHost for Switched {
+                fn observe(
+                    &self,
+                ) -> HostFuture<
+                    '_,
+                    Result<azami_plugin::ObservationSubscription, azami_plugin::HostUnavailable>,
+                > {
+                    Box::pin(std::future::ready(Err(azami_plugin::HostUnavailable)))
+                }
+
+                fn native_socket_diagnostic<'a>(
+                    &'a self,
+                    _: &'a TargetId,
+                ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
+                    let mut current = self.0.clone();
+                    current.identity.id = "B".into();
+                    current.identity.binding = SessionId("B".into());
+                    Box::pin(std::future::ready(Ok(current)))
+                }
+
+                fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+                    unreachable!("the test uses native input")
+                }
+            }
+
+            let home = tempfile::tempdir_in("/tmp").unwrap();
+            let path = home.path().join("peer.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let target = TargetId("pane".into());
+            let binding = SessionId("A".into());
+            let expected = NativeSocket {
+                path,
+                process_id: std::process::id(),
+                process_generation: NonZeroU64::MIN,
+                identity: NativeSessionIdentity {
+                    target: target.clone(),
+                    binding: binding.clone(),
+                    id: "A".into(),
+                    agent_label: "claude".into(),
+                },
+            };
+            let host = Switched(expected.clone());
+            let offer = Delivery::default();
+            let (outcome, received) = tokio::join!(
+                submit_macos_claude(
+                    &offer,
+                    &host,
+                    &expected,
+                    Submission {
+                        target: &target,
+                        expected_session: &binding,
+                        text: "fixture input",
+                        deadline: Instant::now() + Duration::from_secs(1),
+                    }
+                ),
+                async {
+                    let (mut connection, _) = listener.accept().await.unwrap();
+                    let mut bytes = Vec::new();
+                    connection.read_to_end(&mut bytes).await.unwrap();
+                    bytes
+                },
+            );
+            assert_eq!(
+                outcome,
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
+            );
+            assert!(received.is_empty());
+        }
+
         #[tokio::test(start_paused = true)]
         async fn macos_socket_fixture_requires_the_same_peer_and_live_binding() {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
@@ -1989,6 +2127,26 @@ pub mod native_input {
 
         use super::*;
         use crate::delivery::tests::{append_fixture_field, connect_fixture_worker};
+
+        #[tokio::test(start_paused = true)]
+        async fn closing_the_input_gate_interrupts_admission_backoff() {
+            let gate = DeliveryInputGate::for_offer(&offer(), "generation");
+            let started = tokio::time::Instant::now();
+            let wait = wait_for_admission_retry(
+                &gate,
+                Instant::now() + Duration::from_secs(10),
+                Duration::from_millis(500),
+            );
+            tokio::pin!(wait);
+            tokio::select! {
+                biased;
+                _ = &mut wait => panic!("the retry should still be waiting"),
+                () = std::future::ready(()) => {}
+            }
+            gate.close();
+            assert!(!wait.await);
+            assert_eq!(tokio::time::Instant::now(), started);
+        }
 
         #[test]
         fn admission_diagnostics_preserve_the_stage_and_uncertainty() {
@@ -4168,13 +4326,16 @@ pub mod hook_receipts {
         provider: Option<&dyn azami_plugin::WorkerHost>,
         request: RecordDeliveryReceiptRequest,
         budget: Duration,
+        peer: &UnixStream,
     ) -> Result<RecordDeliveryReceiptRequest, super::native_input::HookReceiptValidationError> {
         use super::native_input::{
-            HookReceiptValidationError as Error, validate_hook_receipt_with_budget,
+            HookReceiptValidationError as Error, validate_hook_receipt_from_peer,
         };
 
         let delivery_id = receipt_delivery_id(&request).map(str::to_owned);
-        let checked = validate_hook_receipt_with_budget(provider, request.clone(), budget).await;
+        let checked =
+            validate_hook_receipt_from_peer(provider, request.clone(), budget, hook_peer_pid(peer))
+                .await;
         if matches!(checked, Err(Error::SessionMissing)) {
             return Ok(RecordDeliveryReceiptRequest {
                 require_input_admission: true,
@@ -5101,6 +5262,15 @@ pub mod hook_receipts {
         }
     }
 
+    fn hook_peer_pid(stream: &UnixStream) -> Option<u32> {
+        #[cfg(target_os = "macos")]
+        let pid =
+            nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerPid).ok()?;
+        #[cfg(not(target_os = "macos"))]
+        let pid = stream.peer_cred().ok()?.pid()?;
+        u32::try_from(pid).ok()
+    }
+
     async fn read_report(
         stream: &mut (impl AsyncRead + Unpin),
     ) -> Result<RecordDeliveryReceiptRequest, ReportReadError> {
@@ -5252,9 +5422,9 @@ pub mod hook_receipts {
                                 .unwrap();
                             valid.shutdown().await.unwrap();
                         });
-                    let (request, _) = incoming.unwrap();
+                    let (request, peer) = incoming.unwrap();
                     assert!(matches!(
-                        validate_intake(None, request, Duration::from_secs(1)).await,
+                        validate_intake(None, request, Duration::from_secs(1), &peer).await,
                         Err(
                             crate::native_input::HookReceiptValidationError::ObservationUnavailable
                         )

@@ -53,6 +53,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
         pane_id: binding.pane_id.clone(),
         label: None,
         session: Some(SessionObservation {
+            continuity_only: false,
             session_id: session_id.into(),
             agent_runtime_id: None,
             activity: None,
@@ -219,6 +220,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
         pane_id: binding.pane_id.clone(),
         label: None,
         session: Some(SessionObservation {
+            continuity_only: false,
             session_id: binding.session_id.clone(),
             agent_runtime_id: None,
             activity: None,

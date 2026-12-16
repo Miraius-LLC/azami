@@ -2091,16 +2091,28 @@ async fn observe_member_connection(
         )
         .map_err(|_| unavailable())?;
     let deadline = member_phase_deadline(settings)?;
-    let observation = tokio::time::timeout_at(deadline, host.observe())
+    let pane = &configuration.pane;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let observation = host.member_session(
+        pane,
+        configuration
+            .claude_session
+            .as_deref()
+            .and_then(std::ffi::OsStr::to_str),
+    );
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let observation = async {
+        let observation = host.observe().await?;
+        Ok(azami_worker::observed_member_session(&observation.initial.panes, pane).cloned())
+    };
+    let session = tokio::time::timeout_at(deadline, observation)
         .await
         .map_err(|_| Failure::MemberPreparationTimedOut)?
-        .map_err(|_| unavailable())?;
-    let pane = &configuration.pane;
-    let session = azami_worker::observed_member_session(&observation.initial.panes, pane)
+        .map_err(|_| unavailable())?
         .ok_or_else(no_observation)?;
     if let Some(caller) = &configuration.claude_session
         && !caller.to_str().is_some_and(|caller| {
-            azami_plugin_herdr::HerdrWorkerHost::matches_claude_session(session, caller)
+            azami_plugin_herdr::HerdrWorkerHost::matches_claude_session(&session, caller)
         })
     {
         return Err(Failure::MemberConnection(ClientError::MemberBinding(
@@ -2488,6 +2500,7 @@ async fn run_worker(
                         host.as_deref(),
                         request,
                         hook_deadline,
+                        &peer,
                     )
                     .await
                     {

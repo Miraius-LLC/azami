@@ -3295,16 +3295,41 @@ mod worker_connection {
             task::JoinHandle,
         };
 
-        type PendingLoss = Option<(String, oneshot::Sender<String>)>;
+        enum Intervention {
+            Drop(oneshot::Sender<String>),
+            Hold {
+                arrived: oneshot::Sender<()>,
+                forward: oneshot::Receiver<()>,
+                responded: oneshot::Sender<String>,
+                return_response: oneshot::Receiver<()>,
+            },
+        }
+
+        pub(super) struct HeldRequest {
+            pub(super) arrived: oneshot::Receiver<()>,
+            pub(super) forward: oneshot::Sender<()>,
+            pub(super) responded: oneshot::Receiver<String>,
+            pub(super) return_response: oneshot::Sender<()>,
+        }
+
+        type Pending = Option<(String, Intervention)>;
 
         pub(super) struct Proxy {
             pub(super) origin: String,
-            pending: Arc<Mutex<PendingLoss>>,
+            pending: Arc<Mutex<Pending>>,
             listener: JoinHandle<()>,
         }
 
         impl Proxy {
             pub(super) async fn start(backend: SocketAddr) -> Self {
+                Self::serve(backend, false).await
+            }
+
+            pub(super) async fn preserving_backend_origin(backend: SocketAddr) -> Self {
+                Self::serve(backend, true).await
+            }
+
+            async fn serve(backend: SocketAddr, backend_origin: bool) -> Self {
                 let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let origin = format!("http://{}", socket.local_addr().unwrap());
                 let pending = Arc::new(Mutex::new(None));
@@ -3312,7 +3337,9 @@ mod worker_connection {
                 let listener = tokio::spawn(async move {
                     while let Ok((front, _)) = socket.accept().await {
                         let next = Arc::clone(&next);
-                        tokio::spawn(async move { forward(front, backend, &next).await });
+                        tokio::spawn(async move {
+                            forward(front, backend, backend_origin, &next).await
+                        });
                     }
                 });
                 Self {
@@ -3324,14 +3351,40 @@ mod worker_connection {
 
             pub(super) fn drop_next(&self, route: String) -> oneshot::Receiver<String> {
                 let (send, receive) = oneshot::channel();
+                self.arm(route, Intervention::Drop(send));
+                receive
+            }
+
+            pub(super) fn hold_next(&self, route: String) -> HeldRequest {
+                let (arrived, arrived_signal) = oneshot::channel();
+                let (forward_signal, forward) = oneshot::channel();
+                let (responded, responded_signal) = oneshot::channel();
+                let (return_signal, return_response) = oneshot::channel();
+                self.arm(
+                    route,
+                    Intervention::Hold {
+                        arrived,
+                        forward,
+                        responded,
+                        return_response,
+                    },
+                );
+                HeldRequest {
+                    arrived: arrived_signal,
+                    forward: forward_signal,
+                    responded: responded_signal,
+                    return_response: return_signal,
+                }
+            }
+
+            fn arm(&self, route: String, intervention: Intervention) {
                 assert!(
                     self.pending
                         .lock()
                         .unwrap()
-                        .replace((route, send))
+                        .replace((route, intervention))
                         .is_none()
                 );
-                receive
             }
         }
 
@@ -3344,14 +3397,15 @@ mod worker_connection {
         async fn forward(
             front: TcpStream,
             backend: SocketAddr,
-            pending: &Mutex<PendingLoss>,
+            backend_origin: bool,
+            pending: &Mutex<Pending>,
         ) -> io::Result<()> {
             let mut front = BufReader::new(front);
             let mut request = Vec::new();
             if front.read_until(b'\n', &mut request).await? == 0 {
                 return Ok(());
             }
-            let lose = {
+            let intervention = {
                 let mut pending = pending.lock().unwrap();
                 if pending
                     .as_ref()
@@ -3375,20 +3429,42 @@ mod worker_connection {
                     if name.eq_ignore_ascii_case("connection") {
                         continue;
                     }
+                    if backend_origin && name.eq_ignore_ascii_case("host") {
+                        request.extend_from_slice(format!("Host: {backend}\r\n").as_bytes());
+                        continue;
+                    }
                 }
                 request.extend_from_slice(line.as_bytes());
             }
             request.extend_from_slice(b"Connection: close\r\n\r\n");
+            let response = match intervention {
+                Some(Intervention::Drop(responded)) => Some((responded, None)),
+                Some(Intervention::Hold {
+                    arrived,
+                    forward,
+                    responded,
+                    return_response,
+                }) => {
+                    let _ = arrived.send(());
+                    forward.await.map_err(io::Error::other)?;
+                    Some((responded, Some(return_response)))
+                }
+                None => None,
+            };
             let mut server = BufReader::new(TcpStream::connect(backend).await?);
             server.get_mut().write_all(&request).await?;
             tokio::io::copy(&mut (&mut front).take(content_length), server.get_mut()).await?;
-            if let Some(lose) = lose {
+            if let Some((responded, return_response)) = response {
                 let mut status = String::new();
                 server.read_line(&mut status).await?;
-                let _ = lose.send(status);
-            } else {
-                tokio::io::copy(&mut server, front.get_mut()).await?;
+                let _ = responded.send(status.clone());
+                let Some(return_response) = return_response else {
+                    return front.get_mut().shutdown().await;
+                };
+                return_response.await.map_err(io::Error::other)?;
+                front.get_mut().write_all(status.as_bytes()).await?;
             }
+            tokio::io::copy(&mut server, front.get_mut()).await?;
             front.get_mut().shutdown().await
         }
     }
@@ -4174,8 +4250,11 @@ mod worker_connection {
         use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
         use tracing_subscriber::prelude::*;
         let sql = SqlExchanges::default();
-        let _subscriber =
-            tracing::subscriber::set_default(tracing_subscriber::registry().with(sql.clone()));
+        let _subscriber = (fixture.database_url.starts_with("postgres:")
+            || fixture.database_url.starts_with("postgresql:"))
+        .then(|| {
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(sql.clone()))
+        });
 
         let mut formation =
             "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'verify'\n"
@@ -4232,7 +4311,7 @@ mod worker_connection {
                     label: Some(label.into()),
                     session: session
                         .map(|session| ObservedSession {
-                            session_id: format!(r#"["fixture","claude","{session}"]"#),
+                            session_id: format!(r#"["fixture","codex","{session}"]"#),
                             ..Default::default()
                         })
                         .into(),
@@ -4287,7 +4366,7 @@ mod worker_connection {
                         r#"{"id":"observations","result":{"type":"subscription_started"}}"#
                     } else {
                         assert!(request.contains("session.snapshot"), "{request}");
-                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}}]}}}"#
+                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}}]}}}"#
                     };
                     stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
                     stream.get_mut().write_all(b"\n").await.unwrap();
@@ -5699,7 +5778,7 @@ mod worker_connection {
         const NATIVE_ID: &str = "e7393f7a-5df7-4984-a32e-5e805aa92377";
 
         fn session(name: &str) -> azami_plugin::SessionId {
-            azami_plugin::SessionId(format!(r#"["fixture","claude","{name}-session"]"#))
+            azami_plugin::SessionId(format!(r#"["fixture","codex","{name}-session"]"#))
         }
 
         fn identity() -> azami_plugin::worker::NativeSessionIdentity {
@@ -5931,7 +6010,7 @@ mod worker_connection {
                     pane_id: format!("{name}-pane"),
                     label: Some(name.into()),
                     session: ObservedSession {
-                        session_id: format!(r#"["fixture","claude","{name}-session"]"#),
+                        session_id: format!(r#"["fixture","codex","{name}-session"]"#),
                         ..Default::default()
                     }
                     .into(),
@@ -6005,10 +6084,10 @@ mod worker_connection {
                             return;
                         }
                         if matches!(reply, Some(SnapshotReply::Replaced)) {
-                            stream.get_mut().write_all(b"{\"id\":\"snapshot\",\"result\":{\"type\":\"session_snapshot\",\"snapshot\":{\"panes\":[{\"pane_id\":\"lead-pane\",\"agent_session\":{\"source\":\"fixture\",\"agent\":\"claude\",\"kind\":\"id\",\"value\":\"replacement-session\"}}]}}}\n").await.unwrap();
+                            stream.get_mut().write_all(b"{\"id\":\"snapshot\",\"result\":{\"type\":\"session_snapshot\",\"snapshot\":{\"panes\":[{\"pane_id\":\"lead-pane\",\"agent_session\":{\"source\":\"fixture\",\"agent\":\"codex\",\"kind\":\"id\",\"value\":\"replacement-session\"}}]}}}\n").await.unwrap();
                             return;
                         }
-                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}},{"pane_id":"work-a-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-a-session"}},{"pane_id":"work-b-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-b-session"}},{"pane_id":"work-c-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-c-session"}},{"pane_id":"work-d-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-d-session"}}]}}}"#
+                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"review-session"}},{"pane_id":"work-a-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-a-session"}},{"pane_id":"work-b-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-b-session"}},{"pane_id":"work-c-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-c-session"}},{"pane_id":"work-d-pane","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"work-d-session"}}]}}}"#
                     };
                     let response = if replacement_active.load(std::sync::atomic::Ordering::SeqCst) {
                         response.replace("lead-session", "replacement-session")
@@ -6200,7 +6279,7 @@ mod worker_connection {
             let recipient_client = Client::new(
                 &fixture.origin,
                 4_000,
-                Credential::Worker(recipient.credential),
+                Credential::Worker(recipient.credential.clone()),
             )
             .unwrap()
             .with_delivery_offers();
@@ -6447,9 +6526,19 @@ mod worker_connection {
             let (stop, stopping) = tokio::sync::oneshot::channel();
             let allow_retry_input = tokio::sync::Semaphore::new(0);
             let allow_retry = &allow_retry_input;
+            let proxy =
+                response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address())
+                    .await;
+            let receiving_client = Client::new(
+                &proxy.origin,
+                4_000,
+                Credential::Worker(recipient.credential),
+            )
+            .unwrap()
+            .with_delivery_offers();
             let worker_task = Box::pin(async move {
                 Box::pin(azami_worker::run_connection_with_worker_and_receipts(
-                    &recipient_client,
+                    &receiving_client,
                     timing,
                     Some(observation_host),
                     async {
@@ -6488,7 +6577,84 @@ mod worker_connection {
                 assert_eq!(first.notice_attempt, 1);
                 assert_eq!(offer.notice_attempt, 2);
                 assert_eq!(notice_lookup().await["notice_state"], "pending");
+                let hold_admission =
+                    || proxy.hold_next("POST /azami.v1.WorkerService/BeginDeliveryInput ".into());
+                let paused = hold_admission();
                 allow_retry_input.add_permits(1);
+                timeout(Duration::from_secs(5), paused.arrived)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                receiving_worker
+                    .report_observations(2, unreported_session())
+                    .await
+                    .unwrap();
+                paused.forward.send(()).unwrap();
+                let refused = timeout(Duration::from_secs(5), paused.responded)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(refused.starts_with("HTTP/1.1 400 "), "{refused}");
+                receiving_worker
+                    .report_observations(
+                        3,
+                        WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                            panes: ["work-a", "work-b"]
+                                .into_iter()
+                                .map(|name| ObservedPane {
+                                    pane_id: format!("{name}-pane"),
+                                    label: Some(name.into()),
+                                    session: ObservedSession {
+                                        session_id: MessageFixtureHost::session(name).0,
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                    ..Default::default()
+                                })
+                                .collect(),
+                            ..Default::default()
+                        })),
+                    )
+                    .await
+                    .unwrap();
+                use azami_client::WorkerRetirementAction;
+                let maintenance = hold_admission();
+                paused.return_response.send(()).unwrap();
+                timeout(Duration::from_secs(5), maintenance.arrived)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                receiving_worker
+                    .retire_delivery_generation("notice-retirement", WorkerRetirementAction::Pause)
+                    .await
+                    .unwrap();
+                maintenance.forward.send(()).unwrap();
+                let refused = timeout(Duration::from_secs(5), maintenance.responded)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(refused.starts_with("HTTP/1.1 400 "), "{refused}");
+
+                let resumed = hold_admission();
+                maintenance.return_response.send(()).unwrap();
+                timeout(Duration::from_secs(5), resumed.arrived)
+                    .await
+                    .expect("the bound notice should retry the maintenance refusal")
+                    .unwrap();
+                receiving_worker
+                    .retire_delivery_generation(
+                        "notice-retirement",
+                        WorkerRetirementAction::Release,
+                    )
+                    .await
+                    .unwrap();
+                resumed.forward.send(()).unwrap();
+                let accepted = timeout(Duration::from_secs(5), resumed.responded)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(accepted.starts_with("HTTP/1.1 200 "), "{accepted}");
+                resumed.return_response.send(()).unwrap();
                 assert_eq!(
                     offer.purpose.as_known(),
                     Some(azami_client::DeliveryPurpose::TeamMessage)
@@ -6612,28 +6778,35 @@ mod worker_connection {
                 };
                 record_handoff(&receiving_worker, &offer.delivery_id).await;
                 assert_eq!(notice_lookup().await["notice_status"], "delivered");
-                receiving_worker
-                    .report_observations(
-                        2,
-                        WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
-                            panes: ["work-a", "work-b"]
-                                .into_iter()
-                                .map(|name| ObservedPane {
-                                    pane_id: format!("{name}-pane"),
-                                    label: Some(name.into()),
-                                    session: ObservedSession {
-                                        session_id: MessageFixtureHost::session(name).0,
-                                        ..Default::default()
-                                    }
-                                    .into(),
-                                    ..Default::default()
-                                })
-                                .collect(),
-                            ..Default::default()
-                        })),
-                    )
+                let events = storage
+                    .read_run_events(&azami_formation::RunId(target.into()))
                     .await
                     .unwrap();
+                let mut counts = [0; 3];
+                for row in events {
+                    use azami_formation::RunTransition;
+                    match row.entry.event.transition {
+                        RunTransition::BindDeliverySession { delivery, .. }
+                            if delivery.0 == offer.delivery_id =>
+                        {
+                            counts[0] += 1
+                        }
+                        RunTransition::AdmitDeliveryInput {
+                            delivery,
+                            admission,
+                        } if delivery.0 == offer.delivery_id => {
+                            assert_eq!(admission.generation, receiving_worker.generation());
+                            counts[1] += 1;
+                        }
+                        RunTransition::RecordDeliveryReceipt { delivery, .. }
+                            if delivery.0 == offer.delivery_id =>
+                        {
+                            counts[2] += 1
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(counts, [1, 1, 1], "Bind, admission and Receipt counts");
                 assert!(timeout(Duration::from_millis(1200), async {
                     tokio::select! {
                         _ = observed.recv() => panic!("a delivered notice was offered again"),
@@ -7669,7 +7842,7 @@ mod worker_connection {
             let mut observed: Vec<ObservedPane> = panes();
             if replacement {
                 observed[0].session.as_option_mut().unwrap().session_id =
-                    r#"["fixture","claude","replacement-session"]"#.into();
+                    r#"["fixture","codex","replacement-session"]"#.into();
             }
             worker
                 .report_observations(
@@ -7870,7 +8043,7 @@ mod worker_connection {
             run_id: run.into(),
             member_id: "leader".into(),
             pane_id: "lead-pane".into(),
-            session_id: r#"["fixture","claude","lead-session"]"#.into(),
+            session_id: r#"["fixture","codex","lead-session"]"#.into(),
             ..Default::default()
         };
         let preparation = exchange
@@ -9233,7 +9406,7 @@ mod worker_connection {
         .await
         .unwrap();
         assert!(report.status.success(), "{report:?}");
-        let session = r#"["fixture","claude","review-session"]"#;
+        let session = r#"["fixture","codex","review-session"]"#;
         let bind = worker
             .bind_delivery_session(BindDeliverySessionRequest {
                 command_id: "bind-input-fixture".into(),
@@ -10900,6 +11073,8 @@ mod worker_connection {
                 r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"pane"}]}}}"#,
             )
             .await;
+            let (mut foreground, _) = listener.accept().await.unwrap();
+            reply(&mut foreground, "pane.process_info", r#"{"id":"process","result":{"type":"pane_process_info","process_info":{"pane_id":"pane","foreground_processes":[]}}}"#).await;
             subscription
         }
 

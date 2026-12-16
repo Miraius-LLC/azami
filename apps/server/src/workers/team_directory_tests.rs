@@ -144,6 +144,10 @@ impl Fixture {
     }
 
     async fn observe(&self, sequence: u64, session: &str) {
+        self.observe_with_continuity(sequence, session, false).await;
+    }
+
+    async fn observe_with_continuity(&self, sequence: u64, session: &str, continuity_only: bool) {
         self.rpc("WorkerService/ReportObservations", "directory-worker")
             .body(
                 encode_proto(&ReportObservationsRequest {
@@ -155,6 +159,7 @@ impl Fixture {
                                 pane_id: "a".into(),
                                 session: ObservedSession {
                                     session_id: session.into(),
+                                    continuity_only,
                                     ..Default::default()
                                 }
                                 .into(),
@@ -529,6 +534,16 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
     assert_eq!(page.messages[0].body.as_deref(), Some(text));
     assert_eq!(page.messages[0].receipt.message_id, recorded.message_id);
     assert!(!format!("{page:?}").contains(text));
+
+    fixture.observe_with_continuity(2, "a", true).await;
+    let text = "A separate notice while the input socket is unavailable";
+    let (proof, id) = prepare_send(text, "").await;
+    for reply in [submit(proof, &id, text).await, lookup(&id).await] {
+        let Outcome::Recorded(receipt) = outcome(reply).await else {
+            panic!("the Message was not recorded");
+        };
+        assert_eq!(receipt.notice_state, "observation_unavailable");
+    }
 }
 
 #[tokio::test]

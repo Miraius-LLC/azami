@@ -305,6 +305,8 @@ pub enum LedgerError {
     SeatBindingChanged,
     FormationPreparationRejected,
     MemberObservationUnavailable,
+    DeliveryObservationUnavailable,
+    DeliveryWorkerMaintenance,
     WorkerCredentialRejected,
     WorkerDeliveryConnectionExpired,
     RunEnded,
@@ -341,6 +343,8 @@ impl LedgerError {
             Self::SeatBindingChanged => "seat_binding_changed",
             Self::FormationPreparationRejected => "formation_preparation_rejected",
             Self::MemberObservationUnavailable => "member_observation_unavailable",
+            Self::DeliveryObservationUnavailable => "delivery_observation_unavailable",
+            Self::DeliveryWorkerMaintenance => "delivery_worker_maintenance",
             Self::WorkerCredentialRejected => "worker_credential_rejected",
             Self::WorkerDeliveryConnectionExpired => "worker_delivery_connection_expired",
             Self::RunEnded => "run_ended",
@@ -422,6 +426,12 @@ impl std::fmt::Display for LedgerError {
             }
             Self::MemberObservationUnavailable => {
                 f.write_str("The current Member observation is temporarily unavailable.")
+            }
+            Self::DeliveryObservationUnavailable => f.write_str(
+                "The current Delivery destination observation is temporarily unavailable.",
+            ),
+            Self::DeliveryWorkerMaintenance => {
+                f.write_str("The Worker is preparing for retirement.")
             }
             Self::WorkerCredentialRejected => f.write_str("Worker credential rejected."),
             Self::WorkerDeliveryConnectionExpired => {
@@ -1715,7 +1725,13 @@ impl Storage {
             }
             // The writer excludes closure until commit. Decide admission while
             // the connection is still current, after any awaited ledger work.
-            confirm_connection(projection.message_notice_destination(delivery))?;
+            confirm_connection(
+                if projection.is_message_notice(delivery) {
+                    projection.message_notice_destination(delivery)
+                } else {
+                    projection.delivery_destination(delivery)
+                },
+            )?;
             Ok(Some(event_id))
         }
         .await;
