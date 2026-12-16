@@ -5114,6 +5114,121 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         .await;
     assert!(!success, "{rejected}");
     assert_eq!(rejected["code"], "target_session_ineligible");
+
+    let panes = operator
+        .read_picker_view(Default::default())
+        .await
+        .unwrap()
+        .panes
+        .into_iter()
+        .map(|pane| pane.pane.into_option().unwrap())
+        .collect::<Vec<_>>();
+    stop(&mut worker).await;
+    let credential_target =
+        azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
+            .unwrap();
+    let credential = azami_config::CredentialStore::new(
+        Some(fixture.directory.path().join("data/azami/credentials")),
+        azami_config::OsKeyring,
+    )
+    .resolve(&credential_target, None, None, false)
+    .unwrap()
+    .unwrap()
+    .secret;
+    let connection = Client::new(&fixture.origin, 4_000, Credential::Worker(credential))
+        .unwrap()
+        .connect_observing_worker(WorkerHandshake {
+            heartbeat_interval_ms: 500,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let publish = async |sequence, continuity_only| {
+        let mut panes = panes.clone();
+        panes
+            .iter_mut()
+            .find(|pane| pane.pane_id == PANE)
+            .unwrap()
+            .session
+            .as_option_mut()
+            .unwrap()
+            .continuity_only = continuity_only;
+        assert_eq!(
+            connection
+                .report_observations(
+                    sequence,
+                    WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                        panes,
+                        ..Default::default()
+                    }))
+                )
+                .await
+                .unwrap(),
+            azami_client::WorkerObservationOutcome::Accepted
+        );
+    };
+    publish(1, false).await;
+    let (success, full) = fixture.invoke(binary, &preview).await;
+    assert!(success, "{full}");
+    let target = full["result"]["candidates"][0]["target"].as_str().unwrap();
+    publish(2, true).await;
+    let before = history(&storage).await;
+    let (success, rejected) = fixture
+        .invoke(
+            binary,
+            &[
+                "member",
+                "rebind",
+                "leader",
+                target,
+                "--team",
+                TEAM,
+                "--operator",
+                "--command-id",
+                "continuity-only",
+            ],
+        )
+        .await;
+    assert!(!success, "{rejected}");
+    assert_eq!(rejected["code"], "target_session_ineligible");
+    let (recorded, _) = fixture
+        .invoke(
+            binary,
+            &[
+                "member",
+                "rebind",
+                "leader",
+                "--team",
+                TEAM,
+                "--operator",
+                "--command-id",
+                "continuity-only",
+            ],
+        )
+        .await;
+    assert!(
+        !recorded,
+        "the failed recovery must leave no recorded Command ID"
+    );
+    assert_eq!(
+        history(&storage).await,
+        before,
+        "placement and pending notice must remain unchanged"
+    );
+    publish(3, false).await;
+    let (success, restored_full) = fixture.invoke(binary, &preview).await;
+    assert!(success, "{restored_full}");
+    assert_eq!(restored_full["result"]["candidates"][0]["target"], target);
+    let observed = operator
+        .read_picker_view(Default::default())
+        .await
+        .unwrap()
+        .panes
+        .into_iter()
+        .find(|pane| pane.pane.pane_id == PANE)
+        .unwrap();
+    let (mut worker, _) = start_worker_after(&fixture, binary, &operator, Some(&observed)).await;
+
     let (success, candidate) = fixture.invoke(binary, &preview).await;
     assert!(success, "{candidate}");
     let target = candidate["result"]["candidates"][0]["target"]
