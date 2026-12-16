@@ -1005,37 +1005,53 @@ fn start_fake_herdr_with_gate(
 }
 
 #[tokio::test]
-async fn claude_session_mismatch_rejects_reads_and_writes_before_server_calls() {
+async fn claude_session_verification_gates_member_reads_and_writes() {
     let binary = Path::new(CURRENT);
     let fixture = Fixture::start_with_database(binary, false, None, true).await;
     let herdr = start_fake_herdr_with_gate(&fixture.socket, None, "herdr:claude");
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    register_worker(&fixture, &operator).await;
     let trace = fixture.trace.as_ref().unwrap();
+    trace.take_all();
     trace.take_requests();
-    for args in [
-        &["member", "show", "--team", TEAM][..],
-        &["task", "list", "--team", TEAM],
-        CREATE,
-    ] {
-        let output = fixture_command(fixture.directory.path(), binary)
+    let member_command = |session: &str, args: &[&str]| {
+        let mut command = fixture_command(fixture.directory.path(), binary);
+        command
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", PANE)
-            .env("CLAUDE_CODE_SESSION_ID", "other-session")
+            .env("CLAUDE_CODE_SESSION_ID", session)
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
             .args(["--lang", "en", "--json"])
-            .args(args)
+            .args(args);
+        command
+    };
+    let list = ["task", "list", "--team", TEAM];
+    for args in [&["member", "show", "--team", TEAM][..], &list, CREATE] {
+        let output = member_command("other-session", args)
             .output()
             .await
             .unwrap();
         assert_eq!(output.status.code(), Some(15), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
-        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        let stderr = std::str::from_utf8(&output.stderr).unwrap();
+        let error: serde_json::Value = serde_json::from_str(stderr).unwrap();
         assert_eq!(
             error["diagnostic"]["reason"],
             "member_caller_session_mismatch"
         );
-        assert!(!String::from_utf8_lossy(&output.stderr).contains("other-session"));
+        assert!(!stderr.contains("other-session"), "{stderr}");
+        assert!(!stderr.contains("fixture-session"), "{stderr}");
         assert_eq!(trace.take_requests(), (0, 0), "{args:?}");
     }
+
+    // The fixture has no seat. A matching session still reaches Prepare.
+    let output = member_command("fixture-session", &list)
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(trace.take(), [PREPARE_ENTRY], "{output:?}");
     herdr.abort();
 }
 

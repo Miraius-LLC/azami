@@ -341,8 +341,8 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "client_member_credential_rejected",
             15,
             "azami member show",
-            "resume from the correct pane",
-            "正しい窓のシェルから会話を再開",
+            "wait for Herdr to update, then run azami member show in the same pane",
+            "Herdr の観測が更新されるのを待ち、同じ窓で azami member show を実行",
         ),
         (
             Failure::MemberConnection(ClientError::MemberBinding(Stage::PreparationExpired)),
