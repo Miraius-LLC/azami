@@ -37,13 +37,17 @@ Operator mailbox, or general Operator body-read permission.
 
 ## Select and bound the audience
 
-Start with the owner-keyed `azami_active_team_names` index. If an active
-Team can have an owner without a name in the supported ledger, include it
-by querying its start event and the absence of an end event using the
-ledger's existing indexes. Deduplicate Team IDs before loading state.
-Read histories only for these active, same-owner candidates; skip ended
-histories at the query boundary. Reuse the existing directory and Message
-eligibility rules. Exclude vacant or unbound coordinator roles and
+Use the owner-keyed `azami_active_team_names` index for named Teams.
+Include unnamed Teams from their owner-bearing start events, excluding
+Teams with an end event using the ledger's existing indexes. Apply the
+owner and active filters to the combined set and deduplicate by Team ID.
+Fetch at most 65 candidate IDs across both paths. If the 65th exists,
+refuse the whole announcement before reading any Team history. This
+bounds candidate replay even though the unnamed path may scan historical
+event rows.
+
+Replay only the selected active Teams. Reuse the existing directory and
+Message eligibility rules. Exclude vacant or unbound coordinator roles and
 revoked or missing Worker registrations. A disconnected registered
 Worker remains eligible. Exclude the acting coordinator's seat for a
 coordinator send. An Operator includes every eligible seat. Sort by
@@ -51,30 +55,25 @@ immutable Team ID and refuse an empty audience with zero Messages. If a
 coordinator is the only eligible seat, explain that no other coordinator
 is eligible.
 
-The draft limits below are reviewable starting values for the shared
-writer, not measured capacity. Enforce them without new settings.
+Prepare enforces 64 candidate Teams and 32 eligible recipients without
+new settings. The 33rd eligible seat causes a whole-write refusal
+before persisting a preparation or handing out an ID. The write never
+truncates or splits the audience. Read registration and quota information
+in sets keyed by distinct Node or recipient IDs, and aggregate notice
+counts once per submission.
 
-| Bound | Draft maximum |
-| --- | --- |
-| Active same-owner candidate Teams examined, then eligible recipients | 64 candidates and 32 recipients |
-| SQL statements for a normal send, including transaction control and the existing quota and notice work | 512 total across Prepare and Execute; 512 for a manual lookup |
-| Writer fence hold budget | 500 ms per phase, from acquisition to transaction completion |
-| Returned application payload | 64 KiB each for send or lookup, budgeted with the longest possible per-recipient notice state |
+Use the existing operation and preparation deadlines and transport size
+limit. Check that the pinned IDs, wire framing and longest notice state
+fit the existing response limit before reserving if field bounds alone
+do not establish a fit. Read a confirmed lookup from the frozen list
+under the same transport contract.
 
-Use a bounded candidate query with one extra row to detect overflow.
-Read registration and quota information in sets keyed by distinct Node
-or recipient IDs, and aggregate notice counts once per submission.
-Compute a conservative SQL and response bound for the full pinned set
-during Prepare, including per-copy writes and the lookup read. Bound
-lookup by the same frozen list and read notice evidence in the same
-snapshot. A known over-limit audience or plan fails in Prepare before
-persisting a preparation or handing out an ID. Do not truncate the
-audience or split the write. Use the remaining writer budget as the
-database-operation deadline, reserving time for commit. If runtime work
-cannot finish before commit, roll back. If a commit was attempted and
-its result is uncertain, report same-ID lookup rather than claiming
-zero recorded. Prepare cannot promise Execute's runtime under later
-load; use the same deadline there.
+The trial targets are at most 512 SQL statements for a normal send
+across Prepare and Execute, 500 ms of writer fence hold per phase, and
+64 KiB per encoded send or lookup response. Use them to assess the
+measured path. There is no runtime SQL counter, independent response
+limit, or additional writer timer. Measure acquisition wait separately
+from hold time, which includes transaction completion.
 
 ## Commit and reconcile
 
@@ -84,22 +83,31 @@ CLI may resolve again. Once the CLI learns the ID, Execute and any
 recovery use the pinned set. At Execute, recheck each pinned seat in
 the writer transaction. New Teams do not join. A Team that ended or a
 recipient whose placement or eligibility changed before commit causes
-the whole write to record zero Messages.
+the whole write to be refused.
+
+For a terminal Execute refusal, including a deadline reached during
+submission, use the existing Message savepoint and preparation closure.
+While holding the same writer fence, roll back the submission writes,
+close the preparation and commit that closure before confirming zero
+recorded. A delayed Submit under that ID then cannot commit. If the
+server cannot confirm the closure or the result of the submission
+commit, report the outcome as unknown and give the same-ID read-only
+lookup command.
 
 Record one existing private Message per recipient in one submission
 transaction. Use the public Command ID only for the first Message in the
 pinned order. Allocate random unused internal command IDs for the other
-Messages within that transaction, in a reserved namespace such as
-`message-announcement-child:`; reject that namespace at external command
-ID ingress and check the existing preparation and command-result keys
-before inserting. Keep the database unique constraint as the final check.
+Messages within that transaction. Check for collisions against existing
+preparations, command results and older Event command IDs before
+inserting. Keep the database unique constraint as the final check.
 Mark these rows as announcement children. Store their ordered IDs in the
 first Message's intent, alongside its own endpoint and original sender.
 Commit the child list, Message rows, bodies, command results and notice
 dispositions together. Retain the first row's metadata after body expiry.
 
-Prepare/resume, Execute and manual lookup reject an internal child
-Command ID. A child may still have an ordinary Message ID for a
+Prepare/resume, Execute and manual lookup reject a Command ID recorded
+as a child. The persisted child marker determines refusal. A child
+may still have an ordinary Message ID for a
 recipient's authorized read; that ID confers no write or lookup
 authority. Send and lookup expose only the original Command ID and
 the ordered recipient endpoints and notice states, without child IDs.
@@ -133,7 +141,8 @@ notice. A notice failure does not request another send.
 | Invalid input | Explain accepted arguments or body constraints and show `azami message write --help`. |
 | Missing, ambiguous or unauthorized source | Explain the required authority. For a seated invocation, offer `azami member show self`. For an Operator invocation, explain the credential failure within Operator mode. |
 | No eligible recipients or a pinned placement changed | Distinguish the two causes and show zero recorded. Offer `azami team list` or `azami team list --operator` for the selected authority. |
-| The announcement exceeds a Prepare budget or the write hits a storage or Message quota limit | Explain which limit was reached and show zero recorded on a confirmed refusal. Use the existing quota guidance where applicable; a known too-large audience may use explicit single-Team Messages. |
+| The announcement exceeds a Prepare audience limit | Explain the limit and show zero recorded. Offer `azami team list` and explicit single-Team Messages for a seated coordinator. For an Operator, offer `azami team list --operator` and suggest asking a coordinator to relay it. |
+| The write hits a storage or Message quota limit | Explain which limit was reached and give the existing quota guidance. Show zero recorded after the preparation closure commits. |
 | Outcome unknown or pending | Offer only same-ID read-only lookup. If still inconclusive, suggest checking with intended recipients on an existing authorized channel before deciding whether to send again. |
 | N recorded, one or more notices missed | Show N recorded and each notice state, including capacity skipped, expired, suppressed or uncertain. Explain that the original recipients can use `azami message read` within retention. Give the sender the same-ID lookup. |
 
@@ -149,18 +158,29 @@ a person read the Message.
   its coordinator changes. Change notice states and expire bodies.
   Assert the same ordered recipients, current notice states and no writes.
   Test a caller who lost the sender seat or has a different Operator ID.
-- Refuse a child command at Prepare/resume, Execute and lookup, including
-  an attempted external ID collision. Confirm the recipient can still
-  read that child's Message without access to sibling receipts.
+- Refuse a recorded child command at Prepare/resume, Execute and lookup.
+  Force an ID collision with an existing command, including an older
+  Event without a command-result row. Confirm that an ordinary ID with a
+  similar spelling remains usable and the recipient can still read the
+  child's private Message without access to sibling receipts.
+- Force a deadline failure after submission writes have started. After a
+  confirmed zero result, submit the same ID late and verify zero Messages
+  and notices. In a separate case, lose confirmation of preparation
+  closure and verify that the CLI offers only same-ID lookup.
 - Send as a coordinator with peers, as the only eligible coordinator, and
   as Operator. Exercise ended Teams, vacant seats, an offline Worker,
   another owner, and re-seating between Prepare and Execute. Test the
   English and Japanese notices for Operator attribution and absence of
   reply guidance.
-- Preregister a PostgreSQL trial for both credentials using a typical
-  audience, the draft limits, many ended Teams, and a writer under
-  concurrent ordinary work. Record connections, RPCs, SQL statements,
-  fence hold time and response bytes separately. Exercise every limit
-  with an over-limit case. Check that a Prepare budget refusal and a
-  storage-quota refusal record zero, while a full notice queue records
-  every Message with the affected notice marked skipped.
+- Test 65 active candidates with named and unnamed Teams mixed and no
+  history reads. Test 33 eligible seats from at most 64 candidates.
+  Both cases must refuse the entire write in Prepare and record zero.
+- Preregister a PostgreSQL trial for both credentials with typical and
+  maximum audiences, with a long active history amid many ended Teams,
+  and with concurrent ordinary writes. Verify ended histories are never
+  replayed. Record rows scanned, connections, RPCs, SQL statements,
+  fence acquisition wait, fence hold time and encoded response bytes.
+  Verify that the longest supported IDs fit the existing transport.
+- Check that storage-quota refusal records zero after closure, while a
+  full notice queue records every Message and marks the affected notices
+  as skipped.
