@@ -299,6 +299,10 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     ("azami::worker_receipts", "measure_server_replacement_drain"),
     ("azami-client", "tests::latency::connect_latency"),
     (
+        "azami-storage",
+        "ledger::report_content::tests::measure_report_decoders",
+    ),
+    (
         "azami-plugin-herdr",
         "observation::tests::measure_provider_snapshot",
     ),
