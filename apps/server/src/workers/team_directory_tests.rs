@@ -338,27 +338,59 @@ async fn team_directory_foreign_teams_do_not_change_page_counts_or_tokens() {
 
 #[tokio::test]
 async fn message_lookup_distinguishes_missing_submission_and_discarded_replies() {
+    use azami_formation::RunTransition;
     use azami_protocol::{
-        MESSAGE_MEMBER_AUTHORIZATION,
+        FORMATION_PREPARATION_HEADER,
         azami::v1::{
-            LookupTeamMessage, PrepareTeamMessage, SubmitTeamMessage, TeamMessageRequest,
-            TeamMessageResponse, prepare_team_message::Destination, team_message_request::Action,
+            ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, LookupTeamMessage,
+            PrepareFormationEntryRequest, PrepareFormationEntryResponse, PrepareTeamMessage,
+            ReadTeamMessage, SubmitTeamMessage, TeamMessageRequest,
+            execute_formation_entry_request::Command,
+            execute_formation_entry_response::Result as EntryResult,
+            prepare_team_message::Destination, team_message_request::Action,
             team_message_response::Result as Outcome,
         },
+        formation_entry::Intent,
     };
     use sha2::{Digest as _, Sha256};
 
     let fixture = Fixture::new().await;
     fixture.observe(1, "a").await;
     fixture.seed("a", "owner").await;
-    let credential = fixture.credential("leader", "a").await;
-    let send = async |action| {
-        fixture
-            .rpc("WorkerService/TeamMessage", "directory-worker")
-            .header(MESSAGE_MEMBER_AUTHORIZATION, format!("Bearer {credential}"))
+    let prepare = async |intent: Intent<'_>, draft: Option<PrepareTeamMessage>, known: &str| {
+        let response = fixture
+            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
             .body(
-                encode_proto(&TeamMessageRequest {
-                    action: Some(action),
+                encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: "a".into(),
+                    pane_id: "a".into(),
+                    session_id: "a".into(),
+                    command_id: known.into(),
+                    message_write: draft.into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let proof = response.headers()[FORMATION_PREPARATION_HEADER].clone();
+        let body: PrepareFormationEntryResponse =
+            decode_proto(&response.bytes().await.unwrap()).unwrap();
+        (proof, body.message_command_id)
+    };
+    let execute = async |proof, command| {
+        fixture
+            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+            .header(FORMATION_PREPARATION_HEADER, proof)
+            .body(
+                encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(command),
                     ..Default::default()
                 })
                 .unwrap(),
@@ -367,72 +399,130 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
             .await
             .unwrap()
     };
-    let prepare = async |body: &str| {
-        let reply = send(Action::Prepare(Box::new(PrepareTeamMessage {
-            destination: Some(Destination::OwnCoordinator(true)),
-            body_sha256: Sha256::digest(body.as_bytes()).to_vec(),
+    let read = async |action| {
+        let request = TeamMessageRequest {
+            action: Some(action),
+            ..Default::default()
+        };
+        let (proof, _) = prepare(Intent::MessageRead(&request), None, "").await;
+        execute(proof, Command::ReadMessage(Box::new(request))).await
+    };
+    let prepare_send = async |body: &str, id: &str| {
+        let digest: [u8; 32] = Sha256::digest(body).into();
+        let draft = PrepareTeamMessage {
+            destination: id.is_empty().then_some(Destination::OwnCoordinator(true)),
+            body_sha256: digest.to_vec(),
+            ..Default::default()
+        };
+        prepare(Intent::MessageWrite(digest), Some(draft), id).await
+    };
+    let lookup = async |id: &str| {
+        read(Action::Lookup(Box::new(LookupTeamMessage {
+            command_id: id.into(),
             ..Default::default()
         })))
         .await
-        .error_for_status()
-        .unwrap();
-        let response: TeamMessageResponse = decode_proto(&reply.bytes().await.unwrap()).unwrap();
-        let Some(Outcome::Prepared(prepared)) = response.result else {
-            panic!("expected a verified preparation");
-        };
-        prepared.command_id
     };
-    let lookup = |id: &str| {
-        Action::Lookup(Box::new(LookupTeamMessage {
-            command_id: id.into(),
-            ..Default::default()
-        }))
+    let submit = async |proof, id: &str, body: &str| {
+        execute(
+            proof,
+            Command::SubmitMessage(Box::new(SubmitTeamMessage {
+                command_id: id.into(),
+                body: body.as_bytes().to_vec(),
+                ..Default::default()
+            })),
+        )
+        .await
+    };
+    let outcome = async |reply: reqwest::Response| {
+        let execute: ExecuteFormationEntryResponse =
+            decode_proto(&reply.error_for_status().unwrap().bytes().await.unwrap()).unwrap();
+        let Some(EntryResult::Message(message)) = execute.result else {
+            panic!("expected a Message outcome");
+        };
+        message.result.unwrap()
     };
 
     let text = "A synthetic private question";
-    let prepared = prepare(text).await;
-    let response = send(lookup(&prepared)).await.error_for_status().unwrap();
-    let pending: TeamMessageResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
-    assert!(matches!(pending.result, Some(Outcome::Pending(_))));
+    let (proof, id) = prepare_send(text, "").await;
+    assert!(matches!(
+        outcome(lookup(&id).await).await,
+        Outcome::Pending(_)
+    ));
+    let (renewed, renewed_id) = prepare_send(text, &id).await;
+    assert_eq!(renewed_id, id);
 
-    // Discard the successful reply. The client did not read its receipt.
-    drop(
-        send(Action::Submit(Box::new(SubmitTeamMessage {
-            command_id: prepared.clone(),
-            body: text.as_bytes().to_vec(),
-            ..Default::default()
-        })))
-        .await,
-    );
-    let response = send(lookup(&prepared)).await.error_for_status().unwrap();
-    let recorded: TeamMessageResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
-    let Some(Outcome::Recorded(recorded)) = recorded.result else {
+    // Both proofs cover the same pending send. Discard both replies before lookup.
+    let (one, two) = tokio::join!(submit(proof, &id, text), submit(renewed, &id, text));
+    assert!(one.status().is_success() || two.status().is_success());
+    for reply in [one, two] {
+        // SQLite may reject one competing acquisition before it executes.
+        assert!(
+            reply.status().is_success()
+                || reply.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+    let Outcome::Recorded(recorded) = outcome(lookup(&id).await).await else {
         panic!("lookup did not recover the committed Message");
     };
-    assert_eq!(recorded.message_id, format!("message:{prepared}"));
-
-    // Discard a typed failure reply after a submission has rolled back.
-    let rejected = "Bearer aSyntheticFixtureValue123456";
-    let preparation = prepare(rejected).await;
-    drop(
-        send(Action::Submit(Box::new(SubmitTeamMessage {
-            command_id: preparation.clone(),
-            body: rejected.as_bytes().to_vec(),
-            ..Default::default()
-        })))
-        .await,
+    assert_eq!(recorded.message_id, format!("message:{id}"));
+    let rows = fixture
+        .transport
+        .storage
+        .read_run_events(&RunId("a".into()))
+        .await
+        .unwrap();
+    let count = |keep: fn(&RunTransition) -> bool| {
+        rows.iter()
+            .filter(|row| keep(&row.entry.event.transition))
+            .count()
+    };
+    assert_eq!(
+        count(|transition| matches!(transition, RunTransition::RecordMessage { .. })),
+        1
     );
-    let response = send(lookup(&preparation)).await;
+    assert_eq!(
+        count(|transition| matches!(transition, RunTransition::RegisterMessageNotice { .. })),
+        1
+    );
+
+    // A definitive refusal seals the pending row before the reply, even if the caller loses it.
+    let rejected = "Bearer aSyntheticFixtureValue123456";
+    let (proof, id) = prepare_send(rejected, "").await;
+    drop(submit(proof, &id, rejected).await);
+    let response = lookup(&id).await;
     assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
     let refusal: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
     assert_eq!(refusal["code"], "failed_precondition");
     assert_eq!(refusal["message"], "message_outcome_unavailable");
-    let response = send(Action::Read(Box::default()))
-        .await
-        .error_for_status()
-        .unwrap();
-    let page: TeamMessageResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
-    let Some(Outcome::Page(page)) = page.result else {
+
+    // Failed one-shot reads must release the shared proof slot. Use alternating
+    // actions and more requests than the production capacity.
+    for index in 0..1025 {
+        let (action, reason) = if index % 2 == 0 {
+            (
+                Action::Lookup(Box::new(LookupTeamMessage {
+                    command_id: "missing-command".into(),
+                    ..Default::default()
+                })),
+                "message_outcome_unavailable",
+            )
+        } else {
+            (
+                Action::Read(Box::new(ReadTeamMessage {
+                    message_id: "message:missing".into(),
+                    ..Default::default()
+                })),
+                "message_not_found",
+            )
+        };
+        let response = read(action).await;
+        let refusal: serde_json::Value =
+            serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        assert_eq!(refusal["message"], reason, "failed read {index}");
+    }
+
+    let Outcome::Page(page) = outcome(read(Action::Read(Box::default())).await).await else {
         panic!("expected the original mailbox");
     };
     assert_eq!(page.messages.len(), 1);
@@ -456,10 +546,7 @@ async fn notice_observation_gap(replace_generation: bool) {
     use azami_protocol::azami::v1::CreateAssignmentRequest;
     use azami_storage::messages::MessageScope;
     use futures_util::StreamExt as _;
-    use tokio::{
-        sync::Notify,
-        time::{sleep, timeout},
-    };
+    use tokio::{sync::Notify, time::timeout};
 
     let fixture = Fixture::new().await;
     fixture.seed("a", "owner").await;
@@ -645,7 +732,7 @@ async fn notice_observation_gap(replace_generation: bool) {
         .unwrap();
     let message = transport
         .storage
-        .submit_message(scope, &prepared.command_id, body)
+        .submit_entry_message(scope, &prepared.command_id, body, || Ok(()))
         .await
         .unwrap();
     let delivery = DeliveryId(format!("delivery:{}", message.receipt.id));
@@ -695,18 +782,18 @@ async fn notice_observation_gap(replace_generation: bool) {
     let task_input_written = Notify::new();
     let change_observation = async {
         lose_observation.await;
+        *transport.connections.recovery_commit_pause.lock().unwrap() =
+            Some((Arc::clone(&committed), Arc::clone(&resume)));
         resume.notify_one();
 
-        loop {
-            let ledger = transport.lifecycle.load_run(&team).await.unwrap().unwrap();
-            if ledger
+        committed.notified().await;
+        let ledger = transport.lifecycle.load_run(&team).await.unwrap().unwrap();
+        assert!(
+            ledger
                 .message_notice_attempt(&delivery)
                 .is_some_and(|(attempt, _)| attempt == 2)
-            {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
+        );
+        resume.notify_one();
         task_input_ready.notify_one();
         task_input_written.notified().await;
         observe(generation, 3, &["a", "b"]);
