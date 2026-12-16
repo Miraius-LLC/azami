@@ -1,11 +1,11 @@
 # Need review: Exit and fresh restart in managed Claude Code panes
 
-**Decision.** A pane-local parent is needed for coordinator-initiated
-exit and fresh restart in the same pane without typing into the agent.
-Start with opt-in Claude Code panes created by the Herdr plugin. Enable
-signaling a live child only when the runtime can protect an active turn
-and an unsent draft. The research establishes launch and identity building
-blocks. It leaves that stop condition open.
+**Decision.** Use an opt-in, terminal-independent Azami parent for
+interactive Claude Code. It owns the child and can restart it in the same
+terminal without typing into the agent. Herdr can launch it and display
+its status. Enable signaling a live child only when the runtime can
+protect an active turn and an unsent draft. The research establishes
+launch and identity building blocks. It leaves that stop condition open.
 
 ## Smaller paths and their limits
 
@@ -30,6 +30,18 @@ blocks. It leaves that stop condition open.
   manual clear. Keep Codex and Compact for later.
   [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) ·
   [SessionStart](https://code.claude.com/docs/en/hooks#sessionstart)
+
+## What belongs in the terminal-independent path
+
+| Responsibility | Minimum scope |
+| --- | --- |
+| Launch and process control | An Azami launcher, for example `azami agent run claude`, can run directly in an ordinary terminal or tmux, or as a Herdr pane entry point. The child keeps the real terminal and its normal input, output and job control. The parent owns the launch, child and expected UUID. Verify foreground process behavior, terminal restoration and cleanup in each supported host before claiming parity. |
+| Seat authority and Delivery | The parent and the launch-bound startup hook provide native session evidence to the enrolled local Worker. Give the managed terminal a local target identity and bind it to the specific child and launch lifetime. The Worker must verify that same live target for Member commands, native Delivery and Receipts, and the server still controls seat changes. A UUID or an environment variable supplied by a caller gives no seat authority. Today's Member entry reads `HERDR_PANE_ID`, so this requires an opt-in local source of binding and endpoint evidence. Reuse the existing Worker observation and native route interfaces. |
+| Herdr integration | Opening a split or tab, displaying pane metadata, and observing the surrounding Herdr layout belong to the plugin. Those observations can help the user select a pane. Seat proof for an Azami-owned child comes from the parent and enrolled Worker. The parent can work without the plugin, while existing Herdr-managed seats continue to use their current provider. |
+| Draft and turn safety | The draft belongs to the Claude TUI. Neither Herdr's pane state nor a parent with an ordinary terminal can reliably observe an empty composer and exclude new input until stop. An input interlock alone would still leave the existing draft unknown. Keep the user's normal input and ask for a manual exit until the provider or host can guarantee both conditions. |
+
+[Current Member entry](../../apps/azami/src/main.rs#L1910) ·
+[Worker host interface](../../packages/plugin/src/worker.rs#L56)
 
 ## First version
 
@@ -66,8 +78,8 @@ Read the source at `cab8bced`, the exit and clear probe at `3356ea34`,
 the Herdr and other orchestrator surveys at `82214849` and `686eff56`,
 the fresh-seat and command-entry research at `a19985b8` and `cd9575f2`,
 and the parked Codex design at `644c7b11`. The earlier controlled trials
-showed child exit, same-pane restart, and a distinct startup UUID, but
-did not verify the full plugin-to-Azami reseating and first Receipt path.
-Test that path in a disposable pane, along with a busy or draft case, a
-late report, and parent loss. No runtime checks or measurements were
-performed for this review.
+showed child exit, same-pane restart, and a distinct startup UUID. The full
+reseating and first Receipt path remains open. Verify one full run without
+Herdr, then repeat through the plugin and check normal manual interaction
+in both. Include busy or draft refusal, a late report, and parent loss.
+No runtime checks or measurements were performed for this review.
