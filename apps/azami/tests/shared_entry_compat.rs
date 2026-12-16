@@ -4921,6 +4921,21 @@ async fn check_member_rebind(database: Option<&str>) {
             .iter()
             .any(|row| { row.entry.command_id.as_deref() == Some("fixture-rebind") })
     );
+    let mut rolled_back = apply.to_vec();
+    rolled_back.push("--reconcile");
+    assert!(
+        !fixture
+            .invoke_from(binary, PANE, &rolled_back, None, false)
+            .await
+            .0
+            .success()
+    );
+    assert!(
+        !history(&storage)
+            .await
+            .iter()
+            .any(|row| row.entry.command_id.as_deref() == Some("fixture-rebind"))
+    );
     let current = successful_member(&fixture, binary, PANE, &preview, None).await;
     apply[3] = current["result"]["candidates"]
         .as_array()
