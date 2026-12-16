@@ -68,6 +68,12 @@ Delivery.
 - **THEN** the original notice cannot take input and one correlated replacement can be offered at the current binding when ready
 - **AND** repeating the rebind or scanner neither extends the deadline nor adds another Message or pending slot
 
+#### Scenario: The original binding returns before or after rebind
+
+- **WHEN** the original binding returns before its placement is retired
+- **THEN** an eligible notice can use the ordinary path with its original Delivery ID
+- **AND** if a rebind already retired the original placement, seeing that binding again cannot reoffer its old notice
+
 #### Scenario: Input might already have reached the old session
 
 - **WHEN** the original notice already has input admission, its outcome is uncertain, or it has expired or was skipped for capacity
