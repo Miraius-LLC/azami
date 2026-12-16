@@ -114,13 +114,19 @@ there is no recoverable notice.
 
 The companion held-notice work separates committed Message storage
 from current notice state in the sender's receipt and read-only
-Command ID lookup. Keep that distinction. Before recovery, a live
-binding mismatch or missing observation can explain why the original
-notice is held. After an authorized recovery schedules a replacement,
-the same read-only lookup reports the current notice disposition.
-The status read itself neither changes the destination nor creates
-an attempt. Keep raw recipient binding details out of the sender's
-receipt. The capacity and expiry rules still apply.
+Command ID lookup. Preserve the `notice_state` detail and
+`notice_status` summary. A binding mismatch, missing observation or
+retry can explain a hold. Those live reasons cannot prove that earlier
+input was never admitted. Terminal and uncertain outcomes retain
+precedence over live observations.
+
+Ordinary observation of the original binding still follows the
+ordinary retry rules. Only the explicit owner recovery write can
+retire the original notice and schedule a replacement for the new
+binding. A read-only lookup then reports the current notice without
+changing its destination or creating a retry. Keep raw recipient
+binding details out of the receipt. Preserve the remaining capacity,
+expiry and retry bounds.
 
 ## Terminal-independent contract
 
