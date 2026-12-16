@@ -5705,11 +5705,12 @@ pub mod hook_receipts {
                 let claim = host.claim(&child).unwrap().unwrap();
                 assert_eq!(claim.request(), &ordinary);
                 assert_eq!(claim.request().command_id, late.command_id);
+                let rejected = settlement == ReceiptSettlement::Rejected;
                 host.confirm_classified(&claim, settlement).unwrap();
                 assert!(host.claim(&child).unwrap().is_none());
                 assert!(!ordinary_path.exists());
                 let ordinary_rejection = key.with_extension("rejected");
-                if settlement == ReceiptSettlement::Rejected {
+                if rejected {
                     assert_eq!(fs::read(ordinary_rejection).unwrap(), saved_ordinary);
                 } else {
                     assert!(!ordinary_rejection.exists());
