@@ -15,10 +15,10 @@ HTTPS, or deploy a container on a Linux host.
 
 ## Database and startup
 
-Use one database per deployment. For a direct installation, use SQLite on a
-persistent, writable path or connect to PostgreSQL. For Supabase, supply its
-direct PostgreSQL connection URL. Keep database credentials in protected
-configuration.
+Use one database per deployment. For SQLite, use a persistent, writable path.
+Azami requires PostgreSQL 19 for its PostgreSQL backend and will consider
+Supabase support once Supabase offers PostgreSQL 19. Keep database credentials
+in protected configuration.
 
 ### Replace the server
 
