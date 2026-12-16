@@ -271,14 +271,27 @@ impl WorkerTransport {
             MessageNotice::Pending {
                 destination,
                 retrying,
-            } => match self.formation_observation(destination) {
-                Ok(Some(_)) if *retrying => "retrying",
-                Ok(Some(_)) => "pending",
-                Ok(None) => "observation_unavailable",
-                Err(_) => "binding_changed",
-            },
+            } => self
+                .connections
+                .with_active_projection(&destination.node_id, |_, projection| {
+                    use crate::observations::PaneView;
+
+                    let PaneView::Current(pane) = projection.pane(&destination.pane_id) else {
+                        return "observation_unavailable";
+                    };
+                    match pane.observation.session.as_ref() {
+                        Some(session) if session.session_id != destination.session_id => {
+                            "binding_changed"
+                        }
+                        Some(_) if *retrying => "retrying",
+                        Some(_) => "pending",
+                        None => "observation_unavailable",
+                    }
+                })
+                .unwrap_or("observation_unavailable"),
         }
     }
+
     fn wire_write_receipt(&self, write: MessageWriteReceipt) -> TeamMessageReceipt {
         let mut receipt = wire_receipt(write.receipt);
         receipt.notice_state = self.notice_code(&write.notice).into();

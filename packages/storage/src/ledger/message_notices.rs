@@ -307,9 +307,10 @@ pub(super) async fn state(
     }
     Ok(MessageNotice::Pending {
         destination: destination.clone(),
-        retrying: run
-            .message_notice_attempt(&delivery)
-            .is_some_and(|(attempt, _)| attempt > 1),
+        retrying: run.fenced_delivery_generation(&delivery).is_none()
+            && run
+                .message_notice_attempt(&delivery)
+                .is_some_and(|(attempt, _)| attempt > 1),
     })
 }
 
