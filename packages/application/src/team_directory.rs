@@ -32,11 +32,15 @@ impl RunLifecycle {
         machine: Option<&str>,
     ) -> Result<TeamDirectory, LoadRunError> {
         let teams = self.storage.read_team_directory_snapshot().await?;
-        directory(&teams, principal, machine).map_err(LoadRunError::from)
+        authorize_team_directory(&teams, principal, machine).map_err(LoadRunError::from)
     }
 }
 
-fn directory(
+/// Project directory rows from an authorized ledger snapshot.
+///
+/// # Errors
+/// Rejects a principal with no active coordinator authority.
+pub fn authorize_team_directory(
     teams: &[Run],
     principal: &RunPrincipal,
     machine: Option<&str>,

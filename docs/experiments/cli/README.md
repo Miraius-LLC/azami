@@ -20,6 +20,7 @@ Experiments for the command-line interface in `apps/cli`.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-16 | Latency | Qualify five-second Task wait holds | Adopted | The candidate passed the registered gates, received approval, and was integrated and deployed. | [Record](../cli/held-task-wait-qualification.md) |
+| 2026-12-16 | Latency | Use shared Formation entry for seated lists | Adopted | All three seated lists used one connection and two RPCs instead of three and seven. Their JSON outputs agreed. | [Record](../cli/seated-list-entry.md#results) |
 | 2026-12-14 | Latency | Drain pending Task report pages before idle backoff | Adopted | The deterministic eight-target regression passes the five-second observation gate only with global pending-page tracking. | [Record](../cli/task-wait-backoff.md) |
 | 2026-12-11 | Instructions | Return help and version before Tokio startup | Adopted | All presentation cases cleared 5% and their A/A p95, other cases stayed within the regression gate, and output and exits matched. | [Record](../cli/cli-runtime-startup.md#trial-help-and-version) |
 | 2026-12-11 | Instructions | One Tokio worker for short-lived commands | Adopted | Both targeted cases cleared their instruction gates with matched outputs and exits. Server and Worker retained their default runtime settings. | [Record](../cli/cli-runtime-startup.md#trial-single-worker) |

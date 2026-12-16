@@ -237,6 +237,7 @@ service FormationService {
 
   // Minimal deployment inventory for a verified active Member.
   // Requires formation.member-pane-list.
+  // Remove in the next release after the shared-entry CLI is deployed.
   rpc ListMemberPanes(ListMemberPanesRequest) returns (ListMemberPanesResponse);
 
   // Read visible pane observations and optional Run seating for a picker.
@@ -1425,6 +1426,9 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_TEAM_SHOW = 7;
   FORMATION_ENTRY_ROUTE_MESSAGE_READ = 8;
   FORMATION_ENTRY_ROUTE_MESSAGE_WRITE = 9;
+  FORMATION_ENTRY_ROUTE_TEAM_LIST = 10;
+  FORMATION_ENTRY_ROUTE_MEMBER_LIST = 11;
+  FORMATION_ENTRY_ROUTE_PANE_LIST = 12;
 }
 
 message PrepareFormationEntryRequest {
@@ -1472,6 +1476,8 @@ message ExecuteFormationEntryRequest {
     ReadWaitReportBatch read_wait_batch = 7;
     TeamMessageRequest read_message = 8;
     SubmitTeamMessage submit_message = 9;
+    ListActiveTeamsRequest list_teams = 10;
+    ListMemberPanesRequest list_panes = 11;
   }
 }
 
@@ -1530,5 +1536,7 @@ message ExecuteFormationEntryResponse {
     OpenPreparedReportReader report_reader = 6;
     WaitReportBatch wait_batch = 7;
     TeamMessageResponse message = 8;
+    ListActiveTeamsResponse teams = 9;
+    ListMemberPanesResponse panes = 10;
   }
 }

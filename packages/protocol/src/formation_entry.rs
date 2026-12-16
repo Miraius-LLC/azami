@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 use buffa::Message as _;
 
-use crate::azami::v1::{ReportKind, TeamMessageRequest};
+use crate::azami::v1::{ListActiveTeamsRequest, ReportKind, TeamMessageRequest};
 
 /// Routes admitted by shared entry v1. These numbers are part of the proof scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +19,9 @@ pub enum Route {
     TeamShow = 7,
     MessageRead = 8,
     MessageWrite = 9,
+    TeamList = 10,
+    MemberList = 11,
+    PaneList = 12,
 }
 
 /// How the Server resolves the caller, independently of any target.
@@ -44,6 +47,9 @@ impl Route {
             Self::TeamShow,
             Self::MessageRead,
             Self::MessageWrite,
+            Self::TeamList,
+            Self::MemberList,
+            Self::PaneList,
         ]
         .into_iter()
         .find(|route| *route as u8 == code)
@@ -60,7 +66,12 @@ impl Route {
             };
         }
         Some(match self {
-            Self::TaskList | Self::MemberShow | Self::TeamShow => Authority::OwnContexts,
+            Self::TaskList
+            | Self::MemberShow
+            | Self::TeamShow
+            | Self::TeamList
+            | Self::MemberList
+            | Self::PaneList => Authority::OwnContexts,
             Self::TaskWait => Authority::ReportReader,
             _ => Authority::SingleSeat,
         })
@@ -108,6 +119,9 @@ pub enum Intent<'a> {
     TeamShow,
     MessageRead(&'a TeamMessageRequest),
     MessageWrite([u8; 32]),
+    TeamList(&'a ListActiveTeamsRequest),
+    MemberList,
+    PaneList,
 }
 
 impl<'a> Intent<'a> {
@@ -124,6 +138,9 @@ impl<'a> Intent<'a> {
             Self::TeamShow => Route::TeamShow,
             Self::MessageRead(_) => Route::MessageRead,
             Self::MessageWrite(_) => Route::MessageWrite,
+            Self::TeamList(_) => Route::TeamList,
+            Self::MemberList => Route::MemberList,
+            Self::PaneList => Route::PaneList,
         }
     }
 
@@ -180,6 +197,7 @@ impl<'a> Intent<'a> {
                     digest.update(0_u64.to_be_bytes());
                 }
             }
+            Self::TeamList(request) => hash_field(&mut digest, &request.encode_to_vec()),
             Self::MessageRead(request) => hash_field(&mut digest, &request.encode_to_vec()),
             Self::MessageWrite(body) => hash_field(&mut digest, &body),
             _ => {}
@@ -247,7 +265,7 @@ mod tests {
         assert_eq!(intent.route().authority(true), None);
         assert_eq!(Route::from_code(1), Some(Route::TaskCreate));
         assert_eq!(Route::from_code(0), None);
-        assert_eq!(Route::from_code(10), None);
+        assert_eq!(Route::from_code(13), None);
         assert_eq!(Route::TeamShow.authority(true), Some(Authority::Operator));
         assert_eq!(
             Route::MemberShow.authority(false),

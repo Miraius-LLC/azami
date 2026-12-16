@@ -494,8 +494,8 @@ fn worker_peer(
     if member_credentials_supported {
         capabilities.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
         capabilities.push(MEMBER_IDENTITY_CAPABILITY.to_owned());
-        capabilities.push(azami_protocol::FORMATION_ENTRY_CAPABILITY.to_owned());
         capabilities.push(MEMBER_PANE_LIST_CAPABILITY.to_owned());
+        capabilities.push(azami_protocol::FORMATION_ENTRY_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::ACTIVE_TEAM_DIRECTORY_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::ROLE_ADDITION_CAPABILITY.to_owned());
     }
