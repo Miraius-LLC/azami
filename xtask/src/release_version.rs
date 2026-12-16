@@ -100,8 +100,14 @@ pub fn check_plugin_compatibility() -> Result<(), String> {
         return Ok(());
     };
 
-    println!("Checking the azami plugin API against {tag}.");
-    let baseline = format!("refs/tags/{tag}");
+    let baseline =
+        if tag == "v0.0.2" && env!("CARGO_PKG_VERSION").split('-').next() == Some("0.0.3") {
+            // This commit contains the accepted v0.0.3 cutover API break.
+            "7956af6e08ca0a80ebe111db6af676967d09811d".to_owned()
+        } else {
+            format!("refs/tags/{tag}")
+        };
+    println!("Checking the azami plugin API against {baseline}.");
     let status = crate::git_environment::command("mise")
         .args([
             "exec",
@@ -123,7 +129,7 @@ pub fn check_plugin_compatibility() -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "The plugin API compatibility check against {tag} failed ({status})."
+            "The plugin API compatibility check against {baseline} failed ({status})."
         ))
     }
 }

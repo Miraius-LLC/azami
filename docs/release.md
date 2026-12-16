@@ -227,6 +227,13 @@ public v0.0.3 release on a fresh Ledger and archive the v0.0.2 deployment.
 Identical migration histories can pass startup checks. Verify that the new
 destination is separate using the [cutover guide](operations/upgrade-v0-0-3.md).
 
+The [v0.0.3 cutover](adr/0013-fresh-ledger-release-cutover.md) also drops
+v0.0.2 Rust plugin API compatibility. While v0.0.2 is the latest stable
+tag, `cargo xtask check-plugin-compatibility` compares v0.0.3 builds
+against `7956af6e`, the commit that removed the old Claude delivery
+types. It keeps the minor-release checks to catch further breaking
+changes. Once v0.0.3 is tagged, the check uses the latest stable tag again.
+
 After publishing, wait for the official formula update and verify its
 versioned URLs and SHA-256 hashes against both GitHub Release archives.
 Repeat the fresh install and upgrade using the official tap from an
