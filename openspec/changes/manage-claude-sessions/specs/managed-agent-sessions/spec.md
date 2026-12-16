@@ -78,6 +78,18 @@ continuity SHALL prevent stale seat authority and Delivery. An old session
 ID returning SHALL NOT revive its placement. A managed target SHALL NOT
 fall back to a terminal adapter for input.
 
+#### Scenario: Manual switch wins before an admitted operation
+
+- **WHEN** Claude Code clears or resumes before native enqueue or after an old Member Prepare but before Execute commits
+- **THEN** no input enters the new session under the old binding and no Member write commits under the old placement
+- **AND** a missing, delayed or timed-out hook, or a return to the old UUID, cannot make an old operation eligible
+
+#### Scenario: A provider cannot enforce current-session admission
+
+- **WHEN** the provider build cannot enforce the required ordering with native input and Member Execute
+- **THEN** managed seat authority and Delivery remain disabled for that build
+- **AND** the person's normal interactive clear and resume remain available
+
 #### Scenario: The human clears or resumes inside the live child
 
 - **WHEN** Claude Code changes its session in the same process or the live session cannot be confirmed
@@ -96,6 +108,18 @@ Each restart SHALL address one original placement and launch at most one
 replacement for it. An uncertain report SHALL be reconciled without a
 new launch or a new input submission. An old Delivery and its Receipts
 SHALL remain associated with their original placement.
+
+#### Scenario: A reservation closes before a start claim
+
+- **WHEN** coordinator or placement changes, the Team ends, the Node is revoked, or the parent is lost before the start claim
+- **THEN** the Server closes the original reservation and a delayed claim cannot start Claude
+- **AND** Task and Delivery admission follow the resulting placement under the same writer order
+
+#### Scenario: A reservation is invalidated after a start claim
+
+- **WHEN** a claimed restart loses authority or continuity before seating
+- **THEN** an existing replacement is unseated and the operation cannot be replayed
+- **AND** the current coordinator can inspect the result by Command ID and retire an unresolved placement through the existing seating rules
 
 #### Scenario: A restart reply is lost or duplicate requests arrive
 

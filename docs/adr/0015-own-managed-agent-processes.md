@@ -22,10 +22,10 @@ A terminal adapter can open a terminal for the parent and present its
 state. Terminal metadata cannot grant a seat.
 
 An invocation from a different terminal cannot stop a live agent until
-the adapter can jointly guarantee an idle turn, empty draft and
-exclusive stop admission. The first change starts a new Claude Code
-session only after observed local exit and an explicit coordinator
-request.
+the agent runtime can jointly guarantee an idle turn, empty draft and
+exclusive stop admission. A terminal adapter supplies presentation and
+placement. The first change starts a new Claude Code session only after
+observed local exit and an explicit coordinator request.
 
 ## Consequences
 
