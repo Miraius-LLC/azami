@@ -1,4 +1,4 @@
-use std::io::{self, Write};
+use std::io::{self, IsTerminal as _, Write};
 
 use azami_cli::{Language, setup_message, skills::Agent};
 use crossterm::{
@@ -13,7 +13,12 @@ use super::{
     Component, Step,
     preferences::{self, Preference},
 };
-use crate::terminal_screen::{Screen, clip, wrap};
+use crate::{
+    brand_logo::{Background, Layout, Logo, Style, Surface},
+    terminal_screen::{Screen, clip, wrap},
+};
+
+const SETUP_LOGO: Logo = Logo::new(Layout::Horizontal, Surface::Setup);
 
 enum Row {
     Gap,
@@ -43,6 +48,7 @@ pub(super) fn select(
     initial_language: Language,
 ) -> io::Result<Option<Vec<bool>>> {
     let mut screen = Screen::open(io::stderr())?;
+    let style = Style::detect(io::stdout().is_terminal(), Background::Terminal);
     let mut selected = steps.iter().map(Step::available).collect::<Vec<_>>();
     let mut focus = if steps.is_empty() {
         0
@@ -50,7 +56,7 @@ pub(super) fn select(
         preferences.len()
     };
     let mut top = 0;
-    let mut rows = vec![Row::Heading("title"), Row::Gap];
+    let mut rows = Vec::new();
     rows.extend((0..preferences.len()).map(Row::Preference));
     if !steps.is_empty() {
         if !preferences.is_empty() {
@@ -93,7 +99,11 @@ pub(super) fn select(
             width,
             height.saturating_sub(1),
         );
-        let body = usize::from(height.saturating_sub(controls.len() as u16).max(1));
+        let available = usize::from(height).saturating_sub(controls.len());
+        // Keep room for the language choice and the first checklist item.
+        let logo_rows = available.saturating_sub(5).max(usize::from(available > 1));
+        let logo = SETUP_LOGO.render(usize::from(width), logo_rows, style);
+        let body = available.saturating_sub(logo.len()).max(1);
         let mut lines = Vec::new();
         let mut current_row = 0;
         let mut focus_height = 1;
@@ -160,8 +170,11 @@ pub(super) fn select(
         top = top.min(lines.len().saturating_sub(body));
         let out = screen.output();
         queue!(out, Clear(ClearType::All))?;
-        for (line_number, (line, bold)) in lines.iter().skip(top).take(body).enumerate() {
-            queue!(out, MoveTo(0, line_number as u16))?;
+        for (row, line) in logo.iter().enumerate() {
+            queue!(out, MoveTo(0, row as u16), Print(line))?;
+        }
+        for (row, (line, bold)) in lines.iter().skip(top).take(body).enumerate() {
+            queue!(out, MoveTo(0, (logo.len() + row) as u16))?;
             if *bold {
                 queue!(
                     out,

@@ -223,6 +223,8 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     let root = tempfile::tempdir().unwrap();
     let (mut terminal, mut child) = interactive(root.path(), &["claude"]);
     let first = terminal.wait_output(&mut child, "Esc 中止");
+    let logo = first.find("⢠").expect("horizontal setup logo");
+    assert!(logo < first.find("言語  [ 日本語 ]").unwrap(), "{first}");
     for label in [
         "言語  [ 日本語 ]",
         "Claude Code",
@@ -717,7 +719,9 @@ fn narrow_review_shows_controls_and_scrolls_to_settings_in_both_languages() {
         let mut command = env(root.path(), &["claude", "codex"]);
         let (mut terminal, mut child) =
             spawn_setup_at(command.args(["--lang", language, "setup"]), 36, 9);
-        terminal.wait_output(&mut child, cancel);
+        let checklist = terminal.wait_output(&mut child, cancel);
+        assert!(checklist.contains("\x1b[1;1HAzami"), "{checklist}");
+        assert!(!checklist.contains("⢠"), "{checklist}");
         terminal.send(b"\r");
         let review = terminal.wait_output(&mut child, cancel);
         assert!(review.contains("Enter"), "{review}");

@@ -1149,7 +1149,6 @@ cli-setup-review-install = Components to install
 cli-setup-review-config = Settings to write (config.toml)
 cli-setup-review-none = None
 cli-setup-review-controls = ↑/↓ Scroll   Enter Install and save   Backspace Edit   Esc Cancel
-cli-setup-title = Azami setup
 cli-setup-applying = Applying setup…
 cli-setup-results = Setup results
 cli-setup-unavailable = cannot verify
