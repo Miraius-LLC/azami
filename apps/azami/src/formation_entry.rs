@@ -1313,17 +1313,18 @@ pub(super) async fn wait_reader(
 ) -> Result<Option<(MemberArgs, azami_client::formation_entry::ReportWaitStart)>, Failure> {
     let open = args.tasks.is_empty();
     let first = open && expected_placement.is_none();
-    let intent = if open {
-        Intent::TaskWaitOpen
-    } else {
-        Intent::TaskWait { tasks: &args.tasks }
-    };
     let mut selected = args.actor.clone();
+    let mut targets = args.tasks.clone();
     let mut pinned = None::<Vec<_>>;
     let mut retry = super::TaskWaitPolling::new(1);
     while Instant::now() < wait_deadline {
         let deadline = super::wait_preparation_deadline(wait_deadline)?;
         let attempt = async {
+            let intent = if open {
+                Intent::TaskWaitOpen
+            } else {
+                Intent::TaskWait { tasks: &targets }
+            };
             let Some(prepared) = prepare(&selected, intent, None, false, binding, deadline).await?
             else {
                 return if pinned.is_some() || expected_placement.is_some() {
@@ -1333,7 +1334,14 @@ pub(super) async fn wait_reader(
                 };
             };
             let current = actor(&prepared)?;
-            if prepared.scope.target_ids != args.tasks {
+            // The first Prepare resolves short selectors. Every reprepare
+            // sends and checks the already pinned canonical targets.
+            let resolving_targets = pinned.is_none()
+                && expected_placement.is_none()
+                && targets
+                    .iter()
+                    .any(|target| azami_formation::ShortReference::parse(target).is_some());
+            if !resolving_targets && prepared.scope.target_ids != targets {
                 return Err(incompatible());
             }
             if let Some(actors) = &pinned {
@@ -1358,6 +1366,7 @@ pub(super) async fn wait_reader(
                     return Err(incompatible());
                 }
                 selected = current;
+                targets.clone_from(&prepared.scope.target_ids);
                 pinned = Some(prepared.scope.actors.clone());
             }
             let request = if first {
