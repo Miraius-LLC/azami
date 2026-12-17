@@ -107,7 +107,7 @@ cli-option-delivery = Select the Delivery by its ID or eight-character reference
 cli-option-reason = Record why the input outcome remains unknown.
 cli-option-abandon-input-command-id = Use a caller-chosen command ID.
 cli-delivery-input-abandoned = Recorded an unknown input outcome for Delivery { $id } (command { $command }).
-cli-next-delivery-input-abandon-at = Input can be abandoned at Unix time { $unix_ms } ms or later.
+cli-next-delivery-input-retry-in = Wait about { $seconds } s, then run the same command again.
 cli-receipt-stage = { $stage ->
     [sent] sent
     [received] received
@@ -323,7 +323,7 @@ cli-error-run-actor-required = Use a credential authorized for this Team operati
 cli-error-run-ended = The Team has already ended.
 cli-error-run-has-open-tasks = Resolve the Team's open Tasks before ending it.
 cli-error-delivery-input-unresolved = The outcome of the Delivery is unresolved. Check Team status for a matching Receipt and retry once the input is resolved. If the outcome is still unknown after the input lease and grace period expire, the Team coordinator can record it with azami team abandon-input.
-cli-error-delivery-input-lease-active = Wait until the Delivery input lease and grace period expire before abandoning it.
+cli-error-delivery-input-lease-active = Repeat the same command again after the Delivery input lease and grace period expire.
 cli-error-delivery-input-already-admitted = An input permit has already been issued for this Delivery.
 cli-error-delivery-invalid-transition = The current Delivery state does not allow this operation.
 cli-error-ledger-command-conflict = This command ID belongs to different work. Verify the original operation before choosing a new ID.

@@ -1203,3 +1203,17 @@ fn macos_keychain_save_identifies_the_failed_stage_and_status() {
         assert!(report.message.contains("-25308"));
     }
 }
+
+#[test]
+fn input_lease_retry_notes_round_up_and_omit_elapsed_deadlines() {
+    let now = UNIX_EPOCH + std::time::Duration::from_millis(1_000);
+    assert_eq!(
+        input_lease_retry_note(6_001, now, Language::English).as_deref(),
+        Some("Wait about 6 s, then run the same command again."),
+    );
+    assert_eq!(
+        input_lease_retry_note(6_000, now, Language::Japanese).as_deref(),
+        Some("あと約 5 秒待って、同じコマンドを再実行してください。"),
+    );
+    assert_eq!(input_lease_retry_note(1_000, now, Language::English), None);
+}

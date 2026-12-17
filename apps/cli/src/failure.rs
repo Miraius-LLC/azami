@@ -1,4 +1,7 @@
-use std::fmt;
+use std::{
+    fmt,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use azami_client::{ClientError, MemberBindingFailure, RecoveryAction};
 use azami_i18n::{Language, MessageValue};
@@ -1168,6 +1171,19 @@ impl Failure {
             }
             Self::RunWrite {
                 error,
+                subcommand,
+                inspect_command,
+                ..
+            } if error.code() == "delivery_input_lease_active" => (
+                error.code(),
+                error.retry_safe(),
+                inspect_command
+                    .as_deref()
+                    .unwrap_or_else(|| formation_write_help(subcommand)),
+                error.exit_code(),
+            ),
+            Self::RunWrite {
+                error,
                 inspect_command: Some(command),
                 ..
             } if matches!(
@@ -1180,7 +1196,6 @@ impl Failure {
                 "ledger_command_conflict"
                     | "ledger_invalid_event"
                     | "source_formation_mismatch"
-                    | "delivery_input_lease_active"
                     | "delivery_input_unresolved"
                     | "assignment_already_closed"
                     | "target_member_not_seated"
@@ -1226,22 +1241,19 @@ impl Failure {
             }
         };
 
-        let abandon_after_unix_ms = match self {
-            Self::RunWrite {
-                error, subcommand, ..
-            } if *subcommand != "close" => error.delivery_input_abandon_after_unix_ms(),
+        let input_lease_deadline = match self {
+            Self::RunWrite { error, .. } => error.delivery_input_abandon_after_unix_ms(),
             _ => None,
         };
-        let next_note = abandon_after_unix_ms.and_then(|deadline| {
-            let deadline = deadline.to_string();
-            let values = [("unix_ms", MessageValue::Text(&deadline))];
-            let render = |language| {
-                cached_product_catalog(language)?
-                    .render("cli-next-delivery-input-abandon-at", &values)
-                    .ok()
-            };
-            render(language).or_else(|| render(Language::English))
-        });
+        let abandon_after_unix_ms = match self {
+            Self::RunWrite {
+                subcommand: "close",
+                ..
+            } => None,
+            _ => input_lease_deadline,
+        };
+        let next_note = input_lease_deadline
+            .and_then(|deadline| input_lease_retry_note(deadline, SystemTime::now(), language));
         let code = task_code(code);
         let log_code = match self {
             Self::ServerListener { log_code } => *log_code,
@@ -1741,6 +1753,23 @@ impl Failure {
 
 fn message_key_for_code(code: &str) -> String {
     format!("cli-error-{}", code.replace('_', "-"))
+}
+
+fn input_lease_retry_note(deadline: i64, now: SystemTime, language: Language) -> Option<String> {
+    let deadline = u128::try_from(deadline).ok()?;
+    let now = now.duration_since(UNIX_EPOCH).ok()?.as_millis();
+    let remaining = deadline.saturating_sub(now).div_ceil(1_000);
+    if remaining == 0 {
+        return None;
+    }
+    let seconds = remaining.to_string();
+    let values = [("seconds", MessageValue::Text(&seconds))];
+    let render = |language| {
+        cached_product_catalog(language)?
+            .render("cli-next-delivery-input-retry-in", &values)
+            .ok()
+    };
+    render(language).or_else(|| render(Language::English))
 }
 
 fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) -> &'static str {
