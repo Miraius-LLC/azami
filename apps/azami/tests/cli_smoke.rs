@@ -11624,6 +11624,76 @@ mod worker_connection {
             }
         }
 
+        // Leave both implicit socket paths behind with no listener.
+        drop(default_listener);
+        let main = socket_directory.join("herdr/sessions/main/herdr.sock");
+        std::fs::create_dir_all(main.parent().unwrap()).unwrap();
+        drop(UnixListener::bind(&main).unwrap());
+        let named = socket_directory.join("herdr/sessions/work/herdr.sock");
+        std::fs::create_dir_all(named.parent().unwrap()).unwrap();
+
+        // Reset the deployment so the environment or implicit discovery applies.
+        fixture
+            .directory
+            .write("worker.toml", "[worker]\nreconnect_initial_delay_ms = 10\n");
+        for (session, late_socket, runtime) in [
+            (None, &socket, socket_directory.join("implicit")),
+            (Some("work"), &named, socket_directory.join("named")),
+        ] {
+            std::fs::create_dir(&runtime).unwrap();
+            let mut command = fixture.directory.azami();
+            command
+                .args(["worker", "start", "--config", "worker.toml"])
+                .env("XDG_CONFIG_HOME", socket_directory)
+                .env("XDG_DATA_HOME", &data_home)
+                .env("XDG_RUNTIME_DIR", &runtime);
+            if let Some(session) = session {
+                command.env("HERDR_SESSION", session);
+            }
+
+            let mut worker = WorkerProcess(command.spawn().unwrap());
+            let recovery = async {
+                // The receipt socket is bound after provider activation.
+                let receipt = runtime.join("azami-hooks/receipt.sock");
+                while !receipt.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                if late_socket == &socket {
+                    std::fs::remove_file(late_socket).unwrap();
+                }
+                let listener = UnixListener::bind(late_socket).unwrap();
+                subscribe(&listener).await
+            };
+            let subscription = tokio::select! {
+                status = worker.wait_for_exit() => {
+                    panic!("Worker exited before the late Herdr listener (session: {session:?}): {status}");
+                }
+                subscription = timeout(Duration::from_secs(5), recovery) => {
+                    subscription.expect("Worker must observe the late listener at the selected path")
+                }
+            };
+            drop(worker);
+            drop(subscription);
+        }
+
+        let invalid = fixture
+            .directory
+            .azami()
+            .args(["--json", "worker", "start", "--config", "worker.toml"])
+            .env("XDG_CONFIG_HOME", socket_directory)
+            .env("XDG_DATA_HOME", &data_home)
+            .env("XDG_RUNTIME_DIR", socket_directory)
+            .env("HERDR_SESSION", "../main")
+            .output()
+            .unwrap();
+        assert_eq!(invalid.status.code(), Some(78), "{invalid:?}");
+        let diagnostic = String::from_utf8_lossy(&invalid.stderr);
+        assert!(diagnostic.contains("invalid_configuration"), "{diagnostic}");
+        assert!(
+            diagnostic.contains("Correct or unset HERDR_SESSION"),
+            "{diagnostic}"
+        );
+
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
     }

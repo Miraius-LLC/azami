@@ -4,24 +4,28 @@
 
 Setup, new Worker service registration, and Worker startup SHALL share
 Herdr socket selection. Explicit socket paths and saved registrations
-SHALL retain precedence. After explicit paths, a valid `HERDR_SESSION`
-SHALL select that session alone. Implicit selection SHALL consider the
-named main socket if the unnamed path is missing, is not a Unix socket,
-or has no listener. Setup and service installation SHALL verify the
-selected socket through the existing read-only request.
+SHALL retain precedence. A valid `HERDR_SESSION` fixes the endpoint even
+before the session starts. Implicit selection SHALL prefer a listening
+unnamed socket, then a listening main socket, then the unnamed path.
+Setup and service registration SHALL probe the selected endpoint.
 
-#### Scenario: The unnamed socket has no listener
+#### Scenario: Only main is listening
 
-- **WHEN** socket selection is implicit, an old unnamed socket remains with no listener, and the named main socket exists
-- **THEN** setup and new service registration verify the named main socket
-- **AND** Worker startup resolves the same path
+- **WHEN** socket selection is implicit, the unnamed socket is definitively unavailable, and the main socket accepts connections
+- **THEN** Azami selects the main socket
 
-#### Scenario: Both sockets are listening
+#### Scenario: Both sockets have stopped
 
-- **WHEN** socket selection is implicit and both sockets are listening
-- **THEN** the unnamed socket remains the selected path
+- **WHEN** socket selection is implicit and neither socket has a listener
+- **THEN** the Worker waits for Herdr at the unnamed path
 
-#### Scenario: The requested session is unavailable
+#### Scenario: The requested session has not started
 
-- **WHEN** `HERDR_SESSION` selects an unavailable session and no explicit socket path was supplied
-- **THEN** setup reports the provider failure and its recovery command without trying another session
+- **WHEN** a valid `HERDR_SESSION` selects an unavailable session and no explicit socket path was supplied
+- **THEN** the Worker waits at that session's socket
+- **AND** setup reports the selected endpoint's probe failure without changing sessions
+
+#### Scenario: The requested session name is invalid
+
+- **WHEN** `HERDR_SESSION` would select the endpoint but has invalid syntax
+- **THEN** Azami reports a configuration error with instructions to correct or unset the variable

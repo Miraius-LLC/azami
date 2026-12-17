@@ -1027,7 +1027,9 @@ async fn plan(
         xdg.as_deref(),
         Some(&paths.home),
     )
-    .ok_or(Failure::Service(Error::ProviderUnavailable))?;
+    .map_err(|error| Failure::InvalidConfiguration {
+        diagnostic: error.to_string(),
+    })?;
     let provider_socket = absolute(&provider, &cwd).map_err(Failure::Service)?;
     if !require_enrollment {
         let pane = std::env::var("HERDR_PANE_ID").ok();

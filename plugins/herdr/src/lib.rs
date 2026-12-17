@@ -7,7 +7,7 @@ mod observation;
 mod worker;
 
 #[cfg(unix)]
-pub use worker::{HerdrWorkerHost, HerdrWorkerProvider, herdr_socket_path};
+pub use worker::{HerdrSocketError, HerdrWorkerHost, HerdrWorkerProvider, herdr_socket_path};
 
 use azami_plugin::{DEFAULT_PRIORITY, HookRegistry, Plugin};
 

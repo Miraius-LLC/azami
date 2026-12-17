@@ -929,7 +929,7 @@ async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: 
     let output = command.output();
     let serve_snapshot = async {
         let mut subscription = None;
-        if session.is_some() {
+        if session.is_none() {
             let (stream, _) = listener.accept().await.unwrap();
             let mut line = String::new();
             assert_eq!(
@@ -1020,7 +1020,7 @@ async fn setup_does_not_probe_main_for_an_unavailable_explicit_session() {
     command
         .args(["setup", "--yes", "--json"])
         .kill_on_drop(true);
-    for session in ["missing", "../main", "default"] {
+    for session in ["missing", "default"] {
         command.env("HERDR_SESSION", session);
         let output = tokio::select! {
             biased;
@@ -1039,6 +1039,30 @@ async fn setup_does_not_probe_main_for_an_unavailable_explicit_session() {
             worker["diagnostic"]["next_commands"][0]
         );
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn setup_explains_how_to_correct_an_invalid_herdr_session() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let output = env(root.path(), &[])
+        .args(["setup", "--yes", "--json"])
+        .env("HERDR_SESSION", "../main")
+        .output()
+        .unwrap();
+    let report = failed_setup(&output);
+    let worker = &report["steps"][0];
+    assert_eq!(worker["outcome"], "unavailable", "{worker}");
+    assert_eq!(
+        worker["diagnostic"]["code"], "invalid_configuration",
+        "{worker}"
+    );
+    assert_eq!(worker["next_command"], "azami config explain", "{worker}");
+    let message = worker["diagnostic"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("Correct or unset HERDR_SESSION"),
+        "{worker}"
+    );
 }
 
 #[test]
