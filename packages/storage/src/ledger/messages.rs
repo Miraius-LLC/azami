@@ -59,6 +59,8 @@ pub enum MessageError {
     Secret,
     #[error("the original Member seat could not be verified")]
     Source,
+    #[error("the Worker observation is temporarily unavailable")]
+    ObservationUnavailable,
     #[error("the destination is unavailable")]
     DestinationUnavailable,
     #[error("the verified destination has changed")]
@@ -95,6 +97,7 @@ impl From<LedgerError> for MessageError {
     fn from(error: LedgerError) -> Self {
         match error {
             LedgerError::WorkerCredentialRejected | LedgerError::SeatBindingChanged => Self::Source,
+            LedgerError::MemberObservationUnavailable => Self::ObservationUnavailable,
             LedgerError::ContainsSecret => Self::Secret,
             LedgerError::CommandConflict => Self::Conflict,
             _ => Self::Storage,

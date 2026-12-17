@@ -58,6 +58,13 @@ create or write SHALL reconcile through the existing recorded-command path.
 - **AND** an authenticated issuer change for the client's own preparation permits the same recovery only with evidence of non-execution
 - **AND** authority refusal, known binding mismatch and unknown proof remain immediate failures
 
+#### Scenario: Refuse a write before admission while Worker observation recovers
+
+- **WHEN** an authorized freshly prepared Task create, close, cancel, or Message write reaches its admission check during an observation gap
+- **THEN** the Server refuses admission with typed observation unavailability before recording the command
+- **AND** the CLI tells the caller it is safe to retry the original operation after the Worker observation returns
+- **AND** an uncertain write result still requires reconciliation
+
 #### Scenario: Reconcile a write whose reply is missing
 
 - **WHEN** a write may have committed but its response was not observed
