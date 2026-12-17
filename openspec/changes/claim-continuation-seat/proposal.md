@@ -8,11 +8,11 @@ deliveries must never move the seat.
 
 ## What Changes
 
-- Follow the latest verified UserPromptSubmit that does not match
-  Azami's Delivery correlation in the seated lineage. Count
-  interactive, app and peer input under the same rule.
-- Keep the Member and Role on the same enrolled Node. Fence the old
-  placement and reservations in the same write, then notify the coordinator.
+- Follow the latest verified unframed UserPromptSubmit in the seated
+  lineage. Count interactive, app and peer input under the same rule.
+- Move all seats on the source binding across Teams on the same Node.
+  Preserve each Member and Role, fence old placements and reservations,
+  and notify the relevant coordinators of moves or Team-local conflicts.
 - Share the existing admission and Receipt evidence and qualify the
   design through the real Worker and both Ledger backends.
 
