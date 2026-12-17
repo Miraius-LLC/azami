@@ -1,5 +1,7 @@
 //! Assemble the application libraries into the azami executable.
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod brand_logo;
 mod build_identity;
 #[cfg(unix)]
 mod formation_entry;

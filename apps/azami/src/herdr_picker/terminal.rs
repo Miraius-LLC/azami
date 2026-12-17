@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Write},
+    io::{self, IsTerminal as _, Write},
     path::Path,
 };
 
@@ -15,6 +15,9 @@ use crossterm::{
 use unicode_width::UnicodeWidthChar;
 
 use super::{Edit, Outcome, PaneState, Popup, Tab, label};
+use crate::brand_logo::{Background, Layout, Logo, Style, Surface};
+
+const PICKER_LOGO: Logo = Logo::new(Layout::Horizontal, Surface::Picker);
 
 struct Screen;
 
@@ -40,6 +43,7 @@ pub(super) async fn run(
     language: Language,
 ) -> io::Result<()> {
     let _screen = Screen::open()?;
+    let style = Style::detect(io::stdout().is_terminal(), Background::Terminal);
     loop {
         let (width, height) = terminal::size()?;
         draw(
@@ -49,6 +53,7 @@ pub(super) async fn run(
             language,
             width,
             height,
+            style,
         )?;
         if let Event::Key(key) = event::read()? {
             if matches!(key.kind, KeyEventKind::Release) {
@@ -65,8 +70,8 @@ pub(super) async fn run(
                 && matches!(key.code, event::KeyCode::Char('c' | 'C'))
                 && ({
                     let (current_width, current_height) = terminal::size()?;
-                    !review_fits(popup, width, height)
-                        || !review_fits(popup, current_width, current_height)
+                    !review_fits(popup, width, height, 0)
+                        || !review_fits(popup, current_width, current_height, 0)
                 })
             {
                 continue;
@@ -104,18 +109,18 @@ fn clip(value: &str, max: u16) -> String {
         .collect()
 }
 
-fn body_height(height: u16) -> usize {
-    usize::from(height.saturating_sub(10))
+fn body_height(height: u16, extra_header_rows: u16) -> usize {
+    usize::from(height.saturating_sub(10 + extra_header_rows))
 }
 
-fn review_fits(popup: &Popup, width: u16, height: u16) -> bool {
+fn review_fits(popup: &Popup, width: u16, height: u16, extra_header_rows: u16) -> bool {
     const MIN_REVIEW_WIDTH: u16 = 40;
     popup.tab != Tab::Picker
         || popup.review.as_ref().is_none_or(|intent| {
             // The title and Team name precede one row per Role and one identity row per assignment.
             width >= MIN_REVIEW_WIDTH
                 && intent.formation.roles.len() + intent.seats.len()
-                    <= body_height(height).saturating_sub(2)
+                    <= body_height(height, extra_header_rows).saturating_sub(2)
         })
 }
 
@@ -126,11 +131,12 @@ pub(super) fn draw(
     language: Language,
     width: u16,
     height: u16,
+    style: Style,
 ) -> io::Result<()> {
     let t = |key: &str| label(catalog, key);
     let margin = u16::from(width > 8) * 2;
     let available = width.saturating_sub(margin * 2);
-    if !review_fits(popup, width, height) {
+    if !review_fits(popup, width, height, 0) {
         queue!(output, Clear(ClearType::All))?;
         for (row, text) in wrap(&t("herdr-picker-review-resize"), available)
             .into_iter()
@@ -142,14 +148,32 @@ pub(super) fn draw(
         }
         return output.flush();
     }
-    queue!(
-        output,
-        Clear(ClearType::All),
-        MoveTo(margin, 0),
-        SetAttribute(Attribute::Bold),
-        Print("Azami"),
-        SetAttribute(Attribute::Reset)
-    )?;
+    const MIN_BODY_ROWS_WITH_MARK: usize = 8;
+    let mark_rows = PICKER_LOGO.height();
+    let extra = (mark_rows - 1) as u16;
+    let title_rows = if body_height(height, extra) >= MIN_BODY_ROWS_WITH_MARK
+        && review_fits(popup, width, height, extra)
+    {
+        mark_rows
+    } else {
+        1
+    };
+    let title = PICKER_LOGO.render(usize::from(available), title_rows, style);
+    let extra = title.len().saturating_sub(1) as u16;
+    queue!(output, Clear(ClearType::All))?;
+    for (row, line) in title.iter().enumerate() {
+        queue!(output, MoveTo(margin, row as u16))?;
+        if title.len() == 1 {
+            queue!(
+                output,
+                SetAttribute(Attribute::Bold),
+                Print(line),
+                SetAttribute(Attribute::Reset)
+            )?;
+        } else {
+            queue!(output, Print(line))?;
+        }
+    }
     if height < 5 {
         return output.flush();
     }
@@ -163,7 +187,7 @@ pub(super) fn draw(
         let text = clip(&text, width.saturating_sub(x));
         queue!(
             output,
-            MoveTo(x, 2),
+            MoveTo(x, 2 + extra),
             SetForegroundColor(if tab == popup.tab {
                 Color::Cyan
             } else {
@@ -184,9 +208,9 @@ pub(super) fn draw(
     }
     queue!(output, ResetColor)?;
     let body_height = if popup.tab == Tab::Settings {
-        usize::from(height.saturating_sub(7))
+        usize::from(height.saturating_sub(7 + extra))
     } else {
-        body_height(height)
+        body_height(height, extra)
     };
     let (content, controls) = match popup.tab {
         Tab::Picker => picker(popup, &t, body_height),
@@ -201,7 +225,11 @@ pub(super) fn draw(
     };
     for (index, line) in content.into_iter().take(body_height).enumerate() {
         let text = clip(&line, available);
-        queue!(output, MoveTo(margin, 4 + index as u16), Print(text))?;
+        queue!(
+            output,
+            MoveTo(margin, 4 + extra + index as u16),
+            Print(text)
+        )?;
     }
     let pane_message = if popup.tab == Tab::Picker {
         match &popup.outcome {
