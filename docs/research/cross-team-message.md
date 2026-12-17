@@ -33,16 +33,13 @@ the code. No transcript, frequency, or elapsed time was measured.
 
 ## Comparable tools and native input
 
-- **Island agent-room.** The operations guide distinguishes `say`, a room
-  post that starts no agent, from an addressed `post --to`, which normally
-  wakes the target's headless poller. An opt-in session bridge changes the
-  latter behavior. Timeline and reply retrieval are separate operations.
-  The displayed `--from` voice differs from authenticated authorship.
-  Azami can likewise record a Message without starting work and track a
-  native alert as a separate outcome. The
-  source was the island's `develop-meta/docs/agent-room-cli.md` at
-  `d11d34738` (basic commands, posting and session bridge). No commands or
-  live room were used.
+- **Internal messaging example.** A room post starts no agent, while an
+  addressed post normally wakes the recipient's headless poller. An opt-in
+  session bridge changes the addressed behavior. Timeline and reply retrieval
+  are separate operations. The displayed sender can differ from the
+  authenticated author. Azami can likewise record a Message without starting
+  work and track a native alert as a separate outcome. This observation comes
+  from reviewing the tool's operations guide.
 - **Codex.** The CLI documents `queue` for an existing session ID or exact
   name. Azami already uses a verified session ID. Its adapter passes text
   as a process argument and treats completion after launch as uncertain
