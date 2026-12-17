@@ -91,6 +91,7 @@ impl DeliveryRecovery {
                         &offer.delivery,
                         (&self.node, &self.generation),
                         offer.attempt,
+                        false,
                         (&self.credential.0, &self.credential.1),
                         || {
                             self.connections

@@ -152,6 +152,13 @@ After activation, use a rollback binary that supports v3 with the current
 Ledger. To return to a binary without v3 support, restore a Ledger backup
 taken before activation and account for writes made since the backup.
 
+The Codex store diagnostic adds `delivery_deferred` v4 and
+`message_notice_retry_scheduled` v2. Each uses the same permanent reader
+activation. After either activates, use a rollback binary that supports
+every active event version. To return to a binary that supports only the
+older versions, restore a Ledger backup from before the unsupported version
+activated and account for writes made since the backup.
+
 ### Check readiness
 
 Check readiness from the server host with

@@ -1366,6 +1366,7 @@ impl WorkerService for WorkerTransport {
                     DeliveryDeferralReason::NativeAgentUnsupported
                 }
                 Some(Detail::NativeSocketMissing) => DeliveryDeferralReason::NativeSocketMissing,
+                Some(Detail::CodexThreadMissing) => DeliveryDeferralReason::CodexThreadMissing,
                 _ => reason,
             }
         } else {
@@ -1380,6 +1381,7 @@ impl WorkerService for WorkerTransport {
                         | DeliveryDeferralReason::NoEligibleNativeRoute
                         | DeliveryDeferralReason::NativeExecutableMissing
                         | DeliveryDeferralReason::NativeSocketMissing
+                        | DeliveryDeferralReason::CodexThreadMissing
                         | DeliveryDeferralReason::WorkerAtCapacity
                 )
             {
@@ -1391,6 +1393,7 @@ impl WorkerService for WorkerTransport {
                     &id,
                     (&node, &request.connection_generation),
                     request.notice_retry_attempt,
+                    reason == DeliveryDeferralReason::CodexThreadMissing,
                     (origin, &digest),
                     || {
                         self.connections

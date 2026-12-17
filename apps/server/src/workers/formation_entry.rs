@@ -2075,30 +2075,40 @@ impl WorkerTransport {
         pending: &PreparedEntry,
         request: &azami_protocol::azami::v1::ReadOpenTaskWait,
     ) -> Result<azami_protocol::azami::v1::OpenTaskWait, ConnectError> {
-        if pending.request.route != Route::TaskWaitOpen || request.after < 0 {
+        if pending.request.route != Route::TaskWaitOpen
+            || request.after < 0
+            || request.checkpoint.is_set() && request.after != 0
+        {
             return Err(EntryError::InvalidScope.rpc_error());
         }
         let [placement] = pending.placements.as_slice() else {
             return Err(EntryError::Rejected.rpc_error());
         };
         let live = || self.confirm_recoverable_observation(pending);
-        let (has_open_tasks, matched) = self
+        let snapshot = self
             .lifecycle
             .read_open_task_wait(
                 &prepared_principal(pending, placement),
                 &placement.seat.run,
                 request.after,
                 request.progress,
+                request
+                    .checkpoint
+                    .as_option()
+                    .map(|position| (position.sequence, position.history_proof.as_slice())),
                 read_scope(pending, placement, &live),
             )
             .await
             .map_err(crate::formation_reads::read_error)?;
         live().map_err(wait_observation_error)?;
         let mut response = azami_protocol::azami::v1::OpenTaskWait {
-            has_open_tasks,
+            has_open_tasks: snapshot.has_open_tasks,
+            history_proof: snapshot
+                .history_proof
+                .map_or_else(Vec::new, |proof| proof.to_vec()),
             ..Default::default()
         };
-        if let Some((task, entry, predecessor)) = matched {
+        if let Some((task, entry, predecessor)) = snapshot.matched {
             response.report = crate::formation_reads::wire_report(&task, entry)?.into();
             response.previous_sequence = predecessor.unsigned_abs();
         }

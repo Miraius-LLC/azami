@@ -17,7 +17,7 @@ Never use `/clear` in seated Codex panes. Herdr may report the old thread until 
 
 Use `azami task list --json` in the delivered Team to check scope, paths and acceptance. Check cancellations with `azami task list --all`. Keep the Team and view when paging. Use exact IDs.
 
-Match the delivered IDs to your verified seat with `azami member show`. Resolve ambiguity with `--team` or the intended pane. `--member` selects a target. Respect scope, approvals and others' files. Report dependencies and wait for coordination. No manual receipt is needed.
+Use `azami member show` without a target to see your own seats. Match the delivered IDs and resolve ambiguity with `--team` or the intended pane. Respect scope, approvals and others' files. Report dependencies and wait for coordination. No manual receipt is needed.
 
 ## Write actual evidence
 
@@ -35,7 +35,7 @@ AZAMI_REPORT
 
 Use `--kind progress` for questions, updates or blockers. Provide acceptance evidence and distinguish executed from skipped checks. The coordinator closes the Task.
 
-Task write/read may omit --task only when exactly one currently held open Task resolves in one verified context. Prefer the delivered explicit IDs; never select the latest Task. Read recorded bodies with `azami task read '[TASK ID]' --team '[TEAM ID]'`.
+With one open Task in your verified seat, use `azami task write -k result` or `azami task read` without its ID. Use delivered IDs when several Tasks are open.
 
 - Use the notified Message command. If its short ID fails, page `azami message read --team '[YOUR TEAM ID]' --json` for the full ID.
 - After reading, continue your Task unless directed otherwise. Reply by Message when needed. Use Task Results for work outcomes.

@@ -3555,11 +3555,33 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
                 }
             }
         }
-        let recorded = hook_receipt(credential, &delivery.0, "native-session", token_digest)
+        let recorded = hook_receipt(credential, reference, "native-session", token_digest)
             .await
             .unwrap();
         assert_eq!(recorded.status(), StatusCode::OK, "{recorded:?}");
-        let replay = hook_receipt(credential, reference, "native-session", token_digest)
+        let receipt_history = storage.read_run_events(&run).await.unwrap();
+        let rejection = transport
+            .lifecycle
+            .abandon_delivery_input(
+                &RunCommand {
+                    run: &run,
+                    command_id: "abandon-after-receipt",
+                    occurred_at: 4,
+                },
+                &coordinator,
+                DeliveryId(reference.into()),
+                "The input appeared to be unknown".into(),
+                |_, _, _, _| panic!("a recorded Receipt rules out abandonment"),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            rejection,
+            azami_application::RunCommandError::Ledger(LedgerError::DeliveryTransition(
+                azami_formation::TransitionError::DeliveryInputNotUnresolved
+            ))
+        ));
+        let replay = hook_receipt(credential, &delivery.0, "native-session", token_digest)
             .await
             .unwrap();
         assert_eq!(replay.status(), StatusCode::OK, "{replay:?}");
@@ -3577,6 +3599,10 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
                 .delivery_receipts(&delivery)
                 .len(),
             1
+        );
+        assert_eq!(
+            storage.read_run_events(&run).await.unwrap(),
+            receipt_history
         );
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());

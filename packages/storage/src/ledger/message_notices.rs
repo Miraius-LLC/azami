@@ -9,9 +9,12 @@ pub enum MessageNotice {
     Pending {
         destination: SeatBinding,
         retrying: bool,
+        codex_thread_missing: bool,
     },
     State(&'static str),
 }
+
+pub(super) const CODEX_RETRY_VERSION: i64 = 2;
 
 const DEADLINE_MS: i64 = 300_000;
 
@@ -85,6 +88,8 @@ struct RetryV1 {
     generation: String,
     attempt: u32,
     retry_at_ms: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    codex_thread_missing: bool,
 }
 
 pub(super) fn encode_retry(transition: &RunTransition) -> serde_json::Result<String> {
@@ -93,6 +98,7 @@ pub(super) fn encode_retry(transition: &RunTransition) -> serde_json::Result<Str
         generation,
         attempt,
         retry_at_ms,
+        codex_thread_missing,
     } = transition
     else {
         return Err(serde::ser::Error::custom("Expected a Message notice retry"));
@@ -102,16 +108,29 @@ pub(super) fn encode_retry(transition: &RunTransition) -> serde_json::Result<Str
         generation: generation.clone(),
         attempt: *attempt,
         retry_at_ms: *retry_at_ms,
+        codex_thread_missing: *codex_thread_missing,
     })
 }
 
-pub(super) fn decode_retry(text: &str) -> serde_json::Result<RunTransition> {
+pub(super) fn decode_retry(text: &str, version: i64) -> serde_json::Result<RunTransition> {
     let facts: RetryV1 = serde_json::from_str(text)?;
+    if version
+        != if facts.codex_thread_missing {
+            CODEX_RETRY_VERSION
+        } else {
+            SCHEMA_VERSION
+        }
+    {
+        return Err(serde::ser::Error::custom(
+            "Invalid Message notice retry version",
+        ));
+    }
     Ok(RunTransition::RetryMessageNotice {
         delivery: DeliveryId(facts.delivery),
         generation: facts.generation,
         attempt: facts.attempt,
         retry_at_ms: facts.retry_at_ms,
+        codex_thread_missing: facts.codex_thread_missing,
     })
 }
 
@@ -334,6 +353,7 @@ pub(super) async fn register_with_capacity(
         Ok(MessageNotice::Pending {
             destination,
             retrying: false,
+            codex_thread_missing: false,
         })
     } else {
         Ok(MessageNotice::State(disposition))
@@ -359,12 +379,19 @@ pub(super) async fn state(
     };
     match status.as_str() {
         "skipped_capacity" => return Ok(MessageNotice::State("skipped_capacity")),
-        "expired" => return Ok(MessageNotice::State("expired")),
         "suppressed" => return Ok(MessageNotice::State("suppressed")),
         _ => {}
     }
     let run = load_reoffer_run_from(tx.connection(), &RunId(team)).await?;
     let delivery = DeliveryId(delivery);
+    let codex_thread_missing = run.message_notice_codex_thread_missing(&delivery);
+    if status == "expired" {
+        return Ok(MessageNotice::State(if codex_thread_missing {
+            "expired_codex_thread_missing"
+        } else {
+            "expired"
+        }));
+    }
     if let Some(receipt) = run.delivery_receipts(&delivery).last() {
         return Ok(MessageNotice::State(match receipt.stage {
             DeliveryReceiptStage::Received => "received",
@@ -372,13 +399,25 @@ pub(super) async fn state(
         }));
     }
     if run.delivery_deferral_reason(&delivery).is_some() {
-        return Ok(MessageNotice::State("deferred"));
+        return Ok(MessageNotice::State(
+            if run.delivery_deferral_reason(&delivery)
+                == Some(DeliveryDeferralReason::CodexThreadMissing)
+            {
+                "deferred_codex_thread_missing"
+            } else {
+                "deferred"
+            },
+        ));
     }
     if status == "admitted" {
         return Ok(MessageNotice::State("input_unknown"));
     }
     if deadline <= transaction_time_ms(tx).await? {
-        return Ok(MessageNotice::State("expired"));
+        return Ok(MessageNotice::State(if codex_thread_missing {
+            "expired_codex_thread_missing"
+        } else {
+            "expired"
+        }));
     }
     let Some(destination) = run.message_notice_destination(&delivery) else {
         return Ok(MessageNotice::State("suppressed"));
@@ -388,6 +427,7 @@ pub(super) async fn state(
     }
     Ok(MessageNotice::Pending {
         destination: destination.clone(),
+        codex_thread_missing,
         retrying: run.fenced_delivery_generation(&delivery).is_none()
             && run
                 .message_notice_attempt(&delivery)
@@ -828,6 +868,7 @@ impl Storage {
         delivery: &DeliveryId,
         worker: (&str, &str),
         attempt: u32,
+        codex_thread_missing: bool,
         credential: (&str, &[u8; 32]),
         confirm_live: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Option<String>, LedgerError> {
@@ -851,6 +892,17 @@ impl Storage {
                     .collect::<Vec<_>>(),
             )
             .map_err(|_| LedgerError::InvalidEvent)?;
+            let kind = GatedEventKind::MessageNoticeRetryScheduled.name();
+            require_active(&mut tx, kind, SCHEMA_VERSION).await?;
+            let codex_thread_missing = if codex_thread_missing {
+                match require_active(&mut tx, kind, CODEX_RETRY_VERSION).await {
+                    Ok(()) => true,
+                    Err(LedgerError::EventKindUnavailable) => false,
+                    Err(error) => return Err(error),
+                }
+            } else {
+                false
+            };
             let now = database_time_ms(&mut tx).await?;
             let backoff_ms = (1000_i64 << attempt.saturating_sub(1).min(5)).min(30_000);
             let event = NewLedgerEvent {
@@ -868,17 +920,12 @@ impl Storage {
                         generation: generation.into(),
                         attempt,
                         retry_at_ms: now.saturating_add(backoff_ms),
+                        codex_thread_missing,
                     },
                 },
             };
             run.apply(&event.event)
                 .map_err(LedgerError::DeliveryTransition)?;
-            require_active(
-                &mut tx,
-                GatedEventKind::MessageNoticeRetryScheduled.name(),
-                SCHEMA_VERSION,
-            )
-            .await?;
             append_worker_event_in_write(&mut tx, &event).await?;
             confirm_live()?;
             Ok(Some(event_id))

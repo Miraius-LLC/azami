@@ -69,9 +69,10 @@ into it. Adding colleagues must not disguise a cross-Team work migration.
    compatible reader. Protocol capability negotiation does not replace this
    storage gate. Introduce a new mechanism only for a demonstrated
    gap in the existing registry; none is required by this decision.
-6. Operator-only Worker enrollment/revocation and input-abandonment remain
-   unchanged. Attachment to existing agents remains separate from spawning
-   windows or agents.
+6. Worker enrollment and revocation require Operator authority. The current
+   coordinator and owning Operator can abandon unresolved input in that Team
+   after the lease and grace period. Attachment to existing agents remains
+   separate from spawning windows or agents.
 
 ## Maintainer direction
 
