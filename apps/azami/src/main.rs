@@ -2628,18 +2628,24 @@ async fn run_worker(
             let client = enrolled_worker_client(origin.value.as_str(), unary_deadline_ms)?;
             let shutdown = worker_shutdown()?;
             #[cfg(unix)]
-            let provider = azami_plugin_herdr::HerdrWorkerProvider::default();
-            #[cfg(unix)]
-            let host = azami_worker::activate_provider(Some(&provider), &settings)
-                .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
+            let host = {
+                let socket = settings
+                    .worker_provider_socket
+                    .as_ref()
+                    .map(|socket| socket.value.as_path());
+                let host = azami_plugin_herdr::HerdrWorkerProvider::default()
+                    .host(socket)
+                    .map_err(|error| Failure::InvalidConfiguration {
+                        diagnostic: error.to_string(),
+                    })?;
+                Some(std::sync::Arc::new(host) as std::sync::Arc<dyn WorkerHost>)
+            };
             #[cfg(not(unix))]
             let host = if settings.worker_provider_socket.is_some() {
                 return Err(worker_failure(ClientError::InvalidConfiguration));
             } else {
                 None
             };
-            #[cfg(unix)]
-            let host = host.map(std::sync::Arc::<dyn WorkerHost>::from);
             #[cfg(unix)]
             let observation_host = host
                 .clone()

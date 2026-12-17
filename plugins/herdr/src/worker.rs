@@ -1,7 +1,6 @@
 use std::{
     env,
     ffi::OsStr,
-    io::ErrorKind,
     os::unix::fs::FileTypeExt as _,
     path::{Path, PathBuf},
     sync::Arc,
@@ -35,24 +34,25 @@ impl HerdrWorkerProvider {
     ///
     /// # Errors
     /// Returns an error if no local socket path can be resolved.
-    pub fn host(&self, socket: Option<&Path>) -> Result<HerdrWorkerHost, HostUnavailable> {
+    pub fn host(&self, socket: Option<&Path>) -> Result<HerdrWorkerHost, HerdrSocketError> {
         let socket = socket
             .map(|path| Arc::new(path.to_owned()))
-            .or_else(|| self.socket.clone())
-            .or_else(|| {
+            .or_else(|| self.socket.clone());
+        let socket = match socket {
+            Some(socket) => socket,
+            None => {
                 let explicit = env::var_os("HERDR_SOCKET_PATH");
                 let session = env::var_os("HERDR_SESSION");
                 let xdg = env::var_os("XDG_CONFIG_HOME");
                 let home = env::var_os("HOME");
-                herdr_socket_path(
+                Arc::new(herdr_socket_path(
                     explicit.as_deref().map(Path::new),
                     session.as_deref(),
                     xdg.as_deref().map(Path::new),
                     home.as_deref().map(Path::new),
-                )
-                .map(Arc::new)
-            })
-            .ok_or(HostUnavailable)?;
+                )?)
+            }
+        };
         Ok(HerdrWorkerHost {
             socket,
             launches: Arc::default(),
@@ -62,84 +62,100 @@ impl HerdrWorkerProvider {
 
 impl WorkerProvider for HerdrWorkerProvider {
     fn activate(&self, settings: ProviderSettings) -> Result<Box<dyn WorkerHost>, HostUnavailable> {
-        Ok(Box::new(self.host(settings.socket_path())?))
+        let host = self
+            .host(settings.socket_path())
+            .map_err(|_| HostUnavailable)?;
+        Ok(Box::new(host))
     }
 }
 
+/// Invalid configuration for Herdr socket selection.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum HerdrSocketError {
+    /// The session name is invalid.
+    #[error(
+        "Correct or unset HERDR_SESSION. Use 1–64 ASCII letters, digits, dots, underscores, or hyphens, excluding '.' and '..'."
+    )]
+    InvalidSession,
+    /// There is no usable configuration directory.
+    #[error("Set an absolute XDG_CONFIG_HOME or HOME to locate the Herdr socket.")]
+    MissingConfigDirectory,
+}
+
 /// Resolve the local Herdr socket, giving explicit paths and sessions priority.
+///
+/// # Errors
+/// Returns a configuration error for an invalid session or missing base directory.
 pub fn herdr_socket_path(
     explicit: Option<&Path>,
     session: Option<&OsStr>,
     xdg: Option<&Path>,
     home: Option<&Path>,
-) -> Option<PathBuf> {
+) -> Result<PathBuf, HerdrSocketError> {
     if let Some(explicit) = explicit.filter(|path| !path.as_os_str().is_empty()) {
-        return Some(explicit.to_owned());
+        return Ok(explicit.to_owned());
     }
+    let session = session
+        .map(|session| {
+            let name = session.to_str().ok_or(HerdrSocketError::InvalidSession)?;
+            if name.is_empty()
+                || name.len() > 64
+                || matches!(name, "." | "..")
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+            {
+                return Err(HerdrSocketError::InvalidSession);
+            }
+            Ok(name)
+        })
+        .transpose()?;
     let herdr = xdg
         .filter(|path| path.is_absolute())
         .map(Path::to_path_buf)
         .or_else(|| {
             home.filter(|path| path.is_absolute())
                 .map(|path| path.join(".config"))
-        })?
+        })
+        .ok_or(HerdrSocketError::MissingConfigDirectory)?
         .join("herdr");
-    let default = herdr.join("herdr.sock");
-    if let Some(session) = session {
-        let name = session.to_str()?;
-        if name.is_empty()
-            || name.len() > 64
-            || matches!(name, "." | "..")
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-        {
-            return None;
+    let unnamed = herdr.join("herdr.sock");
+    match session {
+        Some("default") => Ok(unnamed),
+        Some(name) => Ok(herdr.join("sessions").join(name).join("herdr.sock")),
+        None => {
+            use rustix::io::Errno;
+
+            let main = herdr.join("sessions/main/herdr.sock");
+            if main
+                .metadata()
+                .is_ok_and(|entry| entry.file_type().is_socket())
+                && matches!(
+                    connect_socket(&unnamed),
+                    Err(Errno::CONNREFUSED | Errno::NOENT | Errno::NOTDIR | Errno::NOTSOCK)
+                )
+                && connect_socket(&main).is_ok()
+            {
+                return Ok(main);
+            }
+            Ok(unnamed)
         }
-        let socket = if name == "default" {
-            default
-        } else {
-            herdr.join("sessions").join(name).join("herdr.sock")
-        };
-        return (!socket_unavailable(&socket)).then_some(socket);
-    }
-    let main = herdr.join("sessions/main/herdr.sock");
-    if main
-        .metadata()
-        .is_ok_and(|entry| entry.file_type().is_socket())
-        && socket_unavailable(&default)
-    {
-        Some(main)
-    } else {
-        Some(default)
     }
 }
 
-// Only a definitive local failure permits implicit selection to move to main.
-fn socket_unavailable(path: &Path) -> bool {
-    match path.metadata() {
-        Ok(entry) if !entry.file_type().is_socket() => return true,
-        Err(error) => {
-            return matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
-        }
-        Ok(_) => {}
-    }
+// A nonblocking connect avoids hanging on a full listen queue. Only the
+// existing service probe checks for a Herdr response.
+fn connect_socket(path: &Path) -> rustix::io::Result<()> {
     use rustix::{
-        io::{Errno, FdFlags, fcntl_setfd, ioctl_fionbio},
+        io::{FdFlags, fcntl_setfd, ioctl_fionbio},
         net::{AddressFamily, SocketAddrUnix, SocketType, connect, socket},
     };
 
-    let probe = || {
-        let address = SocketAddrUnix::new(path)?;
-        let stream = socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
-        fcntl_setfd(&stream, FdFlags::CLOEXEC)?;
-        ioctl_fionbio(&stream, true)?;
-        connect(&stream, &address)
-    };
-    matches!(
-        probe(),
-        Err(Errno::CONNREFUSED | Errno::NOENT | Errno::NOTDIR)
-    )
+    let address = SocketAddrUnix::new(path)?;
+    let stream = socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
+    fcntl_setfd(&stream, FdFlags::CLOEXEC)?;
+    ioctl_fionbio(&stream, true)?;
+    connect(&stream, &address)
 }
 
 /// A local Herdr host with a fixed socket path.
@@ -1936,17 +1952,20 @@ mod tests {
         let home = Path::new("/home/worker");
         assert_eq!(
             herdr_socket_path(Some(explicit), None, Some(xdg), Some(home)),
-            Some(explicit.into())
+            Ok(explicit.into())
         );
         assert_eq!(
             herdr_socket_path(None, None, Some(xdg), Some(home)),
-            Some(xdg.join("herdr/herdr.sock"))
+            Ok(xdg.join("herdr/herdr.sock"))
         );
         assert_eq!(
             herdr_socket_path(None, None, Some(Path::new("relative")), Some(home)),
-            Some(home.join(".config/herdr/herdr.sock"))
+            Ok(home.join(".config/herdr/herdr.sock"))
         );
-        assert_eq!(herdr_socket_path(None, None, None, None), None);
+        assert_eq!(
+            herdr_socket_path(None, None, None, None),
+            Err(HerdrSocketError::MissingConfigDirectory)
+        );
     }
 
     #[test]
@@ -1961,20 +1980,22 @@ mod tests {
         let resolve = |explicit| herdr_socket_path(explicit, None, Some(config.path()), None);
 
         std::fs::write(&main, "").unwrap();
-        assert_eq!(resolve(None), Some(default.clone()));
+        assert_eq!(resolve(None), Ok(default.clone()));
         std::fs::remove_file(&main).unwrap();
-        let _main_listener = UnixListener::bind(&main).unwrap();
-        assert_eq!(resolve(None), Some(main.clone()));
+        let main_listener = UnixListener::bind(&main).unwrap();
+        assert_eq!(resolve(None), Ok(main.clone()));
         std::fs::write(&default, "").unwrap();
-        assert_eq!(resolve(None), Some(main.clone()));
+        assert_eq!(resolve(None), Ok(main.clone()));
         std::fs::remove_file(&default).unwrap();
         let explicit = directory.join("custom.sock");
-        assert_eq!(resolve(Some(&explicit)), Some(explicit.clone()));
+        assert_eq!(resolve(Some(&explicit)), Ok(explicit.clone()));
 
         let default_listener = UnixListener::bind(&default).unwrap();
-        assert_eq!(resolve(None), Some(default));
+        assert_eq!(resolve(None), Ok(default.clone()));
         drop(default_listener);
-        assert_eq!(resolve(None), Some(main));
+        assert_eq!(resolve(None), Ok(main));
+        drop(main_listener);
+        assert_eq!(resolve(None), Ok(default));
     }
 
     #[test]
@@ -1989,25 +2010,30 @@ mod tests {
         std::fs::create_dir_all(main.parent().unwrap()).unwrap();
         std::fs::create_dir_all(named.parent().unwrap()).unwrap();
         let _main_listener = UnixListener::bind(&main).unwrap();
-        let named_listener = UnixListener::bind(&named).unwrap();
         let resolve = |explicit: Option<&Path>, session: &OsStr| {
             herdr_socket_path(explicit, Some(session), Some(config.path()), None)
         };
 
-        assert_eq!(resolve(None, OsStr::new("work-1.2_a")), Some(named));
-        drop(named_listener);
-        assert_eq!(resolve(None, OsStr::new("work-1.2_a")), None);
-        assert_eq!(resolve(None, OsStr::new("default")), None);
+        assert_eq!(resolve(None, OsStr::new("work-1.2_a")), Ok(named.clone()));
+        drop(UnixListener::bind(&named).unwrap());
+        assert_eq!(resolve(None, OsStr::new("work-1.2_a")), Ok(named));
+        assert_eq!(resolve(None, OsStr::new("default")), Ok(default.clone()));
         let _default_listener = UnixListener::bind(&default).unwrap();
-        assert_eq!(resolve(None, OsStr::new("default")), Some(default));
+        assert_eq!(resolve(None, OsStr::new("default")), Ok(default));
         for invalid in ["", ".", "..", "../main", "with space", &"x".repeat(65)] {
-            assert_eq!(resolve(None, OsStr::new(invalid)), None);
+            assert_eq!(
+                resolve(None, OsStr::new(invalid)),
+                Err(HerdrSocketError::InvalidSession)
+            );
         }
-        assert_eq!(resolve(None, OsStr::from_bytes(&[0xff])), None);
+        assert_eq!(
+            resolve(None, OsStr::from_bytes(&[0xff])),
+            Err(HerdrSocketError::InvalidSession)
+        );
         let explicit = directory.join("custom.sock");
         assert_eq!(
             resolve(Some(&explicit), OsStr::new("../invalid")),
-            Some(explicit.clone())
+            Ok(explicit.clone())
         );
     }
 

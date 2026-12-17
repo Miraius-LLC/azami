@@ -5,11 +5,13 @@ Herdr's unqualified status resolves the unnamed socket. Status with
 
 ## Decisions
 
-Use the existing provider resolver in Worker service planning. Apply
-`HERDR_SESSION` after explicit socket paths and validate it using Herdr's
-session name rules. A requested session selects one endpoint. For implicit
-selection, consider `main` when the unnamed path is missing, is not a socket,
-or refuses a connection. Keep the unnamed path when its availability is
-uncertain, and keep it for late startup when no main socket exists. Use the
-existing read-only service probe, invoking-pane verification, and saved
-registration behavior. Setup uses the typed failure's next command.
+Use the existing provider resolver in Worker service planning. Explicit
+socket paths override `HERDR_SESSION`. A valid session name fixes a path
+without requiring a listener. In implicit mode, prefer the unnamed
+listener, then the named main listener, then the unnamed path. Keep the
+unnamed path when its availability is uncertain.
+
+Setup and service registration use the existing read-only service probe
+and invoking-pane verification. Workers keep their selected path for
+the existing observation retries. Setup uses the typed failure's next
+command.
