@@ -1174,12 +1174,13 @@ fn readiness_guidance_points_to_the_target_server_environment() {
 
 #[test]
 fn macos_keychain_save_identifies_the_failed_stage_and_status() {
-    let failure = Failure::OperatorCredentialSave(azami_config::CredentialError::Keyring(
-        azami_config::KeyringError::MacWrite {
+    let failure = Failure::OperatorCredentialSave {
+        error: azami_config::CredentialError::Keyring(azami_config::KeyringError::MacWrite {
             stage: azami_config::MacKeychainStage::Find,
             status: -25308,
-        },
-    ));
+        }),
+        resume: None,
+    };
 
     for (language, stage, reason) in [
         (
@@ -1201,6 +1202,27 @@ fn macos_keychain_save_identifies_the_failed_stage_and_status() {
         assert!(report.message.contains(stage));
         assert!(report.message.contains(reason));
         assert!(report.message.contains("-25308"));
+    }
+}
+
+#[test]
+fn missing_default_keychain_guides_registration_back_to_the_same_command() {
+    let command = "azami login https://fixture.example --with-worker";
+    let failure = Failure::OperatorCredentialSave {
+        error: azami_config::CredentialError::Keyring(azami_config::KeyringError::MacWrite {
+            stage: azami_config::MacKeychainStage::Open,
+            status: -25307,
+        }),
+        resume: Some(command.into()),
+    };
+    for language in [Language::English, Language::Japanese] {
+        let report = failure.terminal_report(language);
+        assert_eq!(report.code, "operator_credential_save_unconfirmed");
+        assert_eq!(report.exit_code, 78);
+        assert!(!report.retry_safe);
+        assert_eq!(report.next_commands, [command]);
+        assert!(report.message.contains("-25307"));
+        assert!(report.message.contains("HOME"));
     }
 }
 

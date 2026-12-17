@@ -21,7 +21,7 @@ use azami_client::{
 };
 use azami_config::{
     CredentialError, CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget,
-    PendingEnrollmentSlot,
+    KeyringError, PendingEnrollmentSlot,
 };
 use azami_i18n::MessageValue::Text;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -64,6 +64,8 @@ enum Error {
     #[error(transparent)]
     Local(#[from] LocalError),
     #[error(transparent)]
+    CredentialSave(CredentialError),
+    #[error(transparent)]
     Trust(#[from] TrustFailure),
     #[error(transparent)]
     Registry(#[from] CodeEnrollmentError),
@@ -77,10 +79,12 @@ impl From<ClientError> for Error {
 
 impl From<CredentialError> for Error {
     fn from(error: CredentialError) -> Self {
-        if matches!(error, CredentialError::EnrollmentBusy) {
-            LocalError::Busy.into()
-        } else {
-            LocalError::Store.into()
+        match error {
+            CredentialError::EnrollmentBusy => LocalError::Busy.into(),
+            CredentialError::Keyring(
+                KeyringError::MacWrite { .. } | KeyringError::WriteUnconfirmed,
+            ) => Self::CredentialSave(error),
+            _ => LocalError::Store.into(),
         }
     }
 }
@@ -89,6 +93,10 @@ impl Error {
     fn failure(self, next: String) -> Failure {
         match self {
             Self::Local(error) => Failure::Enrollment { error, next },
+            Self::CredentialSave(error) => Failure::OperatorCredentialSave {
+                error,
+                resume: Some(next),
+            },
             Self::Trust(error) => Failure::Trust(error),
             Self::Registry(error) => Failure::CodeEnrollment { error, next },
         }
